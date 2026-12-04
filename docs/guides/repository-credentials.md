@@ -1,22 +1,90 @@
 # Give an Agent repository access
 
-Select approved repositories, deploy an Agent, then use ordinary `git` and the `oce-github` draft helper.
-The worker Token Service owns GitHub App credentials. Choose an
+For Dedicated Codex with an OpenShell Sandbox, use [native GitHub App access](repository-credentials/openshell-git-push.md).
+TokenService owns the Source. Sandbox installs each Agent's approved Repository
+network rules, and Credential Proxy prepares the token Provider. Choose an
 [access level](../reference/repository-credentials/access-levels.md) for the task.
 
-For a dedicated OpenShell Agent with managed GitHub App credentials, follow
-[Push a Git branch from an OpenShell Agent](repository-credentials/openshell-git-push.md).
+The prepared repository sender is a separate no-Sandbox path outside Credential
+Design 1.0. Its exact-ref and draft-PR features do not belong to Source-backed Git
+and do not require the legacy egress proxy.
+
+<a id="select-a-github-source-for-an-openshell-agent"></a>
+
+## Set GitHub App access for an OpenShell Agent
+
+Use the [native Git walkthrough](repository-credentials/openshell-git-push.md) to
+set up TokenService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
+Install the App on the GitHub accounts that own your repositories.
+
+### Register the App
+
+An Installation administrator opens **Credentials → Credential clients → Register client**.
+Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
+requires a ready Namespace.
+
+With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)
+before using Console discovery. The API and Worker each need an operator
+certificate. Enabling Secret reveal lets operators read accessible secrets
+across the Gateway. OCC reads the key into memory. Registration leaves this
+setting unchanged. File-based Git works with reveal disabled.
+
+1. Enter the numeric **GitHub App ID** and choose the private key file. Select **Verify App**.
+   If the form shows a fixed App and token URL, this Installation uses configured
+   Git. Follow the configured registration instructions in the native Git walkthrough.
+2. Check the account names, permissions and exact token URLs. Select the installations
+   to approve. You can cancel here without storing the key. The file selection expires
+   after five minutes.
+3. Select **Register client**. If the reply is lost, check **Credential clients** before
+   retrying. A pending registration can still complete.
+
+### Assign repositories
+
+From the saved Client, select **Manage repositories**. Choose a GitHub account
+if more than one is approved. To change approvals, select **All installations**
+and then **Review installations**. For a new OpenShell token URL, register another
+Client with the key file. **Rotate** replaces the key and keeps the approved URLs.
+
+1. Open a repository, such as `acme/site`. A Namespace Client shows its own
+   Namespace. For a shared Client, add each Namespace that needs access.
+2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
+   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. With **Write**,
+   enable pull request creation only if needed and available. Select
+   **Save repository access**. This changes grants through this Client and
+   GitHub account only.
+3. As an Installation administrator, open **Repositories** on a new or existing
+   Agent draft. Choose the account and Client. To let an editor pick repositories
+   later, check **Assign this account to the Agent** and save the draft. This
+   assignment alone gives the Agent no repository access.
+4. Select repositories by name or ask the authorized editor to select them.
+   Use one account and the same permissions for every repository in the version.
+   For example, if one grant allows **Write** and another allows only **Read**,
+   keep **Read-only Git** on both. To use **Write** on all selected repositories,
+   their Namespace grants must also agree on whether to allow pull request creation.
+5. Save the draft and select **Deploy new version**. If access changed, review
+   the current choices. Remove obsolete selections and explicitly select any
+   replacements. Verify Git access from the deployed Agent.
+
+To remove a grant, choose **No access** for the Namespace and save. If GitHub
+is unavailable, open **Review saved access** first. Existing access can continue
+until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
+
+## Use the prepared repository sender
+
+<a id="prepare-the-platform-installation"></a>
+
+### Prepare the repository sender installation
+
+For the prepared repository sender, select `repository.nativeSender` with
+`repository.preparedGitHub`. Controller startup rejects the legacy Installation
+`drivers.repo` selection. Drain accepted
+work on its original owner before cutover; do not replay an unknown result. See
+[prepared native setup](../reference/repository-credentials/prepared-native-git.md#install-and-check).
 
 Keep the gateway private to approved clients, with enforced NetworkPolicies and
 HTTPS on port 443. A `.svc` hostname or ClusterIP alone does not establish isolation;
 check forwarding, Ingress, load balancers and effective policy enforcement.
-
-## Prepare the platform installation
-
-Select `repository.nativeSender` with `repository.preparedGitHub`. Controller
-startup rejects the legacy Installation `drivers.repo` selection. Drain accepted
-work on its original owner before cutover; do not replay an unknown result. See
-[prepared native setup](../reference/repository-credentials/prepared-native-git.md#install-and-check).
 
 Use Kubernetes Compute-owned **Dedicated Codex**, compatible Harness authentication
 and no Sandbox Driver. Enable the optional credential sidecar
@@ -46,9 +114,10 @@ docker build -f deploy/runtime/Dockerfile \
 The image includes Git, the client helper and pinned `gh` 2.103.2. Publish or
 import it, select its digest and configure model authentication.
 
-## Keep Git access on the same running Agent
+### Keep Git access on the same running Agent
 
-An Agent administrator can approve one repository binding until they remove that approval.
+For session-based Repository access, an Agent administrator can approve one
+repository binding until they remove that approval.
 The worker can then open another short session for the same running Agent without an hourly
 approval or a replacement Agent. Git can pause between sessions. The approval does not extend a
 token, change its repository or permissions, or grant access to a model.
@@ -89,7 +158,7 @@ If it returns after a known provider expiry, it waits out the clock allowance an
 `expired` separately from confirmed revocation. An uncertain issuance, installation or retirement
 still requires recovery. Do not repeat an operation whose outcome is unknown.
 
-## Create and deploy an Agent
+### Create and deploy an Agent
 
 In **Agents** > **Create Agent**, add up to 16 repositories. They inherit
 the Agent default; expand a selected repository’s card to customize its access.
@@ -127,7 +196,7 @@ body = {
             "id": os.environ["HARNESS_SECRET_ID"],
         },
     },
-    "repositoryBindings": [{"repositoryRef": "application", "profile": "git-write"}],
+    "repositoryAccess": {"defaultProfile": "git-write", "repositories": [{"repositoryRef": "application"}]},
 }
 with open("agent.json", "w") as output:
     json.dump(body, output)
@@ -162,7 +231,7 @@ alone does not prove a model task or GitHub operation. Failed policy checks,
 unsupported topology, missing material or expired authority must be corrected
 before proceeding; do not add a PAT as a fallback.
 
-## Ask the Agent to work in the repository
+### Ask the Agent to work in the repository
 
 Select the Ready active `GATEWAY_POD` using the
 [production TUI procedure](deploy/production-tui.md),

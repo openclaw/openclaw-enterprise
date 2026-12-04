@@ -26,14 +26,13 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { PostgresPreparedGitHubLifecycle } from "../../apps/controller/src/drivers/repo/github/access/prepared-lifecycle.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { composePostgresDevelopment, composeProduction } from "../helpers/password-hasher.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import {
   createConsoleFixtureTransport,
   fetchLoopback,
@@ -41,23 +40,25 @@ import {
 import {
   authenticatedHeaders,
   signInWithEmailPassword as signInThroughTransport,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { jsonLineDestination } from "../helpers/json-lines.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
-import { createDeviceCredentialDrivers } from "../helpers/device-credential-gateway.ts";
-import { normalizePresetTemplate } from "../../packages/contracts/src/index.ts";
+import { jsonLineDestination } from "../helpers/json-lines.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import {
+  normalizePresetTemplate,
+  type CredentialProxyDriver,
+  type SandboxDriver,
+} from "../../packages/contracts/src/index.ts";
 import {
   BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
   PostgresPlatformState,
   InstalledDriver,
   OpenClawController,
-  type PostgresPool,
 } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { productionBootstrapEnvironment } from "../helpers/bootstrap-installation.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { createDriver as createProtectedFixture } from "../fixtures/driver-packages/protected-execution-driver/index.ts";
+import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 
 const databaseUrl = process.env.OCC_PRODUCTION_WIREUP_DATABASE_URL;
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -189,8 +190,10 @@ async function productionDrivers({
   configurationRoot,
   iam,
 }: DriverOptions = {}): Promise<InstallationRuntimeDrivers> {
+  const base = createInstallationDriverConfiguration();
   const configuration = {
-    ...createInstallationDriverConfiguration(),
+    ...base,
+    drivers: { ...base.drivers, plugin: [{ id: "occ-plugin", configuration: {} }] },
     ...(iam === undefined ? {} : { iam }),
     presets: { includeDefaults, ...(files === undefined ? {} : { files }) },
   };
@@ -208,6 +211,7 @@ async function productionDrivers({
   const { installation } = runtime;
   return {
     installation,
+    pluginDrivers: runtime.pluginDrivers ?? [],
     ...(runtime.defaultPresets === undefined ? {} : { defaultPresets: runtime.defaultPresets }),
     ...(runtime.shadowedDefaultPresets === undefined
       ? {}
@@ -228,6 +232,58 @@ async function productionDrivers({
         implementation: installation.drivers.iam.implementation,
       });
     },
+  };
+}
+
+function withCredentialDeliveryRegistration(
+  runtime: InstallationRuntimeDrivers,
+  close: () => Promise<void>,
+): InstallationRuntimeDrivers {
+  const selection = {
+    id: "cleanup-fixture",
+    implementation: "cleanup-fixture",
+    configuration: {},
+    definition: {
+      configurationSchema: { type: "object", additionalProperties: false },
+      validateConfiguration: () => [],
+    },
+  } as const;
+  const sandbox: SandboxDriver = {
+    id: selection.id,
+    implementation: selection.implementation,
+    capability: "sandbox",
+    facets: ["networking"],
+    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    async cleanup() {},
+  };
+  const proxy: CredentialProxyDriver = {
+    id: sandbox.id,
+    implementation: sandbox.implementation,
+    capability: "credential_proxy",
+    async deployProxy() {
+      assert.fail("Startup does not deploy credentials.");
+    },
+    async configureDeployment() {
+      assert.fail("Startup does not configure credentials.");
+    },
+    async getDeploymentStatus() {
+      assert.fail("Startup does not observe a deployment.");
+    },
+    async removeDeployment() {
+      assert.fail("Shutdown does not remove deployments.");
+    },
+  };
+  return {
+    ...runtime,
+    installation: {
+      ...runtime.installation,
+      drivers: { ...runtime.installation.drivers, sandbox: selection },
+    },
+    sandboxDriver: sandbox,
+    credentialDeliveryRegistration: new InstalledDriver(selection, {
+      capabilities: { sandbox, credential_proxy: proxy },
+      close,
+    }),
   };
 }
 
@@ -573,76 +629,27 @@ test(
 
       // Exercise both API builders against PostgreSQL while failures at owned Driver seams
       // verify that shutdown and failed startup still release later owners.
-      const custodyKeyPath = join(passwordDirectory, "cleanup-custody-key");
-      await writeFile(custodyKeyPath, randomBytes(32), { mode: 0o600 });
       for (const [mode, failure] of [
         ["production", "shutdown"],
         ["development", "shutdown"],
-        ["production", "bind"],
-        ["development", "bind"],
         ["production", "routes"],
       ] as const) {
         await t.test(`${mode} cleanup after ${failure} failure`, async () => {
           const events: string[] = [];
           const first = mode === "production" ? 0 : new Error("first cleanup failure");
           const startup = new Error("original startup failure");
-          const runtimeBase = await productionDrivers();
-          const registration = {
-            ...createProtectedFixture({
-              id: "cleanup-fixture",
-              implementation: "cleanup-fixture",
-              configuration: { endpoint: "https://127.0.0.1:1", ca: "unused" },
-            }),
-          };
-          delete registration.computeLifecycleHooks;
-          assert.ok(registration.capabilities.credential_proxy);
-          registration.capabilities.credential_proxy.bindExchange = async (connect) => {
-            events.push("bind");
-            if (failure === "bind") {
-              throw startup;
-            }
-            connect({ verify: async () => undefined, capture: () => undefined, owns: () => false });
-            return {
-              async close() {
-                events.push("exchange");
-                throw first;
-              },
-            };
-          };
-          registration.close = async () => {
-            events.push("driver");
-            throw new Error("later cleanup failure");
-          };
-          const protectedDriver = new InstalledDriver(
-            { id: "cleanup-fixture", implementation: "cleanup-fixture", configuration: {} },
-            registration,
-          );
-          const cleanup: { endPool?: () => Promise<void> } = {};
-          let poolClosed = false;
-          class ObservedGitHubLifecycle extends PostgresPreparedGitHubLifecycle {
-            override async connect(pool: PostgresPool) {
-              await super.connect(pool);
-              const endPool = pool.end.bind(pool);
-              cleanup.endPool = endPool;
-              pool.end = async () => {
-                events.push("pool");
-                await endPool();
-                poolClosed = true;
-              };
-            }
-
-            override async close() {
-              events.push("prepared");
-              await super.close();
-            }
-          }
-          const preparedGitHub = new ObservedGitHubLifecycle(custodyKeyPath, {
-            ...runtimeBase.secretDriver,
-            async readCredentialInput() {
-              throw new Error("The cleanup scenario does not issue GitHub tokens.");
+          const runtime = withCredentialDeliveryRegistration(
+            await productionDrivers(),
+            async () => {
+              events.push("driver");
+              throw first;
             },
+          );
+          const closePool: (this: Pool) => Promise<void> = Pool.prototype.end;
+          const observePool = t.mock.method(Pool.prototype, "end", function (this: Pool) {
+            events.push("pool");
+            return closePool.call(this);
           });
-          const runtime = { ...runtimeBase, protectedDriver, preparedGitHub };
           const config = {
             host: "127.0.0.1",
             databaseUrl,
@@ -678,49 +685,26 @@ test(
             } else {
               await assert.rejects(build, (error) => error === startup);
             }
-            assert.deepEqual(
-              events,
-              failure === "bind"
-                ? ["bind", "driver", "prepared", "pool"]
-                : ["bind", "exchange", "driver", "prepared", "pool"],
-            );
-            assert.equal(poolClosed, true);
+            assert.deepEqual(events, ["driver", "pool"]);
+            assert.equal(observePool.mock.callCount(), 1);
           } finally {
-            // Release only this case's pool if a regression strands it.
-            if (cleanup.endPool && !poolClosed) {
-              await cleanup.endPool();
-            }
+            observePool.mock.restore();
           }
         });
       }
 
-      // The worker owns the same protected Driver and its own pool. A Driver that fails to close
+      // The worker owns its credential delivery registration and its pool. A Driver that fails to close
       // must not strand the worker's PostgreSQL connections at shutdown.
       await t.test(
-        "worker stop closes its pool after a protected Driver close failure",
+        "worker stop closes its pool after a credential delivery Driver close failure",
         async () => {
-          const driverFailure = new Error("protected Driver cleanup failure");
-          const runtimeBase = await productionDrivers();
-          const registration = {
-            ...createProtectedFixture({
-              id: "worker-cleanup-fixture",
-              implementation: "worker-cleanup-fixture",
-              configuration: { endpoint: "https://127.0.0.1:1", ca: "unused" },
-            }),
-          };
-          delete registration.computeLifecycleHooks;
-          registration.close = async () => {
-            throw driverFailure;
-          };
-          const protectedDriver = new InstalledDriver(
-            {
-              id: "worker-cleanup-fixture",
-              implementation: "worker-cleanup-fixture",
-              configuration: {},
+          const driverFailure = new Error("credential delivery Driver cleanup failure");
+          const runtime = withCredentialDeliveryRegistration(
+            await productionDrivers(),
+            async () => {
+              throw driverFailure;
             },
-            registration,
           );
-          const runtime = { ...runtimeBase, protectedDriver };
           const workerPool = new Pool({ connectionString: databaseUrl });
           const worker = createControllerWorker({
             pool: workerPool,
@@ -1127,17 +1111,11 @@ test(
       assert.deepEqual(skippedRefreshes(frozenLog), frozenWarning);
       // Development PostgreSQL startup passes the same warning to its logger.
       const developmentLog = memoryLog();
-      const { gateway } = createDeviceCredentialDrivers();
-      const withSourceToken = t.mock.fn(() => {
-        assert.fail("PostgreSQL development startup must not read a plugin credential");
-      });
-      const pluginSourceReader = { gateway, withSourceToken };
       const developmentRuntime = {
         ...(await productionDrivers({
           includeDefaults: true,
           configurationRoot: join(passwordDirectory, "configurations"),
         })),
-        pluginSourceReader,
       };
       const factory = t.mock.method(OpenClawController, "forInstallation");
       let development: Awaited<ReturnType<typeof composePostgresDevelopment>> | undefined;
@@ -1160,12 +1138,6 @@ test(
         const [persistedInstallation, controllerOptions] = factoryCall.arguments;
         assert.equal(persistedInstallation.id, recordId(row(installation)));
         assert.ok(controllerOptions.state instanceof PostgresPlatformState);
-        assert.strictEqual(
-          controllerOptions.pluginSourceReader,
-          pluginSourceReader,
-          "PostgreSQL development must forward the identical plugin source reader",
-        );
-        assert.equal(withSourceToken.mock.callCount(), 0);
       } finally {
         factory.mock.restore();
         await development?.close();

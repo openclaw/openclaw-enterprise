@@ -2,8 +2,9 @@
 
 <a id="git-and-draft-pull-requests-through-openshell"></a>
 
-Use the current [OpenShell adapter reference](protected-openshell-git.md).
-This page preserves earlier section links.
+Use [native TokenService Git](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
+for repository access. The [retired protected OpenShell adapter](protected-openshell-git.md)
+records the behavior of earlier releases.
 
 <a id="prerequisites"></a>
 

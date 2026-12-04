@@ -1,18 +1,18 @@
 ---
 created: "2026-09-17"
-updated: 2026-11-21
-last_updated_session: authoring-run/b88f6822-c851-4266-9e3c-475680ad8a40
+updated: 2026-12-03
+last_updated_session: authoring-run/85213802-995c-4d54-9338-9a11b3239fc8
 ---
 
 # Repository credential service flow
 
 ## Overview
 
-Operators or workers admit sessions over a private Unix control socket.
-Sessions have a maximum duration and a capped count.
-Clients send Git or selected API requests over HTTPS with a gateway bearer. This trace
-covers forwarding, closure and cleanup in the separate credential process. The
-[Agent flow](agent-repository-credentials.md) owns admission and material delivery.
+This separate broker, including its exact-ref and draft-PR modes, is outside
+Credential 1.0 and independent of `LegacyEgressProxyDriver`. Operators or workers
+admit sessions over private Unix control; clients send Git or selected API requests
+over HTTPS with a gateway bearer. The [Agent flow](agent-repository-credentials.md)
+owns admission and material delivery.
 
 ## Entry Points
 
@@ -305,13 +305,14 @@ worker's restartable init container preserves receipts during broker shutdown.
 The private listeners join admitted handlers before Worker pool teardown.
 
 `apps/controller/src/worker/repository-credentials.ts:consumeDisposedReceipt` checks
-the claim and matches the receipt under the attempt lock. Committed receipts supply
-missing session IDs. An unconfirmed locked read stays pending. An initial lookup
-without a terminal receipt uses the original sender.
+the claim and receipt under the attempt lock. Committed receipts supply missing
+session IDs. Unconfirmed locked reads stay pending. Without an initial terminal
+receipt, the original sender handles disposal.
 
-PostgreSQL fences finite native removal. The Worker checks broker disposal, token custody, draft
-outcomes, and current model authority. It records withdrawal after the same Gateway and Harness
-are ready and the bound workspace node is connected.
+PostgreSQL fences finite native removal. The Worker verifies disposal, token custody,
+draft outcomes and model authority. Retention requires the same ready Gateway and Harness
+and a connected workspace node. Usable Gateway Service endpoints must match the
+observed Gateway Pod. Uncertain routing keeps withdrawal pending.
 
 Only committed observations survive restart. The original issuer owns unresolved
 custody. Unpublished failures count against `pendingAuxiliary` until disposed.
@@ -358,6 +359,8 @@ client and alternate-adapter checks; qualify live providers separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 13:20: Check native withdrawal endpoints. (authoring-run/85213802-995c-4d54-9338-9a11b3239fc8 - f0252bcf4718fd426064359f261b4a681a001665)
 
 - 2026-11-21 14:36: Document finite native Git withdrawal and continued Agent supervision. (authoring-run/b88f6822-c851-4266-9e3c-475680ad8a40 - 1eee26216501da34515587f597a21fa2fffeaa61)
 

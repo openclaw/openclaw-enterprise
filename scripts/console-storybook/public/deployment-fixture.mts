@@ -1,5 +1,8 @@
+import type { StoredDeployment } from "./agent-lifecycle.mts";
 import type {
   AgentDeploymentStatusWire,
+  AgentRevisionSummaryWire,
+  AgentWire,
   ComputePreparationFailureEvidence,
   RuntimeFailureCause,
 } from "@openclaw-enterprise/contracts";
@@ -112,14 +115,14 @@ export function candidateDeploymentError(
     return {
       code: "RUNTIME_AUTHENTICATION_FAILED",
       message:
-        "The model provider rejected this version's credential (HTTP 401 or 403). Check that the key or token is valid and can use the selected model, update or replace the Agent's model credential, then deploy a new version.",
+        "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.",
     };
   }
   if (scenario.candidateModelProbeCause) {
     return {
       code: "RUNTIME_MODEL_PROBE_FAILED",
       message:
-        "The startup model check failed, but not for a rejected credential: for example an unknown model, bad provider settings, a TLS error, a rate limit, or, with Codex, an unreachable provider. Check these and the provider account, then deploy a new version.",
+        "The startup model check failed. No credential rejection was reported. Check the model, provider settings, TLS, rate limits and account. With Codex, check that the provider is reachable. After the fix, someone with deploy access can deploy a new version.",
       data: {
         runtimeFailure: {
           component: "gateway",
@@ -157,4 +160,90 @@ export function candidateDeploymentError(
       runtimeFailure: { component: "harness", check: "readiness", code: "TIMEOUT", checkedAt },
     },
   };
+}
+
+// The initial page and its confirmation of the completed deployment read the Agent and
+// version list twice. On return, both report retirement. Only a fresh record GET exposes
+// the failure details, with a short delay so the interim state is visible.
+export function retiredDeploymentRules({
+  agentId,
+  namespaceId,
+  configurationId,
+}: Pick<AgentRevisionSummaryWire, "agentId" | "namespaceId" | "configurationId">) {
+  const path = `/namespaces/${namespaceId}/agents/${agentId}`;
+  const id = "rev_00000000-0000-4000-8000-000000000001";
+  const sourceId = "cs_00000000-0000-4000-8000-000000000010";
+  const createdAt = "2026-09-01T12:00:00.000Z";
+  const code = "CREDENTIAL_SOURCE_VERSION_CHANGED";
+  return [
+    {
+      path,
+      skip: 2,
+      data: {
+        id: agentId,
+        namespaceId,
+        name: "Research assistant",
+        status: "active",
+        desiredRuntimeState: "running",
+        configurationId,
+        backendId: null,
+        executionMode: "dedicated",
+        gatewayManagedMode: true,
+        harnessAuth: { method: "credential_source", sourceId },
+        credentialSources: [{ sourceId }],
+        servicePrincipalId: "identity_demo_agent",
+        createdAt,
+      } satisfies AgentWire,
+    },
+    {
+      path: `${path}/revisions`,
+      skip: 2,
+      data: [
+        {
+          id,
+          namespaceId,
+          agentId,
+          revision: 1,
+          backendId: null,
+          configurationId,
+          configurationGeneration: 1,
+          harness: {
+            id: "codex",
+            version: "demo",
+            mode: "dedicated",
+            overrides: {},
+            configuration: {
+              modelProvider: {
+                baseUrl: "https://api.openai.com/v1",
+                protocol: "openai-responses",
+                supportsStandaloneWebSearch: false,
+              },
+            },
+          },
+          createdAt,
+          deploymentStatus: "failed",
+          deploymentErrorCode: code,
+        },
+      ] satisfies AgentRevisionSummaryWire[],
+    },
+    {
+      path: `${path}/deployments/${id}`,
+      skip: 1,
+      delayMs: 2_400,
+      data: {
+        deploymentId: id,
+        namespaceId,
+        agentId,
+        status: "failed",
+        cleanup: { status: "succeeded", nextAttemptAt: null },
+        progress: null,
+        error: {
+          code,
+          message:
+            "Deployment failed. Check this version's logs; if they show nothing, ask an Installation administrator to check the controller worker log for this code.",
+        },
+        warnings: [],
+      } satisfies StoredDeployment,
+    },
+  ];
 }

@@ -631,6 +631,181 @@
       "when": 1787000000090,
       "tag": "0090_native_git_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1787000000091,
+      "tag": "0091_agent_network_proxy",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1787000000092,
+      "tag": "0092_agent_network_proxy_admission",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1787000000093,
+      "tag": "0093_agent_repository_api_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1787000000094,
+      "tag": "0094_token_service_source_backend_ref",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1787000000095,
+      "tag": "0095_credential_cutover",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1787000000096,
+      "tag": "0096_namespace_github_app_clients",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1787000000097,
+      "tag": "0097_oauth_endpoint_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1787000000098,
+      "tag": "0098_shared_git_source_repository_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1787000000099,
+      "tag": "0099_gateway_startup_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1787000000100,
+      "tag": "0100_native_github_pull_request_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1787000000101,
+      "tag": "0101_agent_deployment_subjects",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1787000000102,
+      "tag": "0102_namespace_plugin_releases",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1787000000103,
+      "tag": "0103_strands_box_agent_github_pr",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1787000000104,
+      "tag": "0104_namespace_participants_ran",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1787000000105,
+      "tag": "0105_narrow_github_token_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1787000000106,
+      "tag": "0106_credential_client_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1787000000107,
+      "tag": "0107_oauth_client_token_urls",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1787000000108,
+      "tag": "0108_credential_request_headers",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1787000000109,
+      "tag": "0109_oauth_source_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1787000000110,
+      "tag": "0110_runtime_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1787000000111,
+      "tag": "0111_direct_template_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1787000000112,
+      "tag": "0112_sandbox_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1787000000113,
+      "tag": "0113_github_source_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1787000000116,
+      "tag": "0116_github_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1787000000117,
+      "tag": "0117_retire_legacy_proxy_sources",
+      "breakpoints": true
     }
   ]
 }

@@ -23,7 +23,7 @@ import {
   concurrencyLimit,
   eachSettled as all,
   settled,
-} from "../helpers/child-processes.mjs";
+} from "../helpers/child-processes.ts";
 import { expectedFullLanes, passingGateNeeds } from "../helpers/ci-expected-coverage.ts";
 import { fileTemporaryDirectory, temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
 import { checkArguments, classify, respond } from "../../scripts/ci/impact.ts";
@@ -376,6 +376,20 @@ const pr = (base: string, head: string) => ({
 // A pull request selector that leaves a marker and claims the given output if it runs.
 const untrustedSelector = (marker: string, output: string) =>
   `import { writeFileSync, appendFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nappendFileSync(process.argv[3], '${output}');\n`;
+
+// A trusted older selector can verify full but cannot authorize any narrower mode.
+const legacyFullSelector = `import { appendFileSync } from "node:fs";
+const [option, value, ...rest] = process.argv.slice(2);
+if (option === "--github-output") {
+  const reason = process.env.GITHUB_EVENT_NAME === "push" ? "non_pr_event" : "ineligible_change";
+  appendFileSync(value, "mode=full\\nreason=" + reason + "\\n");
+} else if (option !== "--verify-mode") {
+  throw new Error("Unexpected selector command");
+} else if (value !== "full") {
+  console.log("Cannot verify:", value, ...rest);
+  process.exitCode = 23;
+}
+`;
 
 function repository(repo: string) {
   const git = (...args: string[]) => command(repo, "git", args);
@@ -811,7 +825,7 @@ test("asset reader shadow uses the CI manifest and includes the standalone Story
     "tests/integration/console-theme.test.ts",
     "tests/browser/console-shell.test.ts",
     "tests/browser/console-agents.test.ts",
-    "tests/integration/production-image-startup.test.mjs",
+    "tests/integration/production-image-startup.test.ts",
   ]) {
     initial[path] = "";
   }
@@ -1714,12 +1728,7 @@ test("main push cannot execute its new policy or narrow with an old policy", asy
   assert.notEqual((await transitionCheckout.run("verify", "tests", mainPushEnvironment)).status, 0);
   assert.equal(existsSync(transitionMarker), false);
 
-  const old = await fixture(t, docsChange, {
-    "scripts/ci/impact.ts": `import { appendFileSync } from "node:fs";
-if (process.argv[2] === "--github-output") appendFileSync(process.argv[3], "mode=full\\nreason=non_pr_event\\n");
-else if (process.argv[3] !== "full") process.exit(1);
-`,
-  });
+  const old = await fixture(t, docsChange, { "scripts/ci/impact.ts": legacyFullSelector });
   mainPushEvent(old);
   await (await shallowBootstrap(old)).expectReason("non_pr_event", mainPushEnvironment);
 });
@@ -1998,9 +2007,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   // Hosted ubuntu-24.04 refuses Chromium's sandbox, which PostgreSQL Authentication's
   // sign-in cases turn on (finding 1383), and the k3d lanes need a kernel that enforces
   // NetworkPolicy. Keep the runner family; State retains its qualified eight-CPU
-  // Full Integration allocation while ordinary CI uses four CPUs. Observability,
-  // Network Isolation and Plugin Status retain four CPUs here while ordinary CI
-  // qualifies two CPUs.
+  // Full Integration allocation while ordinary CI uses four CPUs.
   const jobs = loadYaml(".github/workflows/full-integration-execution.yml").jobs;
   const job = present(jobs["pr-safe-same-sha"]);
   const runnerFor = (target: WorkflowJob, lane: string) => {
@@ -2026,11 +2033,7 @@ test("full-integration preserves qualified runners for kernel, sandbox, and imag
   for (const lane of pinned) {
     assert.equal(
       runnerFor(job, lane),
-      lane === "k3d-fixture-state"
-        ? "blacksmith-8vcpu-ubuntu-2404"
-        : ["k3d-observability", "k3d-fixture-network", "k3d-fixture-plugins"].includes(lane)
-          ? "blacksmith-4vcpu-ubuntu-2404"
-          : ciRunners.get(lane),
+      lane === "k3d-fixture-state" ? "blacksmith-8vcpu-ubuntu-2404" : ciRunners.get(lane),
       lane,
     );
   }
@@ -2230,9 +2233,8 @@ test("failed lane summary preserves the first unsuccessful step", (t) => {
 
 test("lane lists outside the lane table name every lane they must", async (t) => {
   const suiteIndex = indexData(read("scripts/ci/test-suites.json"));
-  // The lane action exposes the cache credentials and sets OCC_CI_IMAGE_CACHE for
-  // exactly the lanes prepare.ts restores the BuildKit cache for. A lane missing
-  // from either condition builds its images cold, and nothing fails.
+  // A missing cache silently makes source builds cold. A shared runtime can
+  // remove the last build from a lane, in which case it needs no cache access.
   const action = loadYaml(".github/actions/run-ci-lane/action.yml");
   const preparation: unknown = await import(
     pathToFileURL(join(repositoryRoot, "scripts/ci/prepare.ts")).href
@@ -2243,6 +2245,15 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
   assert.ok(cached.includes("k3d-otel"), "OTEL preparation restores the image cache");
   const exposeStep = present(action.runs.steps.find((step) => step.id === "image-cache"));
   const prepareStep = present(action.runs.steps.find((step) => step.name === "Prepare lane"));
+  const expression = (value: string) =>
+    value
+      .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+      .replaceAll(
+        "steps.image-mode.outputs.source-build",
+        'steps["image-mode"].outputs["source-build"]',
+      );
+  const exposeIf = expression(present(exposeStep.if));
+  const cacheFlag = expression(present(prepareStep.env.OCC_CI_IMAGE_CACHE));
   const mode = present(action.runs.steps.find(({ id }) => id === "image-mode"));
   const root = temporaryDirectorySync(t, "cache-lane-selection-");
   const output = join(root, "outputs");
@@ -2274,42 +2285,32 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
       assert.ok(firstAgent);
       const sourceBuild = /^source-build=(true|false)$/m.exec(readFileSync(output, "utf8"))?.[1];
       assert.ok(sourceBuild);
-      const evaluate = (expression: string) =>
-        evaluateInContext(
-          expression
-            .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-            .replaceAll(
-              "steps.image-mode.outputs.first-agent",
-              'steps["image-mode"].outputs["first-agent"]',
-            )
-            .replaceAll(
-              "steps.image-mode.outputs.source-build",
-              'steps["image-mode"].outputs["source-build"]',
-            ),
-          {
-            inputs: { lane },
-            steps: {
-              "image-mode": { outputs: { "first-agent": firstAgent, "source-build": sourceBuild } },
-            },
-          },
-        );
-      const expected = ["dev-up-k3d", "qa-matrix"].includes(lane)
+      const builds = ["dev-up-k3d", "qa-matrix"].includes(lane)
         ? present(
             { "dev-up-k3d": installation, "qa-matrix": qaMatrix }[lane],
           ).prepare.sourceBuildFiles.some((path) => !file || path === file)
         : cached.includes(lane);
-      assert.equal(
-        evaluate(present(exposeStep.if)),
-        expected,
-        `${lane}: ${file}: cache credentials`,
-      );
-      assert.equal(
-        evaluate(present(prepareStep.env.OCC_CI_IMAGE_CACHE)),
-        expected ? "1" : "",
-        `${lane}: ${file}: cache flag`,
-      );
-      if (expected) {
-        observed.add(lane);
+      const acceptsArtifact =
+        lane.startsWith("images-") ||
+        ["gateway-routing", "production-tui", "docker-model"].includes(lane);
+      for (const artifactId of acceptsArtifact ? ["", "123"] : [""]) {
+        const expected = builds && !(artifactId && lane.startsWith("images-runtime-startup"));
+        const label = `${lane}: ${file}: ${artifactId ? "shared runtime" : "source"}`;
+        const inputs = { lane, "runtime-artifact-id": artifactId };
+        const steps = {
+          "image-mode": { outputs: { "first-agent": firstAgent, "source-build": sourceBuild } },
+        };
+        const expose = evaluateInContext(exposeIf, { inputs, steps });
+        assert.equal(expose, expected, `${label}: cache credentials`);
+        const outcome = expose ? "success" : "skipped";
+        const flag = evaluateInContext(cacheFlag, {
+          inputs,
+          steps: { ...steps, "image-cache": { outcome } },
+        });
+        assert.equal(flag, expected ? "1" : "", `${label}: cache flag`);
+        if (expose) {
+          observed.add(lane);
+        }
       }
     }
   }
@@ -3171,13 +3172,35 @@ test("test graph advisory reports indexed lane consumers and retains fallback", 
 test("main test advisory reports only a verified single modification and leaves selection full", async (t) => {
   const path = "tests/integration/postgres-a.test.mjs";
   const broad: string[] = [];
-  const narrow = ["postgres"];
+  const narrow = ["postgres", "postgres-application"];
   const extraLane = present(suiteFiles()["scripts/ci/test-suites.json"]).replaceAll(
     "postgres",
     "unknown-lane",
   );
+  // Keep these edits bound to the maintained index and lane manifests. The
+  // worker shutdown case also needs the TypeScript checks lane.
+  const indexPath = "scripts/ci/test-suites.json";
+  const registered: Files = { [indexPath]: read(indexPath) };
+  for (const target of Object.values(indexData(read(indexPath)).lanes)) {
+    const manifest = join("scripts/ci", target);
+    registered[manifest] = read(manifest);
+  }
+  const registeredEdit = (stem: string, extension: string): [Change, Files] => {
+    const file = `tests/integration/${stem}.test.${extension}`;
+    return [editTest(file), { ...registered, [file]: "// original\n" }];
+  };
   const cases: [Change, Files, string[], boolean?][] = [
+    [
+      ...registeredEdit("postgres-worker-process-shutdown", "ts"),
+      ["checks-baseline-2", "postgres-application", "postgres-platform"],
+    ],
     [editTest(path), {}, narrow],
+    [
+      ...registeredEdit("postgres-external-session-provider", "ts"),
+      ["checks-baseline-2", "postgres-application", "postgres-auth"],
+    ],
+    [...registeredEdit("postgres-worker-agent-revision-health", "mjs"), ["postgres-application"]],
+    [...registeredEdit("production-kubernetes-packaging", "mjs"), ["images-packaging"]],
     [postgresEdit(({ put }) => put("docs/change.md")), {}, broad],
     [postgresEdit(editTest("tests/integration/postgres-b.test.mjs")), {}, broad],
     [({ repo }) => chmodSync(join(repo, path), 0o755), {}, broad],
@@ -3214,6 +3237,7 @@ test("main test advisory reports only a verified single modification and leaves 
       lanes: string[],
       event: Record<string, string | boolean | null> = {},
       environment: NodeJS.ProcessEnv = {},
+      rows = matrix.matrix,
     ) => {
       mainPushEvent(f, event);
       const env = { ...mainPushEnvironment, ...environment };
@@ -3223,13 +3247,13 @@ test("main test advisory reports only a verified single modification and leaves 
         ...env,
         SELECTION: "success-full-" + present(selected.split("reason=")[1]).trim(),
         MATRIX_OUTCOME: "success",
-        MATRIX: JSON.stringify(matrix.matrix),
+        MATRIX: JSON.stringify(rows),
         IMAGES: JSON.stringify(matrix.images),
       });
       const prediction = {
         prediction: lanes.length ? "one_modified_test" : "broad",
         lanes,
-        ...(bound && selected === "mode=full\nreason=ineligible_change\n"
+        ...(bound && rows === matrix.matrix && selected === "mode=full\nreason=ineligible_change\n"
           ? { before: f.base, after: f.tested }
           : {}),
       };
@@ -3240,9 +3264,18 @@ test("main test advisory reports only a verified single modification and leaves 
       );
       assert.equal(result.output, "");
     };
+    if (i === 0) {
+      await checkout.expectTests(["checks-baseline-2", "postgres-platform"]);
+    }
     await check(expected);
     if (i === 0) {
       await checkout.expect("full", mainPushEnvironment, "ineligible_change");
+      await check(
+        broad,
+        {},
+        {},
+        matrix.matrix?.filter((row) => row.lane !== "postgres-application"),
+      );
       for (const event of [
         { forced: true },
         { deleted: true },
@@ -3574,20 +3607,25 @@ test("the pull request's own selector never decides test-only mode", async (t) =
   const [shallow, legacy, fallback] = await each(
     [
       [postgresEdit(({ put }) => put("scripts/ci/impact.ts", untrusted)), suiteFiles()],
-      // A base policy that only knows documentation selects full for tests.
-      [editA, suiteFiles(untrusted.replace("mode=tests", "mode=bogus"))],
+      [editA, suiteFiles(legacyFullSelector)],
       // Without a base policy the bootstrap falls back to full.
       [editA, missing],
     ] satisfies ChangeCase[],
     async ([change, initial]) => shallowBootstrap(await fixture(t, change, initial)),
   );
   await present(shallow).expect("full", {}, "ineligible_change");
-  // Checked before the legacy base policy below runs, since it writes the same marker.
   assert.equal(existsSync(marker), false);
-  const verify = await present(legacy).run("verify", "tests", {
-    EXPECTED_LANES: '["checks-baseline-1"]',
-  });
-  assert.notEqual(verify.status, 0);
+
+  const trusted = present(legacy);
+  assert.equal(await trusted.select(), "mode=full\nreason=ineligible_change\n");
+  const full = await trusted.run("verify", "full");
+  assert.equal(full.status, 0, full.stderr);
+
+  // Require the selector's refusal of this request, not just a failed workflow step.
+  const lanes = '["checks-baseline-1"]';
+  const refused = await trusted.run("verify", "tests", { EXPECTED_LANES: lanes });
+  assert.equal(refused.status, 23, refused.stderr);
+  assert.equal(refused.stdout.trim(), `Cannot verify: tests --lanes ${lanes}`);
   await present(fallback).expect("full", {}, "bootstrap_policy_unavailable");
 });
 
@@ -3639,6 +3677,18 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     present(table.find((row) => row.lane === "checks-baseline-1")).runner,
     "blacksmith-4vcpu-ubuntu-2404",
   );
+  assert.equal(
+    present(table.find((row) => row.lane === "postgres-platform")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "images-packaging")).runner,
+    "blacksmith-8vcpu-ubuntu-2404",
+  );
+  assert.equal(
+    present(table.find((row) => row.lane === "logging-collector")).runner,
+    "blacksmith-4vcpu-ubuntu-2404",
+  );
   // A runner label nobody provides leaves the job queued until it times out.
   // Every lane must use a self-hosted label that actionlint knows (the only
   // list in .github/actionlint.yaml).
@@ -3649,19 +3699,18 @@ test("the lane matrix runs every lane in full mode and only selected lanes in te
     selfHostedLabels.includes("blacksmith-16vcpu-ubuntu-2404"),
     "actionlint.yaml lists the self-hosted runner labels",
   );
+  const firstAgentSmokeRunner = present(
+    present(loadYaml(".github/workflows/ci.yml").jobs["first-agent-smoke"])["runs-on"],
+  );
+  assert.equal(firstAgentSmokeRunner, "blacksmith-8vcpu-ubuntu-2404");
+  assert.ok(selfHostedLabels.includes(firstAgentSmokeRunner));
   for (const row of table) {
     assert.deepEqual(Object.keys(row), ["lane", "title", "profile", "timeout", "runner"]);
     assert.ok(selfHostedLabels.includes(row.runner), `${row.lane} runner ${row.runner}`);
     // NetworkPolicy proofs need a runner kernel shown to enforce them.
     const netfilter = row.lane.startsWith("k3d-fixture-") || row.lane === "k3d-observability";
     if (netfilter) {
-      assert.equal(
-        row.runner,
-        ["k3d-observability", "k3d-fixture-network", "k3d-fixture-plugins"].includes(row.lane)
-          ? "blacksmith-2vcpu-ubuntu-2404"
-          : "blacksmith-4vcpu-ubuntu-2404",
-        row.lane,
-      );
+      assert.equal(row.runner, "blacksmith-4vcpu-ubuntu-2404", row.lane);
     }
   }
   const valid: [string, string, LaneRow[], string][] = [
@@ -4130,12 +4179,20 @@ test("full integration selects images and gates runtime artifact consumers", (t)
       OCC_TEST_KUBERNETES_GATEWAY_IMAGE: gateway,
       OCC_TEST_KUBERNETES_AGENT_IMAGE: agent,
     };
+    // A release must build its own selected source even when the environment
+    // supplies image digests for ordinary manual and scheduled lanes.
+    for (const expression of Object.values(step.env)) {
+      assert.equal(evaluate(expression, { vars, inputs: { source_sha: "a".repeat(40) } }), "");
+    }
     const output = join(selectionDirectory, `output-${index}`);
     const result = spawnSync("bash", ["-e", "-c", present(step.run)], {
       env: {
         ...process.env,
         ...Object.fromEntries(
-          Object.entries(step.env).map(([name, value]) => [name, text(evaluate(value, { vars }))]),
+          Object.entries(step.env).map(([name, value]) => [
+            name,
+            text(evaluate(value, { vars, inputs: {} })),
+          ]),
         ),
         GITHUB_OUTPUT: output,
       },

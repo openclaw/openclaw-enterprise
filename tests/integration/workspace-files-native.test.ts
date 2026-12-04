@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { get } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,6 +19,7 @@ import {
   createAdmittedRuntimeImageConfiguration,
   image,
 } from "../helpers/runtime-image-startup.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const envoyImage = process.env.OCC_TEST_WORKSPACE_ENVOY_IMAGE;
 const selected = image !== undefined || envoyImage !== undefined;
@@ -227,6 +229,7 @@ test(
     const port = Number(
       (await runDocker(["port", envoy, "8443/tcp"])).stdout.trim().split(":").at(-1),
     );
+    const ca = await readFile(join(directory, "cert.pem"));
     const cases = [
       {
         entries: { researcher: { workspace: "/home/node/workspace" } },
@@ -330,13 +333,53 @@ test(
         // attempt competes for CPUs with the lane's other files, which start runtimes
         // at the same time (finding 2460). The 75 s base keeps the former limit of
         // 60 attempts of about 1.25 s each, and grows on runners with fewer CPUs.
+        const timeoutMs = cpuScaledImageTimeoutMs(75_000);
+        const deadline = Date.now() + timeoutMs;
         await waitForContainerReady(native, {
           label: "Actual native Gateway",
           request:
             '() => fetch("http://127.0.0.1:18800/readyz",{signal:AbortSignal.timeout(5000)}).then(r=>r.status)',
-          timeoutMs: cpuScaledImageTimeoutMs(75_000),
+          timeoutMs,
         });
+        // Envoy can still be resolving the Gateway after its local /readyz turns green.
+        // Check the route the probes use before the first write. Never retry the write.
+        await waitFor(
+          "Gateway readiness through Envoy",
+          async () => {
+            const remaining = deadline - Date.now();
+            assert.ok(remaining > 0, "Gateway did not become reachable through Envoy in time");
+            const status = await new Promise<number | undefined>((resolve, reject) => {
+              get(
+                `https://127.0.0.1:${port}/readyz`,
+                { ca, agent: false, signal: AbortSignal.timeout(remaining) },
+                (response) => {
+                  response.resume();
+                  resolve(response.statusCode);
+                },
+              ).on("error", reject);
+            });
+            if (status === 503) {
+              return undefined;
+            }
+            assert.equal(status, 200, "Unexpected Gateway readiness response through Envoy");
+            return status;
+          },
+          { timeoutMs: deadline - Date.now(), intervalMs: 250 },
+        );
         await mkdir(join(directory, "client-home"), { recursive: true });
+        if (index === 0) {
+          // The same packaged Gateway and Envoy verify OCC's cron HTTP wrapper without a model turn.
+          await execute(process.execPath, ["tests/fixtures/gateway-routing/cron-native-probe.ts"], {
+            env: {
+              PATH: process.env.PATH,
+              HOME: join(directory, "client-home"),
+              NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
+              OCC_WORKSPACE_PROOF_KEY_PATH: join(directory, "api-key"),
+              OCC_WORKSPACE_PROOF_ENDPOINT: `wss://127.0.0.1:${port}`,
+            },
+            timeout: 60_000,
+          });
+        }
         const content = `Owned native workspace ${index}: exact text.\n`;
         const deniedWrites: WorkspaceNativeProbeInput["deniedWrite"][] = [
           {

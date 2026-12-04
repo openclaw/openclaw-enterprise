@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-11-20
-last_updated_session: authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34
+updated: 2026-12-03
+last_updated_session: authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854
 ---
 
 # Agent Native Admin UI Flow
@@ -112,30 +112,28 @@ does not enroll devices or issue reusable device tokens. Existing helper-owned n
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayConfiguration`
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayRouteHeaderFilter`
 
-Preparation creates or reuses the revision's immutable browser Secret, mounted
-only in the Gateway. Configuration specifies its file; the protocol fixes
-authority and subject prefix.
-`/native-browser/` preserves delegated headers; machine/node routes remove the
-credential. Retirement removes the Secret, retaining native profiles.
+Compute mounts the immutable browser Secret only in the revision's Gateway.
+Inspected Repository deployments start from the read-only revision configuration.
+`/native-browser/` preserves delegated headers. Machine and node routes remove
+the credential. Retirement deletes the Secret and retains native profiles.
 
 ### 1. Console renders native admin availability
 
 `apps/controller/src/console/agents/native-admin.mts:renderNativeAdminAccess`
 
-Agent detail reads `${path}/native-admin` if either permission is allowed or
-unknown. Disabled or denied access stays hidden. Only `available` offers
-**Open chat** or **Open Agent UI**. Shared cookies use `noopener noreferrer`.
-Step 5a accepts challenges from the opened window and origin. Redemption clears
-`window.opener`. Errors close the window. An audited `403` suppresses reads via
-`sessionStorage` until logout, sign-in or a new tab. Changes to `activeRevisionId`
-or `desiredRuntimeState` refresh access. Concurrent reads coalesce into one
-follow-up. Historical browsing keeps the selected destination. Stopped or
-unsupported offers **Open draft**. Unavailable offers **View deployment** if
-readable or **Refresh access**.
+Agent detail checks `${path}/native-admin` unless permissions rule out access.
+Only `available` shows **Open chat** or **Open Agent UI**. A `403` hides both
+and caches the denial in `sessionStorage`. **Refresh** retries once with fresh
+affirmative permissions. Only a current, successful response clears that path.
+Navigation, reload and polling respect the denial. New sessions and tabs start
+fresh. `activeRevisionId` or `desiredRuntimeState`
+changes refresh access. Concurrent reads queue one follow-up. Shared cookies use
+`noopener noreferrer`. Step 5a checks window and origin, clears
+`window.opener` on redemption, and closes on error.
 
-OCE owns durable configuration. Runtime notices come from
-`apps/controller/src/drivers/compute/runtime-startup.ts:gatewayManagedModeEnvironment`;
-see [Gateway managed mode](../reference/agents/gateway-managed-mode.md).
+OCE owns durable configuration. Runtime notices use
+`apps/controller/src/drivers/compute/runtime-startup.ts:gatewayManagedModeEnvironment`.
+See [Gateway managed mode](../reference/agents/gateway-managed-mode.md).
 
 ### 2. OCC protects the availability route
 
@@ -337,6 +335,7 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-03 13:59: Header Refresh recovery. (authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854 - b93ecdfeef719f29eda4a4228518322c907a74b2)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 - 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)
 

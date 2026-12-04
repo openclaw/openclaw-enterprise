@@ -1,8 +1,32 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { promisify } from "node:util";
+import { writeCommand } from "../helpers/fake-commands.ts";
+import * as socketFixture from "../helpers/socket-directory.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { repositoryRoot, runLauncher } from "./k3d-launcher-fixture.ts";
+
+const execute = promisify(execFile);
+const {
+  socketDirectory,
+}: {
+  socketDirectory(owner: Pick<TestContext, "after">, prefix: string): Promise<string>;
+} = socketFixture;
+
+async function listenPodmanSocket(context: TestContext): Promise<string> {
+  const server = createServer();
+  context.after(() => new Promise<void>((resolvePromise) => server.close(() => resolvePromise())));
+  const socket = join(await socketDirectory(context, "oce-k3d-fallback-sock-"), "podman.sock");
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(socket, resolvePromise);
+  });
+  return socket;
+}
 
 export function registerLauncherDispatchCases() {
   for (const engine of ["podman", "docker"] as const) {
@@ -34,5 +58,207 @@ export function registerLauncherDispatchCases() {
 
   test("Linux Podman uses its native API socket", async (context) => {
     await runLauncher(context, "podman", ["test"], { platform: "Linux" });
+  });
+
+  test("Linux Podman clears an inherited named connection", async (context) => {
+    // A named Podman connection overrides CONTAINER_HOST, so an inherited
+    // selector would route the CLI and the preflight probe to another service
+    // while k3d uses the pinned socket.
+    await runLauncher(context, "podman", ["test"], {
+      platform: "Linux",
+      inheritedConnection: "remote-machine",
+    });
+  });
+
+  test("k3d rejects podman-docker shims instead of treating them as Docker", async (context) => {
+    const shims: readonly [string, string][] = [
+      [
+        "podman version string",
+        `if [ "$1" = --version ]; then printf 'podman version 5.4.0\\n'; exit 0; fi
+if [ "$1" = info ]; then exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+exit 1
+`,
+      ],
+      [
+        "Podman Engine in Server.Components",
+        `if [ "$1" = --version ]; then printf 'Docker version 27.0.0\\n'; exit 0; fi
+if [ "$1" = version ] && [ "$3" = '{{.Server.Platform.Name}}' ]; then printf 'linux/amd64/fedora-40\\n'; exit 0; fi
+if [ "$1" = version ] && [ "$3" = '{{json .Server}}' ]; then printf '{"Platform":{"Name":"linux/amd64/fedora-40"},"Components":[{"Name":"Engine"},{"Name":"Podman Engine"}]}\\n'; exit 0; fi
+if [ "$1" = info ]; then exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+exit 1
+`,
+      ],
+      [
+        "Emulate Docker CLI banner on docker info",
+        `if [ "$1" = info ]; then printf 'Emulate Docker CLI using podman.\\n' >&2; exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+exit 1
+`,
+      ],
+    ];
+    for (const [label, script] of shims) {
+      await context.test(label, async () => {
+        const root = await temporaryDirectory(context, "oce-k3d-shim-");
+        const bin = join(root, "bin");
+        await mkdir(bin);
+        await writeCommand(bin, "docker", script);
+        await writeCommand(bin, "podman", "exit 1\n");
+        await writeCommand(bin, "k3d", "exit 0\n");
+        await writeCommand(bin, "kubectl", "exit 0\n");
+        await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+
+        for (const [engineEnv, expectedError] of [
+          ["docker", /Docker and Docker Compose must be running and available/],
+          ["", /no running Podman API socket or Docker daemon was detected/],
+        ] as const) {
+          await assert.rejects(
+            execute("scripts/k3d", ["info"], {
+              env: {
+                ...process.env,
+                DOCKER_HOST: "",
+                OCC_K3D_CONTAINER_ENGINE: engineEnv,
+                OCC_K3D_PODMAN_SOCKET: "",
+                OCC_K3D_STATE_DIR: join(root, "state"),
+                PATH: `${bin}:/usr/bin:/bin`,
+              },
+            }),
+            { code: 1, stderr: expectedError },
+          );
+        }
+      });
+    }
+  });
+
+  test("auto engine selection falls back to Docker when Podman preflight fails, while explicit Podman fails hard", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-fallback-");
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    const socket = await listenPodmanSocket(context);
+    await writeCommand(bin, "uname", "printf 'Linux\\n'\n");
+    await writeCommand(
+      bin,
+      "podman",
+      `if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
+if [ "$*" = info ]; then exit 1; fi
+exit 1
+`,
+    );
+    await writeCommand(bin, "podman-compose", "exit 0\n");
+    const dockerEnvLog = join(root, "docker-env.txt");
+    await writeCommand(
+      bin,
+      "docker",
+      `if [ "$1" = --version ]; then printf 'Docker version 27.0.0\\n'; exit 0; fi
+if [ "$1" = info ]; then
+  printf 'DOCKER_HOST=%s|DOCKER_SOCK=%s|CONTAINER_HOST=%s|CONTAINER_CONNECTION=%s\\n' "\${DOCKER_HOST:-}" "\${DOCKER_SOCK:-}" "\${CONTAINER_HOST:-}" "\${CONTAINER_CONNECTION:-}" > '${dockerEnvLog}'
+  exit 0
+fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+if [ "$1" = ps ]; then exit 0; fi
+exit 1
+`,
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+
+    const baseEnv = {
+      ...process.env,
+      DOCKER_HOST: "",
+      DOCKER_SOCK: "",
+      CONTAINER_HOST: "",
+      CONTAINER_CONNECTION: "keep-me",
+      OCC_K3D_PODMAN_SOCKET: "",
+      OCC_K3D_STATE_DIR: join(root, "state"),
+      PATH: `${bin}:/usr/bin:/bin`,
+    };
+
+    const { stdout } = await execute("scripts/k3d", ["info"], {
+      env: { ...baseEnv, OCC_K3D_CONTAINER_ENGINE: "" },
+    });
+    assert.match(stdout, /Engine:\s+Docker/);
+    assert.equal(
+      await readFile(dockerEnvLog, "utf8"),
+      "DOCKER_HOST=|DOCKER_SOCK=|CONTAINER_HOST=|CONTAINER_CONNECTION=keep-me\n",
+    );
+
+    // Explicit Podman selection must still fail hard with the preflight diagnostic.
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        env: { ...baseEnv, OCC_K3D_CONTAINER_ENGINE: "podman" },
+      }),
+      { code: 1, stderr: /Podman socket .* is present but not answering/ },
+    );
+
+    // Explicit socket selection must also fail hard instead of falling back to Docker.
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        env: { ...baseEnv, OCC_K3D_CONTAINER_ENGINE: "", OCC_K3D_PODMAN_SOCKET: socket },
+      }),
+      { code: 1, stderr: /Podman socket .* is present but not answering/ },
+    );
+
+    // Without Docker, auto selection surfaces the Podman preflight remediation.
+    const noDockerBin = join(root, "no-docker-bin");
+    await mkdir(noDockerBin);
+    await writeCommand(noDockerBin, "uname", "printf 'Linux\\n'\n");
+    await writeCommand(
+      noDockerBin,
+      "podman",
+      `if [ "$1" = info ] && [ "$2" = --format ]; then printf '%s\\n' '${socket}'; exit 0; fi
+exit 1
+`,
+    );
+    await writeCommand(noDockerBin, "docker", "exit 1\n");
+    await writeCommand(noDockerBin, "podman-compose", "exit 0\n");
+    await writeCommand(noDockerBin, "k3d", "exit 0\n");
+    await writeCommand(noDockerBin, "kubectl", "exit 0\n");
+    await writeCommand(noDockerBin, "node", `exec '${process.execPath}' "$@"\n`);
+    await assert.rejects(
+      execute("scripts/k3d", ["info"], {
+        env: { ...baseEnv, OCC_K3D_CONTAINER_ENGINE: "", PATH: `${noDockerBin}:/usr/bin:/bin` },
+      }),
+      { code: 1, stderr: /Podman socket .* is present but not answering/ },
+    );
+  });
+
+  test("k3d rejects unknown flags and extra positional args with exit 2 and accepts --help after a subcommand", async () => {
+    for (const helpArgs of [
+      ["--help"],
+      ["-h"],
+      ["demo", "--help"],
+      ["test", "-h"],
+      ["info", "--help"],
+    ]) {
+      const { stdout, stderr } = await execute("scripts/k3d", helpArgs);
+      assert.equal(stderr, "");
+      assert.match(stdout, /^usage: \.\/scripts\/k3d /);
+    }
+
+    for (const [args, pattern] of [
+      [["--unknown"], /k3d: unknown option '--unknown'/],
+      [["demo", "--engine", "docker"], /k3d: unknown option '--engine'/],
+      [["info", "-x"], /k3d: unknown option '-x'/],
+      [["demo", "extra"], /k3d: unexpected argument 'extra' for 'demo'/],
+      [["test", "extra"], /k3d: unexpected argument 'extra' for 'test'/],
+      [["info", "extra"], /k3d: unexpected argument 'extra' for 'info'/],
+      [["reset", "extra"], /k3d: unexpected argument 'extra' for 'reset'/],
+      [["down", "extra"], /k3d: unexpected argument 'extra' for 'down'/],
+      [["help", "extra"], /k3d: unexpected argument 'extra' for 'help'/],
+      [["bogus"], /k3d: unknown command 'bogus'/],
+    ] as const) {
+      await assert.rejects(execute("scripts/k3d", [...args]), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal((error as { code?: unknown }).code, 2);
+        const stderr = (error as { stderr?: unknown }).stderr;
+        assert.equal(typeof stderr, "string");
+        assert.match(stderr as string, pattern);
+        assert.match(stderr as string, /usage: \.\/scripts\/k3d /);
+        assert.equal((error as { stdout?: unknown }).stdout, "");
+        return true;
+      });
+    }
   });
 }

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-23
-last_updated_session: authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77
+updated: 2026-11-26
+last_updated_session: authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2
 ---
 
 # Harness Execution Topology Flow
@@ -67,12 +67,12 @@ Docker, SSH and Kubernetes require native HTTP.
 The revision saves [Gateway managed mode](../reference/agent-native-admin.md#gateway-managed-mode),
 native configuration, Harness identity/version/mode, Compute selection, and Agent
 ServicePrincipal. Compute and Sandbox gate the [Harness topology](../reference/harness-execution.md).
-Custom images must declare native-worker support. An associated `access_token` requires dedicated Codex;
-its snapshot contains the OCC identity, credential kind, and opaque Secret reference.
-`KubernetesComputeDriver.resolveHarnessConfiguration` resolves overrides before
-admission. OCC atomically saves `harness.overrides` and `harness.configuration`;
-`validateHarnessCredentialSources` checks consent and `admitRevision` fingerprints
-the provider.
+Gateway Source admission requires qualified dedicated delivery and freezes the TokenService instance.
+Custom images declare native-worker support. An associated `access_token` requires
+dedicated Codex and an opaque Secret snapshot. Compute resolves overrides before
+admission; OCC saves Harness settings, checks consent, and fingerprints the provider.
+
+For Dedicated Codex, [Strands Box](../reference/drivers/strands-box.md) sets the revision’s WebSocket address, token and peer certificate references together. The Gateway uses the listener for that revision even when a custom Configuration omits the URL or names another server.
 
 ### 2. Claim work and realize the approved topology
 
@@ -80,7 +80,10 @@ the provider.
 
 The worker rechecks authority and Harness on claim. For dedicated Kubernetes replacements, it stops every predecessor, including embedded revisions, before `ComputeDriver.prepareRevision`. Yield leaves the candidate untouched.
 
-This worker caches successful stops for one claim lease, doubling that interval on repeat success. Failed preparation clears predecessor entries. Preparing or activating a predecessor clears its entry. Returning predecessors can block readiness. Exclusive replacements supersede predecessors’ reconciliation and maintenance. [Production version stages](../reference/drivers/compute.md#production-revision-stages).
+Worker caches confirmed stops for one claim lease, twice on repeat success. Failed
+preparation or predecessor reactivation clears the cache; returning predecessors
+block readiness. Exclusive replacement supersedes predecessor work. See
+[Production version stages](../reference/drivers/compute.md#production-revision-stages).
 
 `apps/controller/src/drivers/compute/runtime-startup.ts:gatewayManagedModeEnvironment`
 supplies native administration controls to the Gateway child after OCE setup.
@@ -105,21 +108,16 @@ The Strands supervisor and workload share read-only runtime objects. `listenerCe
 reads or execution updates. Refusal requires a new deployment. `runtimeAdmission`
 separately reads saved launch facts for cleanup and public-reader withdrawal.
 
-Kubernetes calls `prepareHarnessAuth` once per resolved source, delivering selected
-fields, including ChatGPT account tokens, from canonical tenant storage to versioned
-Harness Secrets. Only embedded OpenClaw or dedicated Harnesses receive model keys,
-never dedicated Gateways. Fixture images use the same namespace-local delivery; only
-native dedicated transport tokens depend on runtime configuration. The
-[harness authentication flow](native-service-account-credential-delivery.md) covers
-admission, immutable source snapshots and worker reauthorization.
+For Secret-based authentication, Kubernetes prepares versioned Harness Secrets;
+dedicated Gateways receive no keys through that Harness binding. Staged Codex account delivery instead
+passes the Proxy placeholder and nonsecret account metadata to its dedicated launch.
+Compute selects the native HTTPS provider for the probe and app-server. See the
+[Harness authentication flow](native-service-account-credential-delivery.md).
 
-API composition, including development, and worker startup call
-`KubernetesComputeDriver.preflight` before reconciliation. `KubernetesComputeDriver.validateConfiguration`
-first rejects native Gateway or derived sandbox listener ports overlapping private
-runtime status TCP/18791. Single-cluster
-preflight checks every storage-namespace page and refuses split targets without
-the tenant label. Resolution accepts an adopted `oce-gateways-<hash>` tenant
-only beside its storage label.
+API and Worker startup run `KubernetesComputeDriver.preflight`. Configuration
+rejects listener overlap with private status TCP/18791. Single-cluster preflight
+checks all storage Namespace pages and refuses split targets without the tenant
+label; adopted tenants also require the storage label.
 The [upgrade requirements](../reference/drivers/kubernetes-compute.md#existing-split-layout-installations)
 own the operator boundary.
 
@@ -127,6 +125,7 @@ own the operator boundary.
 targets; its storage-role label enables discovery. Two-cluster Gateways retain
 their control-cluster target. Dedicated Gateway/Harness Pods, identities and Compute-owned PVCs remain separate. `deliverGatewaySecrets` validates canonical sources;
 `deliverHarnessAuth` creates selected model/transport projections.
+Worker callbacks recheck the claim, revision, owner, bindings and grants around Gateway Source resolution. Compute stages the credential, authorizes launch and cleans up after Pods stop. Canonical Secrets remain direct references. See [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md).
 Compute separates transport and Gateway passwords. It retains combined sources for older Pods and copies the password before switching templates. Concurrent creators accept only an identical password with matching ownership.
 [Namespace routing](../reference/drivers/kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) defines DNS and exact NetworkPolicy/Service selectors. Compute waits for the candidate Harness peer before namespace-routed Gateway cutover. Harness selectors include version and network profile. Gateway selectors omit version.
 `deploy/helm/openclaw-execution/templates/routing.yaml` validates DNS and Envoy peer maps before rendering NetworkPolicies. It names invalid settings and accepts strings or native null.
@@ -148,19 +147,15 @@ Renewal and cleanup preserve exact ownership.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:nativeRuntimeConfiguration`
 projects `models.providers.openai` and an environment SecretRef. It retains
 normalized model HTTPS endpoints (port 443, paths ending in `/v1`), using the first
-as provider default. Custom endpoints require `credential_source`; Secret-backed
-keys stay OpenAI-only. Invalid URLs fail admission.
-`apps/controller/src/drivers/credential-gateway/openshell.ts:attachForRevision`
-checks each selected model (`apps/controller/src/drivers/native-openai-catalog.ts:nativeOpenAiModelSelections`,
-the selection Compute renders) against the authorized shared endpoint. Conflicting
-model URLs fail before attachment. Catalog ids match after trimming, as OpenClaw
-merges such entries, so a second match fails. The startup model probe gets only the primary model's entry as rendered
-for the worker, with its endpoint and API as the provider defaults, and no other
-provider setting.
+as provider default. Invalid URLs fail admission. The managed Source path
+requires an approved model preset and the corresponding admitted credential
+projection. Compute prepares the Sandbox and the Worker checks Source access
+before asking Credential Proxy to configure delivery. See the
+[credential Source lifecycle](credential-source-lifecycle.md#3-prepare-credential-delivery).
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:NATIVE_WORKER_ENTRYPOINT`
 writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
 Compute and Sandbox supply private temporary directories.
-`apps/controller/src/drivers/sandbox/openshell.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
 
 Embedded OpenClaw combines identity and model credentials. Scoped worker permissions deliver Secrets and enrollment; Gateways receive no controller or Harness Kubernetes credentials.
 
@@ -172,7 +167,7 @@ Compute templates, allow policies and peers require the
 Compute checks its Harness Deployment’s network profile, observed generation and ready replicas. For a Sandbox-provisioned Harness with Compute storage, Compute counts all nonterminating Service matches in the complete, valid Pod list. The sole match needs every required label and `Ready=True`. Invalid lists trigger preparation cleanup or block activation before routing. Provider storage requires `observeHarness` to report `running`. [Sandbox provisioning](../reference/drivers/kubernetes-compute.md#sandbox-provisioning).
 
 After authenticated HTTP 101 and accept-key validation,
-`apps/controller/src/drivers/sandbox/openshell-service-transport.ts:serviceWebSocketHandshake`
+`apps/controller/src/backends/openshell/service-transport.ts:serviceWebSocketHandshake`
 sends a masked normal-close frame without a Harness request. Cleanup is bounded.
 
 ### 3. Publish safely and complete activation once
@@ -292,16 +287,10 @@ removal.
 
 [Strands companion](strands-box-companion.md).
 
-- `apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts:observeHeldPreview`
-  reports `worker.openshell-git-continuity-refused` with the failed comparison.
-  Held-startup comparisons expose SHA-256 hashes through `keyHash`.
-  Sandbox comparisons report restart count, Never-policy result and ID-change result.
-- `apps/controller/src/drivers/compute/harness-egress-enrollment.ts:HARNESS_EGRESS_ENROLLMENT_HELPER`
-  logs `runtime.protected_startup` with the same startup hash.
-  `runtime.process_exit` and `runtime.process_error` report fixed component,
-  exit/signal or spawn-error metadata. Collect these while Pods exist; stop can
-  remove their logs. Reporting failures preserve the guard and restart decisions.
-  A changed startup still requires a new supported lifecycle; never replay its release.
+- `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:agentWithNodeEntrypoint`
+  reports `runtime.process_exit` and `runtime.process_error` with the component
+  and exit, signal, or spawn-error metadata. Collect these events while Pods
+  exist. Stop can remove their logs.
 - `codex-plugin-stdio.ts:CODEX_PLUGIN_STDIO_HELPER` reports catalog queue, pipe-write,
   pending and matched-reply flags, plus bounded message and unmatched-ID-type counts.
   Pipe-write completion does not establish native acceptance. Counts retain no ID
@@ -343,14 +332,13 @@ removal.
 
 ## Changelog
 
+- 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
+
+- 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)
+
+- 2026-11-24 10:41: Describe placeholder-backed Codex account launch through the native HTTPS provider. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
+
 - 2026-11-23 03:34: Correct dedicated preparation, readiness and stop ordering. (authoring-run/3c950f6a-7199-45dc-aa5d-a50930d02e77 - 627029a99cf9b5dc5f20bda8450cffd73900a538)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-18 22:35: Retain native scope policy (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 3f273a16a)
-
-- 2026-11-18 20:10: Remove the recovery-generation boundary; later Gateway startup uses native eligibility (authoring-run/348cb0b0-dd7c-4486-a0b4-415cb90f72d1 - 11cef2cb9)
-
-- 2026-11-18 02:11: Explain when Codex probes inherit Sandbox proxy settings and why existing revisions keep their commands. (authoring-run/01a1ec63-e738-7993-99ac-ba1086f636a6 - db2845858eec2f026747f6618a285a76c59fc63f)
-
-- 2026-11-17 23:51: A turn cut by stop, replacement or deletion does not resume; the Gateway's restart recovery is scoped to its revision. (finding 3347)
 
 [Harness execution topology documentation history](harness-execution-topology/history.md) preserves the older dated entries.

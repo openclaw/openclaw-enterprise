@@ -1,178 +1,124 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage } from "node:http";
 import test from "node:test";
-
-import type { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import type {
-  OAuthConnectionClient,
-  OAuthConnectionGrant,
-  OAuthConnectionRegistration,
-} from "../../packages/contracts/src/index.ts";
+import type { OAuthConnectionClient } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { listen } from "../helpers/listen.ts";
-import type { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { rotatingGrant } from "./oauth-connection-fixtures.ts";
 
-type TestSecretDriver = ReturnType<typeof createTestSecretDriver>;
-
-interface RenewalRefusalFixtures {
-  oauthCustody(): Promise<{
-    driver: TestSecretDriver;
-    custody: Awaited<ReturnType<OAuthGrantStore["reserve"]>>;
-    service: OAuthGrantStore;
-    worker: OAuthGrantStore;
-  }>;
-  connectionGrant(issuer: string): OAuthConnectionRegistration & OAuthConnectionGrant;
-}
-
-async function readRefreshForm(request: IncomingMessage): Promise<URLSearchParams> {
-  const body: AsyncIterable<unknown, unknown, undefined> = request;
-  const chunks: Buffer[] = [];
-  for await (const chunk of body) {
-    assert.ok(Buffer.isBuffer(chunk), "Expected raw issuer request bytes");
-    chunks.push(chunk);
-  }
-  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
-}
-
-export function registerOAuthRenewalRefusalCases({
-  oauthCustody,
-  connectionGrant,
-}: RenewalRefusalFixtures): void {
+export function registerOAuthRenewalRefusalCases(): void {
   test("OAuth renewal retries cancellation before dispatch and quarantines a lost issuer reply", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
-    const requests: URLSearchParams[] = [];
-    const server = createServer(async (req) => {
-      requests.push(await readRefreshForm(req));
-      // The issuer received the grant, but the worker cannot know whether it rotated.
-      req.socket.destroy();
-    });
-    const port = await listen(t, server);
-    const grant = connectionGrant("http://127.0.0.1:" + port);
-    const { driver, custody, service, worker } = await oauthCustody();
+    const { driver, custody, service, worker, client, grant, issuer, received } =
+      await rotatingGrant(t);
+    issuer.setTokenHandler(() => "disconnect");
     const resolveClient = async (): Promise<OAuthConnectionClient> => ({
-      registration: grant,
+      ...client,
       readSecret: async () => assert.fail("public clients have no secret"),
     });
-    await service.storeInitialGrant(custody, grant, t.signal);
     const accepted = (await service.observe(custody, t.signal, 0)).token;
     assert.ok(accepted);
     t.mock.timers.setTime(Date.parse(accepted.nextRefreshAt));
+
+    const beforeClaim = new AbortController();
+    await assert.rejects(
+      worker.renew(custody, beforeClaim.signal, async () => {
+        beforeClaim.abort(new Error("Worker stopped before the custody claim."));
+        return resolveClient();
+      }),
+      { message: "Worker stopped before the custody claim." },
+    );
+    assert.deepEqual(received(), []);
+    assert.deepEqual((await service.observe(custody, t.signal, 0)).token, accepted);
+
     const stop = new AbortController();
-    const swap = driver.compareAndSwap.bind(driver);
-    // The control plane cancels while the Secret Driver is committing the intent.
+    const swap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+    // Now cancel after the Secret Driver commits the claim, before the transport can send.
     t.mock.method(
-      driver,
+      driver.privateSecrets,
       "compareAndSwap",
-      async (...args: Parameters<TestSecretDriver["compareAndSwap"]>) => {
+      async (...args: Parameters<typeof swap>) => {
+        const claimed = await swap(...args);
         stop.abort(new Error("Worker stopped during the custody claim."));
-        return swap(...args);
+        return claimed;
       },
       { times: 1 },
     );
     await assert.rejects(worker.renew(custody, stop.signal, resolveClient), {
       message: "Worker stopped during the custody claim.",
     });
-    assert.equal(requests.length, 0);
+    assert.deepEqual(received(), []);
     assert.deepEqual((await service.observe(custody, t.signal, 0)).token, accepted);
 
     const failed = await worker.renew(custody, t.signal, resolveClient);
     assert.equal(failed.failureCode, "refresh_outcome_unknown");
     assert.deepEqual(await service.renew(custody, t.signal, resolveClient), failed);
-    assert.deepEqual(
-      requests.map((body) => body.get("refresh_token")),
-      [grant.refreshToken],
-    );
+    assert.deepEqual(received(), [grant.refreshToken]);
   });
 
   test("client authentication can recover with the same grant and a repaired registration", async (t) => {
     const currentSecret = randomUUID();
     let storedSecret = randomUUID();
     let revoked = false;
-    let requests = 0;
-    const server = createServer(async (req, res) => {
-      const form = await readRefreshForm(req);
-      requests++;
-      assert.equal(form.get("grant_type"), "refresh_token");
-      assert.ok(form.get("refresh_token") === grant.refreshToken);
-      assert.equal(form.get("client_id"), "test-client");
-      assert.equal(req.headers.authorization, undefined);
-      res.setHeader("Content-Type", "application/json");
-      if (form.get("client_secret") !== currentSecret) {
-        res.writeHead(401);
-        res.end(
-          JSON.stringify({ error: requests === 1 ? "invalid_client" : "unauthorized_client" }),
-        );
-      } else if (revoked) {
-        res.writeHead(400);
-        res.end(JSON.stringify({ error: "invalid_grant" }));
-      } else {
-        res.writeHead(200);
-        res.end(
-          JSON.stringify({ access_token: randomUUID(), token_type: "Bearer", expires_in: 120 }),
-        );
-      }
-    });
-    const port = await listen(t, server);
-    const grant: OAuthConnectionRegistration & OAuthConnectionGrant = {
-      ...connectionGrant("http://127.0.0.1:" + port),
-      tokenEndpointAuthMethod: "client_secret_post",
+    const { driver, custody, service, worker, client, grant, issuer } = await rotatingGrant(t);
+    const registration = {
+      ...client.registration,
+      tokenEndpointAuthMethod: "client_secret_post" as const,
     };
-    const { custody, driver, service, worker } = await oauthCustody();
-    await service.storeInitialGrant(custody, grant, t.signal);
-    const material = driver.valueFor(custody.secret);
-    assert.ok(material);
-    const saved: unknown = JSON.parse(material);
-    const record = asRecord(saved);
-    assert.ok(record);
+    issuer.setTokenHandler(({ url, parameters, authorization }) => {
+      assert.equal(url, issuer.tokenUrl);
+      assert.equal(parameters.get("grant_type"), "refresh_token");
+      assert.equal(parameters.get("refresh_token"), grant.refreshToken);
+      assert.equal(parameters.get("client_id"), "test-client");
+      assert.equal(authorization, undefined);
+      if (parameters.get("client_secret") !== currentSecret) {
+        const error = issuer.requests.length === 1 ? "invalid_client" : "unauthorized_client";
+        return Response.json({ error }, { status: 401 });
+      }
+      if (revoked) {
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      return Response.json({ access_token: randomUUID(), token_type: "Bearer", expires_in: 120 });
+    });
     const accepted = (await service.observe(custody, t.signal, 0)).token;
     assert.ok(accepted);
     const { version } = accepted;
-    const readSecret = t.mock.fn(async () => storedSecret);
     const resolveClient = async (): Promise<OAuthConnectionClient> => ({
-      registration: grant,
-      readSecret,
+      ...client,
+      registration,
+      readSecret: async () => storedSecret,
     });
-    // Changing the private custody reference cannot export another client's secret or redirect
-    // the issuer request. The controller supplies an independent registration for this source.
-    for (const edited of [
-      { oauthClientId: "another-registration" },
-      { tokenUrl: grant.tokenUrl + "/unapproved" },
-      { resource: "https://unapproved.test" },
-    ]) {
-      await driver.update(custody.secret, JSON.stringify({ ...record, ...edited }));
-      const refused = await service.renew(custody, t.signal, resolveClient, version);
-      assert.equal(refused.failureCode, "client_registration_mismatch");
-      assert.equal((await service.observe(custody, t.signal, 0)).token, undefined);
-    }
-    assert.equal(requests, 0);
-    assert.equal(readSecret.mock.callCount(), 0);
-    await driver.update(custody.secret, material);
     // A registration store outage keeps the same upstream grant. Re-observing the old SQL due
     // version after interruption must recover the persisted retry without making another read.
     const unavailable = t.mock.fn(async () => {
       throw new Error("Registration credentials unavailable");
     });
-    const down = await service.renew(
-      custody,
-      t.signal,
-      async () => ({ registration: grant, readSecret: unavailable }),
-      version,
-    );
+    const unavailableClient = async () => ({ ...client, registration, readSecret: unavailable });
+    const down = await service.renew(custody, t.signal, unavailableClient, version);
     assert.equal(down.failureCode, "client_unavailable");
     assert.equal(down.recoveryAction, "retry");
     assert.ok(down.schedule);
     assert.ok(Date.parse(down.schedule.nextRefreshAt) > Date.now());
     assert.notEqual(down.schedule.version, version);
-    const previousDue = await worker.renew(
-      custody,
-      t.signal,
-      async () => ({ registration: grant, readSecret: unavailable }),
-      version,
-    );
+    const previousDue = await worker.renew(custody, t.signal, unavailableClient, version);
     assert.deepEqual(previousDue, down);
     assert.equal(unavailable.mock.callCount(), 1);
-    assert.equal(requests, 0);
+    assert.equal(issuer.requests.length, 0);
+    // Source metadata, not private token custody, chooses the registered client and endpoint.
+    const retryMaterial = await driver.privateSecrets.withValue(
+      custody.secret,
+      async (value) => value,
+    );
+    const record = asRecord(JSON.parse(retryMaterial));
+    assert.ok(record);
+    await driver.privateSecrets.update(
+      custody.secret,
+      JSON.stringify({
+        ...record,
+        oauthClientId: "another-registration",
+        tokenUrl: issuer.tokenUrl + "/unapproved",
+        resource: "https://unapproved.test",
+      }),
+    );
     const refused = await service.renew(custody, t.signal, resolveClient, down.schedule.version);
     assert.equal(refused.state, "failed");
     assert.equal(refused.failureCode, "client_refused");
@@ -193,8 +139,10 @@ export function registerOAuthRenewalRefusalCases({
       (await worker.renew(custody, t.signal, resolveClient, refusedAgain.schedule.version)).state,
       "ready",
     );
-    const renewedMaterial = driver.valueFor(custody.secret);
-    assert.ok(renewedMaterial);
+    const renewedMaterial = await driver.privateSecrets.withValue(
+      custody.secret,
+      async (value) => value,
+    );
     assert.ok(!renewedMaterial.includes(currentSecret));
     // A definitive grant refusal is terminal, even with a working client credential.
     revoked = true;
@@ -204,6 +152,6 @@ export function registerOAuthRenewalRefusalCases({
     assert.equal(result.failureCode, "grant_refused");
     assert.equal(result.recoveryAction, "reauthorize");
     assert.deepEqual(await service.renew(custody, t.signal, resolveClient, version), result);
-    assert.equal(requests, 4);
+    assert.equal(issuer.requests.length, 4);
   });
 }

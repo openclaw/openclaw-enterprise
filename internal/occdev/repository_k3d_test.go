@@ -9,15 +9,13 @@ import (
 	"encoding/json/v2"
 	"encoding/pem"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,9 +98,6 @@ func TestDevelopmentRepositoryInputsRejectUnapprovedNamespacePolicy(t *testing.T
 	if err := os.WriteFile(filepath.Join(directory, "private-key.pem"), testAppKeyPEM(t), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "upstream-cidrs.json"), []byte(`["192.0.2.10/32"]`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	registry := preparedRepositoryRegistry()
 	writeRegistry := func() {
 		t.Helper()
@@ -150,15 +145,6 @@ func TestDevelopmentRepositoryInputsRejectUnapprovedNamespacePolicy(t *testing.T
 		t.Fatalf("a draft PR grant was rejected: %v", err)
 	}
 	reset()
-	if err := os.WriteFile(filepath.Join(directory, "upstream-cidrs.json"), []byte(`["192.0.2.0/24"]`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runner.loadDevelopmentRepositoryInputs("none"); err == nil {
-		t.Fatal("broad repository egress range was accepted")
-	}
-	if err := os.WriteFile(filepath.Join(directory, "upstream-cidrs.json"), []byte(`["192.0.2.10/32"]`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	policy["namespaceId"] = "another-namespace"
 	writeRegistry()
 	if _, err := runner.loadDevelopmentRepositoryInputs("none"); err == nil {
@@ -169,7 +155,7 @@ func TestDevelopmentRepositoryInputsRejectUnapprovedNamespacePolicy(t *testing.T
 	runner.env["OCC_DEVELOPMENT_PROTECTED_EGRESS"] = "0"
 	runner.env["OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP"] = "172.17.0.1"
 	runner.env["OCC_DEVELOPMENT_PREPARED_GIT_PROVIDER_ORIGIN"] = "https://172.17.0.1:8443"
-	for name, value := range map[string]string{"upstream-cidrs.json": `["172.17.0.1/32"]`, "issuer-ca.crt": "test public CA"} {
+	for name, value := range map[string]string{"issuer-ca.crt": "test public CA"} {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -198,7 +184,7 @@ func TestDevelopmentRepositoryInputsRejectUnapprovedNamespacePolicy(t *testing.T
 		t.Fatal("must not select OpenShell for Compute-owned qualification")
 	}
 	inputs, err := runner.loadDevelopmentRepositoryInputs("none")
-	if err != nil || inputs.preparedPort != 8443 {
+	if err != nil || inputs.preparedOrigin != "https://172.17.0.1:8443" {
 		t.Fatalf("expected exact private qualified Git origin: %v", err)
 	}
 	runner.env["OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP"] = "172.17.0.2"
@@ -207,61 +193,6 @@ func TestDevelopmentRepositoryInputsRejectUnapprovedNamespacePolicy(t *testing.T
 	}
 }
 
-func TestRepositoryUpstreamCIDRs(t *testing.T) {
-	var calls, status atomic.Int32
-	status.Store(http.StatusOK)
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.Host != "api.github.com" || req.URL.Path != "/meta" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
-			t.Error("expected an unauthenticated GET to api.github.com")
-		}
-		calls.Add(1)
-		w.Header().Set("Location", "/other")
-		w.WriteHeader(int(status.Load()))
-		fmt.Fprint(w, `{"api":["140.82.112.0/20"],"git":["20.201.28.148/32"],"hooks":["8.0.0.0/8"]}`)
-	}))
-	defer server.Close()
-	// Dial the local TLS server for the fixed GitHub endpoint, using its test CA.
-	client := *repositoryMetaClient
-	transport := server.Client().Transport.(*http.Transport).Clone()
-	transport.TLSClientConfig.ServerName = "example.com"
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
-	}
-	client.Transport = transport
-
-	valid := []byte(`{"githubApiAndGit":["140.82.112.0/20","20.201.28.148/32"]}`)
-	ranges, err := repositoryUpstreamCIDRs(valid, false, &client)
-	if err != nil || !reflect.DeepEqual(ranges, []string{"140.82.112.0/20", "20.201.28.148/32"}) {
-		t.Fatalf("published GitHub ranges: %v, %v", ranges, err)
-	}
-	for _, bad := range []string{"8.0.0.0/8", "140.82.0.0/16", "0.0.0.0/0", "10.0.0.0/8", "172.0.0.0/8", "140.82.112.1/20"} {
-		if _, err := repositoryUpstreamCIDRs([]byte(`{"githubApiAndGit":["`+bad+`"]}`), false, &client); err == nil {
-			t.Fatalf("accepted unauthorized range %s", bad)
-		}
-	}
-	for _, failure := range []int{http.StatusServiceUnavailable, http.StatusTemporaryRedirect} {
-		status.Store(int32(failure))
-		if _, err := repositoryUpstreamCIDRs(valid, false, &client); err == nil {
-			t.Fatalf("accepted hosted ranges after HTTP %d", failure)
-		}
-	}
-	n := calls.Load()
-	// These operator and private issuer inputs must never depend on GitHub Meta.
-	if _, err := repositoryUpstreamCIDRs(valid, true, &client); err == nil {
-		t.Fatal("private issuer accepted a published network object")
-	}
-	for _, private := range []bool{false, true} {
-		if _, err := repositoryUpstreamCIDRs([]byte(`["192.0.2.10/32"]`), private, &client); err != nil {
-			t.Fatalf("offline explicit endpoint refused: %v", err)
-		}
-	}
-	if calls.Load() != n {
-		t.Fatal("offline repository settings made a GitHub request")
-	}
-}
-
-// occ dev up must generate a repository Installation that real startup and the
-// chart accept: native Git with worker-prepared custody, never drivers.repo.
 func TestDevelopmentRepositoryInstallationPassesStartup(t *testing.T) {
 	realNode, nodeErr := exec.LookPath("node")
 	helm, helmErr := exec.LookPath(cmp.Or(os.Getenv("OCC_HELM_BIN"), "helm"))
@@ -295,13 +226,13 @@ func testDevelopmentRepositoryInstallation(t *testing.T, origin, realNode string
 	}, time.Minute); err != nil {
 		t.Fatalf("platform packaging failed: %v\n%s", err, strings.Join(commands(), "\n"))
 	}
-	inputs := &developmentRepositoryInputs{registry: preparedRepositoryRegistry(), backendID: "repository-backend", upstreamCIDRs: []string{"192.0.2.10/32"}, appKey: testAppKeyPEM(t)}
+	inputs := &developmentRepositoryInputs{registry: preparedRepositoryRegistry(), backendID: "repository-backend", appKey: testAppKeyPEM(t)}
 	if origin != "" {
 		issuer, _, err := devtls.Generate("issuer", "fixture CA", []string{"172.17.0.1"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		inputs.preparedOrigin, inputs.preparedPort, inputs.issuerCA, inputs.upstreamCIDRs = origin, 8443, issuer["issuer-ca.crt"], []string{"172.17.0.1/32"}
+		inputs.preparedOrigin, inputs.issuerCA = origin, issuer["issuer-ca.crt"]
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"data":[{"repositoryRef":"project","allowedProfiles":["git-write"]}],"meta":{}}`)
@@ -431,5 +362,99 @@ broker.close();
 	parse.Dir = state.Repository
 	if out, err := parse.CombinedOutput(); err != nil {
 		t.Fatalf("real startup rejected the generated repository configuration: %v\n%s", err, out)
+	}
+}
+
+func TestValidateDevelopmentRepositoryImageReadsRegistry(t *testing.T) {
+	server := newRegistryTestServer(t)
+	matching := server.serveImage("oce-smoke/repository", "application/vnd.oci.image.manifest.v1+json", registryTestConfig("linux/amd64", registryTestRevision))
+	stale := server.serveImage("oce-smoke/repository-stale", "application/vnd.oci.image.manifest.v1+json", registryTestConfig("linux/amd64", strings.Repeat("f", 40)))
+	missing := server.host + "/oce-smoke/repository-missing@" + profileTestDigest
+	for name, tc := range map[string]struct {
+		image    string
+		registry bool
+		local    bool
+		want     string
+	}{
+		"registry only matching revision":         {image: matching, registry: true},
+		"local copy avoids registry read":         {image: matching, registry: true, local: true},
+		"registry image with mismatched revision": {image: stale, registry: true, want: "repository service image revision does not match checkout"},
+		"missing from engine and registry":        {image: missing, registry: true, want: "must exist locally or in the development image registry"},
+		"no registry requires local image":        {image: matching, want: "selected image must exist locally and expose its source revision"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inspect := ""
+			if tc.local {
+				inspect = `"image inspect --format {{ index .Config.Labels \"org.opencontainers.image.revision\" }} "*) echo ` + registryTestRevision + ` ;;`
+			}
+			fakeProfileCommands(t, map[string]string{
+				"git":    `"rev-parse --verify HEAD") echo ` + registryTestRevision + ` ;;`,
+				"docker": inspect,
+			})
+			r := newRunner(Options{})
+			r.engine = "docker"
+			r.env["OCC_DEVELOPMENT_REPOSITORY_IMAGE"] = tc.image
+			if tc.registry {
+				r.imageRegistry = server.registry()
+			}
+			before := len(server.requests())
+			err := r.validateDevelopmentRepositoryImage(context.Background())
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read := len(server.requests()) - before; (read != 0) == tc.local {
+				t.Fatalf("registry reads %d with local image %v", read, tc.local)
+			}
+		})
+	}
+}
+
+func TestImportDevelopmentRepositoryServiceForwardsBuildCA(t *testing.T) {
+	t.Setenv("OCC_DEVELOPMENT_BUILD_CA_FILE", "")
+	t.Setenv("OCC_DEVELOPMENT_REPOSITORY_IMAGE", "")
+	repository := t.TempDir()
+	certDir := t.TempDir()
+	if err := writeDevelopmentRepositoryTLS(certDir, "test.local"); err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(certDir, "repository-ca.crt")
+	argsFile := filepath.Join(repository, "build-args")
+	fakeProfileCommands(t, map[string]string{
+		"docker": `build*) printf '%s\n' "$@" > ` + shellQuote(argsFile) + `; exit 17 ;;`,
+	})
+	r := newRunner(Options{Repository: repository})
+	r.engine = "docker"
+	r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"] = caFile
+	if _, err := r.importDevelopmentRepositoryService(context.Background(), &developmentState{}); err == nil {
+		t.Fatal("the failed build was reported as success")
+	}
+	arguments, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"build", "-f", "deploy/runtime/Dockerfile",
+		"--target", "repository-credentials-service",
+		"--secret", "id=build-ca,src=" + caFile,
+		"--tag", developmentRepositoryImage, ".",
+	}
+	if got := strings.Split(strings.TrimSpace(string(arguments)), "\n"); !slices.Equal(got, want) {
+		t.Fatalf("repository service build arguments = %q, want %q", got, want)
+	}
+	if err := os.Remove(argsFile); err != nil {
+		t.Fatal(err)
+	}
+	r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"] = filepath.Join(certDir, "repository-tls.key")
+	if _, err := r.importDevelopmentRepositoryService(context.Background(), &developmentState{}); err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_BUILD_CA_FILE") {
+		t.Fatalf("unexpected build CA validation result: %v", err)
+	}
+	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+		t.Fatal("the engine ran with an invalid build CA")
 	}
 }

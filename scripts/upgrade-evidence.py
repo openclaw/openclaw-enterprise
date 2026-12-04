@@ -108,12 +108,46 @@ def check_compatibility_image(result, role, reference):
         raise ValueError("compatibility image selection does not match")
 
 
+def released_history_statuses(result):
+    measurements = result.get("measurements")
+    if not isinstance(measurements, list):
+        return []
+    return [item.get("status") for item in measurements
+            if isinstance(item, dict) and item.get("kind") == "released-controller-history"]
+
+
+def compatibility_warnings(result, *, preview):
+    history = released_history_statuses(result)
+    recovery_guidance = (
+        "Keep the report for the installed controller and candidate as the upgrade input. "
+        "Obtain a PostgreSQL compatibility report with the intended recovery image as the released controller and the same candidate. "
+        "You can reuse the upgrade report if it covers that exact pair. Then run recovery-history on the report for that pair. "
+        "Before maintenance, require exactly one 'current' result and verify that the recovery controller can read writes the candidate acknowledged."
+    )
+    if "unsupported" in history:
+        if preview:
+            return [
+                "The released controller rejected the upgraded migration history in at least one reported check.",
+                "Helm rollback leaves committed migrations in place. Restoring an earlier backup can discard later writes.",
+                "Before maintenance, test the recovery controller. Its migrator must accept the upgraded "
+                "history, and the controller must be able to read later writes.",
+                recovery_guidance,
+            ]
+        return ["The released controller rejected the candidate migration history. "
+                "Qualify another recovery controller before maintenance.", recovery_guidance]
+    if history == ["current"]:
+        return []
+    return ["The report does not confirm that the released controller accepts the upgraded migration history. "
+            + recovery_guidance]
+
+
 def validate_compatibility_preview(content, candidate):
     result = compatibility_result(json.loads(content.decode("utf-8")))
     check_compatibility_image(result, "candidateController", candidate)
     released = result.get("imageDigests", {}).get("releasedController", "")
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", released):
         raise ValueError("invalid reported released controller digest")
+    return compatibility_warnings(result, preview=True)
 
 
 def validate_compatibility(path, released, candidate):
@@ -121,22 +155,87 @@ def validate_compatibility(path, released, candidate):
         result = compatibility_result(json.load(source))
     check_compatibility_image(result, "releasedController", released)
     check_compatibility_image(result, "candidateController", candidate)
-    measurements = result.get("measurements")
-    if isinstance(measurements, list) and any(
-        isinstance(item, dict) and item.get("kind") == "released-controller-history" and
-        item.get("status") == "unsupported" for item in measurements
-    ):
+    for warning in compatibility_warnings(result, preview=False):
         try:
-            os.write(
-                2, b"warning: The released controller rejected the candidate migration history. "
-                   b"Qualify another recovery controller before maintenance.\n"
-            )
+            os.write(2, f"warning: {warning}\n".encode("utf-8"))
         except OSError:
             # An unavailable diagnostic stream must not change validation.
             pass
 
 
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def reject_json_constant(_):
+    raise ValueError("invalid JSON constant")
+
+
+def check_recovery_lifecycle(lifecycle):
+    if (not isinstance(lifecycle, dict) or lifecycle.get("status") != "passed" or
+            lifecycle.get("interrupted", "missing") is not None):
+        return False
+    phases = lifecycle.get("phases")
+    if not isinstance(phases, dict):
+        return False
+    for name in ("prepare", "run", "cleanup"):
+        phase = phases.get(name)
+        if (not isinstance(phase, dict) or phase.get("status") != "passed" or
+                type(phase.get("exitCode")) is not int or phase["exitCode"] != 0 or
+                phase.get("signal", "missing") is not None or phase.get("terminal") is not True or
+                "error" in phase or "reason" in phase):
+            return False
+    return True
+
+
+def recovery_history(arguments):
+    if len(arguments) != 4:
+        sys.exit("Usage: python3 scripts/upgrade-evidence.py recovery-history "
+                 "REPORT RECOVERY_DIGEST CANDIDATE_DIGEST RUNNER_SHA")
+    path, recovery, candidate, runner = arguments
+    if (recovery == candidate or
+            not all(re.fullmatch(r"sha256:[a-f0-9]{64}", value) for value in (recovery, candidate)) or
+            not re.fullmatch(r"[a-f0-9]{40}", runner)):
+        sys.exit("Supply two distinct lowercase sha256 digests and the full lowercase runner SHA.")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError("expected a regular report file")
+            report = json.load(source, object_pairs_hook=unique_json_object,
+                               parse_constant=reject_json_constant)
+    except (OSError, ValueError, RecursionError):
+        sys.exit("Supply a readable regular PostgreSQL report with valid, unambiguous JSON.")
+
+    try:
+        result = compatibility_result(report)
+        if report["sourceSha"] != runner:
+            raise ValueError("runner SHA does not match")
+        check_compatibility_image(result, "releasedController", recovery)
+        check_compatibility_image(result, "candidateController", candidate)
+    except (AttributeError, TypeError, ValueError):
+        sys.exit("Supply a passing PostgreSQL compatibility report for the selected digests and runner SHA.")
+
+    if not check_recovery_lifecycle(report.get("lifecycle")):
+        sys.exit("Use a completed PostgreSQL runner report with successful prepare, run, and cleanup phases.")
+    history = released_history_statuses(result)
+    if history == ["unsupported"]:
+        sys.exit("The recovery controller migrator refused the upgraded history. "
+                 "Qualify a different recovery controller.")
+    if history != ["current"]:
+        sys.exit("Rerun compatibility with a runner that records exactly one current migration history measurement.")
+    print("Reported recovery controller history is current for the selected compatibility pair.")
+
+
 def main():
+    if sys.argv[1:2] == ["recovery-history"]:
+        recovery_history(sys.argv[2:])
+        return
     if len(sys.argv) == 5 and sys.argv[1] == "compatibility":
         validate_compatibility(*sys.argv[2:])
         return

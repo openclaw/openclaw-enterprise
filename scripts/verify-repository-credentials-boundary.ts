@@ -27,7 +27,7 @@ const credentialDirectories = [
 ];
 const sharedConfigurationFields = "composition/installation-fields.ts";
 const sharedJsonMembers = "drivers/json-members.ts";
-const openShellEvidence = "drivers/egress-proxy/openshell-repository-git-evidence.ts";
+const openShellEvidence = "drivers/repo/access/openshell-repository-git-evidence.ts";
 const processEntrypoint = "repository-credentials.ts";
 const requiredEntrypoints = [
   processEntrypoint,
@@ -55,7 +55,7 @@ const reviewedImports: ReviewedModules = {
   // Pure recipient SQL only: no adapter, loader, material or I/O authority.
   [openShellEvidence]: {
     "@openclaw-enterprise/contracts": ["repositoryGitRecipientFields"],
-    "../repo/access/protected-repository-git-installation.ts": [
+    "./protected-repository-git-installation.ts": [
       "admittedAuthorization",
       "recipientAuthorization",
       "peerKey",
@@ -165,15 +165,17 @@ const reviewedImports: ReviewedModules = {
     // Compare the complete resolved binding before proposing standing scope; no I/O.
     "node:util": ["isDeepStrictEqual"],
   },
-  // The OAuth grant's private CAS record pins client, endpoint, and scope. Only the
-  // refresh adapter can POST that grant. The Token Service receives no general HTTP capability.
+  // Source consent pins the client and endpoint; private custody retains the grant.
+  // Only the refresh adapter can POST that grant. TokenService has no general HTTP capability.
   "backends/token-service/oauth-connection.ts": {
     "node:crypto": ["randomUUID"],
     "node:timers/promises": ["setTimeout"],
     "@openclaw-enterprise/contracts": ["isOAuthScopeToken"],
     "@openclaw-enterprise/occ": [
       "BrowserAuthorizationError",
+      "CredentialDeliveryFailedError",
       "ResourceStateConflictError",
+      "oauthConsentUpgradeRequired",
       "refreshPinnedOAuthGrant",
     ],
     "@openclaw-enterprise/utils": ["asRecord", "isNonEmptyString"],
@@ -184,31 +186,10 @@ const reviewedImports: ReviewedModules = {
     "node:crypto": ["randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
-  // The prepared owner reads only the Installation custody mount. The App issuer comes
-  // through the admitted Secret Driver; grant hashing, comparison, claims and signing-key import stay here.
-  "drivers/repo/github/access/prepared-lifecycle.ts": {
-    // Wait for an existing issuance claim within this request’s deadline.
-    "node:timers/promises": ["setTimeout"],
-    "node:crypto": ["createHash", "createPrivateKey", "randomUUID"],
-    "node:fs/promises": ["readFile"],
-    "node:util": ["isDeepStrictEqual"],
-    "@openclaw-enterprise/contracts": [
-      "githubMetadataGrant",
-      "preparedGitHubProviderRef",
-      "preparedGitHubSourceFromRoute",
-    ],
-    // Bind the admitted source and its exact current version on the send transaction; the error
-    // class only reports an unsettled withdrawal and carries no material or I/O authority.
-    "@openclaw-enterprise/occ": ["CredentialTokenUnsettledError", "postgresPreparedGitHubProof"],
-  },
   // AES-GCM binds encrypted material to family and attempt; readiness selects no sealed bytes.
   "drivers/repo/github/access/prepared-postgres.ts": {
     // Reuse the platform transaction's metadata predicates; no new material or I/O authority.
-    "@openclaw-enterprise/occ": [
-      "preparedGitHubLive",
-      "readPreparedGitHubMetadata",
-      "preparedGitHubRejectedMaterialMatch",
-    ],
+    "@openclaw-enterprise/occ": ["preparedGitHubLive", "preparedGitHubRejectedMaterialMatch"],
     "node:crypto": ["createCipheriv", "createDecipheriv", "randomBytes", "randomUUID"],
     "node:util": ["isDeepStrictEqual"],
   },
@@ -320,7 +301,7 @@ const capabilityConsumers: ReviewedModules = {
     "backends/repository-credentials/receipt-server.ts": ["servePrivateRepositoryRequest"],
     "backends/repository-credentials/prepared-git-owner.ts": ["servePrivateRepositoryRequest"],
   },
-  // Selected directly by worker.mjs; no runtime import from credential source is authorized.
+  // Selected directly by worker-startup.ts; no runtime import from credential source is authorized.
   "backends/repository-credentials/prepared-git-owner.ts": {},
   "drivers/repo/github/access/prepared-repository-git.ts": {
     "backends/repository-credentials/prepared-git-owner.ts": ["PreparedRepositoryGitStore"],
@@ -816,12 +797,7 @@ export async function verifyRepositoryCredentialBoundary(
     }
     files.push(...owned.sort());
   }
-  for (const entrypoint of [
-    processEntrypoint,
-    sharedConfigurationFields,
-    sharedJsonMembers,
-    openShellEvidence,
-  ]) {
+  for (const entrypoint of [processEntrypoint, sharedConfigurationFields, sharedJsonMembers]) {
     const path = join(root, entrypoint);
     const stat = await sourceStat(path);
     if (stat && (!stat.isFile() || stat.isSymbolicLink())) {

@@ -1,5 +1,26 @@
+import { types } from "node:util";
+
+import type { nativeFirstAgentProofDiagnostic } from "./reporter.ts";
 import { skipperOperationDiagnostic } from "./skipper-release.ts";
 import { isRecord } from "./records.ts";
+
+// Error stacks can be lazy accessors, and direct callers can supply proxies.
+export function ownFailureData(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object" || types.isProxy(value)) {
+    return undefined;
+  }
+  return Object.getOwnPropertyDescriptor(value, key)?.value;
+}
+
+function isCoordinate(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < 1_000_000;
+}
+
+export function projectCauseLocation(value: unknown) {
+  const line = ownFailureData(value, "line");
+  const column = ownFailureData(value, "column");
+  return isCoordinate(line) && isCoordinate(column) ? { line, column } : undefined;
+}
 
 const safeOccErrorCodes = new Set([
   "INVALID_REQUEST",
@@ -65,17 +86,6 @@ const safeRuntimeImageStockBrokerStages = new Set([
   "unrelated-private-host",
   "direct-private-host",
 ]);
-
-type NativeProofProjection = (
-  failureStage: unknown,
-  worker: unknown,
-) =>
-  | {
-      kind: "native-first-agent-proof";
-      failureStage: string;
-      worker?: Record<string, string | number | boolean>;
-    }
-  | undefined;
 
 const probeBooleanFields = [
   "running",
@@ -353,10 +363,21 @@ function relayNodeDiagnostic(value: unknown) {
   };
 }
 
+const nativeProfileUpgradeStages = [
+  "baseline",
+  "installation-upgrade",
+  "retained-identity",
+  "agent-reactivation",
+  "continuity-and-access",
+  "selective-withdrawal-regrant",
+  "recovery-and-finish",
+] as const;
+export type NativeProfileUpgradeStage = (typeof nativeProfileUpgradeStages)[number];
+
 export function projectFailureDiagnostic(
   error: unknown,
-  projectNativeFirstAgentProof: NativeProofProjection,
-  nativeChildFailure = false,
+  projectNativeFirstAgentProof: typeof nativeFirstAgentProofDiagnostic,
+  nativeFailure?: "topology-native-child" | "native-profile-upgrade-failure",
 ) {
   const diagnostic = optionalProperty(error, "openclawCiDiagnostic");
   if (!isRecord(diagnostic)) {
@@ -418,21 +439,30 @@ export function projectFailureDiagnostic(
     }
     return undefined;
   }
-  if (diagnostic.kind === "topology-native-child") {
+  if (
+    diagnostic.kind === "topology-native-child" ||
+    diagnostic.kind === "native-profile-upgrade-failure"
+  ) {
+    const { kind, stage } = diagnostic;
+    const stages =
+      kind === "topology-native-child"
+        ? ["connect", "initialize", "parent-read", "child-read", "child-completion", "complete"]
+        : nativeProfileUpgradeStages;
     const keys = Reflect.ownKeys(diagnostic);
-    return nativeChildFailure &&
+    return kind === nativeFailure &&
       keys.length === 2 &&
       keys.includes("kind") &&
       keys.includes("stage") &&
-      includes(
-        ["connect", "initialize", "parent-read", "child-read", "child-completion", "complete"],
-        diagnostic.stage,
-      )
-      ? { kind: "topology-native-child", stage: diagnostic.stage }
+      includes(stages, stage)
+      ? { kind, stage }
       : undefined;
   }
   if (diagnostic.kind === "native-first-agent-proof") {
-    return projectNativeFirstAgentProof(diagnostic.failureStage, diagnostic.worker);
+    return projectNativeFirstAgentProof(
+      diagnostic.failureStage,
+      diagnostic.worker,
+      diagnostic.modelPhase,
+    );
   }
   if (diagnostic.kind === "runtime-model-probe") {
     if (

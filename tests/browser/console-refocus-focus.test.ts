@@ -8,6 +8,7 @@ import { Check } from "typebox/value";
 
 import {
   AgentListResponse,
+  AgentReadResponse,
   type NamespaceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
@@ -15,6 +16,7 @@ import type { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import {
   AGENT_READ,
   apiRequests,
+  createSlackSourceConsoleFixture,
   denyRevisionRead,
   detailUrl,
   expireSessions,
@@ -27,8 +29,6 @@ import {
   newPage,
   nonAuthWriteRequests,
   recordFocusTrail,
-  secretOptionLabel,
-  selectSecret,
   settledView,
   stopFocusTrail,
   waitForEnabled,
@@ -47,11 +47,11 @@ import {
   viewTag,
   waitForFocusedLabel,
 } from "./console-refocus-helpers.ts";
-import { slackAgentValues, slackTokenBindings } from "./console-slack-agent.ts";
+import { slackAgentValues } from "./console-slack-agent.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { waitForResult, within } from "../helpers/wait-for.ts";
-import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error.mjs";
+import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { deleteRefused, VERSION_READ_DENIED_HEADING } from "../helpers/refusal-text.mjs";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 
@@ -206,6 +206,304 @@ test("refocusing the Agents list restores its focused link unless the reader mov
     await link.waitFor();
     assert.equal(await hasFocus(expectedFocus), true, "keep the reader's place after the check");
   }
+});
+
+test("Agents Retry restores the interrupted search selection unless the reader moved on", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Search recovery");
+  await fixture.createAgent(namespace.id, "Fleet Report", nativeValues("fleet-report"));
+  const { credentials } = await fixture.createNamespaceMember("reader", namespace.id, AGENT_READ);
+  const { page } = await newPage(t, fixture, { browser });
+  await trackSettledFetches(page);
+  const path = `/console/agents?namespace=${namespace.id}`;
+  const api = `${fixture.origin}/namespaces/${namespace.id}/agents`;
+  await login(page, fixture, path, credentials);
+  const view = page.locator(settledView);
+  const search = view.getByRole("searchbox", { name: "Search Agents", exact: true });
+  const retry = view.getByRole("button", { name: "Retry", exact: true });
+  const row = view.getByRole("link", { name: "Fleet Report", exact: true });
+  const loading = page.getByRole("heading", { name: "Loading…", exact: true });
+  const statuses: number[] = [];
+  await search.waitFor();
+  await waitForIdleFetches(page);
+  page.on("response", (response) => {
+    if (response.url() === api && response.request().method() === "GET") {
+      statuses.push(response.status());
+    }
+  });
+
+  const holdFailure = (status: number, retryAfter = false) =>
+    holdRequests(t, page, api, {
+      once: true,
+      method: "GET",
+      fulfill: {
+        ...(status === 503
+          ? apiErrorResponse(status, "DEPENDENCY_UNAVAILABLE", "Try again.")
+          : proxyErrorResponse(status)),
+        ...(retryAfter ? { headers: { "retry-after": "60" } } : {}),
+      },
+    });
+  const expectRetry = async (expected: number[], focused = true) => {
+    await retry.waitFor();
+    await waitForIdleFetches(page);
+    assert.deepEqual(statuses, expected, "recovery waits for explicit Retry");
+    assert.equal(await search.count(), 0);
+    assert.equal(await row.count(), 0, "an unavailable list withholds Agent rows");
+    assert.equal(await hasFocus(retry), focused);
+  };
+
+  for (const attempt of ["restore", "move", "retry-after"] as const) {
+    statuses.length = 0;
+    await search.fill("Fleet Rep");
+    await search.evaluate((input: HTMLInputElement) => input.setSelectionRange(6, 9, "backward"));
+    assert.equal(await hasFocus(search), true);
+    const status = attempt === "move" ? 502 : 503;
+    const failure = await holdFailure(status, attempt === "retry-after");
+    await refocus(page);
+    await failure.requested;
+    failure.release();
+    await expectRetry([status], attempt !== "retry-after");
+    if (attempt === "retry-after") {
+      break;
+    }
+
+    const expected = [status];
+    if (attempt === "restore") {
+      // A second temporary failure keeps the same selection and returns focus to the new Retry.
+      const again = await holdFailure(503);
+      try {
+        await page.keyboard.press("Enter");
+        await again.requested;
+        await loading.waitFor();
+      } finally {
+        again.release();
+      }
+      expected.push(503);
+      await expectRetry(expected);
+    }
+
+    const pending = await holdRequests(t, page, api, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    try {
+      await page.keyboard.press("Enter");
+      const response = await pending.requested;
+      assert.equal(response?.status(), 200, "the real Controller readmits the list");
+      if (attempt === "move") {
+        // Let the slow load transfer focus to its replacement heading before the reader moves.
+        const heading = page.locator(".content h1");
+        await loading.waitFor();
+        assert.equal(await hasFocus(heading), true);
+        const account = page.locator(".account-toggle");
+        await account.focus();
+        assert.equal(await hasFocus(account), true);
+        await heading.focus();
+        assert.equal(await hasFocus(heading), true);
+      }
+    } finally {
+      pending.release();
+    }
+    await search.waitFor();
+    await row.waitFor();
+    assert.equal(page.url(), `${fixture.origin}${path}`);
+    assert.deepEqual(statuses, [...expected, 200]);
+    assert.equal(await search.inputValue(), "Fleet Rep");
+    assert.equal(await hasFocus(search), attempt === "restore");
+    if (attempt === "restore") {
+      const direction = await search.evaluate(
+        (input: HTMLInputElement) => input.selectionDirection,
+      );
+      assert.equal(direction, "backward");
+      await page.keyboard.press("r");
+      assert.equal(await search.inputValue(), "Fleet r", "typing replaces the original selection");
+    }
+  }
+});
+
+test("Back keeps the keyboard-focused Agent in view when the filtered list changes", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Report workspace");
+  const query = "Fleet Report";
+  await fixture.createAgent(namespace.id, "Fleet Report 02", nativeValues("report-02"));
+  const target = await fixture.createAgent(
+    namespace.id,
+    "Fleet Report 03",
+    nativeValues("report-03"),
+  );
+  await fixture.createAgent(namespace.id, "Fleet Report 04", nativeValues("report-04"));
+  const unrelated = await fixture.createAgent(namespace.id, "Inventory", nativeValues("inventory"));
+  const { credentials } = await fixture.createNamespaceMember(
+    "report-reader",
+    namespace.id,
+    AGENT_READ,
+  );
+  const viewport = { width: 390, height: 844 };
+  const { page } = await newPage(t, fixture, { browser, context: { viewport } });
+  await trackSettledFetches(page);
+  await login(page, fixture, `/console/agents?namespace=${namespace.id}`, credentials);
+
+  const view = page.locator(settledView);
+  const search = view.getByRole("searchbox", { name: "Search Agents", exact: true });
+  const list = view.getByRole("table", { name: "Agents", exact: true });
+  const link = (name: string) => list.getByRole("link", { name, exact: true });
+  const opened = link(target.name);
+  const detailHeading = page.getByRole("heading", { level: 1, name: target.name, exact: true });
+  await opened.waitFor();
+  const requests = apiRequests(page, fixture.origin);
+  const listUrl = page.url();
+
+  await search.focus();
+  await page.keyboard.insertText(query);
+  await waitForIdleFetches(page);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await hasFocus(opened), true, "Down Arrow reaches the second match");
+  await page.keyboard.press("Enter");
+  await detailHeading.waitFor();
+  await view.waitFor();
+  await waitForIdleFetches(page);
+
+  // Another caller inserts an earlier match, moving the opened Agent below the fold on return.
+  const added = await fixture.createAgent(
+    namespace.id,
+    "Fleet Report 01",
+    nativeValues("report-01"),
+  );
+  const agentsUrl = `${fixture.origin}/namespaces/${namespace.id}/agents`;
+  const returned = responseTo(page, "GET", agentsUrl);
+  await page.goBack();
+  const response = await returned;
+  assert.equal(response.status(), 200);
+  const body: unknown = await response.json();
+  assert.ok(Check(AgentListResponse, body), "the Controller returned an Agents list");
+  assert.ok(
+    body.data.some(({ id }) => id === target.id),
+    "the first list includes the target",
+  );
+  await page.waitForURL(listUrl);
+  await link(added.name).waitFor();
+  await waitForIdleFetches(page);
+
+  assert.equal(await search.inputValue(), query);
+  assert.equal(await link(unrelated.name).count(), 0, "the saved filter excludes unrelated Agents");
+  assert.equal(await hasFocus(opened), true, "Back restores focus to the opened Agent");
+  const fullyInView = async (control: Locator) => {
+    const box = await control.boundingBox();
+    return Boolean(
+      box &&
+      box.width > 0 &&
+      box.height > 0 &&
+      box.x >= 0 &&
+      box.x + box.width <= viewport.width &&
+      box.y >= 0 &&
+      box.y + box.height <= viewport.height,
+    );
+  };
+  assert.equal(await fullyInView(opened), true, "the focused Agent link is within the viewport");
+
+  // A late keyboard choice should stay in view when Back reuses the unchanged list.
+  const selector = page.getByRole("combobox", { name: "Namespace", exact: true });
+  await tagView(page);
+  await page.mouse.move(viewport.width / 2, viewport.height / 2);
+  await page.mouse.wheel(0, viewport.height);
+  await page.waitForFunction(() => {
+    const selector = document.querySelector("#namespace-selector");
+    return selector && selector.getBoundingClientRect().bottom <= 0;
+  });
+  await page.keyboard.press("Enter");
+  await detailHeading.waitFor();
+  await view.waitFor();
+  await waitForIdleFetches(page);
+  const detailScrollY = await page.evaluate(() => window.scrollY);
+  assert.equal(await fullyInView(detailHeading), true, "the Agent heading starts fully in view");
+  const detailHeadingTop = await detailHeading.evaluate((node) => node.getBoundingClientRect().top);
+  const status = page.getByRole("status").filter({ hasText: /^Still checking…$/u });
+
+  const read = await holdRequests(t, page, agentsUrl, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
+  const delivered = responseTo(page, "GET", agentsUrl);
+  try {
+    await page.goBack();
+    assert.equal(
+      (await read.requested)?.status(),
+      200,
+      "the Controller admitted the unchanged list",
+    );
+    await page.locator(heldView).waitFor();
+    // Sample after native history restoration and before the reader moves focus.
+    const heldScrollY = await page.evaluate(
+      () => new Promise<number>((resolve) => requestAnimationFrame(() => resolve(window.scrollY))),
+    );
+    assert.equal(
+      heldScrollY,
+      detailScrollY,
+      "Back keeps the outgoing Agent at its previous scroll position",
+    );
+    assert.equal(
+      await fullyInView(detailHeading),
+      true,
+      "the held Agent heading stays fully in view",
+    );
+    await status.waitFor();
+    assert.equal(await fullyInView(status), true, "the delayed status is fully in view");
+    assert.equal(
+      await detailHeading.evaluate((node) => node.getBoundingClientRect().top),
+      detailHeadingTop,
+      "the delayed status leaves the held Agent heading in place",
+    );
+    await waitForEnabled(selector);
+    assert.equal(await hasFocus(selector), false, "focus starts outside the Namespace selector");
+    for (let step = 0; step < 6 && !(await hasFocus(selector)); step += 1) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await hasFocus(selector), true, "Tab reached the Namespace selector");
+    assert.equal(await fullyInView(selector), true, "the chosen selector is fully in the viewport");
+  } finally {
+    read.release();
+  }
+  assert.equal((await delivered).status(), 200);
+  await page.waitForURL(listUrl);
+  await opened.waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(await status.count(), 0, "the status leaves with the held Agent");
+  assert.equal(await viewTag(page), "kept", "Back reused the unchanged list");
+  assert.equal(await hasFocus(selector), true, "Back keeps focus on the Namespace selector");
+  assert.equal(
+    await fullyInView(selector),
+    true,
+    "the focused Namespace selector stays fully in view",
+  );
+
+  // Reopen the Agent. On this return the list no longer contains its focus target.
+  await opened.focus();
+  await page.keyboard.press("Enter");
+  await detailHeading.waitFor();
+  await view.waitFor();
+  await waitForIdleFetches(page);
+  await fulfillMethod(page, agentsUrl, "GET", {
+    status: 200,
+    json: { ...body, data: body.data.filter(({ id }) => id !== target.id) },
+  });
+  const reread = responseTo(page, "GET", agentsUrl);
+  await page.goBack();
+  assert.equal((await reread).status(), 200);
+  await page.waitForURL(listUrl);
+  await link(added.name).waitFor();
+  await waitForIdleFetches(page);
+
+  assert.equal(await search.inputValue(), query);
+  assert.equal(await opened.count(), 0, "the stale Agent link is gone");
+  const heading = page.getByRole("heading", { level: 1, name: "Agents", exact: true });
+  assert.equal(await hasFocus(heading), true, "Back falls back to the Agents heading");
+  assert.equal(
+    await fullyInView(heading),
+    true,
+    "the focused heading is fully within the viewport",
+  );
+  assert.deepEqual(nonAuthWriteRequests(requests), [], "opening and returning send no writes");
 });
 
 // The admitted selector becomes usable before the Agent list read settles. A reader who
@@ -557,6 +855,343 @@ test("refocusing during a deployment reread keeps focus on that deployment", asy
   assert.equal(await hasFocus(deployment), true, "the fresh link takes focus");
 });
 
+async function assertFocusRingInViewport(link: Locator, label: string) {
+  const ring = await link.evaluate((node) => {
+    const { top, right, bottom, left } = node.getBoundingClientRect();
+    const clip = node.closest(".table-scroll")?.getBoundingClientRect();
+    const style = globalThis.getComputedStyle(node);
+    const width = Number.parseFloat(style.outlineWidth);
+    const reach = Math.max(0, width + Number.parseFloat(style.outlineOffset));
+    return {
+      outlined: width > 0 && style.outlineStyle !== "none",
+      top: top - Math.max(0, clip?.top ?? 0) - reach,
+      right: Math.min(globalThis.innerWidth, clip?.right ?? Infinity) - right - reach,
+      bottom: Math.min(globalThis.innerHeight, clip?.bottom ?? Infinity) - bottom - reach,
+      left: left - Math.max(0, clip?.left ?? 0) - reach,
+    };
+  });
+  assert.ok(ring.outlined, `${label} draws a focus ring`);
+  assert.ok(
+    Math.min(ring.top, ring.right, ring.bottom, ring.left) >= 0,
+    `${label} keeps its full focus ring in the viewport: ${JSON.stringify(ring)}`,
+  );
+}
+
+for (const { column, change, width } of [
+  { column: "Current version", change: "another Agent is added", width: 390 },
+  { column: "Latest deployment", change: "another Agent is added", width: 1440 },
+  { column: "Latest deployment", change: "the reader moves focus", width: 390 },
+  { column: "Current version", change: "another revision becomes current", width: 1440 },
+] as const) {
+  test(`Agents list refocus keeps the reader's place on ${column} when ${change}`, async (t) => {
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Revision link refocus", {
+      recordOperations: true,
+    });
+    const agent = await fixture.createAgent(namespace.id, "Zebra Agent", nativeValues("zebra"));
+    const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const { credentials } = await fixture.createNamespaceMember(
+      "revision-reader",
+      namespace.id,
+      AGENT_READ,
+    );
+    const deployment = column === "Latest deployment";
+    const viewport = { width, height: width === 390 ? 844 : 900 };
+    const { page } = await newPage(t, fixture, { browser, context: { viewport } });
+    await trackSettledFetches(page);
+    const writes = apiRequests(page, fixture.origin);
+    const listPath = `/console/agents?namespace=${namespace.id}`;
+    await login(page, fixture, listPath, credentials);
+    const view = page.locator(settledView);
+    const name = page.getByRole("link", { name: "Zebra Agent", exact: true });
+    const row = view.getByRole("row").filter({ has: name });
+    const cell = row.locator(`td[data-label="${column}"]`);
+    const link = cell.getByRole("link");
+    const search = view.getByRole("searchbox", { name: "Search Agents", exact: true });
+    const href = () => link.evaluate((anchor: HTMLAnchorElement) => anchor.href);
+    const versionUrl = (revisionId: string) =>
+      detailUrl(fixture, namespace.id, agent.id, revisionId);
+    const sortedHref = (url: URL) => {
+      url.searchParams.sort();
+      return url.href;
+    };
+    await link.waitFor();
+    await waitForIdleFetches(page);
+    const listUrl = page.url();
+    const originalHref = await href();
+    assert.equal(sortedHref(new URL(originalHref)), sortedHref(versionUrl(revision.id)));
+    await search.press("ArrowDown");
+    assert.equal(await hasFocus(name), true, "keyboard browsing reaches Zebra Agent from search");
+    await page.keyboard.press("Tab");
+    if (deployment) {
+      await page.keyboard.press("Tab");
+    }
+    assert.equal(await hasFocus(link), true, `Tab reaches ${column}`);
+    if (change === "another Agent is added") {
+      await assertFocusRingInViewport(link, `Initial ${column}`);
+    }
+    await tagView(page);
+
+    // A different session inserts a row ahead of the focused Agent. The reader's rebuilt
+    // list must confirm the selected revision again before it can expose a link.
+    await fixture.createAgent(namespace.id, "Apricot Agent", nativeValues("apricot"));
+    const next =
+      change === "another revision becomes current"
+        ? (await fixture.seedActiveAgentRevision(namespace.id, agent.id, revision.id)).revision
+        : revision;
+    const listApi = `${fixture.origin}/namespaces/${namespace.id}/agents`;
+    const agentApi = `${listApi}/${agent.id}`;
+    const rowApi = deployment ? `${agentApi}/deployments/${next.id}` : `${agentApi}/revisions`;
+    const read = await holdRequests(t, page, rowApi, {
+      once: true,
+      method: "GET",
+      afterServer: true,
+    });
+    const listResponse = responseTo(page, "GET", listApi);
+    try {
+      await refocusHeld(t, page);
+      assert.equal((await listResponse).status(), 200);
+      await view.getByRole("link", { name: "Apricot Agent", exact: true }).waitFor();
+      assert.deepEqual(await view.locator("tbody tr td:first-child a").allTextContents(), [
+        "Apricot Agent",
+        "Zebra Agent",
+      ]);
+      assert.equal(await viewTag(page), null, "the new row rebuilds the list");
+      assert.equal((await read.requested)?.status(), 200);
+      assert.equal(await link.count(), 0, "the pending read exposes no revision link");
+      assert.equal(
+        await cell.evaluate((node) => node.contains(globalThis.document.activeElement)),
+        true,
+        `focus stays in Zebra Agent's ${column} cell while its read is pending`,
+      );
+      await page.keyboard.press("Enter");
+      assert.equal(page.url(), listUrl, "Enter cannot open a revision while its read is pending");
+      if (change === "the reader moves focus") {
+        await search.focus();
+        assert.equal(await hasFocus(search), true);
+      }
+    } finally {
+      read.release();
+    }
+    await link.waitFor();
+    assert.equal(sortedHref(new URL(await href())), sortedHref(versionUrl(next.id)));
+
+    if (change === "the reader moves focus") {
+      assert.equal(await hasFocus(search), true, "the late read leaves the reader on search");
+    } else if (next.id !== revision.id) {
+      assert.equal(
+        await hasFocus(name),
+        true,
+        "the Agent name takes focus instead of the replacement revision",
+      );
+    } else {
+      await assertFocusRingInViewport(link, `Restored ${column}`);
+      assert.equal(await href(), originalHref);
+      assert.equal(await hasFocus(link), true, `focus returns to the same ${column} link`);
+      await page.keyboard.press("Enter");
+      await page.waitForURL(originalHref);
+    }
+    assert.deepEqual(nonAuthWriteRequests(writes), []);
+  });
+}
+
+// On a phone the Agent name is above its deployment. Removing an earlier row moves
+// both, so revealing the pending deployment alone can leave the final focus offscreen.
+// In a narrow desktop table the same name can be out of view to the left.
+for (const movement of [
+  "stays put",
+  "refocuses again",
+  "scrolls slightly",
+  "scrolls away",
+  "tabs away",
+  "stays put on a narrow desktop",
+  "pans the table",
+] as const) {
+  test(`Agents list refocus after a replacement deployment when the reader ${movement}`, async (t) => {
+    const kept: { state?: InMemoryPlatformState } = {};
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Replacement deployment", {
+      recordOperations: true,
+      wrapState: (base: InMemoryPlatformState) => (kept.state = base),
+    });
+    const before = await fixture.createAgent(
+      namespace.id,
+      "Apricot Agent",
+      nativeValues("apricot"),
+    );
+    const desktop = movement === "pans the table" || movement === "stays put on a narrow desktop";
+    const reveal =
+      movement === "refocuses again" ||
+      movement === "stays put" ||
+      movement === "stays put on a narrow desktop";
+    // A wider name column puts the pending deployment at the right edge of the scroller.
+    const agentName = desktop ? "JuniperProvisioning" : "Juniper Agent";
+    const agent = await fixture.createAgent(namespace.id, agentName, nativeValues("juniper"));
+    const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    // Keep enough rows after the target to scroll past it even after the deletion.
+    if (!desktop) {
+      for (let index = 0; index < 4; index += 1) {
+        await fixture.createAgent(namespace.id, `Zebra ${index}`, nativeValues(`zebra-${index}`));
+      }
+    }
+    const { credentials } = await fixture.createNamespaceMember(
+      "replacement-reader",
+      namespace.id,
+      AGENT_READ,
+    );
+    const viewport = { width: desktop ? 800 : 390, height: 844 };
+    const { page } = await newPage(t, fixture, { browser, context: { viewport } });
+    await trackSettledFetches(page);
+    const writes = apiRequests(page, fixture.origin);
+    await login(page, fixture, `/console/agents?namespace=${namespace.id}`, credentials);
+    const listUrl = page.url();
+    const view = page.locator(settledView);
+    const name = page.getByRole("link", { name: agentName, exact: true });
+    const row = view.getByRole("row").filter({ has: name });
+    const cell = row.locator('td[data-label="Latest deployment"]');
+    const link = cell.getByRole("link");
+    const pending = cell.locator("[data-return-focus-href]");
+    const above = view.getByRole("link", { name: "Apricot Agent", exact: true });
+    const stop = row.getByRole("button", { name: `Stop ${agentName}`, exact: true });
+    const table = view.locator(".table-scroll");
+    const position = () =>
+      table.evaluate((node) => ({ x: window.scrollX, y: window.scrollY, left: node.scrollLeft }));
+    const nameIsClipped = () =>
+      name.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.bottom < 0 || rect.left < node.closest(".table-scroll")!.getBoundingClientRect().left
+        );
+      });
+    await above.waitFor();
+    await link.waitFor();
+    await waitForIdleFetches(page);
+    await name.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await hasFocus(link), true);
+    if (desktop) {
+      await link.evaluate((node) => node.scrollIntoView({ inline: "center" }));
+    } else {
+      await link.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().top - 24));
+    }
+    await assertFocusRingInViewport(link, "Original Latest deployment");
+    assert.equal(await nameIsClipped(), true, "the Agent name starts outside the visible area");
+    await tagView(page);
+
+    const listPath = `/namespaces/${namespace.id}/agents`;
+    assert.ok(kept.state);
+    assert.equal((await fixture.request("DELETE", `${listPath}/${before.id}`)).status, 202);
+    assert.equal(await kept.state.completeAgentDeletion(namespace.id, before.id), true);
+    const { revision: next } = await fixture.seedActiveAgentRevision(
+      namespace.id,
+      agent.id,
+      revision.id,
+    );
+    const hold = () =>
+      holdRequests(t, page, `${fixture.origin}${listPath}/${agent.id}/deployments/${next.id}`, {
+        once: true,
+        method: "GET",
+        afterServer: true,
+      });
+    const read = await hold();
+    let second: Awaited<ReturnType<typeof hold>> | undefined;
+    const listResponse = responseTo(page, "GET", `${fixture.origin}${listPath}`);
+    let beforeRelease: Awaited<ReturnType<typeof position>>;
+    try {
+      await refocusHeld(t, page);
+      assert.equal((await listResponse).status(), 200);
+      assert.equal((await read.requested)?.status(), 200);
+      assert.equal(await viewTag(page), null, "removing the preceding Agent rebuilds the list");
+      assert.equal(await above.count(), 0);
+      assert.equal(await link.count(), 0);
+      assert.equal(await hasFocus(pending), true);
+      await assertFocusRingInViewport(pending, "Pending Latest deployment");
+      await page.keyboard.press("Enter");
+      assert.equal(page.url(), listUrl, "the pending deployment is inactive");
+      assert.equal(
+        await nameIsClipped(),
+        true,
+        "the fallback is offscreen before the read settles",
+      );
+      const restored = await position();
+      if (movement === "tabs away") {
+        await page.keyboard.press("Tab");
+        assert.equal(await hasFocus(stop), true);
+      } else if (movement === "pans the table") {
+        assert.equal(await table.evaluate((node) => node.scrollWidth > node.clientWidth), true);
+        await table.evaluate((node) => {
+          node.scrollLeft = node.scrollWidth;
+        });
+        const panned = await position();
+        assert.ok(panned.left > restored.left, "the table pans toward Actions");
+        assert.equal(panned.x, restored.x);
+        assert.equal(panned.y, restored.y);
+        assert.equal(await hasFocus(pending), true);
+        assert.equal(await nameIsClipped(), true);
+      } else if (movement === "scrolls slightly" || movement === "scrolls away") {
+        await page.evaluate(
+          (delta) => window.scrollBy(0, delta),
+          movement === "scrolls slightly" ? -12 : 400,
+        );
+        assert.notEqual((await position()).y, restored.y);
+        assert.equal(await hasFocus(pending), true);
+        if (movement === "scrolls slightly") {
+          await assertFocusRingInViewport(pending, "Still visible after a small scroll");
+          assert.equal(await nameIsClipped(), true);
+        } else {
+          assert.equal(
+            await pending.evaluate((node) => node.getBoundingClientRect().bottom < 0),
+            true,
+          );
+        }
+      }
+      // The first read is still pending. A trailing row forces a second rebuild
+      // without moving the focused row. An unchanged list replaces only the holder.
+      if (movement === "refocuses again" || movement === "scrolls slightly") {
+        const beforeRefocus = await position();
+        const firstHolder = await pending.elementHandle();
+        await tagView(page);
+        const rebuild = movement === "scrolls slightly";
+        if (rebuild) {
+          await fixture.createAgent(namespace.id, "Zebra 9", nativeValues("zebra-9"));
+        }
+        second = await hold();
+        await refocusHeld(t, page);
+        assert.equal((await second.requested)?.status(), 200);
+        assert.equal(await viewTag(page), rebuild ? null : "kept");
+        assert.equal(await firstHolder.evaluate((node) => node.isConnected), false);
+        assert.equal(await hasFocus(pending), true);
+        await assertFocusRingInViewport(pending, "Second pending Latest deployment");
+        assert.equal(await nameIsClipped(), true);
+        assert.deepEqual(await position(), beforeRefocus);
+      }
+      beforeRelease = await position();
+    } finally {
+      read.release();
+      second?.release();
+    }
+    await link.waitFor();
+    const replacement = new URL(await link.evaluate((node: HTMLAnchorElement) => node.href));
+    const expected = detailUrl(fixture, namespace.id, agent.id, next.id);
+    replacement.searchParams.sort();
+    expected.searchParams.sort();
+    assert.equal(replacement.href, expected.href);
+    if (!reveal) {
+      assert.deepEqual(
+        await position(),
+        beforeRelease,
+        "the late read respects the reader's scroll position",
+      );
+    }
+    assert.equal(await hasFocus(movement === "tabs away" ? stop : name), true);
+    if (reveal) {
+      await assertFocusRingInViewport(name, "Fallback Agent name");
+      await page.keyboard.press("Enter");
+      await page.waitForURL(detailUrl(fixture, namespace.id, agent.id).href);
+    }
+    assert.deepEqual(nonAuthWriteRequests(writes), []);
+  });
+}
+
 // A row read that failed is reread on resume too, so it doesn't make a refocus rebuild the list.
 test("refocusing the Agents list after a row read failed keeps the reader's place", async (t) => {
   const { fixture, namespace, page } = await openDeployedList(t, "Refocus failed row");
@@ -668,9 +1303,14 @@ test("refocusing after a refused row's Agent was deleted elsewhere drops the ref
     wrapState: (base: InMemoryPlatformState) => (kept.state = base),
   });
   await fixture.createAgent(namespace.id, "Listed Row", nativeValues("listed"));
+  const additionalRows = 3;
+  for (let index = 1; index <= additionalRows; index += 1) {
+    await fixture.createAgent(namespace.id, `Listed Row ${index}`, nativeValues(`listed-${index}`));
+  }
   const removed = await fixture.createAgent(namespace.id, "Removed Row", nativeValues("removed"));
   await fixture.seedActiveAgentRevision(namespace.id, removed.id);
-  const { page } = await newPage(t, fixture, { browser });
+  const viewport = { width: 390, height: 844 };
+  const { page } = await newPage(t, fixture, { browser, context: { viewport } });
   const agentPath = `/namespaces/${namespace.id}/agents/${removed.id}`;
   // A caller-state denial any authorized request can get; the in-memory app has no disabled
   // identity, so the API's answer is fulfilled.
@@ -683,13 +1323,38 @@ test("refocusing after a refused row's Agent was deleted elsewhere drops the ref
   );
   await login(page, fixture, `/console/agents?namespace=${namespace.id}`);
   const view = page.locator(settledView);
+  const heading = page.locator(".content h1");
+  const name = view.getByRole("link", { name: "Removed Row", exact: true });
   const stop = view.getByRole("button", { name: "Stop Removed Row", exact: true });
   await waitForEnabled(stop);
+  const startingRow = await name.boundingBox();
+  assert.ok(
+    startingRow && startingRow.y >= viewport.height,
+    "the last Agent starts below the fold",
+  );
+  // Browse to the last Agent with the list's keyboard controls.
+  await view.getByRole("searchbox", { name: "Search Agents" }).press("ArrowDown");
+  for (let index = 0; index <= additionalRows; index += 1) {
+    await page.keyboard.press("ArrowDown");
+  }
+  assert.equal(await hasFocus(name), true, "keyboard browsing reaches the Agent to be removed");
   await stop.click();
   await confirmAgentAction(page, "Stop Removed Row?", "Stop");
   const alert = page.getByRole("alert").filter({ hasText: message });
   await alert.waitFor();
   await waitForFocusedLabel(page, "Stop Removed Row");
+  const focusedControl = await stop.boundingBox();
+  assert.ok(
+    focusedControl &&
+      focusedControl.y >= 0 &&
+      focusedControl.y + focusedControl.height <= viewport.height,
+    "the focused Stop is in view before revalidation",
+  );
+  const offscreenHeading = await heading.boundingBox();
+  assert.ok(
+    offscreenHeading && offscreenHeading.y + offscreenHeading.height <= 0,
+    "the heading is above the viewport before revalidation",
+  );
   // Another session deletes the Agent, and its deletion completes.
   const { state } = kept;
   assert.ok(state, "the fixture's State");
@@ -699,9 +1364,16 @@ test("refocusing after a refused row's Agent was deleted elsewhere drops the ref
   await refocusHeld(t, page);
   assert.equal(await viewTag(page), null, "the refocus rebuilds the list");
   await view.getByRole("link", { name: "Listed Row", exact: true }).waitFor();
-  assert.equal(await view.getByRole("link", { name: "Removed Row", exact: true }).count(), 0);
+  assert.equal(await name.count(), 0);
   assert.equal(await alert.count(), 0, "no refusal for an Agent the list no longer shows");
-  assert.equal(await hasFocus(page.locator(".content h1")), true, "focus goes to the heading");
+  assert.equal(await hasFocus(heading), true, "focus goes to the heading");
+  const revealedHeading = await heading.boundingBox();
+  assert.ok(
+    revealedHeading &&
+      revealedHeading.y >= 0 &&
+      revealedHeading.y + revealedHeading.height <= viewport.height,
+    "the focused heading is fully in view",
+  );
 });
 
 // Shell controls outside the page are replaced by the recheck's shells; focus returns to the
@@ -771,9 +1443,10 @@ test("refocusing at phone width with the navigation drawer open focuses the draw
 // brings it back to the page's first. That lap is not the reader coming back: the refocus recheck
 // it started held the page inert, so the next lap went from the header straight back to the
 // sidebar (finding 2879). Each recheck's session read is held here, so a held page stays held
-// while the lap runs. A refocus from elsewhere still rechecks.
+// while the lap runs. A refocus from elsewhere still rechecks the Agent page. Create Agent is a
+// form from the start, and a refocus never reloads a form, which would discard it.
 for (const view of ["Agent page", "Create Agent"] as const) {
-  test(`a Tab lap past the end of ${view} reaches its content again, and a refocus still rechecks`, async (t) => {
+  test(`a Tab lap past the end of ${view} reaches its content again, and a refocus ${view === "Agent page" ? "still rechecks" : "keeps its form"}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, `Tab lap ${view}`);
     const agent = await fixture.createAgent(namespace.id, "Tab lap Agent", nativeValues("v1"));
     const { page } = await newPage(t, fixture, { browser });
@@ -849,6 +1522,16 @@ for (const view of ["Agent page", "Create Agent"] as const) {
     assert.equal(sessionReads, 0, "a Tab lap starts no recheck");
     assert.equal(await page.locator(heldView).count(), 0);
 
+    if (view === "Create Agent") {
+      // No refocus holds or reloads the form, so the lap is the only way focus returns to it.
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      await page.evaluate(() => globalThis.dispatchEvent(new Event("blur")));
+      await refocus(page);
+      assert.equal(await page.locator(heldView).count(), 0);
+      assert.equal(sessionReads, 0, "a refocus does not reload the form");
+      assert.equal(await page.locator("#create-agent-form").count(), 1);
+      return;
+    }
     // A refocus that no Tab started is the reader coming back: it rechecks and holds the page.
     await refocus(page);
     await page.locator(heldView).waitFor();
@@ -869,25 +1552,19 @@ for (const view of ["Agent page", "Create Agent"] as const) {
     await page.locator(settledView).waitFor();
 
     // Nor is a Tab out that comes back after the lap window (10 s): the reader may have been
-    // elsewhere meanwhile, so the return rechecks. One page is enough for this shared handler.
-    if (view === "Agent page") {
-      holdSession();
-      assert.equal(await tabUntil("outside"), true, "Tab leaves the page");
-      await new Promise((resolve) => setTimeout(resolve, 10_500));
-      await page.keyboard.press("Tab");
-      await page.locator(heldView).waitFor();
-      await sessionReadsReach(3, "a return after the lap window rechecks");
-      releaseSession();
-      await page.locator(settledView).waitFor();
-    }
+    // elsewhere meanwhile, so the return rechecks.
+    holdSession();
+    assert.equal(await tabUntil("outside"), true, "Tab leaves the page");
+    await new Promise((resolve) => setTimeout(resolve, 10_500));
+    await page.keyboard.press("Tab");
+    await page.locator(heldView).waitFor();
+    await sessionReadsReach(3, "a return after the lap window rechecks");
+    releaseSession();
+    await page.locator(settledView).waitFor();
     // Each stage's exact count can absorb a late duplicate read from the stage before it, and
     // the last stage has no stage after it: once the last recheck has settled, no further
     // session read has been sent (finding 3120).
-    assert.equal(
-      sessionReads,
-      view === "Agent page" ? 3 : 2,
-      "the last recheck sends no duplicate session read",
-    );
+    assert.equal(sessionReads, 3, "the last recheck sends no duplicate session read");
   });
 }
 
@@ -1165,8 +1842,18 @@ async function openRefocusDraft(
 }
 
 test("a slow Agent refocus shows the pending status beside the scrolled draft", async (t) => {
-  const { fixture, page, artifacts, url, editor, draft, requests, readCount, agentPath } =
-    await openRefocusDraft(t);
+  const {
+    fixture,
+    page,
+    artifacts,
+    url,
+    editor,
+    draft,
+    requests,
+    readCount,
+    agentPath,
+    configurationPath,
+  } = await openRefocusDraft(t);
   await tagView(page);
   const scrollY = await editor.evaluate((node) => {
     node.scrollIntoView({ block: "center" });
@@ -1185,22 +1872,45 @@ test("a slow Agent refocus shows the pending status beside the scrolled draft", 
   }
   const revisionsPath = `${agentPath}/revisions`;
   const revisionsUrl = fixture.origin + revisionsPath;
-  // Hold the genuine retry response until the delayed cue can appear.
+  // Hold the retry across the delayed cue deadline.
   const retryRead = await holdRequests(t, page, revisionsUrl, { once: true, method: "GET" });
   const firstRead = await holdRequests(t, page, revisionsUrl, {
     once: true,
     method: "GET",
     fulfill: apiErrorResponse(500, "INTERNAL_ERROR", "The request could not be completed."),
   });
+  const configurationRead = await holdRequests(t, page, fixture.origin + configurationPath, {
+    once: true,
+    method: "GET",
+  });
+  const now = Date.now();
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+  const status = page.getByRole("status").filter({ hasText: /^Still checking…$/u });
   const first = responseTo(page, "GET", revisionsUrl);
   await refocus(page);
-  await firstRead.requested;
+  await Promise.all([firstRead.requested, configurationRead.requested]);
+  assert.equal(await status.count(), 0, "an ordinary read does not immediately show a cue");
   firstRead.release();
   assert.equal((await first).status(), 500);
+  await page
+    .locator('.content [inert][style*="opacity: 0"]')
+    .filter({ has: editor })
+    .waitFor({ state: "attached" });
+  assert.equal(readCount(revisionsPath), 1, "the retry waits for the Configuration response");
+  assert.equal(
+    await status.count(),
+    1,
+    "concealing the draft shows the cue while Configuration is pending",
+  );
+  const cue = await status.evaluateHandle((node) => node);
+  configurationRead.release();
   await retryRead.requested;
-  const status = page.getByRole("status").filter({ hasText: /^Still checking…$/u });
-  await status.waitFor();
-  assert.equal(await status.count(), 1);
+  assert.equal(await status.count(), 1, "the cue stays visible while the retry is pending");
+  await page.clock.fastForward(1_001);
+  assert.equal(await status.count(), 1, "the timer does not add a second cue");
+  assert.equal(await cue.evaluate((node) => node.isConnected), true, "the original cue remains");
+  await page.clock.resume();
   const pending = await status.evaluate((node) => {
     const { top, right, bottom, left } = node.getBoundingClientRect();
     return {
@@ -1328,6 +2038,121 @@ test("a transient refocus failure recovers the same focused Agent draft automati
     }),
     [3, 7],
   );
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("keyboard Retry restores the Agent name and reading position on a phone after an exact read reset", async (t) => {
+  const { fixture, page, editor, draft, requests, readCount, agentPath } = await openRefocusDraft(
+    t,
+    (context, fixture) =>
+      newPage(context, fixture, { browser, context: { viewport: { width: 390, height: 844 } } }),
+  );
+  const agentUrl = fixture.origin + agentPath;
+  const heading = page.getByRole("heading", { name: "Example Agent", exact: true });
+  const maskedHeading = page.getByRole("heading", { name: "Agent details", exact: true });
+  const warning = page.getByRole("status").filter({ hasText: "Could not check Agent details" });
+  const retry = warning.getByRole("button", { name: "Retry", exact: true });
+  const configuration = page.getByRole("tabpanel", { name: "Configuration", exact: true });
+  await heading.waitFor();
+  await tagView(page);
+  const scrollY = await editor.evaluate((node) => {
+    node.scrollIntoView({ block: "center" });
+    return window.scrollY;
+  });
+  assert.ok(scrollY > 0, "the editor is below the fold");
+  const panelTop = await configuration.evaluate((node) => node.getBoundingClientRect().top);
+
+  // Reset the first exact Agent GET before the recheck can admit the Agent's identity.
+  const retryRead = await holdRequests(t, page, agentUrl, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
+  await page.route(agentUrl, (route) => route.abort("connectionreset"), { times: 1 });
+  const failed = page.waitForEvent("requestfailed", {
+    predicate: (request) => request.method() === "GET" && request.url() === agentUrl,
+  });
+  await refocus(page);
+  assert.equal((await failed).failure()?.errorText, "net::ERR_CONNECTION_RESET");
+  await warning.waitFor();
+  assert.equal(readCount(agentPath), 1);
+  assert.equal(await hasFocus(retry), true);
+  assert.equal(await maskedHeading.count(), 1);
+  assert.equal(await heading.count(), 0);
+  assert.equal(await editor.count(), 0);
+
+  // The server still serves the same Agent. Hold its genuine answer so the browser cannot
+  // reveal the title or editor before the Retry read completes.
+  const recovered = responseTo(page, "GET", agentUrl);
+  await page.keyboard.press("Enter");
+  try {
+    assert.equal((await retryRead.requested)?.status(), 200);
+    assert.equal(await maskedHeading.count(), 1);
+    assert.equal(await heading.count(), 0);
+    assert.equal(await editor.count(), 0);
+  } finally {
+    retryRead.release();
+  }
+  assert.equal((await recovered).status(), 200);
+  await editor.waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(await viewTag(page), "kept", "Retry reused the original Agent view");
+  assert.equal(await editor.inputValue(), draft);
+  assert.equal(await heading.count(), 1, "the readmitted Agent name is the heading");
+  assert.equal(await maskedHeading.count(), 0);
+  assert.equal(
+    await configuration.evaluate((node) => node.getBoundingClientRect().top),
+    panelTop,
+    "the retained Configuration panel returns to its original position in the viewport",
+  );
+  assert.equal(readCount(agentPath), 2);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("Agent Retry rejects a mismatch already refused by the mounted editor", async (t) => {
+  const { fixture, agent, page, editor, draft, requests, readCount, agentPath } =
+    await openRefocusDraft(t);
+  const agentUrl = fixture.origin + agentPath;
+  const wrongId = agent.id.slice(0, -1) + (agent.id.endsWith("0") ? "1" : "0");
+  const wrongName = "Synthetic mismatched Agent";
+  const wrongHeading = page.getByRole("heading", { name: wrongName, exact: true });
+  const warning = page.getByRole("status").filter({ hasText: "Could not check Agent details" });
+
+  // Save's exact read returns a valid Agent reply for the wrong identity.
+  const genuine = fixture.fixtureResponse(
+    await fixture.request("GET", agentPath),
+    200,
+    AgentReadResponse,
+    "Read the original Agent",
+  );
+  const mismatch = { ...genuine, data: { ...genuine.data, id: wrongId, name: wrongName } };
+  await fulfillMethod(page, agentUrl, "GET", { status: 200, json: mismatch });
+  const preflight = responseTo(page, "GET", agentUrl);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  const first = await preflight;
+  assert.equal(first.status(), 200);
+  assert.deepEqual(await first.json(), mismatch);
+  await page.locator('#configuration-editor-feedback[role="alert"]').waitFor();
+  assert.equal(await editor.inputValue(), draft);
+
+  // Refocus resets the exact read. Retry must reject the same mismatched reply.
+  await page.route(agentUrl, (route) => route.abort("connectionreset"), { times: 1 });
+  const failed = page.waitForEvent("requestfailed", {
+    predicate: (request) => request.method() === "GET" && request.url() === agentUrl,
+  });
+  await refocus(page);
+  assert.equal((await failed).failure()?.errorText, "net::ERR_CONNECTION_RESET");
+  await warning.waitFor();
+  const retryRead = responseTo(page, "GET", agentUrl);
+  await warning.getByRole("button", { name: "Retry", exact: true }).click();
+  assert.equal((await retryRead).status(), 200);
+  const unavailable = page.getByRole("heading", { name: "Request unavailable", exact: true });
+  await unavailable.or(wrongHeading).first().waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(await unavailable.count(), 1);
+  assert.equal(await wrongHeading.count(), 0);
+  assert.equal(await editor.count(), 0);
+  assert.equal(readCount(agentPath), 3);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
@@ -1821,54 +2646,48 @@ test("switching Namespace during the refocus retry drops the stale Agent result"
 
 for (const revoked of ["configuration", "agent"] as const) {
   test(`Credentials preflight scrubs bindings when ${revoked} read is revoked`, async (t) => {
-    const { fixture, namespace } = await createReadyConsoleNamespace(
+    const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
       t,
       `Revoked ${revoked} preflight`,
     );
-    const appSecret = await fixture.createSecret(
-      namespace.id,
-      "Original app binding",
-      "xapp-original",
-    );
-    const botSecret = await fixture.createSecret(
-      namespace.id,
-      "Original bot binding",
-      "xoxb-original",
-    );
-    const replacement = await fixture.createSecret(
-      namespace.id,
-      "Replacement app binding",
-      "xapp-replacement",
-    );
+    const appSource = (await enroll("Original app binding", "xapp")).source;
+    const botSource = (await enroll("Original bot binding")).source;
+    const replacement = (await enroll("Replacement app binding", "xapp")).source;
     const agent = await fixture.createAgent(
       namespace.id,
       "Credential refocus Agent",
       slackAgentValues("binding-review"),
-      slackTokenBindings(appSecret, botSecret),
+      {
+        executionMode: "dedicated",
+        secretBindings: {
+          SLACK_APP_TOKEN: { source: appSource.ref, delivery: { type: "env" } },
+          SLACK_BOT_TOKEN: { source: botSource.ref, delivery: { type: "env" } },
+        },
+      },
     );
     const { page } = await newPage(t, fixture, { browser });
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-    await waitForInputValue(page.getByLabel("Slack bot token"), secretOptionLabel(botSecret));
+    await waitForInputValue(page.getByLabel("Slack bot token"), botSource.id);
     await page.locator(settledView).waitFor();
 
     // A granted administrator keeps the readable form on refocus. Only the later exact
-    // read restriction changes admission; Configuration update and Secret operate stay granted.
+    // read restriction changes admission; Configuration update and Source operate stay granted.
     await refocusHeld(t, page);
-    await waitForInputValue(page.getByLabel("Slack bot token"), secretOptionLabel(botSecret));
-    await selectSecret(page, "Slack app token", replacement);
+    await waitForInputValue(page.getByLabel("Slack bot token"), botSource.id);
+    await page.getByLabel("Slack app token", { exact: true }).selectOption(replacement.id);
     restrict(fixture.policy, "read", revoked, {
       namespaceId: namespace.id,
       resourceId: revoked === "agent" ? agent.id : agent.configurationId,
     });
-    await page.getByRole("button", { name: "Save channel Secrets", exact: true }).click();
+    await page.getByRole("button", { name: "Save channel credentials", exact: true }).click();
     await page.getByRole("heading", { name: "Access denied", exact: true }).waitFor();
     const assertScrubbed = async () => {
       assert.equal(await page.getByLabel("Slack bot token").count(), 0);
       const html = await page.content();
-      for (const secret of [appSecret, botSecret, replacement]) {
-        assert.equal(html.includes(secret.name), false, "no cached binding name remains");
-        assert.equal(html.includes(secret.id), false, "no cached binding reference remains");
+      for (const source of [appSource, botSource, replacement]) {
+        assert.equal(html.includes(source.name), false, "no cached binding name remains");
+        assert.equal(html.includes(source.id), false, "no cached binding reference remains");
       }
       assert.deepEqual(nonAuthWriteRequests(requests), [], "denied preflight sends no write");
     };
@@ -1974,6 +2793,159 @@ async function activate(foreground: BrowserWindow, background: BrowserWindow) {
     }),
   ]);
 }
+
+test("Agents list restores search after a recheck unless focus moved", async (t) => {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Returning to search");
+  await fixture.createAgent(namespace.id, "Fleet Report", nativeValues("fleet-report"));
+  const { credentials } = await fixture.createNamespaceMember("reader", namespace.id, AGENT_READ);
+  const { page } = await openNativeTabBrowser(t, fixture);
+  await trackSettledFetches(page);
+  const listWindow = await windowFor(page);
+  const popup = page.waitForEvent("popup");
+  await page.evaluate(() => {
+    window.open("about:blank", "_blank", "popup,width=360,height=280");
+  });
+  const other = await windowFor(await popup);
+  assert.notEqual(listWindow.windowId, other.windowId, "use two native browser windows");
+  await activate(listWindow, other);
+
+  const path = `/console/agents?namespace=${namespace.id}`;
+  const apiPath = `/namespaces/${namespace.id}/agents`;
+  const api = fixture.origin + apiPath;
+  await login(page, fixture, path, credentials);
+  const view = page.locator(settledView);
+  const search = page.getByRole("searchbox", { name: "Search Agents", exact: true });
+  await view.getByRole("link", { name: "Fleet Report", exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  const requests = apiRequests(page, fixture.origin);
+
+  const state = () =>
+    search.evaluate((node: HTMLInputElement) => ({
+      focused: document.activeElement === node,
+      value: node.value,
+      range: [node.selectionStart, node.selectionEnd],
+      direction: node.selectionDirection,
+    }));
+  const selection = { focused: true, value: "Fleet Rep", range: [6, 9], direction: "backward" };
+  const reads = () => requests.filter(({ method, path }) => method === "GET" && path === apiPath);
+  const returnToList = async () => {
+    const held = await holdRequests(t, page, api, { once: true, method: "GET", afterServer: true });
+    const response = responseTo(page, "GET", api);
+    await activate(listWindow, other);
+    assert.equal((await held.requested)?.status(), 200);
+    await page.locator(heldView).waitFor();
+    return async () => {
+      held.release();
+      assert.equal((await response).status(), 200);
+    };
+  };
+
+  const selectSearchSuffix = async () => {
+    // Replace the previous pass's edit before selecting the suffix again.
+    await search.press("ControlOrMeta+A");
+    await page.keyboard.insertText("Fleet Rep");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await hasFocus(search), true);
+    await page.keyboard.press("End");
+    for (let press = 0; press < 3; press++) {
+      await page.keyboard.press("Shift+ArrowLeft");
+    }
+    assert.deepEqual(await state(), selection);
+  };
+
+  for (const moveFocus of [false, true]) {
+    const before = reads().length;
+    await selectSearchSuffix();
+
+    await activate(other, listWindow);
+    const finishFirst = await returnToList();
+
+    // Leave before the first genuine read reaches the Console. Its hidden completion may
+    // retain the selection, but the input must remain unfocused until a new admission.
+    await activate(other, listWindow);
+    await finishFirst();
+    await page.waitForFunction(
+      (selector) =>
+        document.hidden &&
+        !document.hasFocus() &&
+        globalThis.inFlightFetchCount?.() === 0 &&
+        !document.querySelector(selector),
+      heldView,
+      { polling: 25 },
+    );
+    assert.deepEqual(await state(), { ...selection, focused: false });
+
+    const finishSecond = await returnToList();
+    assert.equal(await hasFocus(search), false, "wait for the second list read");
+    if (moveFocus) {
+      // A newer focus choice still wins when the control later loses focus to the body.
+      const account = page.locator(".account-toggle");
+      await account.click();
+      await page.keyboard.press("Escape");
+      assert.equal(await hasFocus(account), true);
+      await account.evaluate((node: HTMLElement) => node.blur());
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+    }
+    await finishSecond();
+    await view.waitFor();
+    await waitForIdleFetches(page);
+
+    assert.deepEqual(await state(), { ...selection, focused: !moveFocus });
+    if (!moveFocus) {
+      await page.keyboard.press("r");
+      assert.equal(await search.inputValue(), "Fleet r", "typing replaces the original selection");
+    }
+    assert.equal(page.url(), fixture.origin + path);
+    assert.equal(reads().length - before, 2);
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
+  }
+
+  for (const rebuild of [false, true]) {
+    await t.test(`foreground recheck ${rebuild ? "rebuilds" : "retains"} the list`, async () => {
+      const before = reads().length;
+      await selectSearchSuffix();
+      await tagView(page);
+      if (rebuild) {
+        await fixture.createAgent(namespace.id, "Fleet Report 02", nativeValues("fleet-report-02"));
+      }
+      await activate(other, listWindow);
+      const finish = await returnToList();
+      const namespaceSelector = page.getByRole("combobox", { name: "Namespace", exact: true });
+      const bodyHasFocus = () => page.evaluate(() => document.activeElement === document.body);
+      try {
+        for (let press = 0; press < 35 && !(await hasFocus(namespaceSelector)); press++) {
+          await page.keyboard.press("Tab");
+        }
+        assert.equal(await hasFocus(namespaceSelector), true, "Tab reaches the Namespace selector");
+        assert.equal(await namespaceSelector.inputValue(), namespace.id);
+        // The non-interactive scope line leaves focus on the body after the reader moved away.
+        await page.locator("main .page-header .page-title .scope").click();
+        assert.equal(await bodyHasFocus(), true);
+      } finally {
+        await finish();
+      }
+
+      await view.waitFor();
+      await waitForIdleFetches(page);
+      assert.equal(await viewTag(page), rebuild ? null : "kept");
+      const bodyFocusedBeforeTyping = await bodyHasFocus();
+      await page.keyboard.press("r");
+      assert.deepEqual(
+        { bodyFocusedBeforeTyping, query: await search.inputValue() },
+        { bodyFocusedBeforeTyping: true, query: selection.value },
+        "the completed read leaves focus on the body and typing leaves the filter intact",
+      );
+      await view.getByRole("link", { name: "Fleet Report", exact: true }).waitFor();
+      if (rebuild) {
+        await view.getByRole("link", { name: "Fleet Report 02", exact: true }).waitFor();
+      }
+      assert.equal(page.url(), fixture.origin + path);
+      assert.equal(reads().length - before, 1);
+      assert.deepEqual(nonAuthWriteRequests(requests), []);
+    });
+  }
+});
 
 async function selectedAgentId(page: Page) {
   return page.locator(".page-meta-id .resource-id").evaluate((id) => {

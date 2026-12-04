@@ -9,9 +9,12 @@ import {
   element,
   button,
   setFieldError,
+  setHidden,
+  setText,
+  setUnavailable,
   statusBlock,
   validateFields,
-  withRequestId,
+  requestIdText,
 } from "../dom.mjs";
 import type { createDraftStore } from "../drafts.mjs";
 import {
@@ -90,22 +93,19 @@ export function workspaceFileProblem(name: string, content: string) {
   return "";
 }
 
-const WORKSPACE_GATEWAY_UNAVAILABLE =
-  "Workspace files could not be reached: the Agent's gateway did not answer. Check that the Agent is running, then reload this file. If it continues, ask an operator to check the gateway.";
+const WORKSPACE_READ_FAILED = "This file could not be read.";
 const WORKSPACE_API_UNREACHABLE =
   "The request did not reach the API. Check your connection, then reload this file.";
 
 function fileError(error: FileFailure, writing: boolean, failure: unknown) {
-  // A failure without its own text below says why by status (finding 2538): a rate limit how
-  // long to wait, a conflict the API's reason, a request that never reached the API that, and
-  // anything else that the gateway did not answer.
+  // A file read can return 503 even when the Gateway answers.
   const { name } = responseFields(failure);
   let text =
     error.status === 409 || error.status === 429
       ? describeFailure(error)
       : error.status === undefined && (name === "TypeError" || name === "TimeoutError")
         ? WORKSPACE_API_UNREACHABLE
-        : WORKSPACE_GATEWAY_UNAVAILABLE;
+        : WORKSPACE_READ_FAILED;
   if (error.status === 403) {
     // Saving a file is an Agent operate action (finding 1540); reading one is Agent read, unless
     // the API names another grant.
@@ -118,11 +118,18 @@ function fileError(error: FileFailure, writing: boolean, failure: unknown) {
     text =
       "The file was rejected. Use valid Unicode without NUL characters, within 16 KiB of UTF-8 content.";
   }
-  if (writing && writeOutcomeUnknown(error.status)) {
+  if (writing && unanswered(error.status)) {
     text =
       "Outcome unknown. Your write may have succeeded. Reload this file and review its current contents before saving again.";
   }
-  return withRequestId(text, error.requestId);
+  // A new request ID must not rewrap the same failure and move the actions below it.
+  return error.requestId
+    ? [
+        text,
+        " ",
+        element("span", { className: "workspace-request-id" }, requestIdText(error.requestId)),
+      ]
+    : [text];
 }
 
 // Only this answer confirms the file itself is absent. A resource or scope 404 does not establish
@@ -135,7 +142,9 @@ function confirmsMissingFile(error: FileFailure) {
   );
 }
 
-function writeOutcomeUnknown(status: number | undefined) {
+// Nothing answered for the file itself: the request did not reach the API, or the API or the
+// gateway failed. A write then has an unknown outcome, and the section's Retry can repeat a read.
+function unanswered(status: number | undefined) {
   return status === undefined || ![400, 403, 404, 409, 413, 429].includes(status);
 }
 
@@ -229,6 +238,59 @@ export function renderWorkspaceFiles(
     tab: HTMLButtonElement;
     panel: HTMLElement;
   }> = [];
+  // Reads that nothing answered and that Retry can repeat, by file. One notice above the files
+  // names them, and none of them is marked Needs attention. Each file still shows its own reason.
+  const unreached = new Map<string, () => Promise<void>>();
+  // Reads in progress. The notice waits for them, so files that fail together are announced once.
+  let reading = 0;
+  // A read leaves the offer as soon as it starts. New failures join only when all reads settle.
+  let offered = new Map(unreached);
+  let retryingGroup = false;
+  function startReads(...reads: Array<() => Promise<void>>) {
+    for (const read of reads) {
+      void read();
+    }
+    // Publish one offer after the whole group has started.
+    if (context.isCurrent() && reading) {
+      showUnreached();
+    }
+  }
+  const retry = button("Retry", () => startReads(...offered.values()));
+  const unreachedText = element("p", { className: "status-body" });
+  const unreachedNotice = statusBlock("danger", null, unreachedText, [retry]);
+  // The alert stays in the page with no content, so the text written into it is announced.
+  const unreachedParts = [...unreachedNotice.childNodes];
+  unreachedNotice.replaceChildren();
+  function retryMessage() {
+    const names = workspaceFiles.map(({ name }) => name).filter((name) => offered.has(name));
+    const listed =
+      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    return names.length
+      ? `${listed} could not be read. Retry reads ${names.length > 1 ? "them" : "it"} again.`
+      : "";
+  }
+  function showUnreached() {
+    if (!reading) {
+      offered = new Map(unreached);
+      retryingGroup = false;
+      unreachedText.style.minBlockSize = "";
+    }
+    const text = retryMessage() || (retryingGroup ? "Retrying workspace files…" : "");
+    setText(unreachedText, text);
+    setUnavailable(retry, retryingGroup && !offered.size, unreachedText);
+    if (text && !unreachedNotice.hasChildNodes()) {
+      unreachedNotice.append(...unreachedParts);
+    } else if (!text && unreachedNotice.hasChildNodes()) {
+      const held = document.activeElement === retry;
+      unreachedNotice.replaceChildren();
+      if (held && context.isCurrent()) {
+        const tab = choices.find((file) => file.name === selectedFile)?.tab;
+        const picker = tab?.offsetParent ? tab : fileSelect;
+        picker.focus();
+      }
+    }
+  }
+  surface.before(unreachedNotice);
   function chooseFile(name: string) {
     const chosen = choices.find((file) => file.name === name);
     if (!chosen) {
@@ -310,6 +372,7 @@ export function renderWorkspaceFiles(
     const status = element("p", { className: "hint", role: "status" }, `Loading ${name}…`);
     const errorNotice = statusBlock("danger", null, null);
     let pending = false;
+    let retrying = false;
     let loaded = false;
     let baseline: string | undefined;
     // Save compares against the latest read. A dirty draft keeps the version its edits began on.
@@ -333,7 +396,13 @@ export function renderWorkspaceFiles(
     // A secondary button: the view's one primary action is the draft's Deploy new version or
     // a deployment recovery, not each file's Save (finding 1968).
     const save = element("button", { type: "submit", disabled: true }, `Save ${name}`);
-    const reload = button(`Reload ${name}`, () => void load(true));
+    const reload = button(`Reload ${name}`, () => startReads(() => load(true)));
+    // The closed phone picker can clip the state. Its option already names it for screen readers.
+    const editorBadge = element("span", {
+      className: "badge",
+      "aria-hidden": "true",
+      hidden: true,
+    });
     const changedFile = `${name} changed since you started editing. Save replaces the current file with your edits. Reload discards your edits.`;
     const missingCreate = `${name} is missing. Save to create it.`;
     const missingText = () => (operateDenied ? `${name} is missing.` : missingCreate);
@@ -343,7 +412,12 @@ export function renderWorkspaceFiles(
       element(
         "div",
         { className: "form-field" },
-        element("label", { for: editor.id }, name),
+        element(
+          "div",
+          { className: "workspace-file-caption" },
+          element("label", { for: editor.id }, name),
+          editorBadge,
+        ),
         editor,
         element(
           "p",
@@ -390,7 +464,11 @@ export function renderWorkspaceFiles(
           status.textContent = "";
         }
       }
-      const needsAttention = Boolean(errorNotice.textContent) || rereadFailed;
+      if (retrying) {
+        return;
+      }
+      const needsAttention =
+        (Boolean(errorNotice.textContent) && !unreached.has(name)) || rereadFailed;
       let state = "";
       let tone = "neutral";
       if (outcomeUnknown) {
@@ -410,9 +488,11 @@ export function renderWorkspaceFiles(
       } else if (operateDenied) {
         state = "Read-only";
       }
-      badge.textContent = state;
-      badge.hidden = state === "";
-      badge.dataset.tone = tone;
+      for (const indicator of [badge, editorBadge]) {
+        setText(indicator, state);
+        setHidden(indicator, state === "");
+        indicator.dataset.tone = tone;
+      }
       option.textContent = `${label} · ${name}${state ? ` — ${state}` : ""}`;
     };
     const missingDenied = `${name} is missing.`;
@@ -448,14 +528,29 @@ export function renderWorkspaceFiles(
       operations += 1;
       pending = true;
       rereadFailed = false;
+      const wasUnreached = unreached.delete(name);
+      retrying = wasUnreached && !discard && (offered.size > 0 || retryingGroup);
+      offered.delete(name);
+      if (retrying) {
+        if (!retryingGroup) {
+          retryingGroup = true;
+          // The shorter progress message must not move the focused button.
+          unreachedText.style.minBlockSize = `${unreachedText.getBoundingClientRect().height}px`;
+        }
+        // The group reports progress. Keep the last error's space without showing its request ID.
+        errorNotice.style.visibility = "hidden";
+      } else {
+        errorNotice.textContent = "";
+        status.textContent = `Loading ${name}…`;
+      }
+      reading += 1;
       updateControls();
-      errorNotice.textContent = "";
-      status.textContent = `Loading ${name}…`;
       try {
         const content = await readFile();
         if (!context.isCurrent()) {
           return;
         }
+        errorNotice.textContent = "";
         editor.value = content;
         // Compare edits in the textarea's LF representation; reading never rewrites the file.
         baseline = editor.value;
@@ -484,6 +579,7 @@ export function renderWorkspaceFiles(
         }
         const cause = requestFailure(failure);
         if (cause.status === 401) {
+          errorNotice.textContent = "";
           context.onExpired();
           return;
         }
@@ -501,9 +597,18 @@ export function renderWorkspaceFiles(
           loaded = false;
         }
         status.textContent = canCreate ? missingText() : "";
-        errorNotice.textContent = canCreate ? "" : fileError(cause, false, failure);
+        errorNotice.replaceChildren(...(canCreate ? [] : fileError(cause, false, failure)));
+        // Retry never replaces unsaved edits or settles an unknown save. A file that holds
+        // either waits for its own Reload, and Retry reads without Reload's discard, so edits
+        // kept from an earlier visit come back.
+        if (unanswered(cause.status) && !outcomeUnknown && editor.value === (baseline ?? "")) {
+          unreached.set(name, load);
+        }
       } finally {
+        reading -= 1;
         if (context.isCurrent()) {
+          retrying = false;
+          errorNotice.style.visibility = "";
           pending = false;
           writing = false;
           updateControls();
@@ -511,7 +616,10 @@ export function renderWorkspaceFiles(
           // A version change during this request may have been answered by the old version.
           if (refreshAfterPending) {
             refreshAfterPending = false;
-            void refresh();
+            startReads(refresh);
+          }
+          if (!reading) {
+            showUnreached();
           }
         }
       }
@@ -570,9 +678,9 @@ export function renderWorkspaceFiles(
           context.onExpired();
           return;
         }
-        outcomeUnknown = writeOutcomeUnknown(cause.status);
+        outcomeUnknown = unanswered(cause.status);
         status.textContent = "";
-        errorNotice.textContent = fileError(cause, true, failure);
+        errorNotice.replaceChildren(...fileError(cause, true, failure));
       } finally {
         if (context.isCurrent()) {
           pending = false;
@@ -582,7 +690,7 @@ export function renderWorkspaceFiles(
           // A version change during this request may have been answered by the old version.
           if (refreshAfterPending) {
             refreshAfterPending = false;
-            void refresh();
+            startReads(refresh);
           }
         }
       }
@@ -713,10 +821,6 @@ export function renderWorkspaceFiles(
       operateAnswered = true;
       applyOperate(allowed);
     },
-    refresh: () => {
-      for (const refresh of refreshers) {
-        void refresh();
-      }
-    },
+    refresh: () => startReads(...refreshers),
   };
 }

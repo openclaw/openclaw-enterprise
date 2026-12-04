@@ -87,31 +87,27 @@
 {{- fail (printf "%s must be a Kubernetes resource name of at most 253 characters" .label) -}}
 {{- end -}}
 {{- end -}}
-{{- /* Shared repository inputs. Only an explicit delivery selection, broker or OpenShell listener activates them. */ -}}
+
+{{- define "openclaw.channelEgress.slotName" -}}
+{{- printf "channel-egress-%s-%d" (.gatewayName | sha256sum | trunc 12) (int .port) -}}
+{{- end -}}
 {{- define "openclaw.repositoryCredentials.gitEnabled" -}}
-{{- $credentials := .Values.repositoryCredentials -}}
-{{- if eq $credentials.delivery "credential-proxy" -}}
-{{- if $credentials.enabled -}}
-{{- fail "repositoryCredentials.delivery credential-proxy requires the repository broker disabled; drain existing broker sessions before switching" -}}
-{{- end -}}
-{{- if ne $credentials.authority "prepared-git" -}}
-{{- fail "repositoryCredentials.delivery credential-proxy requires authority prepared-git" -}}
-{{- end -}}
-true
-{{- else if $credentials.delivery -}}
-{{- fail "repositoryCredentials.delivery must be empty or credential-proxy" -}}
-{{- else if or $credentials.enabled .Values.openshellGit.enabled -}}
+{{- if .Values.repositoryCredentials.enabled -}}
 true
 {{- end -}}
 {{- end -}}
 {{- define "openclaw.validate" -}}
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled -}}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . -}}
+{{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName -}}
 {{- if or (gt (len .Release.Namespace) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .Release.Namespace)) -}}
 {{- fail "Helm release namespace must be a DNS-1123 label of at most 63 characters" -}}
 {{- end -}}
 {{- if hasKey .Values "integrations" -}}{{- fail "integrations is retired; configure ChatGPT packaging under backend.chatgpt" -}}{{- end -}}
+{{- if or (hasKey .Values "egressAuthority") (hasKey .Values "openshellGit") -}}{{- fail "egressAuthority and openshellGit are retired; select native TokenService delivery in Installation configuration" -}}{{- end -}}
+{{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
+{{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
@@ -183,8 +179,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if or (ne (len $binding) 2) (not (regexMatch "^ns_[a-zA-Z0-9_-]{1,60}$" (toString $binding.namespaceId))) (not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString $binding.uid))) -}}
 {{- fail "preprovisionedNamespace requires exactly namespaceId and Kubernetes uid" -}}
 {{- end -}}
-{{- if or $.Values.executionCluster.enabled (not $.Values.gatewayRouting.enabled) (ne $.Values.gatewayRouting.serviceType "ClusterIP") (not (or $.Values.egressAuthority.enabled $.Values.openshellGit.enabled)) $.Values.auth.google.enabled $.Values.auth.oidc.enabled (ne $.Values.auth.passwordSignIn "all") $.Values.agentNativeAdmin.enabled -}}
-{{- fail "preprovisionedNamespace requires the closed single-cluster OpenShell canary: private gateway routing, egress or OpenShell Git authority, disposable password operator and no external login or native admin" -}}
+{{- if or $.Values.executionCluster.enabled (not $.Values.gatewayRouting.enabled) (ne $.Values.gatewayRouting.serviceType "ClusterIP") $.Values.auth.google.enabled $.Values.auth.oidc.enabled (ne $.Values.auth.passwordSignIn "all") $.Values.agentNativeAdmin.enabled -}}
+{{- fail "preprovisionedNamespace requires the closed single-cluster OpenShell canary: private gateway routing, disposable password operator and no external login or native admin" -}}
 {{- end -}}
 {{- end -}}
 {{- if not (or (kindIs "invalid" $googleLists.allowedDomains) (kindIs "slice" $googleLists.allowedDomains)) -}}{{- fail "auth.google.allowedDomains must be a list of DNS domain names" -}}{{- end -}}
@@ -203,10 +199,6 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if eq $google.clientIdKey $google.clientSecretKey -}}{{- fail "auth.google client ID and client secret must use different Secret keys" -}}{{- end -}}
 {{- if ne $baseUrl.scheme "https" -}}{{- fail "auth.google requires an HTTPS auth.baseUrl" -}}{{- end -}}
 {{- if .Values.agentNativeAdmin.enabled -}}{{- fail "auth.google requires agentNativeAdmin.enabled: false; Google native browser access is not supported" -}}{{- end -}}
-{{- if not (or (kindIs "invalid" $google.egressCidrs) (kindIs "slice" $google.egressCidrs)) -}}{{- fail "auth.google.egressCidrs must be a list of IPv4 CIDRs; leave it unset, or set [] in a values file or with --set-json, for HTTPS egress to any non-link-local address" -}}{{- end -}}
-{{- range $cidr := $google.egressCidrs -}}
-{{- include "openclaw.requireIpv4Cidr" (dict "label" "auth.google.egressCidrs" "cidr" $cidr) -}}
-{{- end -}}
 {{- end -}}
 {{- $oidcCa := default dict $oidc -}}
 {{- if and (hasKey $oidcCa "enrollment") (not $oidcCa.enabled) -}}{{- fail "auth.oidc.enrollment requires auth.oidc.enabled: true" -}}{{- end -}}
@@ -254,10 +246,6 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- /* The API trims the display name and uses its default when nothing is left. RE2's \p{C} has no unassigned code points, which the API refuses at startup; a positive class would instead refuse characters newer than Helm's Unicode tables that the API accepts, such as new emoji. */ -}}
 {{- $displayName := regexReplaceAll $jsTrim (toString (default "" $oidc.displayName)) "" -}}
 {{- if and $displayName (not (regexMatch "^[^\\p{C}\\p{Zl}\\p{Zp}]{1,40}$" $displayName)) -}}{{- fail "auth.oidc.displayName must be 1 to 40 printable characters" -}}{{- end -}}
-{{- if not (or (kindIs "invalid" $oidc.egressCidrs) (kindIs "slice" $oidc.egressCidrs)) -}}{{- fail "auth.oidc.egressCidrs must be a list of IPv4 CIDRs; leave it unset, or set [] in a values file or with --set-json, for HTTPS egress to any non-link-local address" -}}{{- end -}}
-{{- range $cidr := $oidc.egressCidrs -}}
-{{- include "openclaw.requireIpv4Cidr" (dict "label" "auth.oidc.egressCidrs" "cidr" $cidr) -}}
-{{- end -}}
 {{- end -}}
 {{- $proxy := default dict .Values.api.trustedProxy -}}
 {{- $preset := toString (default "" $proxy.preset) -}}
@@ -325,7 +313,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- fail "installation.name must follow the Name rule: 1 to 200 characters, with no leading or trailing whitespace and no control characters or line or paragraph separators" -}}
 {{- end -}}
 {{- if .Release.IsInstall -}}
-{{- $secret := required "bootstrap.credentials.secretName must reference a precreated Secret" .Values.bootstrap.credentials.secretName -}}
+{{- $secret := required "Set bootstrap.credentials.secretName. Use an unused name with occ installation install. Direct Helm and --bootstrap-credentials=existing require a precreated Secret in the release namespace." .Values.bootstrap.credentials.secretName -}}
 {{- include "openclaw.requireString" (dict "label" "bootstrap.credentials.secretName" "value" $secret) -}}
 {{- if or (gt (len $secret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secret)) -}}
 {{- fail "bootstrap.credentials.secretName must be a DNS subdomain of at most 253 characters" -}}
@@ -430,8 +418,11 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.executionCluster.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/execution" -}}
 {{- end -}}
+{{- if $repositoryRegistry -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/repository-registry" -}}
+{{- end -}}
 {{- if $repositoryGit -}}
-{{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/repository-registry" "/var/run/secrets/kubernetes.io/serviceaccount") -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/var/run/secrets/kubernetes.io/serviceaccount" -}}
 {{- if $repositoryBroker -}}
 {{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/repository-ca" "/run/openclaw/repository-control") -}}
 {{- end -}}
@@ -445,22 +436,19 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.openshell.clientSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
 {{- end -}}
-{{- if .Values.egressAuthority.enabled -}}
-{{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/egress/tls" "/etc/openclaw/egress/issuer") -}}
-{{- end -}}
-{{- if .Values.preparedGitHub.custodySecretName -}}
-{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/prepared-github" -}}
-{{- if .Values.preparedGitHub.issuerCaConfigMapName -}}
-{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/prepared-github-issuer" -}}
-{{- end -}}
-{{- end -}}
-{{- if .Values.openshellGit.enabled -}}
-{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-git" -}}
+{{- if .Values.backend.openshell.operatorSecretName -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-operator" -}}
 {{- end -}}
 {{- if .Values.gatewayRouting.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-api-key" -}}
 {{- if or (not .Values.gatewayRouting.issuerRef.name) .Values.gatewayRouting.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-ca" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/runtime-audit-tls" "/etc/openclaw/runtime-audit-ca") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-audit" -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}
@@ -485,29 +473,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if or (not $execution.apiKubeconfigSecretName) (not $execution.workerKubeconfigSecretName) (eq $execution.apiKubeconfigSecretName $execution.workerKubeconfigSecretName) -}}
 {{- fail "executionCluster requires separate API and worker kubeconfig Secrets" -}}
 {{- end -}}
-{{- if or (not $execution.apiCidrs) (not $execution.kubeconfigKey) -}}
-{{- fail "executionCluster requires explicit API CIDRs and kubeconfig key" -}}
-{{- end -}}
+{{- if not $execution.kubeconfigKey -}}{{- fail "executionCluster requires a kubeconfig key" -}}{{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "executionCluster.kubeconfigKey" "value" $execution.kubeconfigKey) -}}
-{{- if or (not (regexMatch "^[1-9][0-9]{0,4}$" (toString $execution.apiPort))) (gt (int $execution.apiPort) 65535) -}}
-{{- fail "executionCluster.apiPort must be an integer TCP port from 1 to 65535" -}}
-{{- end -}}
-{{- range $cidr := $execution.apiCidrs -}}
-{{- $value := toString $cidr -}}
-{{- if regexMatch "^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])){3}/([1-9]|[12][0-9]|3[0-2])$" $value -}}
-{{- else if regexMatch "^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$" $value -}}
-{{- $addr := first (splitList "/" $value) -}}
-{{- $tail := regexFind ":(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}$" $addr -}}
-{{- range $octet := splitList "." (default ":0.0.0.0" $tail | trimPrefix ":") -}}
-{{- if gt (int $octet) 255 -}}{{- fail "executionCluster.apiCidrs contains an invalid IPv6 address" -}}{{- end -}}
-{{- end -}}
-{{- $hex := ternary (printf "%s:0:0" (trimSuffix $tail $addr)) $addr (ne $tail "") -}}
-{{- $groups := len (regexFindAll "[0-9A-Fa-f]+" $hex -1) -}}
-{{- if or (not (regexMatch "^(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?)?$" $hex)) (ternary (gt $groups 7) (ne $groups 8) (contains "::" $hex)) -}}{{- fail "executionCluster.apiCidrs contains an invalid IPv6 address" -}}{{- end -}}
-{{- else -}}
-{{- fail "executionCluster.apiCidrs requires an explicit IPv4 or IPv6 CIDR with a nonzero prefix" -}}
-{{- end -}}
-{{- end -}}
 {{- end -}}
 {{- /* YAML and --set read yes/no, true/false, or a bare number as a boolean or number. An unquoted name would mount ConfigMap "true" or skip the theme. */ -}}
 {{- if kindIs "map" .Values.api.consoleTheme -}}
@@ -539,6 +506,21 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- range $index, $cidr := $egress.excludedCidrs -}}
 {{- include "openclaw.networkPolicy.cidr" (dict "name" (printf "channelEgress.excludedCidrs[%d]" $index) "value" $cidr) -}}
 {{- end -}}
+{{- if gt (len $egress.upstreamProxies) 32 -}}{{- fail "channelEgress.upstreamProxies accepts at most 32 endpoints" -}}{{- end -}}
+{{- $seenProxies := dict -}}
+{{- range $index, $proxy := $egress.upstreamProxies -}}
+{{- if or (not (kindIs "map" $proxy)) (not (regexMatch "^https?://[^/@[:space:]]+$" (toString $proxy.url))) (hasKey $seenProxies (toString $proxy.url)) -}}{{- fail "channelEgress.upstreamProxies requires unique HTTP/HTTPS endpoints without credentials" -}}{{- end -}}
+{{- $_ := set $seenProxies (toString $proxy.url) true -}}
+{{- if or (not $proxy.addresses) (gt (len $proxy.addresses) 16) -}}{{- fail "each channel upstream proxy requires 1 to 16 IPv4 /32 addresses" -}}{{- end -}}
+{{- range $address := $proxy.addresses -}}
+{{- if not (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+/32$" (toString $address)) -}}{{- fail "channel upstream proxy addresses must be IPv4 /32 CIDRs" -}}{{- end -}}
+{{- include "openclaw.networkPolicy.cidr" (dict "name" (printf "channelEgress.upstreamProxies[%d].addresses" $index) "value" $address) -}}
+{{- end -}}
+{{- end -}}
+{{- if $egress.proxyTrust.caSecretName -}}
+{{- include "openclaw.validateResourceName" (dict "label" "channelEgress.proxyTrust.caSecretName" "value" $egress.proxyTrust.caSecretName) -}}
+{{- include "openclaw.validateSecretKey" (dict "label" "channelEgress.proxyTrust.caKey" "value" $egress.proxyTrust.caKey) -}}
+{{- end -}}
 {{- if or (lt (int $egress.listenerPortStart) 1024) (gt (int $egress.listenerPortEnd) 65535) (lt (int $egress.listenerPortEnd) (int $egress.listenerPortStart)) (gt (sub (int $egress.listenerPortEnd) (int $egress.listenerPortStart)) 61) -}}
 {{- fail "channelEgress requires a range of at most 62 Agent listener ports" -}}
 {{- end -}}
@@ -551,18 +533,14 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if has (int $port) (list 19000 19001 19003) -}}{{- fail "channelEgress OCC and inspection ports must not use Envoy administrative ports" -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+{{- if and $repositoryGit (not $repositoryRegistry) -}}
+{{- fail "repositoryCredentials.registryConfigMapName is required when enabled" -}}
+{{- end -}}
+{{- if $repositoryRegistry -}}
+{{- include "openclaw.validateResourceName" (dict "label" "repositoryCredentials.registryConfigMapName" "value" $repositoryRegistry) -}}
+{{- include "openclaw.validateSecretKey" (dict "label" "repositoryCredentials.registryKey" "value" .Values.repositoryCredentials.registryKey) -}}
+{{- end -}}
 {{- if $repositoryGit -}}
-{{- if .Values.openshellGit.enabled -}}
-{{- if ne .Values.openshellGit.mode "protected" -}}
-{{- fail "openshellGit.mode must be protected; drain the earlier broker trial on its original owner before switching" -}}
-{{- end -}}
-{{- if $repositoryBroker -}}
-{{- fail "protected Git requires the repository broker disabled (repositoryCredentials.enabled: false); drain existing broker sessions before switching" -}}
-{{- end -}}
-{{- if ne .Values.repositoryCredentials.authority "prepared-git" -}}
-{{- fail "openshellGit requires repositoryCredentials.authority prepared-git" -}}
-{{- end -}}
-{{- end -}}
 {{- $credentials := .Values.repositoryCredentials -}}
 {{- if ne $credentials.authority "prepared-git" -}}
 {{- fail "GitHub App signing gateway retired: stop admissions and drain accepted work on its original owner before switching to authority prepared-git and worker Token Service custody; do not transfer keys or replay uncertain work" -}}
@@ -573,15 +551,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if and (eq $credentials.authority "prepared-git") (not $credentials.preparedCustodySecretName) -}}
 {{- fail "repositoryCredentials.preparedCustodySecretName is required for prepared-git" -}}
 {{- end -}}
-{{- $registryName := required "repositoryCredentials.registryConfigMapName is required when enabled" $credentials.registryConfigMapName -}}
-{{- include "openclaw.validateResourceName" (dict "label" "repositoryCredentials.registryConfigMapName" "value" $registryName) -}}
-{{- include "openclaw.validateSecretKey" (dict "label" "repositoryCredentials.registryKey" "value" $credentials.registryKey) -}}
 {{- with $credentials.preparedProviderCaConfigMapName -}}
 {{- include "openclaw.validateResourceName" (dict "label" "repositoryCredentials.preparedProviderCaConfigMapName" "value" .) -}}
-{{- end -}}
-{{- if not $credentials.upstreamCidrs -}}{{- fail "repositoryCredentials.upstreamCidrs must contain approved provider IPv4 CIDRs" -}}{{- end -}}
-{{- range $cidr := $credentials.upstreamCidrs -}}
-{{- include "openclaw.requireIpv4Cidr" (dict "label" "repositoryCredentials.upstreamCidrs" "cidr" $cidr) -}}
 {{- end -}}
 {{- if $repositoryBroker -}}
 {{- include "openclaw.validateImageReference" (dict "label" "repositoryCredentials.image" "image" $credentials.image) -}}
@@ -716,15 +687,13 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $routing := .Values.gatewayRouting -}}
 {{- $roles := list -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
-{{- if .Values.egressAuthority.enabled -}}
-{{- $roles = concat $roles (list (list "egressAuthority.tlsSecretName" .Values.egressAuthority.tlsSecretName) (list "egressAuthority.issuerSecretName" .Values.egressAuthority.issuerSecretName)) -}}
+{{- $roles = append $roles (list "backend.openshell.operatorSecretName" .Values.backend.openshell.operatorSecretName) -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
+{{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
 {{- end -}}
-{{- if .Values.openshellGit.enabled -}}
-{{- $roles = append $roles (list "openshellGit.tlsSecretName" .Values.openshellGit.tlsSecretName) -}}
-{{- end -}}
-{{- if .Values.preparedGitHub.custodySecretName -}}
-{{- if not .Values.egressAuthority.enabled -}}{{- fail "preparedGitHub custody requires egressAuthority.enabled" -}}{{- end -}}
-{{- $roles = append $roles (list "preparedGitHub.custodySecretName" .Values.preparedGitHub.custodySecretName) -}}
 {{- end -}}
 {{- if and $routing.enabled (not $routing.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
@@ -732,6 +701,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if $routing.enabled -}}{{- $roles = append $roles (list "gatewayRouting.tlsSecretName" (include "openclaw.gatewayRouting.tlsSecretName" .)) -}}{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}{{- $roles = append $roles (list "backend.chatgpt.secretName" .Values.backend.chatgpt.secretName) -}}{{- end -}}
 {{- $roles = append $roles (list "database.caSecretName" .Values.database.caSecretName "ca") -}}
+{{- /* Channel egress grants the Worker read access to the whole CA Secret in Envoy's namespace. */ -}}
+{{- if and .Values.channelEgress.enabled (eq .Values.channelEgress.envoyNamespace .Release.Namespace) -}}
+{{- $roles = append $roles (list "channelEgress.proxyTrust.caSecretName" .Values.channelEgress.proxyTrust.caSecretName "ca") -}}
+{{- end -}}
 {{- if $routing.enabled -}}
 {{- if $routing.sandbox.enabled -}}{{- $roles = append $roles (list "gatewayRouting.sandbox.tlsSecretName" $routing.sandbox.tlsSecretName) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "gatewayRouting.apiKeySecretName" $routing.apiKeySecretName) (list "gatewayRouting.caSecretName" $routing.caSecretName "ca")) -}}
@@ -900,16 +873,27 @@ capabilities:
 {{- $raw -}}
 {{- end -}}
 
-{{/* Each listener the chart routes through a Service: its port, or disabled. API and worker
-     startup and the upgrade check refuse an Installation listener on another port, not on
-     all addresses, without the chart listener (finding 2213), or naming TLS or issuer files
-     other than the chart's mounts. The chart-owned private Gateway expectation also checks
-     selected Kubernetes routing against the rendered resource identity and hostname. */}}
+{{/* A revision stores its destination once. Only the Pod listener can move on upgrade. */}}
+{{- define "openclaw.runtimeAuditServicePort" -}}10445{{- end -}}
+
+{{- define "openclaw.runtimeAuditListenerPort" -}}
+{{- $ports := list (int .Values.api.port) -}}
+{{- if .Values.metrics.enabled -}}
+{{- $ports = append $ports (int .Values.metrics.port) -}}
+{{- end -}}
+{{- range $candidate := list 10445 10446 10447 -}}
+{{- if not (has $candidate $ports) -}}
+{{- $candidate -}}
+{{- break -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The chart-owned private Gateway expectation checks selected Kubernetes
+     routing against the rendered resource identity and hostname. */}}
 {{- define "openclaw.listenerEnv" -}}
-{{- range $listener := list (dict "name" "OCC_EGRESS_AUTHORITY_PORT" "label" "egressAuthority.port" "values" .Values.egressAuthority) (dict "name" "OCC_OPENSHELL_GIT_PORT" "label" "openshellGit.port" "values" .Values.openshellGit) }}
-- name: {{ $listener.name }}
-  value: {{ if $listener.values.enabled }}{{ include "openclaw.positiveSafeInteger" (dict "name" $listener.label "value" $listener.values.port "port" true) | quote }}{{ else }}"disabled"{{ end }}
-{{- end }}
+- name: OCC_CHART_STRANDS_BOX_WORKER_READINESS
+  value: {{ if and .Values.strandsBox.workerReadiness .Values.gatewayRouting.enabled }}"enabled"{{ else }}"disabled"{{ end }}
 {{- if .Values.gatewayRouting.enabled }}
 - name: OCC_CHART_GATEWAY_ROUTING
   value: {{ dict "gatewayName" (include "openclaw.gatewayRouting.gatewayName" .) "gatewayNamespace" .Release.Namespace "envoyNamespace" .Values.gatewayRouting.envoyNamespace "hostname" (include "openclaw.gatewayRouting.hostname" .) "defaultHostname" (include "openclaw.gatewayRouting.defaultHostname" .) | toJson | quote }}

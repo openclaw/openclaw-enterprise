@@ -5,6 +5,39 @@ Build from the repository root with `pnpm storybook:install` and
 for example with `python3 -m http.server 6006 --bind 127.0.0.1 --directory
 scripts/console-storybook/dist/site` (on one line).
 
+## GitHub App discovery
+
+These stories simulate GitHub and OCC. Use an inert text file named `sample.pem`.
+Never enter a real key. Repeat the account review and repository edit at phone width.
+
+1. In **Pages / Credentials / Connect a GitHub App**, enter App ID `12345` and
+   choose the file. Select **Verify App**. Check that nothing is selected and the
+   suspended account is unavailable. Cancel and repeat. Approve only `acme`.
+2. Register the Client for Engineering. Open `acme/site`. Check that only
+   Engineering appears. Select **Write** to see the pull request option, then
+   choose **Read** and save. Leave `acme/payroll` unassigned.
+3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
+   Client. Keep Engineering at **Read**. Check the explanations for read-only
+   `handbook` and blocked `payroll`. Use **All installations → Review installations**
+   to approve another account and check that it starts without assignments.
+4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a
+   GitHub App**. Check retry and cancellation. In **OpenShell discovery
+   unavailable**, remove saved access. Check that the empty list describes saved
+   grants and says GitHub was not checked. Open registration and check its Namespace
+   choices and Gateway warning. Verify the App with the sample file. Check that
+   the Console explains the limit of 16 installations and the fixed token URLs.
+   **Register a configured GitHub App with OpenShell** also limits GitHub Clients
+   to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
+5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
+   **Website** label and Read-only selection. Remove and reselect the repository.
+   Check that the selected path remains `acme/site`. Add `acme/docs` and choose
+   **Read/write Git** for both. Check the warning about different pull request
+   permissions. Choose **Read-only Git** for both and check that the warning clears.
+   Select **No GitHub account** to clear the choices. Selecting `acme` again
+   loads its repositories without granting access.
+
+## Repository profiles
+
 Open these maintained stories under **Pages / Agent detail**:
 
 | Story ID                                                | Fixture scenario                 | Check                                                          |
@@ -23,11 +56,22 @@ The shared catalog offers `example/application` as collaborator-only Git access,
 Git repository choices. The existing `RepositoryEditor` and loading/refusal
 stories retain their older profile fixtures.
 
+## Leave an unsaved selection
+
+In the standalone Repository Collaborator preview, open **Channels**, then
+return to **Repositories**. Select `example/application` and scroll up until
+the save actions are out of view. Press Back. The selection stays checked.
+The explanation takes focus, with **Save repository access** and **Cancel**
+in view. Press Shift+Tab to reach **Cancel**. Cancel the edit, then check
+that Back opens **Channels**. Repeat at phone width.
+
 ## Positive and negative checks
 
 1. In the empty story, confirm no selected repositories and a Contributor Agent
-   default. Select application through its checkbox. Save repository access;
-   the request must keep `defaultProfile: "git-full"` and explicitly select
+   default. Open **Configuration** and check that **Repository access** shows
+   **None selected**. Return to **Repositories**, select application through
+   its checkbox and save repository access. The request must keep
+   `defaultProfile: "git-full"` and explicitly select
    `{ repositoryRef: "application", profile: "github-repository" }`. Confirm
    the saved message and selection after visiting Channels and returning.
    API-only must not be selectable.
@@ -35,8 +79,11 @@ stories retain their older profile fixtures.
    awaiting verification**. Discovery must not rewrite the inherited selection,
    send a PATCH, or make Channels unavailable. Once discovery completes,
    **Choose approved access** appears and Save remains disabled. Clear **Use
-   Agent default** for application and choose **Repository collaborator**.
-   Only this explicit edit permits saving collaborator access.
+   Agent default** for application and choose **Contributor**. Only this explicit
+   edit permits saving collaborator access. Save, then choose **Account → Settings**
+   during the ten-second Agent read. Repositories stays open with the edit selected
+   and a wait message. After the saved message, open Settings and go back to confirm
+   the custom collaborator access remains saved.
 3. The Read-only story operates the default radio and repository checkbox through
    the real UI. Confirm Read-only remains selected and Save is disabled. Choose
    an explicit collaborator override: Save succeeds while the default stays
@@ -64,3 +111,67 @@ Both states direct you to your Namespace operator. In the search story, replace
 the query with `application`. Matching repository choices return and the help
 disappears. Compare with **Repository discovery pending** and **Repository
 discovery denied**, which display their own status instead.
+
+## Repository search keyboard
+
+Open **Pages / Create Agent / Repository Exact Search**
+(`pages-create-agent--repository-exact-search`). Search for `application` with
+both exact matches unchecked. Press Down Arrow to focus `omega/application`,
+then press Enter. The checkbox stays unchecked and focused, and the form stays
+open. Press Space to select it. Reset the story and repeat the search.
+The cue names `omega/application` as the next selection.
+Press and hold Enter. Only `omega/application` becomes selected while the key
+repeats, and the cue changes to `zeta/application`.
+
+Release Enter and press Escape. Press Enter once to reopen the results. The cue
+again names `zeta/application`. Release Enter and press it again to select that
+repository. Search for `application-api`. Only `alpha/application-api` matches.
+The search hint shows **2 selected in total** and names that repository as the
+next selection. Return to `application` and check at phone width that you can
+read the next name below the search field even when its row is out of view.
+Select the last two matches. The field now reports **4 selected**.
+
+Reset the story and search for `application` at phone width. The hint starts
+with **In search, Enter selects**. Use Down Arrow and Up Arrow to move through
+the results. Check that you can read the full name of each focused repository
+above the Create Agent buttons.
+
+Reset the story and use Enter to commit text with an input method in the search
+field. Committing text must neither select a repository nor submit the form.
+These checks change the unsaved selection. They do not save the form, create an
+Agent, or grant runtime repository access.
+
+Reset the story. Choose **Service Accounts** under **Authentication method**
+and leave **Service account token Secret** empty. Enter `gpt-4.1` as the model ID.
+Under **Default repository access**, tab to **Contributor** and press Enter.
+Focus and selection stay on **Contributor**. Use the arrow keys to select
+**Read-only** and then **Contributor** again. Press Enter on **Customize access**
+to open it. Tab to **Create and manage issues** and press Enter. The checkbox
+stays checked and focused. Press Space to uncheck it. Press Enter on
+**Create Agent** and check that focus moves to the missing token field.
+
+## First-deployment warning
+
+Open **GitHub repository access** under **Pages / Create Agent**
+(`createGitHubRepositoryGrants`). The story starts with two repositories
+selected. Change one from **Read/write Git** to **Read-only Git** and back.
+Check that the hint describes public metadata reads without credentials and
+the additional requirements for opening pull requests. Choose a registered
+**GitHub App Client** before saving the draft. The
+Client and selected repository access are saved on the Agent; the Console does
+not create a GitHub credential Source. Uncheck both. Before **Create Agent**,
+check the warning about deployment without a repository policy. Select a repository
+again. The warning disappears and **Save Agent draft** returns. **Access profiles**
+retains its existing hint. Open **GitHub repository access with a registered App**
+(`createGitHubClient`) to inspect the selected application repository. The
+**GitHub App Client** list offers the Installation-wide Client and the Client
+registered in Engineering. Select **Engineering repository App** and save the
+draft. This story simulates the Console. It does not mint a token or deploy a
+Source.
+
+Open **Set permissions on a saved draft** under **Pages / Agent detail**
+(`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
+version**, then follow **Set repository permissions**. This story has a profile
+binding and simulated policy data; it does not cover an empty-binding draft or a
+confirmed deny-all policy. Neither story establishes real deployment, policy
+persistence, authorization, or runtime repository access.

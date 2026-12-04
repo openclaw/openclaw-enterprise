@@ -174,6 +174,50 @@ test("a policy reader can inspect repository limits without opening a proposal",
   assert.equal(await repositoryPanel.count(), 0, "no saved policy or delegated repositories");
 });
 
+test("withdrawing legacy repository grants keeps deny-all until the operator resets it", async (t) => {
+  const { fixture, namespace, agent, base } = await createPolicyConsole(t, [], undefined, [
+    { repository: "example/application", access: "read" },
+  ]);
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, undefined, "policy"));
+  const manage = page.getByRole("button", { name: "Manage rules", exact: true });
+  await manage.click();
+  const dialog = page.getByRole("dialog", { name: "Manage network rules" });
+  const reset = dialog.getByRole("button", { name: "Reset legacy repository policy" });
+  await dialog.getByRole("button", { name: "Withdraw saved repository grants" }).click();
+  assert.equal(await reset.count(), 0);
+  await dialog.getByRole("button", { name: "Save deny-all policy" }).click();
+  await page.getByText("Repository policy v3 saved as deny all.", { exact: true }).waitFor();
+  const { policy: withdrawn } = (await fixture.request("GET", base)).data;
+  assert.deepEqual(withdrawn.repositoryNetworkPolicy, []);
+  assert.deepEqual(pathRequests(requests, "PUT", base)[0]?.body, {
+    expectedVersion: withdrawn.version - 1,
+    additions: [],
+    repositoryNetworkPolicy: [],
+  });
+
+  // Opening or canceling the review must leave the saved deny-all policy intact.
+  await manage.click();
+  await reset.click();
+  await dialog.getByRole("button", { name: "Back to editing" }).click();
+  assert.equal(await hasFocus(reset), true);
+  assert.equal(pathRequests(requests, "PUT", base).length, 1);
+  await reset.click();
+  await dialog.getByRole("button", { name: "Reset policy", exact: true }).click();
+  await page.getByText("Legacy repository policy reset.", { exact: true }).waitFor();
+  const { policy: cleared } = (await fixture.request("GET", base)).data;
+  assert.equal(Object.hasOwn(cleared, "repositoryNetworkPolicy"), false);
+  assert.equal(cleared.version, withdrawn.version + 1);
+  assert.deepEqual(pathRequests(requests, "PUT", base)[1]?.body, {
+    expectedVersion: withdrawn.version,
+    additions: withdrawn.additions,
+    repositoryNetworkPolicy: [],
+    resetLegacyRepositoryPolicy: true,
+  });
+  assert.equal(pathRequests(requests, "POST", `${base}/apply`).length, 0);
+});
+
 test("the Policy denials page controls policy editing and disabling preserves saved rules", async (t) => {
   const { fixture, namespace, agent, base } = await createPolicyConsole(t, grants);
   assert.equal(

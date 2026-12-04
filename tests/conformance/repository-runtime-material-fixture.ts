@@ -6,17 +6,17 @@ import {
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { encodeRepositoryCredentialSessionFiles } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 
 import type {
   AgentRevision,
   ComputeAgentBinding,
   ComputeRevisionContext,
-  LegacyEgressProxyDriver,
   HarnessExecutionMode,
   OpenClawConfigurationValue,
   RepositoryCredentialRuntimeBinding,
   RepositoryCredentialSessionFiles,
+  RepositoryRevisionState,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import type { GatewayNodeEnrollment } from "../../apps/controller/src/gateway/node-enrollment-client.ts";
@@ -31,11 +31,8 @@ import {
 } from "./repository-runtime-material-kubernetes-fixture.ts";
 
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] };
-type MutableBindings = Omit<
-  Mutable<NonNullable<AgentRevision["repositoryCredentials"]>>,
-  "bindings"
-> & {
-  bindings: Mutable<NonNullable<AgentRevision["repositoryCredentials"]>["bindings"][number]>[];
+type MutableBindings = Omit<Mutable<RepositoryRevisionState>, "bindings"> & {
+  bindings: Mutable<RepositoryRevisionState["bindings"][number]>[];
 };
 export type MaterialRevision = Omit<
   Mutable<AgentRevision>,
@@ -96,7 +93,6 @@ interface ComputeFixturePorts {
     network: Mutable<KubernetesComputeDriverOptions["network"]>;
   };
   apiClients: Promise<KubernetesMaterialClients>;
-  readonly proxyDriver: LegacyEgressProxyDriver | undefined;
   waitBeforeRetry: () => Promise<void>;
   sandboxDriver:
     | {
@@ -119,10 +115,6 @@ interface ComputeFixturePorts {
     ownership: ReturnType<ComputeFixturePorts["pluginRuntimeOwnership"]>,
     namespace: { name: string; plane: "execution" },
   ): Omit<FixtureSecret, "data">;
-  validateRevisionExecution(
-    revision: AgentRevision,
-    context?: Pick<ComputeRevisionContext, "currentEgressInstallation">,
-  ): void;
   codexLaunch(revision: AgentRevision, sandbox: SandboxDriver | undefined): CodexLaunch;
   pluginRuntimeSnapshot(
     revision: AgentRevision,
@@ -140,10 +132,6 @@ export function computeFixturePorts(driver: KubernetesComputeDriver): ComputeFix
     "pluginRuntimeOwnership" in instance && typeof instance.pluginRuntimeOwnership === "function",
   );
   assert.ok("manifest" in instance && typeof instance.manifest === "function");
-  assert.ok(
-    "validateRevisionExecution" in instance &&
-      typeof instance.validateRevisionExecution === "function",
-  );
   assert.ok("codexLaunch" in instance && typeof instance.codexLaunch === "function");
   assert.ok(
     "pluginRuntimeSnapshot" in instance && typeof instance.pluginRuntimeSnapshot === "function",

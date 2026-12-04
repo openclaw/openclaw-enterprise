@@ -15,18 +15,14 @@ A caller enrolls a credential through the authenticated Namespace Source API. Th
 - Trigger: Source POST with write-only `secret`, exact GET or PATCH, Namespace list, or exact DELETE.
 - Source: `apps/controller/src/http/credential-sources.ts:credentialSourceHandlers`
 - Source: `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`
-- Source: `apps/controller/src/drivers/token-service/occ.ts:createSource`
+- Source: `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
 - Permissions: collection `credential_source:create`; exact Source `read`, `update`, or `delete`. Listing requires Namespace `read` and filters by exact Source `read`.
 - Context: a ready Namespace for enrollment and a selected TokenService instance for credential operations. Metadata reads do not require TokenService availability.
 
 ## Flow
 
 ```mermaid
----
-config:
-  htmlLabels: true
----
-flowchart TB
+graph TD
   A["<b>Source API</b><br/>Write-only credential"] --> B["<b>OCC</b><br/>Authorize and audit request"]
   B --> C["<b>TokenService</b><br/>Create Source and credential"]
   C -->|commit ready Source| D["<b>OCC</b><br/>Grant creator and audit separately"]
@@ -51,11 +47,15 @@ flowchart TB
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
 
-Startup binds the selected TokenService instance to the Secret Driver's Installation-private store and the PostgreSQL Source catalog. API composition takes the `credential_proxy_delivery` capability from the validated registration with `require`, so it can bind update notifications before Sandbox selection. Worker installs TokenService for Source resolution and does not bind the native Proxy’s Source placement resolver. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
+Startup binds the selected TokenService instance to the Secret Driver's private store and the PostgreSQL Source catalog. The Source address includes the owning Namespace. The store sits outside the Namespace's workload Secrets. API composition takes the `credential_proxy` capability from the validated registration with `require`, so it can bind update notifications before Sandbox selection. Worker installs TokenService for Source resolution and does not bind the native Proxy’s Source placement resolver. A Source pins the TokenService instance that created it. Changing Driver selection does not transfer custody.
 
 ### 2. Create the Source
 
-`packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ.ts:createSource`
+`packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:createSource`
+
+Both Drivers use [`buildStaticSource`](../../apps/controller/src/drivers/token-service/source-metadata.ts)
+to record the same nonsecret fields. Each Driver sets the creation time when it
+saves the Source and stores the credential in its own backend.
 
 The OCC Source manager authorizes the collection request, then checks the ready Namespace and approved provider preset. It commits registration intent and releases its locks before calling TokenService. TokenService assigns the Source ID, creates the canonical ready record and private credential in its own operation, commits its PostgreSQL transaction, and returns the Source. OCC uses the returned Source to commit creator IAM and completion audit separately. An operation admitted before IAM revocation may finish after revocation. The credential never enters public metadata, Namespace Secret references, logs, or audit details.
 
@@ -63,7 +63,7 @@ An uncertain private-store write can leave material without a Source record. A f
 
 ### 3. Read or update the Source
 
-`packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ.ts:updateSource`
+`packages/occ/src/managed-credential-sources.ts:updateManagedCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`
 
 After exact IAM authorization, OCC reads Source metadata directly from the shared PostgreSQL catalog. Namespace listing filters catalog records by exact Source read authority. These reads work when TokenService is unavailable; they do not resolve credentials or prove live credential readiness. Any request for a usable credential goes through TokenService. OCC separately validates `config.provider_preset`; a Source without an approved preset supplies no destination authority. An effective preset change requires an unbound Source and a separate request from credential replacement. OCC commits policy-only changes with the unbound check and audit in its own transaction.
 
@@ -71,7 +71,7 @@ For a credential change, OCC commits intent and releases its locks before it cal
 
 ### 4. Retire the Source
 
-`packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`, `apps/controller/src/drivers/token-service/occ.ts:removeSource`
+`packages/occ/src/managed-credential-sources.ts:deleteCredentialSource`, `apps/controller/src/drivers/token-service/occ/driver.ts:removeSource`
 
 OCC authorizes exact DELETE, refuses blocking references, and commits `deleting` and retirement intent. It releases its locks before Driver calls. If a Proxy is selected, OCC asks it to retire the owned delivery copy and profile first. If that call fails, the Source stays `deleting` and TokenService keeps custody for a retry. After retirement succeeds, or when no Proxy is selected, TokenService locks the Namespace and Source in its own transaction, rechecks references, erases private material, and deletes the Source and its IAM bindings. TokenService returns the actual removed AccessBindings, and OCC records them in completion audit separately. An uncertain removal can leave `deleting` for retry. If TokenService commits before completion audit fails, the Source and its exact IAM bindings are gone. A retry can return `403` if the caller lost delete authority, or `404` if still authorized. Retirement intent remains.
 

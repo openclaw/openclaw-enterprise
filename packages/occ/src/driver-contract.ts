@@ -21,6 +21,22 @@ export function capability(value: unknown): value is DriverCapability {
   return typeof value === "string" && DRIVER_CAPABILITIES.some((candidate) => candidate === value);
 }
 
+function validClientScopes(value: unknown): boolean {
+  const scopes = asRecord(value);
+  return (
+    scopes !== undefined &&
+    Object.entries(scopes).every(([purpose, supported]) => {
+      if ((purpose !== "oauth2" && purpose !== "github-app") || !Array.isArray(supported)) {
+        return false;
+      }
+      return (
+        new Set(supported).size === supported.length &&
+        supported.every((scope) => scope === "installation" || scope === "namespace")
+      );
+    })
+  );
+}
+
 export function driverHasCapabilityContract(driver: Driver): boolean {
   const candidate = driver as unknown as Record<string, unknown>;
   if (driver.capability === "iam") {
@@ -60,75 +76,33 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "token_service") {
-    return [
-      "createSource",
-      "updateSource",
-      "resolveCredential",
-      "forceRefresh",
-      "getRefreshStatus",
-      "removeSource",
-    ].every((operation) => typeof candidate[operation] === "function");
+    return (
+      [
+        "registerClientSecret",
+        "updateClientSecret",
+        "resolveClientSecret",
+        "removeClientSecret",
+        "createSource",
+        "updateSource",
+        "resolveCredential",
+        "forceRefresh",
+        "getRefreshStatus",
+        "removeSource",
+      ].every((operation) => typeof candidate[operation] === "function") &&
+      ((candidate.prepareClientSecret === undefined &&
+        candidate.recoverClientSecret === undefined) ||
+        (typeof candidate.prepareClientSecret === "function" &&
+          typeof candidate.recoverClientSecret === "function")) &&
+      validClientScopes(candidate.clientScopes)
+    );
   }
-  if (driver.capability === "credential_proxy_delivery") {
+  if (driver.capability === "credential_proxy") {
     return (
       ["deployProxy", "configureDeployment", "getDeploymentStatus", "removeDeployment"].every(
         (operation) => typeof candidate[operation] === "function",
       ) &&
       (candidate.notifyCredentialUpdated === undefined ||
         typeof candidate.notifyCredentialUpdated === "function")
-    );
-  }
-  if (driver.capability === "credential_proxy") {
-    const control = asRecord(candidate.sourceControl);
-    const reduction = asRecord(candidate.policyReduction);
-    return (
-      (candidate.bindExchange === undefined || typeof candidate.bindExchange === "function") &&
-      (candidate.bindRepositoryGit === undefined ||
-        typeof candidate.bindRepositoryGit === "function") &&
-      (candidate.policyReduction === undefined ||
-        ((reduction?.version === 1 ||
-          (reduction?.version === 2 && typeof reduction.assertAvailable === "function")) &&
-          typeof reduction.apply === "function" &&
-          typeof reduction.observe === "function")) &&
-      control !== undefined &&
-      typeof control.assertAvailable === "function" &&
-      Array.isArray(control.providers) &&
-      (control.providers.length > 0 || typeof candidate.bindRepositoryGit === "function") &&
-      control.providers.every((value) => {
-        const provider = asRecord(value);
-        return (
-          provider !== undefined &&
-          [
-            "normalizeConfig",
-            "normalizeGrant",
-            "routes",
-            "classify",
-            "inject",
-            "protectResponse",
-          ].every((operation) => typeof provider[operation] === "function")
-        );
-      }) &&
-      ["configureRevision", "wiringStatus", "verifyInstallation", "removeRevision"].every(
-        (operation) => typeof candidate[operation] === "function",
-      )
-    );
-  }
-  if (driver.capability === "credential_gateway") {
-    return [
-      "listSourceTypes",
-      "validateSourceConfig",
-      "registerSource",
-      "updateSource",
-      "sourceStatus",
-      "removeSource",
-      "attachForRevision",
-      "attachmentStatus",
-      "withdraw",
-    ].every((operation) => typeof candidate[operation] === "function");
-  }
-  if (driver.capability === "credential_refresh") {
-    return ["configureRefresh", "rotate", "refreshStatus", "removeRefresh"].every(
-      (operation) => typeof candidate[operation] === "function",
     );
   }
   if (driver.capability === "service_account") {
@@ -190,6 +164,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&
+      typeof candidate.directoryContextSchema === "function" &&
       typeof candidate.lookupDirectory === "function" &&
       (candidate.validateCredentials === undefined ||
         typeof candidate.validateCredentials === "function")
@@ -255,7 +230,6 @@ function sandboxHarnessContract(candidate: Record<string, unknown>): boolean {
 function sandboxPolicyContract(candidate: Record<string, unknown>): boolean {
   const policy = candidate.networkPolicy;
   const methods = [
-    "admitProtectedCodexArtifactPolicy",
     "admitNetworkPolicy",
     "observeNetworkPolicy",
     "applyNetworkPolicy",

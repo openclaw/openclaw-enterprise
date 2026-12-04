@@ -24,7 +24,7 @@ import (
 // controller downloads and network-policy probes, which only a real cluster proves
 // (see dev-up-openshell-k3d-real and local-first-agent-openshell-k3d-real).
 
-const profileTestDigest = "sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5"
+const profileTestDigest = "sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
 
 // fakeProfileCommands puts fake binaries on PATH. Each records its arguments and
 // answers only the listed cases, so a step that issues a new command fails.
@@ -186,11 +186,9 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 
 	var installation struct {
 		Drivers struct {
-			CredentialGateway struct {
-				Configuration struct {
-					Binaries []string `yaml:"binaries"`
-				} `yaml:"configuration"`
-			} `yaml:"credential_gateway"`
+			TokenService struct {
+				ID string `yaml:"id"`
+			} `yaml:"token_service"`
 			Sandbox struct {
 				Configuration struct {
 					StartupDelayMs *int `yaml:"startupDelayMs"`
@@ -224,12 +222,8 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if sandbox.StartupDelayMs != nil {
 		t.Fatalf("development must use observed readiness without a fixed delay: %d", *sandbox.StartupDelayMs)
 	}
-	if !reflect.DeepEqual(installation.Drivers.CredentialGateway.Configuration.Binaries, []string{
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex",
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-arm64/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/bin/codex",
-		"/usr/local/bin/node",
-	}) {
-		t.Fatalf("unexpected OpenShell credential binary allowlist: %#v", installation.Drivers.CredentialGateway.Configuration.Binaries)
+	if installation.Drivers.TokenService.ID != "occ" || strings.Contains(text, "credential_gateway:") {
+		t.Fatal("the local OpenShell profile must use OCC TokenService for Source enrollment")
 	}
 	// Only OpenShell supervisors may use the tenant callback egress rule.
 	if len(sandbox.Gateway.NetworkPolicyResources) == 0 || !reflect.DeepEqual(
@@ -325,9 +319,9 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 			// Fixed source pins guard the released default; candidate digests deliberately
 			// differ from the containerd manifests returned by the import fixture.
 			sources := []string{
-				"ghcr.io/nvidia/openshell/gateway:0.1.9@sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5",
-				"ghcr.io/nvidia/openshell/sandbox:0.1.9@sha256:e57d07cd6cc1fc314b80368d6b51ec6fbf825fb62cd8f081312941180846866f",
-				"ghcr.io/nvidia/openshell/supervisor:0.1.9@sha256:f1ec231b5dbe5b6a40c33acb2ac847995aabb959a56134ef6d7d7aa4f43199d3",
+				"quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
+				"quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
+				"quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
 			}
 			selection := candidateOpenShellEnvironment()
 			if candidate {
@@ -411,6 +405,7 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 				"--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
 				// One OCC caller serves every Namespace; OpenShell's default of 1000 admissions is too low.
 				`--set=gatewayConfig.openshell\.gateway.mutation_admission_limit_per_caller=5000`,
+				`--set=gatewayConfig.openshell\.gateway.enable_gateway_service_routing=true`,
 				// Only in-cluster OCE components reach the gateway in this profile.
 				"--set=service.type=ClusterIP",
 			} {
@@ -494,7 +489,7 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 // the OpenShell Sandbox Driver source, which owns the labels it forwards to the gateway.
 func sandboxDriverHarnessPodLabelAllowlist(t *testing.T) []string {
 	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell.ts"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell", "driver.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +516,7 @@ func TestOpenShellImageImportRegistersThePodmanRecordedName(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
 	root := t.TempDir()
 	marker := filepath.Join(root, "staged")
-	source := "ghcr.io/nvidia/openshell/gateway@" + profileTestDigest
+	source := "quay.io/ai-openshell/gateway@" + profileTestDigest
 	staging := "openclaw-development/openshell-gateway:occ-dev-owned"
 	recorded := "localhost/" + staging
 	// The first import also loses its stream into the node, so the retry must
@@ -1003,14 +998,14 @@ func TestOpenShellCandidateStartupRejectsBeforeResourceEffects(t *testing.T) {
 "info"|"compose version") ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} ` + badSource + `') ` + response + ` ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} '*) echo ` + selection["OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION"] + ` ;;`,
-						"k3d": "", "kubectl": "", "helm": "",
+						"k3d": "", "kubectl": "", "helm": "", "python3": "", "yq": `"-o=json .") echo '{}' ;;`, "git": "",
 					})
 					err := Up(context.Background(), Options{Repository: root})
 					if err == nil || !strings.Contains(err.Error(), want) {
 						t.Fatalf("expected %q, got %v", want, err)
 					}
 					for _, command := range commands() {
-						if failure == "partial" || failure == "malformed" || (command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
+						if failure == "partial" || failure == "malformed" || (command != "yq -o=json ." && command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
 							t.Fatalf("effect before rejection: %s", command)
 						}
 					}

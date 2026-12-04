@@ -9,6 +9,7 @@ import {
   access,
   chmod,
   lstat,
+  mkdtemp,
   open,
   readFile,
   readdir,
@@ -17,7 +18,8 @@ import {
   rmdir,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startObservabilityPhase } from "./observability-phase-notice.ts";
 import { withStateLock } from "./state-lock.ts";
@@ -33,7 +35,10 @@ type K3dCleanupIdentity = {
   networkID: string;
   volumes: { name: string; createdAt: string }[];
 };
+export type RequireJournal = (present: boolean) => void;
+
 type CleanupAuthority = {
+  requireJournal?: RequireJournal | undefined;
   expectedCleanupOwner?: string;
   expectedCleanupLane?: string;
   expectedStateSha256?: string;
@@ -452,6 +457,66 @@ async function emptyK3dSharedStorage(resource: CleanupResource & { directory: st
   ]);
 }
 
+// k3d cluster delete rewrites the active kubeconfig and removes its per-cluster
+// kubeconfig under XDG_CONFIG_HOME. Give both writes private temporary targets
+// so cleanup never modifies ~/.kube/config or fails on a read-only KUBECONFIG.
+async function deleteK3dClusterWithPrivateConfig(
+  k3d: string,
+  clusterName: string,
+  run: CommandRunner,
+) {
+  const parent = resolve(tmpdir());
+  if (parent.includes(delimiter)) {
+    throw new Error(
+      `Temporary directory for k3d cluster deletion contains the kubeconfig path list separator "${delimiter}". ` +
+        `Set TMPDIR to the absolute path of a writable directory with no "${delimiter}" in the path. Then retry cleanup.`,
+    );
+  }
+  const dir = await mkdtemp(join(parent, "occ-ci-k3d-delete-"));
+  let deleteError: unknown;
+  let failed = false;
+  try {
+    await chmod(dir, 0o700);
+    const config = join(dir, "kubeconfig");
+    const file = await open(
+      config,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      await file.writeFile("apiVersion: v1\nkind: Config\n", "utf8");
+      await file.chmod(0o600);
+    } finally {
+      await file.close();
+    }
+    await run(k3d, ["cluster", "delete", clusterName], {
+      env: {
+        ...process.env,
+        KUBECONFIG: config,
+        XDG_CONFIG_HOME: dir,
+      },
+    });
+  } catch (error) {
+    deleteError = error;
+    failed = true;
+  }
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch (removeError) {
+    if (failed) {
+      throw new AggregateError(
+        [deleteError, removeError],
+        `k3d cluster delete failed and removing private temporary directory failed: ${String(errorMessage(deleteError) ?? deleteError)}`,
+        { cause: removeError },
+      );
+    }
+    throw removeError;
+  }
+  if (failed) {
+    throw deleteError;
+  }
+}
+
 // Delete an owned cluster and its exact cluster-labelled Docker resources, and
 // verify none remain. Preparation also calls this to discard a cluster whose
 // create timed out before it retries; it keeps the cluster's directory.
@@ -482,7 +547,7 @@ async function deleteOwnedK3dCluster(
     return clusters;
   };
   if ((await listClusters()).some((cluster) => cluster.name === resource.name)) {
-    await run(k3d, ["cluster", "delete", resource.name]);
+    await deleteK3dClusterWithPrivateConfig(k3d, resource.name, run);
   }
   if ((await listClusters()).some((cluster) => cluster.name === resource.name)) {
     throw new Error(`Owned k3d cluster remains after deletion: ${resource.name}`);
@@ -871,11 +936,16 @@ async function cleanupResourceIds(
   if (!isAbsolute(path)) {
     throw new Error("Cleanup state path must resolve to an absolute path.");
   }
+  authority.requireJournal?.(true);
   if (!(await stateExists(path, authority.expectedCleanupOwner !== undefined))) {
+    authority.requireJournal?.(false);
     assert.equal(authority.expectedStateSha256, undefined, "bound cleanup state is missing");
     return false;
   }
-  const dropped = resourceIds === undefined ? undefined : await dropDatabases(path, resourceIds);
+  const dropped =
+    resourceIds === undefined
+      ? undefined
+      : await dropDatabases(path, resourceIds, authority.requireJournal);
   // A test may prepare and clean databases from its own process beside the runner.
   return withStateLock(
     path,
@@ -894,17 +964,15 @@ async function cleanupResourceIds(
 // file whole), and only their entries are removed under the lock. An entry stays until
 // its drop succeeds, so a crash in between leaves it for lane cleanup, as before. A lane
 // template stays on the locked path: prepareFile finds it through the state and copies it.
-async function dropDatabases(path: string, resourceIds: readonly unknown[]) {
+async function dropDatabases(
+  path: string,
+  resourceIds: readonly unknown[],
+  requireJournal?: RequireJournal,
+) {
   const results = new Map<unknown, DropResult>();
-  let state: CleanupState;
-  try {
-    state = await readState(path);
-  } catch (error) {
-    // Another cleanup removed the emptied state; the locked pass returns as before.
-    if (errorCode(error) === "ENOENT") {
-      return results;
-    }
-    throw error;
+  const state = await readStateIfPresent(path, { requireJournal });
+  if (!state) {
+    return results;
   }
   for (const entry of [...state.resources].reverse()) {
     const resource = resourceFields(entry);
@@ -923,6 +991,22 @@ async function dropDatabases(path: string, resourceIds: readonly unknown[]) {
     }
   }
   return results;
+}
+
+async function readStateIfPresent(
+  path: string,
+  { requireJournal, expectedStateSha256, expectedCleanupOwner }: CleanupAuthority,
+) {
+  requireJournal?.(true);
+  try {
+    return await readState(path, expectedStateSha256, expectedCleanupOwner !== undefined);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") {
+      requireJournal?.(false);
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 async function stateExists(path: string, regularFile = false) {
@@ -948,15 +1032,11 @@ async function cleanupLockedResourceIds(
   dropped: Map<unknown, DropResult> = new Map(),
   authority: CleanupAuthority = {},
 ) {
-  if (!(await stateExists(path, authority.expectedCleanupOwner !== undefined))) {
+  const state = await readStateIfPresent(path, authority);
+  if (!state) {
     assert.equal(authority.expectedStateSha256, undefined, "bound cleanup state is missing");
     return false;
   }
-  const state = await readState(
-    path,
-    authority.expectedStateSha256,
-    authority.expectedCleanupOwner !== undefined,
-  );
   if (authority.expectedCleanupOwner !== undefined) {
     assert.equal(state.cleanupOwner, authority.expectedCleanupOwner, "CI cleanup owner mismatch");
     assert.equal(state.statePath, path, "CI cleanup state path mismatch");
@@ -1004,7 +1084,8 @@ async function cleanupLockedResourceIds(
     await writeState(path, state);
     throw new Error(`Cleanup failed for ${failures.join(", ")}`);
   }
-  if (state.resources.length === 0) {
+  // The complete lifecycle owns the lane journal until final cleanup.
+  if (state.resources.length === 0 && (resourceIds === undefined || !authority.requireJournal)) {
     await rm(path, { force: true });
   }
   return true;

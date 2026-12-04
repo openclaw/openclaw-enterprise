@@ -1,8 +1,6 @@
 import {
   assertChatGPTStartupMetadata,
   checkNativeRepositoryStartup,
-  checkProtectedRepositoryWorker,
-  checkRepositoryLifecycle,
   checkRepositoryResolution,
   prepareRepositoryFiles,
   createChatGPTInstallation,
@@ -13,10 +11,6 @@ import {
   registerStartupProcessResolutionCases,
   startupDiagnostic,
 } from "./configuration-startup-resolution-cases.ts";
-import {
-  checkCredentialProxySelection,
-  registerStartupCredentialProxyCases,
-} from "./configuration-startup-credential-proxy-cases.ts";
 import {
   registerStartupDiagnosticsCases,
   registerStartupPresetCases,
@@ -59,12 +53,10 @@ import {
   admitLoggingConfiguration,
   ConfigurationValidationError,
 } from "../../packages/contracts/src/index.ts";
-import { validateSelectedBackendDrivers } from "../../packages/occ/src/index.ts";
 import { spawnSync } from "node:child_process";
-import { reservedPortArgs, reservePort } from "../helpers/available-port.ts";
-import { captureChild, concurrencyLimit, settled } from "../helpers/child-processes.mjs";
-import { fileCompileCache } from "../helpers/compile-cache.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { captureChild, concurrencyLimit, settled } from "../helpers/child-processes.ts";
+import { fileCompileCache } from "../helpers/compile-cache.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   createCredentialProxyInstallationConfiguration as credentialProxyInstallation,
   createInstallationDriverConfiguration as installation,
@@ -130,18 +122,29 @@ test("TokenService registration selection does not require a Sandbox or Credenti
   });
   assert.equal(loaded.installation.drivers.token_service.id, "occ");
   assert.equal(loaded.installation.drivers.sandbox, undefined);
-  assert.equal(loaded.installation.drivers.credential_proxy, undefined);
+  assert.equal(loaded.credentialDeliveryRegistration, undefined);
 });
 
-test("Credential Proxy startup preserves the selection and refuses retired keys", async (t) => {
+test("startup pairs the native Credential Proxy and refuses legacy proxy configuration", async (t) => {
   const configuration = credentialProxyInstallation();
-  const path = await fixture(t, configuration);
-  const load = () =>
+  const load = async (input) =>
     loadInstallationConfiguration({
       mode: "development",
-      environment: { OCC_CONFIG_PATH: path },
+      environment: { OCC_CONFIG_PATH: await fixture(t, input) },
     });
-  await checkCredentialProxySelection(t, configuration, path, load, validateSelectedBackendDrivers);
+  const runtime = await load(configuration);
+  const owner = runtime.credentialDeliveryRegistration;
+  assert.equal(owner.require("sandbox"), runtime.sandboxDriver);
+  assert.equal(owner.require("credential_proxy").capability, "credential_proxy");
+  assert.equal(owner.require("credential_proxy").id, runtime.sandboxDriver.id);
+  await assert.rejects(
+    load({ ...configuration, drivers: { ...configuration.drivers, credential_proxy: null } }),
+    /legacy drivers\.credential_proxy startup setting is retired/,
+  );
+  await assert.rejects(
+    load({ ...configuration, repository: { openShell: {} } }),
+    /repository\.openShell is retired/,
+  );
 });
 
 test("Installation startup validates the optional external observability URL", async (t) => {
@@ -190,15 +193,6 @@ async function repositoryInstallation(t) {
     port: 8443,
   };
   return { configuration, registry, registrySource, tls, writableCaPath };
-}
-
-for (const mode of ["native", "selected-blocked", "selected"]) {
-  test(`Installation loads prepared GitHub lifecycle only for selected metadata: ${mode}`, async (t) => {
-    await checkRepositoryLifecycle(t, mode, fixture, {
-      native: async () => (await repositoryInstallation(t)).configuration,
-      proxy: credentialProxyInstallation,
-    });
-  });
 }
 
 test("repository startup constructs the same local resolver without a private socket or App key", async (t) => {
@@ -305,20 +299,6 @@ test("the worker refuses a repository App key that cannot sign before it reports
       );
       assert.ok(!worker.stderr.includes("-----BEGIN") && !worker.stderr.includes(directory));
     }),
-  );
-});
-
-test("the worker binds bundled OpenShell Git with the prepared owner's protected authority", async (t) => {
-  const {
-    configuration: repository,
-    registry,
-    registrySource,
-    tls,
-  } = await repositoryInstallation(t);
-  await checkProtectedRepositoryWorker(
-    t,
-    { repository, registry, registrySource, certFile: tls.certFile, keyFile: tls.keyFile },
-    { boot, fixture, reservePort, reservedPortArgs, credentialProxyInstallation },
   );
 });
 
@@ -788,8 +768,6 @@ registerStartupPresetCases({
   productionServer,
   settled,
 });
-
-registerStartupCredentialProxyCases({ boot, fixture, productionServer, settled });
 
 registerStartupDriverResolutionCases(
   { boot, fixture, productionServer },

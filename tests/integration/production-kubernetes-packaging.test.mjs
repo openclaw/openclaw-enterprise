@@ -1,3 +1,4 @@
+import { chartRuntimeAudit } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -22,7 +23,6 @@ import {
 import { productionChartRendererRefusalCases } from "../helpers/production-chart-renderer-refusal-cases.ts";
 import {
   gatewayRoutingValues,
-  protectedRepositoryValues,
   render,
   repositoryCredentialValues,
   tooling,
@@ -78,6 +78,243 @@ import {
 
 const execute = promisify(execFile);
 
+test("the single audit switch configures private Gateway HTTPS and scopes audit Secrets", async () => {
+  const cases = [
+    { audit: false, routing: true, exporter: true },
+    { audit: true, routing: true, listenerPort: 10445 },
+    { audit: true, routing: true, apiPort: 10445, listenerPort: 10446, exporter: true },
+    { audit: true, routing: true, metricsPort: 10445, listenerPort: 10446 },
+    { audit: true, routing: true, apiPort: 10445, metricsPort: 10446, listenerPort: 10447 },
+    { audit: true, routing: false, exporter: true },
+  ];
+  for (const { audit, apiPort, metricsPort, routing, listenerPort, exporter = false } of cases) {
+    const privateAudit = audit && routing;
+    const openShellAudit = privateAudit && exporter;
+    const objects = await resources(
+      (
+        await renderProductionChart(
+          {
+            ...(routing ? gatewayRoutingValues : {}),
+            "controlPlaneAudit.enabled": String(audit),
+            ...(exporter && { "controlPlaneAudit.openShellExporterSecret": "exporter-secret" }),
+            ...(apiPort === undefined ? {} : { "api.port": String(apiPort) }),
+            ...(metricsPort === undefined ? {} : { "metrics.port": String(metricsPort) }),
+          },
+          { isUpgrade: metricsPort !== undefined },
+        )
+      ).stdout,
+    );
+    const auditService = objects.find(
+      (resource) =>
+        resource.kind === "Service" &&
+        resource.metadata.name === "openclaw-enterprise-runtime-audit",
+    );
+    assert.equal(Boolean(auditService), privateAudit);
+    const initJob = objects.find((resource) => resource.kind === "Job");
+    assert.ok(initJob);
+    const installCheck = initJob.spec.template.spec.initContainers.find(
+      (item) => item.name === "installation-check",
+    );
+    assert.ok(installCheck);
+    assert.equal(
+      installCheck.env.some(
+        (item) => item.name === "OCC_CHART_OPENSHELL_AUDIT" && item.value === "true",
+      ),
+      openShellAudit,
+    );
+    for (const component of ["api", "worker"]) {
+      const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
+      const pod = spec.template.spec;
+      const container = pod.containers.find((item) => item.name === component);
+      const auditConfig = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
+      assert.equal(
+        container.env.some((item) => item.name === "OCC_CHART_OPENSHELL_AUDIT"),
+        openShellAudit,
+      );
+      assert.equal(
+        pod.volumes.some((v) => v.secret?.secretName === "exporter-secret"),
+        openShellAudit && component === "api",
+      );
+      assert.equal(Boolean(auditConfig), privateAudit);
+      const tlsVolume = pod.volumes.find(({ name }) => name === "runtime-audit-tls");
+      const caVolume = pod.volumes.find(({ name }) => name === "runtime-audit-ca");
+      assert.equal(Boolean(tlsVolume), privateAudit && component === "api");
+      assert.equal(Boolean(caVolume), privateAudit && component === "worker");
+      if (privateAudit) {
+        const config = JSON.parse(auditConfig.value);
+        // A Gateway keeps the Service URL in its immutable revision ConfigMap and replay
+        // grant. The API Pod listener can move when metrics takes its previous port.
+        assert.equal(config.servicePort, 10445);
+        assert.equal(config.listenerPort, listenerPort);
+        const runtime = chartRuntimeAudit(auditConfig.value);
+        assert.equal(
+          runtime.endpoint,
+          "https://openclaw-enterprise-runtime-audit.openclaw-system.svc:10445/internal/runtime-audit",
+        );
+        assert.equal(runtime.listenerPort, listenerPort);
+        if (metricsPort === 10445 && component === "api") {
+          for (const key of ["listenerPort", "servicePort"]) {
+            assert.throws(
+              () => chartRuntimeAudit(JSON.stringify({ ...config, [key]: 0 })),
+              /OCC_CHART_RUNTIME_AUDIT must identify/,
+            );
+          }
+        }
+        assert.deepEqual(auditService.spec.ports, [
+          { name: "runtime-audit", port: 10445, targetPort: "runtime-audit" },
+        ]);
+        if (component === "api") {
+          const listener = container.ports.find(({ name }) => name === "runtime-audit");
+          assert.equal(listener.containerPort, listenerPort);
+          assert.equal(
+            container.ports.filter(({ containerPort }) => containerPort === listenerPort).length,
+            1,
+          );
+        }
+        assert.equal(auditService.spec.type, "ClusterIP");
+        const leaf = findResource(objects, "Certificate", "openclaw-enterprise-runtime-audit-tls");
+        assert.deepEqual(leaf.spec.dnsNames, [
+          `openclaw-enterprise-runtime-audit.${config.namespace}.svc`,
+        ]);
+        const ingress = findResource(
+          objects,
+          "NetworkPolicy",
+          "openclaw-enterprise-runtime-audit-ingress",
+        );
+        assert.equal(ingress.spec.ingress.length, 1);
+        const peers = ingress.spec.ingress[0].from;
+        assert.equal(peers.length, openShellAudit ? 2 : 1);
+        if (openShellAudit) {
+          assert.equal(
+            peers[1].podSelector.matchLabels["openshell.ai/boundary-role"],
+            "supervisor",
+          );
+          assert.equal(
+            peers[1].namespaceSelector.matchLabels["openshell.ai/openclaw-workspace"],
+            "true",
+          );
+        }
+        assert.deepEqual(ingress.spec.ingress[0].from[0].podSelector.matchLabels, {
+          "app.kubernetes.io/managed-by": "openclaw-enterprise",
+          "openclaw.dev/workload-role": "gateway",
+        });
+        assert.ok(
+          ingress.spec.ingress[0].from[0].namespaceSelector.matchLabels[
+            "openclaw-enterprise.io/gateway"
+          ],
+        );
+        assert.deepEqual(ingress.spec.ingress[0].ports, [
+          { protocol: "TCP", port: "runtime-audit" },
+        ]);
+        assert.deepEqual(
+          tlsVolume?.secret.items ?? caVolume.secret.items,
+          component === "api"
+            ? [
+                { key: "tls.crt", path: "tls.crt" },
+                { key: "tls.key", path: "tls.key" },
+              ]
+            : [{ key: "tls.crt", path: "ca.crt" }],
+        );
+      }
+    }
+  }
+
+  // Dotted Helm release names are valid DNS-1123 subdomains; runtime-audit resources carry standard labels.
+  const dottedRelease = "openclaw.prod.1";
+  const dottedObjects = await resources(
+    (
+      await renderProductionChart(
+        {
+          ...gatewayRoutingValues,
+          "controlPlaneAudit.enabled": "true",
+        },
+        { release: dottedRelease },
+      )
+    ).stdout,
+  );
+  const dottedApi = findResource(dottedObjects, "Deployment", "openclaw-enterprise-api");
+  const dottedConfig = dottedApi.spec.template.spec.containers
+    .find((item) => item.name === "api")
+    .env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
+  assert.ok(dottedConfig);
+  const parsedDotted = chartRuntimeAudit(dottedConfig.value);
+  assert.equal(parsedDotted.release, dottedRelease);
+  const parsedJson = JSON.parse(dottedConfig.value);
+  for (const invalidRelease of ["openclaw..prod", ".openclaw", "openclaw.", "a".repeat(54)]) {
+    assert.throws(
+      () => chartRuntimeAudit(JSON.stringify({ ...parsedJson, release: invalidRelease })),
+      /OCC_CHART_RUNTIME_AUDIT must identify/,
+    );
+  }
+  for (const [kind, name] of [
+    ["Issuer", "openclaw-enterprise-runtime-audit-bootstrap"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-root"],
+    ["Issuer", "openclaw-enterprise-runtime-audit-ca"],
+    ["Certificate", "openclaw-enterprise-runtime-audit-tls"],
+    ["Service", "openclaw-enterprise-runtime-audit"],
+    ["NetworkPolicy", "openclaw-enterprise-runtime-audit-ingress"],
+  ]) {
+    const resource = findResource(dottedObjects, kind, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/name"], "openclaw-enterprise", name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/instance"], dottedRelease, name);
+    assert.equal(resource.metadata.labels["app.kubernetes.io/component"], "api", name);
+  }
+  const auditWithDatabaseCa = {
+    ...gatewayRoutingValues,
+    "controlPlaneAudit.enabled": "true",
+    "database.caSecretName": "occ-rds-ca",
+    "database.caKey": "ca.pem",
+  };
+  // The exporter mount is free until the API actually uses it.
+  await renderProductionChart({
+    ...auditWithDatabaseCa,
+    "database.caMountPath": "/etc/openclaw/openshell-audit",
+  });
+  for (const reservedMount of [
+    "/etc/openclaw/runtime-audit-tls",
+    "/etc/openclaw/runtime-audit-ca",
+    "/etc/openclaw/openshell-audit",
+  ]) {
+    await assert.rejects(
+      renderProductionChart({
+        ...auditWithDatabaseCa,
+        "controlPlaneAudit.openShellExporterSecret": "exporter-secret",
+        "database.caMountPath": reservedMount,
+      }),
+      /database\.caMountPath must be distinct/,
+    );
+  }
+  // OpenShell exporter Secret must be a valid Kubernetes resource name and distinct from other Secrets.
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "openclaw-enterprise-runtime-audit-tls",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "occ-auth",
+    }),
+    /must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.openShellExporterSecret": "Invalid_Secret",
+    }),
+    /controlPlaneAudit\.openShellExporterSecret must be a Kubernetes resource name/,
+  );
+  await assert.rejects(
+    renderProductionChart({}, { strings: { "controlPlaneAudit.enabled": "false" } }),
+    /controlPlaneAudit\.enabled must be a boolean/,
+  );
+});
+
 test("console themes mount only on the API and restart it when the checksum changes", async () => {
   const defaults = await resources((await renderProductionChart()).stdout);
   const themed = await resources(
@@ -99,7 +336,6 @@ const productionExamples = new URL("../../deploy/examples/production/", import.m
 const helm = process.env.OCC_HELM_BIN ?? "helm";
 const chatgptValues = {
   "backend.chatgpt.enabled": "true",
-  "backend.chatgpt.providerCidr": "198.51.100.25/32",
 };
 const channelEgressValues = {
   "channelEgress.enabled": "true",
@@ -127,10 +363,6 @@ const sandboxValues = {
 const googleLoginValues = {
   "auth.google.enabled": "true",
   "auth.recoveryUserId": "Xk3u9pQ2rT7vW1yZ",
-};
-const googleEgressValues = {
-  "auth.google.egressCidrs[0]": "140.82.112.0/20",
-  "auth.google.egressCidrs[1]": "192.30.252.0/22",
 };
 const trustedProxyValues = {
   "api.trustedProxy.preset": "ingress-nginx",
@@ -160,7 +392,6 @@ const executionClusterValues = {
   "executionCluster.enabled": "true",
   "executionCluster.apiKubeconfigSecretName": "execution-api",
   "executionCluster.workerKubeconfigSecretName": "execution-worker",
-  "executionCluster.apiCidrs[0]": "10.44.0.2/32",
 };
 const stringNameCaValues = {
   database: stringNameDatabaseCa,
@@ -340,45 +571,18 @@ registerExecutionClusterSecretCases({
   gatewayRootSecret: rootSecretName("openclaw-system", "oce-agent-gateways"),
 });
 
-test(
-  "the chart refuses cluster and execution API ports NetworkPolicy cannot use",
-  tooling,
-  async () => {
-    for (const port of ["0", "010", "65536", "9.5"]) {
-      await assert.rejects(
-        render({ "cluster.port": port }),
-        /cluster\.port must be an integer TCP port/,
-      );
-    }
-    for (const port of ["0", "010", "65536", "9.5"]) {
-      await assert.rejects(
-        render({ ...executionClusterValues, "executionCluster.apiPort": port }),
-        /executionCluster\.apiPort must be an integer TCP port/,
-      );
-    }
+test("the chart refuses cluster API ports NetworkPolicy cannot use", tooling, async () => {
+  for (const port of ["0", "010", "65536", "9.5"]) {
     await assert.rejects(
-      render({}, { strings: { "cluster.port": "9223372036854775808" } }),
+      render({ "cluster.port": port }),
       /cluster\.port must be an integer TCP port/,
     );
-    await assert.rejects(
-      render(
-        { ...executionClusterValues },
-        { strings: { "executionCluster.apiPort": "99999999999999999999" } },
-      ),
-      /executionCluster\.apiPort must be an integer TCP port/,
-    );
-    const objects = await renderObjects({
-      ...executionClusterValues,
-      "executionCluster.apiPort": "6443",
-    });
-    const policy = findResource(
-      objects,
-      "NetworkPolicy",
-      "openclaw-enterprise-execution-api-egress",
-    );
-    assert.equal(policy.spec.egress[0].ports[0].port, 6443);
-  },
-);
+  }
+  await assert.rejects(
+    render({}, { strings: { "cluster.port": "9223372036854775808" } }),
+    /cluster\.port must be an integer TCP port/,
+  );
+});
 
 function routeNamespaceLabel(namespace, gatewayName) {
   return createHash("sha256").update(`${namespace}/${gatewayName}`).digest("hex").slice(0, 12);
@@ -597,8 +801,6 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
       "--authority",
       "prepared-git",
     ]);
-    const channelPolicy = findResource(objects, "NetworkPolicy", "openclaw-channel-egress-api");
-    assert.deepEqual(channelPolicy.spec.egress[0].ports, [{ protocol: "TCP", port: 10000 }]);
     assert.ok(objects.some(({ kind }) => kind === "Gateway"));
     assert.ok(objects.some(({ kind }) => kind === "EnvoyProxy"));
     assert.ok(objects.some(({ kind, metadata }) => kind === "Service" && metadata.name === "git"));
@@ -829,11 +1031,6 @@ test(
     ]);
     const ingress = named("NetworkPolicy", "openclaw-enterprise-prepared-repository-ingress");
     assert.deepEqual(ingress.spec.podSelector.matchLabels, endpoint.spec.selector);
-    const egress = named("NetworkPolicy", "openclaw-enterprise-repository-provider-egress");
-    assert.deepEqual(egress.spec.podSelector.matchLabels, endpoint.spec.selector);
-    assert.deepEqual(egress.spec.egress, [
-      { to: [{ ipBlock: { cidr: "198.51.100.0/24" } }], ports: [{ protocol: "TCP", port: 443 }] },
-    ]);
     const tenantWorker = named("ClusterRole", "oce-openclaw-tenant-worker");
     assert.deepEqual(
       tenantWorker.rules.filter(({ resources }) => resources.includes("secrets")),
@@ -849,6 +1046,73 @@ test(
           ["RoleBinding", "ClusterRoleBinding"].includes(kind) &&
           roleRef.name === tenantWorker.metadata.name,
       ),
+    );
+  },
+);
+
+test(
+  "TokenService Git mounts the finite registry without legacy Git components",
+  tooling,
+  async () => {
+    const objects = await resources(
+      (
+        await render({
+          "repositoryCredentials.registryConfigMapName": "repository-registry-v1",
+          "repositoryCredentials.registryKey": "repositories.json",
+        })
+      ).stdout,
+    );
+    const api = findResource(objects, "Deployment", "openclaw-enterprise-api");
+    const worker = findResource(objects, "Deployment", "openclaw-enterprise-worker");
+    const initialization = findResource(objects, "Job", "oce-initialization");
+    for (const [workload, containerName] of [
+      [api, "api"],
+      [worker, "worker"],
+      [initialization, "installation-check"],
+    ]) {
+      assert.ok(workload);
+      const pod = workload.spec.template.spec;
+      assert.deepEqual(pod.volumes.find(({ name }) => name === "repository-registry")?.configMap, {
+        name: "repository-registry-v1",
+        items: [{ key: "repositories.json", path: "registry.json" }],
+      });
+      const container = [...(pod.initContainers ?? []), ...pod.containers].find(
+        ({ name }) => name === containerName,
+      );
+      assert.deepEqual(
+        container?.volumeMounts.find(({ name }) => name === "repository-registry"),
+        {
+          name: "repository-registry",
+          mountPath: "/etc/openclaw/repository-registry",
+          readOnly: true,
+        },
+      );
+      assert.equal(
+        pod.volumes.some(({ name }) =>
+          /prepared-repository|repository-control|worker-api-access/.test(name),
+        ),
+        false,
+      );
+      assert.equal(
+        pod.containers.some(({ name }) => name === "repository-credentials"),
+        false,
+      );
+    }
+    assert.equal(
+      objects.some(({ kind, metadata }) => kind === "Service" && metadata.name === "git"),
+      false,
+    );
+    await assert.rejects(
+      render({ "repositoryCredentials.registryConfigMapName": "INVALID" }),
+      /repositoryCredentials.registryConfigMapName/,
+    );
+    await assert.rejects(
+      render({
+        "repositoryCredentials.registryConfigMapName": "repository-registry-v1",
+        "database.caSecretName": "database-ca",
+        "database.caMountPath": "/etc/openclaw/repository-registry",
+      }),
+      /database.caMountPath.*distinct/,
     );
   },
 );
@@ -1039,7 +1303,6 @@ test(
           appKeySecretName: "repository-app-key",
           tlsSecretName: "repository-tls",
           publicCaSecretName: "repository-public-ca",
-          upstreamCidrs: ["198.51.100.0/24"],
         },
       }),
       { mode: 0o600 },
@@ -1480,9 +1743,6 @@ test(
       [{ "repositoryCredentials.publicCaSecretName": "repository-tls" }, /dedicated Secret/],
       [{ "repositoryCredentials.appKeySecretName": "occ-auth" }, /dedicated Secret/],
       [{ "repositoryCredentials.tlsSecretName": "repository-config" }, /dedicated Secret/],
-      [{ "repositoryCredentials.upstreamCidrs[0]": "0.0.0.0/0" }, /explicit IPv4 CIDRs/],
-      [{ "repositoryCredentials.upstreamCidrs[0]": "999.1.1.1/32" }, /invalid IPv4 address/],
-      [{ "repositoryCredentials.upstreamCidrs[0]": "192.168.001.10/32" }, /explicit IPv4 CIDRs/],
       ...[
         "external.example.com",
         "git.other-namespace.svc",
@@ -1895,14 +2155,8 @@ test(
       matchLabels: {
         "app.kubernetes.io/name": "openclaw-enterprise",
         "app.kubernetes.io/instance": "oce",
+        "app.kubernetes.io/component": "initialization",
       },
-      matchExpressions: [
-        {
-          key: "app.kubernetes.io/component",
-          operator: "In",
-          values: ["api", "worker", "initialization"],
-        },
-      ],
     });
     assert.deepEqual(
       dependencyEgress.spec.egress.find(({ ports }) => ports.some(({ port }) => port === 5432)).to,
@@ -1916,111 +2170,65 @@ test(
   },
 );
 
-function assertApiEgressPolicy(objects, name, cidrs, port, message) {
-  const policy = findResource(objects, "NetworkPolicy", name);
-  assert.ok(policy, message);
-  assert.deepEqual(policy.spec, {
-    podSelector: {
-      matchLabels: {
-        "app.kubernetes.io/name": "openclaw-enterprise",
-        "app.kubernetes.io/instance": "oce",
-        "app.kubernetes.io/component": "api",
-      },
-    },
-    policyTypes: ["Egress"],
-    egress: [
-      {
-        to: cidrs.map((cidr) => ({ ipBlock: { cidr } })),
-        ports: [{ protocol: "TCP", port }],
-      },
-    ],
-  });
-  return policy;
-}
-
 test(
-  "optional model discovery grants only API HTTPS egress to configured hosts",
+  "Helm leaves API and Worker egress unrestricted without widening other workloads",
   tooling,
   async () => {
-    const name = "openclaw-enterprise-api-model-discovery-egress";
-    const defaults = await renderObjects();
-    assert.ok(!defaults.some(({ metadata }) => metadata.name === name));
-    const objects = await renderObjects({
-      "api.modelDiscoveryCidrs[0]": "198.51.100.25/32",
-      "api.modelDiscoveryCidrs[1]": "198.51.100.26/32",
+    const objects = await renderObjects();
+    const policies = objects.filter(({ kind }) => kind === "NetworkPolicy");
+    const selectors = (policy, labels) => {
+      const selector = policy.spec.podSelector;
+      return (
+        Object.entries(selector.matchLabels ?? {}).every(([key, value]) => labels[key] === value) &&
+        (selector.matchExpressions ?? []).every(({ key, operator, values }) => {
+          assert.equal(operator, "In");
+          return values.includes(labels[key]);
+        })
+      );
+    };
+    const labelsFor = (component) => ({
+      "app.kubernetes.io/name": "openclaw-enterprise",
+      "app.kubernetes.io/instance": "oce",
+      "app.kubernetes.io/component": component,
     });
-    assertApiEgressPolicy(
-      objects,
-      name,
-      ["198.51.100.25/32", "198.51.100.26/32"],
-      443,
-      "configured discovery destinations must render an egress policy",
-    );
-    for (const cidr of [
-      "0.0.0.0/0",
-      "198.51.100.0/24",
-      "api.openai.com",
-      "999.1.1.1/32",
-      "01.2.3.4/32",
-    ]) {
-      await assert.rejects(
-        render({ "api.modelDiscoveryCidrs[0]": cidr }),
-        /api.modelDiscoveryCidrs/,
+    const selected = (component, direction) =>
+      policies.filter(
+        (policy) =>
+          policy.spec.policyTypes.includes(direction) && selectors(policy, labelsFor(component)),
+      );
+    const allowsAll = (policy) =>
+      policy.spec.egress?.some((rule) => Object.keys(rule).length === 0);
+
+    // Kubernetes unions all selected policies: the default deny still selects both control-plane Pods.
+    for (const component of ["api", "worker"]) {
+      assert.ok(
+        selected(component, "Egress").some(({ metadata }) =>
+          metadata.name.endsWith("-default-deny"),
+        ),
+      );
+      assert.ok(
+        selected(component, "Egress").some(allowsAll),
+        `${component} needs unrestricted egress`,
       );
     }
-    await assert.rejects(
-      render({ "api.modelDiscoveryCidrs": "198.51.100.25/32" }),
-      /api.modelDiscoveryCidrs/,
+    for (const component of ["initialization", "agent", "sandbox"]) {
+      assert.ok(
+        !selected(component, "Egress").some(allowsAll),
+        `${component} must remain isolated`,
+      );
+    }
+    assert.deepEqual(
+      selected("api", "Ingress")
+        .map(({ metadata }) => metadata.name)
+        .sort(),
+      ["openclaw-enterprise-api-ingress", "openclaw-enterprise-default-deny"],
+    );
+    assert.deepEqual(
+      selected("worker", "Ingress").map(({ metadata }) => metadata.name),
+      ["openclaw-enterprise-default-deny"],
     );
   },
 );
-
-test("MCP plugin discovery has independent API HTTPS egress", tooling, async () => {
-  const name = "openclaw-enterprise-api-plugin-discovery-egress";
-  const modelName = "openclaw-enterprise-api-model-discovery-egress";
-  const defaults = await renderObjects();
-  assert.ok(!defaults.some(({ metadata }) => metadata.name === name));
-
-  const pluginValues = {
-    "api.pluginDiscoveryCidrs[0]": "203.0.113.15/32",
-    "api.pluginDiscoveryCidrs[1]": "203.0.113.16/32",
-  };
-  const pluginOnly = await renderObjects(pluginValues);
-  assert.ok(!pluginOnly.some(({ metadata }) => metadata.name === modelName));
-  const pluginPolicy = assertApiEgressPolicy(
-    pluginOnly,
-    name,
-    ["203.0.113.15/32", "203.0.113.16/32"],
-    443,
-    "configured MCP hosts must render their own API egress policy",
-  );
-
-  // Configuring both lists retains their distinct policies and destinations.
-  const modelValues = { "api.modelDiscoveryCidrs[0]": "198.51.100.25/32" };
-  const modelOnly = await renderObjects(modelValues);
-  assert.ok(!modelOnly.some(({ metadata }) => metadata.name === name));
-  const modelPolicy = assertApiEgressPolicy(
-    modelOnly,
-    modelName,
-    ["198.51.100.25/32"],
-    443,
-    "configured model host must render its own API egress policy",
-  );
-  const combined = await renderObjects({ ...pluginValues, ...modelValues });
-  assert.deepEqual(findResource(combined, "NetworkPolicy", name), pluginPolicy);
-  assert.deepEqual(findResource(combined, "NetworkPolicy", modelName), modelPolicy);
-
-  for (const cidr of ["0.0.0.0/0", "203.0.113.0/24", "mcp.example.invalid"]) {
-    await assert.rejects(
-      render({ "api.pluginDiscoveryCidrs[0]": cidr }),
-      /api.pluginDiscoveryCidrs/,
-    );
-  }
-  await assert.rejects(
-    render({ "api.pluginDiscoveryCidrs": "203.0.113.15/32" }),
-    /api.pluginDiscoveryCidrs/,
-  );
-});
 
 test(
   "managed channel egress packages separate listeners and restricted OCC access",
@@ -2061,6 +2269,17 @@ test(
     ]) {
       await assert.rejects(render({ ...channelEgressValues, ...override }), /channelEgress/);
     }
+    // The Worker can read the entire channel CA Secret in Envoy's namespace.
+    const sameName = {
+      ...channelEgressValues,
+      "backend.openshell.operatorSecretName": "gateway-operator",
+      "channelEgress.proxyTrust.caSecretName": "gateway-operator",
+    };
+    await render(sameName);
+    await assert.rejects(
+      render({ ...sameName, "channelEgress.envoyNamespace": "openclaw-system" }),
+      /channelEgress.proxyTrust.caSecretName must name a dedicated Secret.*backend.openshell.operatorSecretName/,
+    );
   },
 );
 
@@ -2125,7 +2344,7 @@ test(
 );
 
 test(
-  "the optional ChatGPT Backend isolates admin credentials, tenant Secrets, and provider egress to the API",
+  "the optional ChatGPT Backend isolates admin credentials and tenant Secrets to the API",
   tooling,
   async () => {
     const { stdout } = await render(chatgptValues);
@@ -2168,22 +2387,6 @@ test(
         assert.ok(rule.resources?.includes("secrets") !== true);
       }
     }
-
-    // Only API Pods may reach the single approved provider/proxy host, exclusively over HTTPS.
-    const providerPolicy = findResource(
-      objects,
-      "NetworkPolicy",
-      "openclaw-enterprise-api-chatgpt-egress",
-    );
-    assert.ok(providerPolicy);
-    assert.equal(providerPolicy.spec.podSelector.matchLabels["app.kubernetes.io/component"], "api");
-    assert.deepEqual(providerPolicy.spec.policyTypes, ["Egress"]);
-    assert.deepEqual(providerPolicy.spec.egress, [
-      {
-        to: [{ ipBlock: { cidr: "198.51.100.25/32" } }],
-        ports: [{ protocol: "TCP", port: 443 }],
-      },
-    ]);
   },
 );
 
@@ -2198,21 +2401,15 @@ async function signInObjects(overrides) {
       value,
     ]),
   );
-  const egress = findResource(
-    objects,
-    "NetworkPolicy",
-    "openclaw-enterprise-api-google-login-egress",
-  );
-  return { objects, selected, apiEnv, egress };
+  return { objects, selected, apiEnv };
 }
 
 test(
-  "optional Google sign-in reaches only the API through a dedicated Secret and Google egress",
+  "optional Google sign-in reaches only the API through a dedicated Secret",
   tooling,
   async () => {
-    const { objects, selected, apiEnv, egress } = await signInObjects({
+    const { objects, selected, apiEnv } = await signInObjects({
       ...googleLoginValues,
-      ...googleEgressValues,
       ...trustedProxyValues,
     });
     assert.deepEqual(selected("Deployment", "api").spec.strategy, { type: "Recreate" });
@@ -2237,34 +2434,9 @@ test(
         assert.ok(!(container.env ?? []).some(({ name }) => signInEnv.test(name)));
       }
     }
-    assert.deepEqual(egress.spec.podSelector.matchLabels, {
-      "app.kubernetes.io/name": "openclaw-enterprise",
-      "app.kubernetes.io/instance": "oce",
-      "app.kubernetes.io/component": "api",
-    });
-    assert.deepEqual(egress.spec.policyTypes, ["Egress"]);
-    assert.deepEqual(egress.spec.egress, [
-      {
-        to: [{ ipBlock: { cidr: "140.82.112.0/20" } }, { ipBlock: { cidr: "192.30.252.0/22" } }],
-        ports: [{ protocol: "TCP", port: 443 }],
-      },
-    ]);
     assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
   },
 );
-
-test("Google sign-in egress defaults to HTTPS except link-local", tooling, async () => {
-  const { apiEnv, egress } = await signInObjects(googleLoginValues);
-  assert.equal(apiEnv.OCC_AUTH_TRUSTED_PROXY_CIDRS, undefined);
-  assert.equal(apiEnv.OCC_AUTH_TRUSTED_PROXY_PRESET, undefined);
-  assert.equal(apiEnv.OCC_AUTH_CLIENT_IP_HEADER, undefined);
-  assert.deepEqual(egress.spec.egress, [
-    {
-      to: [{ ipBlock: { cidr: "0.0.0.0/0", except: ["169.254.0.0/16"] } }],
-      ports: [{ protocol: "TCP", port: 443 }],
-    },
-  ]);
-});
 
 test(
   "trusted proxy presets render the client-address header for the API only",
@@ -2322,12 +2494,11 @@ test(
         { value: "x-client-address" },
       ],
     ]) {
-      const { selected, apiEnv, egress } = await signInObjects(overrides);
+      const { selected, apiEnv } = await signInObjects(overrides);
       assert.deepEqual(apiEnv.OCC_AUTH_TRUSTED_PROXY_CIDRS, { value: cidrs });
       assert.deepEqual(apiEnv.OCC_AUTH_TRUSTED_PROXY_PRESET, { value: preset });
       assert.deepEqual(apiEnv.OCC_AUTH_CLIENT_IP_HEADER, header);
       assert.ok(!Object.keys(apiEnv).some((name) => name.startsWith("OCC_AUTH_GOOGLE_")));
-      assert.equal(egress, undefined);
       const worker = selected("Deployment", "worker").spec.template.spec.containers[0];
       assert.ok(!worker.env.some(({ name }) => signInEnv.test(name)));
     }
@@ -2353,31 +2524,6 @@ test(
         "Google sign-in with an invalid recovery user",
         { ...googleLoginValues, "auth.recoveryUserId": "admin@example.invalid" },
         /auth\.recoveryUserId must be/,
-      ],
-      [
-        "Google sign-in with a hostname egress",
-        { ...googleLoginValues, "auth.google.egressCidrs[0]": "github.com" },
-        /auth\.google\.egressCidrs requires explicit IPv4 CIDRs/,
-      ],
-      [
-        "Google sign-in with an invalid egress address",
-        { ...googleLoginValues, "auth.google.egressCidrs[0]": "140.82.312.0/20" },
-        /invalid IPv4 address/,
-      ],
-      [
-        "Google sign-in with a leading-zero egress octet",
-        { ...googleLoginValues, "auth.google.egressCidrs[0]": "140.82.112.08/20" },
-        /explicit IPv4 CIDRs/,
-      ],
-      [
-        "Google sign-in with a /0 egress entry",
-        { ...googleLoginValues, "auth.google.egressCidrs[0]": "0.0.0.0/0" },
-        /prefixes 1 through 32/,
-      ],
-      [
-        "Google sign-in with an empty-string egress list",
-        { ...googleLoginValues, "auth.google.egressCidrs": "" },
-        /auth\.google\.egressCidrs must be a list of IPv4 CIDRs; leave it unset, or set \[\] in a values file or with --set-json,/,
       ],
       [
         "Google sign-in sharing the Better Auth Secret",
@@ -2850,7 +2996,6 @@ test(
       "agentNativeAdmin.enabled": "true",
       "agentNativeAdmin.domain": "agents.example.invalid",
       "executionCluster.enabled": "true",
-      "executionCluster.apiCidrs[0]": "10.44.0.2/32",
     };
     // Every value is a valid Kubernetes name or Secret key that plain YAML reads as a
     // number, boolean or null.
@@ -3096,33 +3241,6 @@ test(
       "gateway.envoyproxy.io/owning-gateway-namespace": gatewayNamespace,
       "gateway.envoyproxy.io/owning-gateway-name": gatewayName,
     };
-    const apiEnvoyEgress = findResource(
-      configured,
-      "NetworkPolicy",
-      "openclaw-enterprise-controller-envoy-egress",
-    );
-    assert.equal(apiEnvoyEgress.metadata.namespace, gatewayNamespace);
-    assert.deepEqual(apiEnvoyEgress.spec.podSelector.matchLabels, {
-      "app.kubernetes.io/name": "openclaw-enterprise",
-      "app.kubernetes.io/instance": "oce",
-    });
-    assert.deepEqual(apiEnvoyEgress.spec.podSelector.matchExpressions, [
-      { key: "app.kubernetes.io/component", operator: "In", values: ["api", "worker"] },
-    ]);
-    assert.deepEqual(apiEnvoyEgress.spec.egress, [
-      {
-        to: [
-          {
-            namespaceSelector: {
-              matchLabels: { "kubernetes.io/metadata.name": envoyNamespace },
-            },
-            podSelector: { matchLabels: dataplaneLabels },
-          },
-        ],
-        ports: [{ protocol: "TCP", port: 10443 }],
-      },
-    ]);
-
     const envoyPolicy = findResource(configured, "NetworkPolicy", envoyPolicyName);
     assert.equal(envoyPolicy.metadata.namespace, envoyNamespace);
     assert.deepEqual(envoyPolicy.spec.podSelector.matchLabels, dataplaneLabels);
@@ -3266,145 +3384,30 @@ registerExecutionGatewayHostnameCase();
 registerExecutionPortAndDnsCase();
 
 test(
-  "the plugin request guard installs beside OpenShell without control-plane access",
+  "OpenShell client TLS mounts in the API and worker, and operator TLS mounts only in the API",
   tooling,
   async () => {
-    const clients = [
-      {
-        namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "execution" } },
-        podSelector: { matchLabels: { "openshell.ai/boundary-role": "supervisor" } },
-      },
-    ];
-    const template = (...args) =>
-      execute(
-        helm,
-        [
-          "template",
-          "guard",
-          "deploy/helm/openclaw-plugin-request-guard",
-          "--set",
-          `image=${values["images.controller"]}`,
-          "--set",
-          "tlsSecretName=guard-tls,issuerSecretName=issuer-keys,issuer=openshell,keyId=current",
-          "--set-json",
-          `clients=${JSON.stringify(clients)}`,
-          ...args,
-        ],
-        { cwd: repository, env: goToolEnvironment() },
-      );
+    const volumeOwners = (objects, volumeName) =>
+      objects
+        .filter(({ kind }) => kind === "Deployment" || kind === "Job")
+        .filter(({ spec }) => spec.template.spec.volumes?.some(({ name }) => name === volumeName))
+        .map(({ metadata }) => metadata.name)
+        .sort();
 
-    const objects = await resources((await template()).stdout);
-    const specs = Object.fromEntries(objects.map(({ kind, spec }) => [kind, spec]));
-    assert.deepEqual(Object.keys(specs).sort(), ["Deployment", "NetworkPolicy", "Service"]);
-    const pod = specs.Deployment.template;
-    assert.deepEqual(specs.Service.selector, pod.metadata.labels);
-    assert.deepEqual(specs.NetworkPolicy.podSelector, specs.Deployment.selector);
-    assert.deepEqual(specs.NetworkPolicy.ingress, [
-      { from: clients, ports: [{ protocol: "TCP", port: 9445 }] },
-    ]);
-    assert.deepEqual(specs.NetworkPolicy.policyTypes, ["Ingress", "Egress"]);
-    assert.deepEqual(specs.NetworkPolicy.egress, []);
-    assert.deepEqual(specs.Service.ports, [
-      { name: "plugin-requests", port: 9445, targetPort: "plugin-requests" },
-    ]);
-    assert.equal(pod.spec.automountServiceAccountToken, false);
-    assert.equal(pod.spec.enableServiceLinks, false);
-    assert.equal(pod.spec.securityContext.runAsNonRoot, true);
-    const [guard] = pod.spec.containers;
-    assert.equal(guard.image, values["images.controller"]);
-    assert.deepEqual(guard.args, ["apps/controller/src/plugin-request-guard.ts"]);
-    assert.deepEqual(Object.fromEntries(guard.env.map(({ name, value }) => [name, value])), {
-      OCC_PLUGIN_REQUEST_AUTHORITY_PORT: "9445",
-      OCC_PLUGIN_REQUEST_AUTHORITY_ISSUER: "openshell",
-      OCC_PLUGIN_REQUEST_AUTHORITY_KEY_ID: "current",
-    });
-    assert.deepEqual(guard.volumeMounts, [
-      { name: "trust", mountPath: "/etc/openclaw/egress", readOnly: true },
-    ]);
-    assert.deepEqual(
-      pod.spec.volumes.map((volume) => volume.projected.sources),
-      [
-        [
-          {
-            secret: {
-              name: "guard-tls",
-              items: [
-                { key: "tls.crt", path: "tls/tls.crt" },
-                { key: "tls.key", path: "tls/tls.key" },
-              ],
-            },
-          },
-          {
-            secret: {
-              name: "issuer-keys",
-              items: [{ key: "public.pem", path: "issuer/issuer.pub" }],
-            },
-          },
-        ],
-      ],
-    );
-
-    await assert.rejects(template("--set", "image=controller:latest"), /image/);
-    await assert.rejects(
-      template("--set-json", 'clients=[{"namespaceSelector":{},"podSelector":{}}]'),
-      /matchLabels/,
-    );
-  },
-);
-
-test(
-  "protected authority packaging confines keys and listener to the owning control plane",
-  tooling,
-  async () => {
-    const protectedValues = {
+    const defaults = await renderObjects();
+    assert.deepEqual(volumeOwners(defaults, "openshell-client"), []);
+    assert.deepEqual(volumeOwners(defaults, "openshell-operator"), []);
+    const values = {
+      ...repositoryCredentialValues,
       "backend.openshell.clientSecretName": "dedicated-openshell-admin",
-      "egressAuthority.enabled": "true",
-      "egressAuthority.tlsSecretName": "authority-server-tls",
-      "egressAuthority.issuerSecretName": "gateway-jwt-keys",
-      "egressAuthority.clients[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
-        "openshell-system",
-      "egressAuthority.clients[0].podSelector.matchLabels.app": "openshell-gateway",
+      "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
     };
-    const defaults = await resources((await render()).stdout);
-    assert.ok(
-      !defaults.some((object) => object.metadata?.name === "openclaw-enterprise-egress-authority"),
-    );
-    const issuerPolicyName = "openclaw-enterprise-prepared-github-issuer-egress";
-    assert.ok(!defaults.some((object) => object.metadata?.name === issuerPolicyName));
-    for (const workload of defaults.filter((object) => object.kind === "Deployment")) {
-      assert.ok(
-        !workload.spec.template.spec.volumes?.some(
-          ({ name }) => name.startsWith("egress-authority") || name === "openshell-client",
-        ),
-      );
-    }
-    const objects = await resources((await render(protectedValues)).stdout);
-    assert.ok(!objects.some((object) => object.metadata?.name === issuerPolicyName));
-    const service = findResource(objects, "Service", "openclaw-enterprise-egress-authority");
-    assert.equal(service.spec.type, "ClusterIP");
-    assert.equal(service.spec.selector["app.kubernetes.io/component"], "api");
-    assert.deepEqual(service.spec.ports, [
-      { name: "egress-tls", port: 9444, targetPort: "egress-tls" },
+    const objects = await renderObjects(values);
+    assert.deepEqual(volumeOwners(objects, "openshell-client"), [
+      "openclaw-enterprise-api",
+      "openclaw-enterprise-worker",
     ]);
-    const ingress = findResource(
-      objects,
-      "NetworkPolicy",
-      "openclaw-enterprise-egress-authority-ingress",
-    );
-    assert.equal(ingress.spec.podSelector.matchLabels["app.kubernetes.io/component"], "api");
-    assert.deepEqual(ingress.spec.ingress, [
-      {
-        from: [
-          {
-            namespaceSelector: {
-              matchLabels: { "kubernetes.io/metadata.name": "openshell-system" },
-            },
-            podSelector: { matchLabels: { app: "openshell-gateway" } },
-          },
-        ],
-        ports: [{ protocol: "TCP", port: 9444 }],
-      },
-    ]);
+    assert.deepEqual(volumeOwners(objects, "openshell-operator"), ["openclaw-enterprise-api"]);
     for (const component of ["api", "worker"]) {
       const pod = findResource(objects, "Deployment", `openclaw-enterprise-${component}`).spec
         .template.spec;
@@ -3415,241 +3418,54 @@ test(
         "tls.crt",
         "tls.key",
       ]);
-      const container = pod.containers.find(({ name }) => name === component);
-      assert.deepEqual(
-        container.volumeMounts.find(({ name }) => name === "openshell-client"),
-        { name: "openshell-client", mountPath: "/etc/openclaw/openshell", readOnly: true },
-      );
-      const issuer = pod.volumes.find(({ name }) => name === "egress-authority-issuer");
-      if (component === "api") {
-        assert.deepEqual(issuer.secret.items, [{ key: "public.pem", path: "issuer.pub" }]);
-        assert.equal(issuer.secret.secretName, "gateway-jwt-keys");
-        assert.equal(
-          pod.volumes.find(({ name }) => name === "egress-authority-tls").secret.secretName,
-          "authority-server-tls",
+      const mountsFor = (volumeName) =>
+        [...(pod.initContainers ?? []), ...pod.containers].flatMap((container) =>
+          (container.volumeMounts ?? [])
+            .filter(({ name }) => name === volumeName)
+            .map((mount) => ({ container: container.name, ...mount })),
         );
-        assert.ok(
-          container.ports.some(
-            ({ name, containerPort }) => name === "egress-tls" && containerPort === 9444,
-          ),
-        );
-      } else {
-        assert.equal(issuer, undefined);
-        assert.ok(!pod.volumes.some(({ name }) => name === "egress-authority-tls"));
-      }
-    }
-    // Initialization has only database/bootstrap duties; it never receives Gateway admin or issuer keys.
-    for (const job of objects.filter(({ kind }) => kind === "Job")) {
-      assert.ok(
-        !job.spec.template.spec.volumes?.some(
-          ({ name }) => name === "openshell-client" || name.startsWith("egress-authority"),
-        ),
-      );
-    }
-    for (const [override, diagnostic] of [
-      [{ "egressAuthority.tlsSecretName": "" }, /tlsSecretName is required/],
-      [{ "egressAuthority.issuerSecretName": "" }, /issuerSecretName is required/],
-      [{ "egressAuthority.clients": "null" }, /clients must select/],
-      [{ "egressAuthority.clients[0].podSelector": "null" }, /podSelector.matchLabels/],
-      [{ "egressAuthority.port": "8080" }, /distinct TCP port/],
-      [{ "egressAuthority.port": "65536" }, /distinct TCP port/],
-      // The API runs as UID 1000 without capabilities: a port below 1024 cannot bind.
-      [{ "egressAuthority.port": "1023" }, /distinct TCP port from 1024/],
-      // Sprig int read "09444" as 0 and startup refused the text, after the install.
-      [
-        { "egressAuthority.port": "09444" },
-        /egressAuthority.port must be a TCP port without leading/,
-      ],
-      [
-        { "backend.openshell.clientSecretName": "authority-server-tls" },
-        /egressAuthority.tlsSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
-      ],
-      [
-        { "egressAuthority.issuerSecretName": "authority-server-tls" },
-        /egressAuthority.issuerSecretName must name a dedicated Secret.*egressAuthority.tlsSecretName/,
-      ],
-    ]) {
-      await assert.rejects(render({ ...protectedValues, ...override }), diagnostic);
-    }
-
-    const prepared = {
-      ...protectedValues,
-      "preparedGitHub.custodySecretName": "prepared-github-custody",
-      "preparedGitHub.issuerCidrs[0]": "192.0.2.19/32",
-    };
-    // Kubernetes interprets a null NetworkPolicyPort.port as every TCP port to this peer.
-    const portKey = "preparedGitHub.issuerPort";
-    for (const invalid of [null, "", "https", 0, 65536, "0443"]) {
-      await assert.rejects(
-        render({ ...prepared, [portKey]: invalid }),
-        /preparedGitHub.issuerPort must be/,
-      );
-    }
-    for (const override of [{}, { [portKey]: 10443 }]) {
-      const rendered = await resources((await render({ ...prepared, ...override })).stdout);
-      const { spec } = rendered.find(({ metadata }) => metadata?.name === issuerPolicyName);
-      assert.deepEqual(spec.egress, [
+      assert.deepEqual(mountsFor("openshell-client"), [
         {
-          to: [{ ipBlock: { cidr: "192.0.2.19/32" } }],
-          ports: [{ protocol: "TCP", port: override[portKey] ?? 443 }],
+          container: component,
+          name: "openshell-client",
+          mountPath: "/etc/openclaw/openshell",
+          readOnly: true,
         },
       ]);
+      if (component === "api") {
+        const operator = pod.volumes.find(({ name }) => name === "openshell-operator");
+        assert.deepEqual(operator.secret, {
+          secretName: "dedicated-openshell-operator",
+          defaultMode: 0o440,
+          items: [
+            { key: "tls.crt", path: "tls.crt" },
+            { key: "tls.key", path: "tls.key" },
+          ],
+        });
+        assert.deepEqual(mountsFor("openshell-operator"), [
+          {
+            container: "api",
+            name: "openshell-operator",
+            mountPath: "/etc/openclaw/openshell-operator",
+            readOnly: true,
+          },
+        ]);
+      } else {
+        assert.deepEqual(mountsFor("openshell-operator"), []);
+      }
     }
+    await assert.rejects(
+      render({ ...values, "backend.openshell.operatorSecretName": "dedicated-openshell-admin" }),
+      /backend.openshell.operatorSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
+    );
   },
 );
 
 test(
-  "protected OpenShell Git installs without a repository broker and refuses the retired trial",
+  "a preprovisioned Namespace gets named read access and no initialization Job",
   tooling,
   async () => {
-    const selected = {
-      ...protectedRepositoryValues,
-      "openshellGit.enabled": "true",
-      "openshellGit.tlsSecretName": "openshell-git-tls",
-      "openshellGit.issuerPublicKeyConfigMapName": "openshell-gateway-public",
-      "openshellGit.clients[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
-        "openshell-system",
-      "openshellGit.clients[0].podSelector.matchLabels.app": "openshell-supervisor",
-    };
-    const defaults = await renderObjects();
-    assert.ok(!defaults.some(({ metadata }) => metadata?.name?.includes("openshell-git")));
-    const { stdout } = await render(selected);
-    // Check the entire installation, including Services, probes, ingress and broker-specific RBAC.
-    assert.doesNotMatch(
-      stdout,
-      /8443|repository-credentials|prepared-repository-ingress|repository-(?:public-ca|control|inputs|private)/,
-    );
-    const objects = await resources(stdout);
-    const workerRole = objects.find(
-      ({ kind, metadata }) => kind === "ClusterRole" && metadata.name.endsWith("-tenant-worker"),
-    );
-    assert.ok(
-      !workerRole.rules.some(
-        ({ resources, verbs }) => resources.includes("secrets") && verbs.includes("list"),
-      ),
-      "protected Git does not grant the broker's Secret enumeration privilege",
-    );
-    const issuer = objects.find(({ metadata }) =>
-      metadata.name.endsWith("-repository-provider-egress"),
-    );
-    assert.deepEqual(issuer.spec.egress, [
-      { to: [{ ipBlock: { cidr: "198.51.100.23/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
-    ]);
-    const service = findResource(objects, "Service", "openclaw-enterprise-openshell-git");
-    assert.equal(service.spec.type, "ClusterIP");
-    assert.equal(service.spec.selector["app.kubernetes.io/component"], "worker");
-    assert.deepEqual(service.spec.ports, [
-      { name: "openshell-git", port: 8445, targetPort: "openshell-git", protocol: "TCP" },
-    ]);
-    const policy = findResource(
-      objects,
-      "NetworkPolicy",
-      "openclaw-enterprise-openshell-git-ingress",
-    );
-    assert.equal(policy.spec.podSelector.matchLabels["app.kubernetes.io/component"], "worker");
-    assert.deepEqual(policy.spec.ingress, [
-      {
-        from: [
-          {
-            namespaceSelector: {
-              matchLabels: { "kubernetes.io/metadata.name": "openshell-system" },
-            },
-            podSelector: { matchLabels: { app: "openshell-supervisor" } },
-          },
-        ],
-        ports: [{ protocol: "TCP", port: 8445 }],
-      },
-    ]);
-    for (const object of objects.filter(({ kind }) => ["Deployment", "Job"].includes(kind))) {
-      const pod = object.spec.template.spec;
-      const volume = pod.volumes?.find(({ name }) => name === "openshell-git");
-      if (object.metadata.name !== "openclaw-enterprise-worker") {
-        assert.equal(volume, undefined);
-        assert.ok(!pod.volumes?.some(({ name }) => name.startsWith("prepared-repository-")));
-        continue;
-      }
-      assert.equal(volume.projected.defaultMode, 0o440);
-      assert.deepEqual(volume.projected.sources, [
-        {
-          secret: {
-            name: "openshell-git-tls",
-            items: [
-              { key: "tls.crt", path: "tls.crt" },
-              { key: "tls.key", path: "tls.key" },
-            ],
-          },
-        },
-        {
-          configMap: {
-            name: "openshell-gateway-public",
-            items: [{ key: "gateway-public.pem", path: "gateway-public.pem" }],
-          },
-        },
-      ]);
-      assert.deepEqual(
-        pod.containers.map(({ name }) => name),
-        ["worker"],
-      );
-      assert.equal(object.spec.strategy.type, "Recreate", "stop the old owner before replacement");
-      const worker = pod.containers[0];
-      assert.deepEqual(
-        pod.volumes
-          .find(({ name }) => name === "prepared-repository-owner")
-          .projected.sources.map(({ secret }) => secret.name),
-        ["repository-app-key", "git-custody"],
-      );
-      for (const name of [
-        "repository-registry",
-        "prepared-repository-owner",
-        "prepared-repository-ca",
-      ]) {
-        assert.ok(
-          worker.volumeMounts.some((mount) => mount.name === name && mount.readOnly),
-          name,
-        );
-      }
-      assert.deepEqual(
-        worker.volumeMounts.find(({ name }) => name === "openshell-git"),
-        { name: "openshell-git", mountPath: "/etc/openclaw/openshell-git", readOnly: true },
-      );
-      assert.ok(
-        worker.ports.some(
-          ({ name, containerPort }) => name === "openshell-git" && containerPort === 8445,
-        ),
-      );
-    }
-    const upgrade = await render(selected, { isUpgrade: true });
-    assert.doesNotMatch(upgrade.stdout, /8443|repository-public-ca|repository-control/);
-    const job = (await resources(upgrade.stdout)).find(({ kind }) => kind === "Job");
-    const check = job.spec.template.spec.initContainers.find(
-      ({ name }) => name === "installation-check",
-    );
-    assert.deepEqual(
-      check.volumeMounts.filter(({ name }) => /repository|openshell-git/.test(name)),
-      [
-        {
-          name: "repository-registry",
-          mountPath: "/etc/openclaw/repository-registry",
-          readOnly: true,
-        },
-      ],
-    );
-    // An older trial must drain on its original owner, not restart with this chart.
-    const oldTrial = {
-      ...selected,
-      ...repositoryCredentialValues,
-      "repositoryCredentials.serviceName": "git",
-    };
-    await assert.rejects(
-      render(oldTrial, { isUpgrade: true }),
-      /protected Git requires the repository broker disabled/,
-    );
-    await assert.rejects(
-      render({ ...oldTrial, "openshellGit.mode": "broker-trial" }, { isUpgrade: true }),
-      /drain the earlier broker trial on its original owner/,
-    );
     const sealed = await renderObjects({
-      ...selected,
       ...gatewayRoutingValues,
       "preprovisionedNamespace.namespaceId": "ns_fixture",
       "preprovisionedNamespace.uid": "11111111-2222-3333-4444-555555555555",
@@ -3663,119 +3479,53 @@ test(
       assert.equal(rule.resourceNames.length, 1);
     }
     assert.ok(!sealed.some(({ kind }) => kind === "Job"), "do not bootstrap a sealed installation");
-    for (const [override, diagnostic] of [
-      [{ "repositoryCredentials.authority": "github-app" }, /authority prepared-git/],
-      [
-        { "openshellGit.mode": "broker-trial" },
-        /drain the earlier broker trial on its original owner/,
-      ],
-      [
-        { "repositoryCredentials.preparedCustodySecretName": "" },
-        /preparedCustodySecretName is required/,
-      ],
-      [{ "openshellGit.tlsSecretName": "" }, /openshellGit.tlsSecretName is required/],
-      [
-        { "openshellGit.issuerPublicKeyConfigMapName": "" },
-        /issuerPublicKeyConfigMapName is required/,
-      ],
-      [{ "openshellGit.clients": "null" }, /select trusted supervisor callers/],
-      [{ "openshellGit.clients[0].podSelector": "null" }, /podSelector.matchLabels/],
-      [{ "openshellGit.clients[0].namespaceSelector": "null" }, /namespaceSelector.matchLabels/],
-      [{ "openshellGit.port": "8443" }, /distinct from repository/],
-      [{ "openshellGit.port": "65536" }, /unprivileged TCP port/],
-      [{ "openshellGit.port": "8445.5" }, /positive safe integer/],
-      // Sprig int read "02000" as octal 1024 and startup refused the text, after the install.
-      [{ "openshellGit.port": "02000" }, /openshellGit.port must be a TCP port without leading/],
-      // The provider egress rule read "02000" as port 1024 and "0x7d0" as 2000.
-      [
-        { "repositoryCredentials.upstreamPort": "02000" },
-        /repositoryCredentials.upstreamPort must be a TCP port without leading/,
-      ],
-      [
-        { "repositoryCredentials.upstreamPort": "0x7d0" },
-        /repositoryCredentials.upstreamPort must be a positive safe integer/,
-      ],
-      [{ "openshellGit.tlsSecretName": "repository-app-key" }, /must name a dedicated Secret/],
-    ]) {
-      await assert.rejects(render({ ...selected, ...override }), diagnostic);
-    }
   },
 );
 
-test(
-  "Helm supplies protected Git custody for a separately installed Credential Proxy",
-  tooling,
-  async () => {
-    const delivery = "repositoryCredentials.delivery";
-    const selected = { ...protectedRepositoryValues, [delivery]: "credential-proxy" };
-
-    // Staging the registry, issuer key and custody does not select a protected sender.
-    const inactive = (await render(protectedRepositoryValues)).stdout;
-    assert.equal(inactive, (await render()).stdout);
-
-    for (const isUpgrade of [false, true]) {
-      const { stdout } = await render(selected, { isUpgrade });
-      assert.doesNotMatch(
-        stdout,
-        /844[35]|openshell-git|repository-credentials|prepared-repository-ingress|repository-(?:public-ca|control|inputs|private)/,
-      );
-      const objects = await resources(stdout);
-      const policy = objects.find(({ metadata }) =>
-        metadata.name.endsWith("-repository-provider-egress"),
-      );
-      assert.equal(policy?.spec.podSelector.matchLabels["app.kubernetes.io/component"], "worker");
-      assert.deepEqual(policy.spec.egress, [
-        {
-          to: [{ ipBlock: { cidr: "198.51.100.23/32" } }],
-          ports: [{ protocol: "TCP", port: 443 }],
-        },
-      ]);
-
-      // The API and installation check can read the registry. Only the worker gets signing and custody keys.
-      const readers = {};
-      for (const { spec } of objects.filter(({ kind }) => ["Deployment", "Job"].includes(kind))) {
-        const pod = spec.template.spec;
-        for (const container of [...(pod.initContainers ?? []), ...pod.containers]) {
-          const mounts = (container.volumeMounts ?? [])
-            .filter(({ name }) => name.includes("repository"))
-            .map(({ name, readOnly }) => {
-              assert.equal(readOnly, true, name);
-              return name;
-            });
-          if (mounts.length) {
-            readers[container.name] = mounts;
-          }
-        }
-        if (!pod.containers.some(({ name }) => name === "worker")) {
+test("the repository registry mounts independently from broker custody", tooling, async () => {
+  const registry = "repository-registry-v1";
+  const selected = { "repositoryCredentials.registryConfigMapName": registry };
+  for (const isUpgrade of [false, true]) {
+    const objects = await renderObjects(selected, { isUpgrade });
+    const readers = [];
+    for (const { spec } of objects.filter(({ kind }) => ["Deployment", "Job"].includes(kind))) {
+      const pod = spec.template.spec;
+      for (const container of [...(pod.initContainers ?? []), ...pod.containers]) {
+        const mounts = (container.volumeMounts ?? []).filter(({ name }) =>
+          name.includes("repository"),
+        );
+        if (mounts.length === 0) {
           continue;
         }
-        assert.equal(spec.strategy.type, "Recreate");
-        const owner = pod.volumes.find(({ name }) => name === "prepared-repository-owner");
-        assert.deepEqual(
-          owner.projected.sources.map(({ secret }) => secret.name),
-          ["repository-app-key", "git-custody"],
-        );
+        assert.deepEqual(mounts, [
+          {
+            name: "repository-registry",
+            mountPath: "/etc/openclaw/repository-registry",
+            readOnly: true,
+          },
+        ]);
+        const volume = pod.volumes.find(({ name }) => name === "repository-registry");
+        assert.equal(volume.configMap.name, registry);
+        readers.push(container.name);
       }
-      const registry = ["repository-registry"];
-      assert.deepEqual(readers, {
-        api: registry,
-        worker: [...registry, "prepared-repository-owner", "prepared-repository-ca"],
-        "installation-check": registry,
-      });
     }
-    for (const [override, diagnostic] of [
-      [{ [delivery]: "other" }, /delivery must be empty or credential-proxy/],
-      [{ "repositoryCredentials.enabled": true }, /requires the repository broker disabled/],
-      [{ "repositoryCredentials.authority": "github-app" }, /requires authority prepared-git/],
-      [
-        { "repositoryCredentials.upstreamCidrs": "null" },
-        /must contain approved provider IPv4 CIDRs/,
-      ],
-    ]) {
-      await assert.rejects(render({ ...selected, ...override }), diagnostic);
-    }
-  },
-);
+    assert.deepEqual(readers.sort(), ["api", "installation-check", "worker"]);
+    assert.ok(!objects.some(({ kind, metadata }) => kind === "Service" && metadata.name === "git"));
+  }
+});
+
+test("the production chart refuses retired credential delivery settings", tooling, async () => {
+  for (const [override, diagnostic] of [
+    [{ "egressAuthority.enabled": "false" }, /egressAuthority and openshellGit are retired/],
+    [{ "openshellGit.enabled": "true" }, /egressAuthority and openshellGit are retired/],
+    [
+      { "repositoryCredentials.delivery": "credential-proxy" },
+      /repositoryCredentials.delivery is retired/,
+    ],
+  ]) {
+    await assert.rejects(render(override, { isUpgrade: true }), diagnostic);
+  }
+});
 
 test(
   "gateway routing service type is limited to the EnvoyProxy service types",

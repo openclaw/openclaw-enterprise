@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -74,6 +74,10 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
     // OCE's selector is independent of the remote gateway's workspace mode.
     [(c) => Object.assign(sandboxOf(c).gateway, { workspaceMode: "managed" }), "/gateway"],
     [(c) => Object.assign(sandboxOf(c).gateway, { integrationMode: "service" }), "/gateway"],
+    [
+      (c) => Object.assign(sandboxOf(c).gateway, { managedPluginMiddleware: "https://guard.test" }),
+      "/gateway",
+    ],
     [(c) => Object.assign(sandboxOf(c).kubernetes, { userNamespace: false }), "/kubernetes"],
     // Runtime placement belongs to Kubernetes/provider configuration, not OCE.
     [(c) => Object.assign(sandboxOf(c).kubernetes, { runtimeClassName: "runc" }), "/kubernetes"],
@@ -358,6 +362,37 @@ test("startup refuses OpenShell endpoint protocols the gateway refuses", async (
     assert.ok(Array.isArray(endpoints));
     const sent = asRecord(endpoints[0]);
     assert.equal(sent?.protocol, endpoint.protocol.toLowerCase());
+  }
+});
+
+test("OpenShell network policy compiles tls: terminate by omitting tls while preserving tls: skip", async (t) => {
+  for (const [configuredTls, expectedWireTls] of [
+    [undefined, undefined],
+    ["terminate", undefined],
+    ["skip", "NETWORK_TLS_MODE_SKIP"],
+  ] as const) {
+    const configuration = sandboxInstallation();
+    const endpoint = endpointOf(configuration);
+    if (configuredTls === undefined) {
+      Reflect.deleteProperty(endpoint, "tls");
+    } else {
+      Object.assign(endpoint, { tls: configuredTls });
+    }
+    const loaded = await loadInstallationFile(t, configuration);
+    const driver = loaded?.sandboxDriver;
+    assert.ok(driver instanceof OpenShellSandboxDriver);
+    const policy = asRecord(driver.admitNetworkPolicy([], 1).defaults["model-egress"]);
+    assert.ok(policy);
+    const endpoints = policy.endpoints;
+    assert.ok(Array.isArray(endpoints));
+    const sent = asRecord(endpoints[0]);
+    assert.ok(sent);
+    if (expectedWireTls === undefined) {
+      assert.equal(Object.hasOwn(sent, "tls"), false);
+      assert.equal(sent.tls, undefined);
+    } else {
+      assert.equal(sent.tls, expectedWireTls);
+    }
   }
 });
 

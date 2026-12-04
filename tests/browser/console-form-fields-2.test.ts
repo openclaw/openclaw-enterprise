@@ -1,7 +1,9 @@
 import {
   openAdvancedSettings,
+  openCreateTab,
   openCreateSecretDialog,
   waitForCreateFormReads,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -25,6 +27,7 @@ import {
   nonAuthWriteRequests,
   selectSecret,
   shippedPreset,
+  waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import { routeInstallationWithoutProvisioning } from "./console-agents-test-support.ts";
 
@@ -80,6 +83,11 @@ async function assertShownError(control: Locator, text: string) {
 const PLUGIN_JSON_ERROR = "Enter a valid Plugin selections JSON object.";
 
 async function openPluginJson(page: Page) {
+  // Create Agent keeps the plugin fields on the Plugins tab; an Agent page needs no such step.
+  await page.locator("#agent-plugins").waitFor({ state: "attached" });
+  if (await page.locator("#create-tab-plugins").count()) {
+    await openCreateTab(page, "plugins");
+  }
   await page.locator("summary", { hasText: "Plugin selections JSON" }).first().click();
   return page.getByLabel("Plugin selections JSON", { exact: true });
 }
@@ -105,39 +113,6 @@ test("the authentication source form shows a missing Secret under its field", as
   // A source without a Secret field drops the error with the field.
   await method.selectOption("runtime");
   assert.equal(await page.locator("#harness-auth-secret-error:not([hidden])").count(), 0);
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-});
-
-// The renamed field's required error names the label the page shows (finding 1987), and the
-// console's check leaves its list closed, so the error stays in sight (finding 1988).
-test("the authentication source form names the Service account token Secret it requires", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Auth labels");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Auth Labels",
-    nativeValues("al", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
-  );
-  const { page } = await newPage(t, fixture, { browser });
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByLabel("Authentication source", { exact: true }).selectOption("codex_pat");
-  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
-  const token = page.getByLabel("Service account token Secret", { exact: true });
-  await assertShownError(token, "Service account token Secret is required.");
-  assert.equal(await token.getAttribute("aria-expanded"), "false", "the list stays closed");
-  assert.equal(
-    await token.evaluate((node) => {
-      const error = globalThis.document.getElementById(`${node.id}-error`);
-      if (!error) {
-        throw new Error(`Missing field error for ${node.id}`);
-      }
-      const { left, top, height } = error.getBoundingClientRect();
-      return error.contains(globalThis.document.elementFromPoint(left + 4, top + height / 2));
-    }),
-    true,
-    "nothing covers the error",
-  );
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
@@ -429,7 +404,7 @@ test("Create Agent refuses what the API would refuse before any write", async (t
     await routeInstallationWithoutProvisioning(page, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
     await waitForCreateFormReads(page);
     if (secret) {
       // A complete form apart from the field under test, so that field is the first to fix.
@@ -442,6 +417,139 @@ test("Create Agent refuses what the API would refuse before any write", async (t
     }
     return { page, invalidEvents, requests };
   };
+
+  await t.test("Create puts the caret at the Plugin selections JSON error", async (t) => {
+    const { page, invalidEvents, requests } = await createForm(
+      t,
+      "Plugin JSON repair",
+      "Plugin key",
+    );
+    await page.getByLabel("Agent name", { exact: true }).fill("Plugin JSON repair");
+    const create = page.getByRole("button", { name: "Create Agent", exact: true });
+    await waitForEnabled(create);
+    const plugins = await openPluginJson(page);
+    const corrected = "\n".repeat(53) + '{"sample":{"enabled":true}}';
+    const pasted = corrected.replace('{"', "{“");
+    const offset = pasted.indexOf("“");
+    const message =
+      'Invalid JSON at line 54, column 2: replace the curly quote “ there with a straight quote (").';
+    const selection = () =>
+      plugins.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]);
+    const lastLineInEditor = () =>
+      plugins.evaluate((node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 1);
+    await plugins.fill(pasted);
+    for (const viewport of consoleViewports) {
+      await page.setViewportSize(viewport);
+      await plugins.press("Control+Home");
+      assert.equal(
+        await lastLineInEditor(),
+        false,
+        "the typo starts below the editor's visible text",
+      );
+      // Repeat without editing at the phone width. Closing the disclosure leaves focus recovery
+      // to the explicit Create action both times.
+      await page.locator(".plugin-json > summary").click();
+      await create.press("Enter");
+      assert.equal(await shownError(plugins).then((error) => error?.text), message);
+      await assertShownError(plugins, message);
+      assert.deepEqual(await selection(), [offset, offset]);
+      assert.equal(await plugins.inputValue(), pasted);
+      assert.equal(await lastLineInEditor(), true, "the editor reveals the typo before typing");
+      const editor = await plugins.boundingBox();
+      const error = await page.locator("#agent-plugins-error").boundingBox();
+      const actions = await page.locator("#create-agent-form ~ .form-actions").boundingBox();
+      assert.ok(editor && editor.y >= 0, "the editor starts in view");
+      assert.ok(
+        error && actions && error.y + error.height <= Math.min(viewport.height, actions.y) + 1,
+        "the full error is visible above the sticky actions",
+      );
+    }
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.type('"');
+    assert.equal(await plugins.inputValue(), corrected);
+    assert.equal(await shownError(plugins), null);
+    assert.equal(await plugins.getAttribute("aria-invalid"), null);
+
+    // A range or shape error has no offending character. Keep the operator's selection.
+    for (const [value, error] of [
+      [
+        '{"sample":{"limit":1e400}}',
+        "A number is too large or too small to save. Use a number closer to zero.",
+      ],
+      ["[]", "Enter a valid JSON object, not an array or a single value."],
+    ] as const) {
+      await plugins.fill(value);
+      await plugins.press("Control+Home");
+      await plugins.press("Shift+ArrowRight");
+      await create.press("Enter");
+      await assertShownError(plugins, error);
+      assert.deepEqual(await selection(), [0, 1]);
+      assert.equal(await plugins.inputValue(), value);
+    }
+    assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "validation and editing save nothing");
+  });
+
+  await t.test(
+    "Plugin selections JSON errors respect field order and a Harness reset",
+    async (t) => {
+      const { page, invalidEvents, requests } = await createForm(
+        t,
+        "Plugin JSON order",
+        "Order key",
+      );
+      const name = page.getByLabel("Agent name", { exact: true });
+      await name.fill("Plugin JSON order");
+      const create = page.getByRole("button", { name: "Create Agent", exact: true });
+      const plugins = await openPluginJson(page);
+      await openAdvancedSettings(page);
+      const configuration = page.getByLabel("Configuration JSON", { exact: true });
+      const validConfiguration = await configuration.inputValue();
+      const malformedConfiguration = "{,}";
+      const configurationMessage = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
+      const malformedPlugins = '{“sample":{}}';
+      await openCreateTab(page, "plugins");
+      await plugins.fill(malformedPlugins);
+      await waitForEnabled(create);
+      await create.press("Enter");
+      assert.equal((await shownError(plugins))?.focused, true);
+
+      await openCreateTab(page, "basics");
+      await name.fill("");
+      await create.press("Enter");
+      await assertShownError(name, "Agent name is required.");
+      await name.fill("Plugin JSON order");
+      await openCreateTab(page, "configuration");
+      await configuration.fill(malformedConfiguration);
+      await create.press("Enter");
+      await assertShownError(configuration, configurationMessage);
+      assert.equal(await configuration.inputValue(), malformedConfiguration);
+      assert.equal(await plugins.inputValue(), malformedPlugins);
+
+      await configuration.fill(validConfiguration);
+      await create.press("Enter");
+      assert.equal((await shownError(plugins))?.focused, true);
+      const harness = page.getByLabel("Harness", { exact: true });
+      assert.equal(await harness.inputValue(), "codex");
+      await openCreateTab(page, "basics");
+      await harness.selectOption("openclaw");
+      assert.equal(await plugins.inputValue(), "{}");
+      assert.equal(await shownError(plugins), null);
+      assert.equal(await plugins.getAttribute("aria-invalid"), null);
+      assert.equal(
+        await plugins.evaluate((node: HTMLTextAreaElement) => node.validity.customError),
+        false,
+      );
+      // Keep the replacement untouched and make only Configuration invalid before Create.
+      await openCreateTab(page, "configuration");
+      await configuration.fill(malformedConfiguration);
+      await waitForEnabled(create);
+      await create.press("Enter");
+      await assertShownError(configuration, configurationMessage);
+      assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
+      assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
+    },
+  );
 
   // Finding 2340: a control character in the Agent name was sent, and in the existing-Secret
   // flow the Configuration was saved before the API refused the name.
@@ -459,14 +567,14 @@ test("Create Agent refuses what the API would refuse before any write", async (t
   });
 
   // Finding 2341: an oversized or NUL workspace file was refused by the API with a message that
-  // named no file, inside the collapsed Advanced settings.
+  // named no file, inside a section the reader could not see.
   await t.test("initial workspace files follow the Workspace tab's rule", async (t) => {
     const { page, invalidEvents, requests } = await createForm(t, "Workspace rule", "Files key");
     await page.getByLabel("Agent name", { exact: true }).fill("Workspace rule");
-    await openAdvancedSettings(page);
+    await openCreateTab(page, "workspace");
     const agents = page.getByLabel("AGENTS.md", { exact: true });
     const create = page.getByRole("button", { name: "Create Agent", exact: true });
-    const advanced = page.locator(".launch-advanced");
+    const workspaceTab = page.locator("#create-tab-workspace");
     const tooLarge = "Use at most 16 KiB (16,384 UTF-8 bytes) in AGENTS.md.";
     for (const [content, error] of [
       ["a".repeat(16_385), tooLarge],
@@ -474,13 +582,51 @@ test("Create Agent refuses what the API would refuse before any write", async (t
       ["x\0y", "Use valid Unicode without NUL characters in AGENTS.md."],
     ] as const) {
       await agents.fill(content);
-      // Advanced settings closes, so the check must open it to show the file.
-      await advanced.locator("> summary").click();
+      // Another tab shows, so the check must select the Workspace files tab to show the file.
+      await openCreateTab(page, "basics");
       await create.click();
       assert.deepEqual(await invalidEvents(), [], "no browser validation bubble");
-      assert.equal(await advanced.evaluate((node) => (node as HTMLDetailsElement).open), true);
+      assert.equal(await workspaceTab.getAttribute("aria-selected"), "true");
+      assert.equal(await page.locator("#create-panel-basics").isVisible(), false);
       await assertShownError(agents, error);
     }
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
+  });
+
+  // The Gateway channel proxy is on the Channels tab, outside the form. A URL the form refuses
+  // must select that tab, or the field to correct stays hidden and takes no focus.
+  await t.test("a refused Network proxy URL selects the Channels tab", async (t) => {
+    const { page, requests } = await createForm(t, "Proxy rule", "Proxy key");
+    await page.getByLabel("Agent name", { exact: true }).fill("Proxy rule");
+    await openCreateTab(page, "channels");
+    const proxy = page.getByLabel("Network proxy URL", { exact: true });
+    await proxy.fill("http://proxy.example/path");
+    await openCreateTab(page, "basics");
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await page
+      .getByText("Use an HTTP or HTTPS proxy endpoint without credentials or a path.", {
+        exact: true,
+      })
+      .waitFor();
+    assert.equal(await page.locator("#create-tab-channels").getAttribute("aria-selected"), "true");
+    assert.equal(await hasFocus(proxy), true, "the field to correct takes focus");
+    assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
+  });
+
+  // Direct API credentials are on Basics. A row the form refuses must select that tab from
+  // another one, or the row to correct stays hidden and takes no focus.
+  await t.test("an unfinished Direct API credential selects the Basics tab", async (t) => {
+    const { page, requests } = await createForm(t, "Direct rule", "Direct key");
+    await page.getByLabel("Agent name", { exact: true }).fill("Direct rule");
+    await page.getByRole("button", { name: "Add API credential", exact: true }).click();
+    await openCreateTab(page, "workspace");
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await page.getByText("Choose a Credential Source.", { exact: true }).waitFor();
+    assert.equal(await page.locator("#create-tab-basics").getAttribute("aria-selected"), "true");
+    const source = page
+      .locator("section.direct-credentials-section")
+      .getByLabel("Credential Source", { exact: true });
+    assert.equal(await hasFocus(source), true, "the row to correct takes focus");
     assert.deepEqual(nonAuthWriteRequests(requests), [], "nothing is saved");
   });
 

@@ -1,9 +1,8 @@
 # Run the native repository sender
 
-Production GitHub App issuance belongs to the worker Token Service. The standalone
+Prepared GitHub App issuance belongs to the worker. The standalone
 native process cannot sign or issue tokens. Configure its prepared registry and
-worker socket through the [Kubernetes installation](installation.md), or select
-an [installed protected sender](../../reference/drivers/selection.md#select-a-protected-sender).
+worker socket through the [Kubernetes installation](installation.md).
 
 <a id="build-and-validate"></a>
 <a id="open-and-use-a-session"></a>

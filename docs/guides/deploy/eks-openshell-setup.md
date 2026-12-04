@@ -15,6 +15,11 @@ After preparation, [install OCE](eks-openshell-installation.md) in the same prot
 
 ## Before you start
 
+Check credential policy before provisioning resources. The EKS kubeconfig below
+uses the AWS CLI as a credential plugin. For both prerequisite commands, follow
+the [credential owner's policy](prerequisite-diagnosis.md#keep-the-credential-plugin-policy-in-force).
+If the policy cannot be used, obtain the inventory through the infrastructure workflow.
+
 ### Prepare AWS infrastructure
 
 Provision the following through your reviewed AWS infrastructure workflow. For a dedicated cluster, use the [Terraform reference and installation handoff](production-installation-preparation.md#use-a-terraform-managed-eks-cluster). The OCE chart does not create the EKS cluster, VPC, IAM roles, database or storage add-ons.
@@ -23,7 +28,7 @@ Use an authorized AWS account and role. The Kubernetes operator needs permission
 
 Choose a cluster whose workloads can trust the OpenShell Gateway with its
 [cluster-wide Kubernetes authority](../../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority).
-For stock OpenShell v0.1.9 operator mode, namespace selectors do not restrict
+For stock OpenShell v0.1.11 operator mode, namespace selectors do not restrict
 that authority. Use a dedicated evaluation cluster when other tenants must
 remain outside this trust boundary.
 
@@ -128,11 +133,14 @@ Confirm the account and role, then test Kubernetes TLS from the operator host. S
 ### Refresh API network policies after the node groups join
 
 After both node groups are ready, set `EKS_CLUSTER_ARN` from your infrastructure
-outputs. Follow the [credential and permissions requirements](prerequisite-diagnosis.md#collect-eks-addresses)
-before collecting. Repeat before installing or upgrading OCC, or after webhook timeouts.
+outputs. Follow the [credential and permissions requirements](prerequisite-diagnosis.md#collect-eks-addresses).
+Set `POLICY_FILE` to the absolute path of the
+[approved plugin policy](prerequisite-diagnosis.md#keep-the-credential-plugin-policy-in-force). Refresh
+the addresses before installing or upgrading OCC, or after webhook timeouts.
 
 ```bash
-inventory=$(node scripts/diagnose-kubernetes-prerequisites.ts \
+inventory=$(KUBERC="$POLICY_FILE" TMPDIR="$RUN_DIR" \
+  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
   --inventory-eks "${EKS_CLUSTER_ARN:?Set the intended EKS cluster ARN}" \
   --kubeconfig "$KUBECONFIG" --context "$CONTEXT")
 API_CIDRS=$(jq -ce '.apiCidrs' <<<"$inventory")
@@ -161,7 +169,7 @@ aws ecr get-login-password --region "$AWS_REGION" | \
 
 Retain these values for image publication. Builder login does not authorize node pulls.
 
-[Build the controller and runtime](production-installation.md#build-and-publish-production-images) from one release or [copy verified images](private-registry-images.md) into a registry the nodes can pull from. Set `CONTROLLER_IMAGE` and `RUNTIME_IMAGE` to the resulting immutable references. The templates target AMD64 nodes, OpenShell 0.1.9 and Codex 0.164.0. Mirror the stock Gateway, supervisor and Sandbox runtime AMD64 manifests into the repository selected below, retaining their digests. Set `OPENSHELL_CHART` and `OCE_CHART` to the matching absolute chart archives or directories, `ENVOY_IMAGE` to the qualified proxy image, and `SANDBOX_REGISTRY`/`SANDBOX_REPOSITORY` to the stock-image mirror. Set `ADMIN_EMAIL`, `DATABASE_CIDRS` and `API_CIDRS` from the owner and network inventory. Create the system namespace before its policies and chart jobs. Use the source commit and image digests in the publication receipt.
+[Build the controller and runtime](production-installation.md#build-and-publish-production-images) from one release or [copy verified images](private-registry-images.md) into a registry the nodes can pull from. Set `CONTROLLER_IMAGE` and `RUNTIME_IMAGE` to the resulting immutable references. The templates target AMD64 nodes, OpenShell 0.1.11 and Codex 0.164.0. Mirror the stock Gateway, supervisor and Sandbox runtime AMD64 manifests into the repository selected below, retaining their digests. Set `OPENSHELL_CHART` and `OCE_CHART` to the matching absolute chart archives or directories, `ENVOY_IMAGE` to the qualified proxy image, and `SANDBOX_REGISTRY`/`SANDBOX_REPOSITORY` to the stock-image mirror. Set `ADMIN_EMAIL`, `DATABASE_CIDRS` and `API_CIDRS` from the owner and network inventory. Create the system namespace before its policies and chart jobs. Use the source commit and image digests in the publication receipt.
 
 <a id="openshell-gateway-upgrade-recovery"></a>
 
@@ -169,9 +177,13 @@ Retain these values for image publication. Builder login does not authorize node
 
 Version 0.1.9 applies migration 10. The 0.1.8 Gateway refuses to open the migrated database. To return to 0.1.8, stop the 0.1.9 Gateway, restore the pre-upgrade database and its matching key if used, then start 0.1.8. Restoration discards Gateway database writes made after the backup. For a SQLite database, include its `-wal` and `-shm` files in the backup and the restore. After the restore, redeploy every running Agent. A Sandbox whose supervisor renewed its session after the backup can no longer authenticate, and its Agent fails every request while it still shows as active. [SQLite migration](https://github.com/NVIDIA/OpenShell/blob/v0.1.9/crates/openshell-server/migrations/sqlite/010_add_mutation_admission_expiry_index.sql) · [PostgreSQL migration](https://github.com/NVIDIA/OpenShell/blob/v0.1.9/crates/openshell-server/migrations/postgres/010_add_mutation_admission_expiry_index.sql)
 
+Before upgrading to 0.1.11, render the Gateway chart with your existing values and compare `resources.requests` with `resources.limits`. The chart now defaults to limits of 2 CPUs and `2Gi` of memory. Kubernetes rejects a request above its limit. For example, if you request `4Gi`, set `resources.limits.memory` to at least `4Gi`. If your cluster policy permits running without limits, set `resources.limits` to `null` to keep only the requests.
+
+Keep `enable_gateway_service_routing` set to `true` under `gatewayConfig."openshell.gateway"`, as in the installation template. OCC and the Agent Gateway connect to Harness HTTP and WebSocket services through the Gateway listener. The stock 0.1.11 chart disables this route by default.
+
 <a id="openshell-gateway-admission-limit"></a>
 
-The OpenShell values that the installation renders set `mutation_admission_limit_per_caller` to 5000 under `gatewayConfig."openshell.gateway"`. OpenShell 0.1.9 sets 1000 by default. This setting is the number of durable request admissions that one caller can hold. The OCC controller is one caller for every Namespace, an Agent redeploy uses about three admissions, and the Gateway keeps completed admissions for `mutation_replay_window_seconds` (default 24 hours). If deployments report [`SANDBOX_ADMISSION_LIMIT_REACHED`](../../reference/drivers/openshell-sandbox.md#troubleshooting) at your deploy rate, increase the value in the OpenShell Helm values and upgrade the release.
+The OpenShell values that the installation renders set `mutation_admission_limit_per_caller` to 5000 under `gatewayConfig."openshell.gateway"`. OpenShell 0.1.11 sets 1000 by default. This setting is the number of durable request admissions that one caller can hold. The OCC controller is one caller for every Namespace, an Agent redeploy uses about three admissions, and the Gateway keeps completed admissions for `mutation_replay_window_seconds` (default 24 hours). If deployments report [`SANDBOX_ADMISSION_LIMIT_REACHED`](../../reference/drivers/openshell-sandbox.md#troubleshooting) at your deploy rate, increase the value in the OpenShell Helm values and upgrade the release.
 
 Register the GatewayClass before installing OCC. Installing the Envoy Gateway controller does not create a class named `eg`. On a fresh cluster, create the class only when absent. Stop if an existing class belongs to another controller.
 
@@ -200,9 +212,15 @@ namespace and controllers. Save its plan as `$RUN_DIR/prerequisites.json`, using
 reviewed API/webhook CIDRs above. Set `peakAdditional` from the candidate chart
 and put the intended cluster ARN in `eks.clusterArn`.
 
+Use the same approved policy as for address collection.
+
 ```bash
-node scripts/diagnose-kubernetes-prerequisites.ts --config "$RUN_DIR/prerequisites.json"
+KUBERC="$POLICY_FILE" TMPDIR="$RUN_DIR" \
+  node scripts/diagnose-kubernetes-prerequisites.ts --require-kuberc \
+  --config "$RUN_DIR/prerequisites.json"
 ```
+
+If the command is killed, follow the [temporary credential cleanup instructions](prerequisite-diagnosis.md#run-and-interpret-the-checks).
 
 Resolve failed and unknown checks before installing. Matching address inventory
 does not prove that deployed NetworkPolicies or admission webhooks work; retain

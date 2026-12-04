@@ -1,15 +1,15 @@
 import {
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
+  isNativeStagedRepositoryRevision,
   isSecretHarnessAuth,
+  importedPluginDigest,
   normalizeSecretBindings,
   type AgentRevision,
   type ComputeDriver,
   type ComputeRevisionContext,
-  type CredentialGatewayDriver,
-  type CredentialSource,
   type CredentialSourceSnapshot,
-  type LegacyEgressProxyDriver,
+  type InspectedPluginPackage,
   type ResolvedHarnessAuth,
   type Secret,
   type SecretBindings,
@@ -21,7 +21,6 @@ import {
   type PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 import { isDeepStrictEqual } from "node:util";
-import { revisionEgressReceipts } from "./revision-egress-receipts.ts";
 
 export const UNSUPPORTED_REPOSITORY_POLICY_PLACEMENT = "REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED";
 
@@ -52,6 +51,9 @@ export function validateExecutionAdmission(
   revision: AgentRevision,
   credentialDeliveryRef?: NonNullable<AgentRevision["credentialDeployment"]>["driver"],
 ): void {
+  if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
+    throw new DependencyUnavailableError("This revision uses retired protected egress.");
+  }
   if (
     revision.executionAdmission.mode === "standalone" &&
     (credentialDeliveryRef === undefined ||
@@ -66,17 +68,23 @@ export function validateExecutionAdmission(
   }
 }
 
-export async function validateRepositoryNetworkPolicy(
+export function validateRepositoryNetworkPolicy(
   compute: ComputeDriver,
   revision: AgentRevision,
-): Promise<void> {
+): void {
   if (revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined) {
-    if (compute.validateProtectedRepositoryNetworkPolicy === undefined) {
-      throw new DependencyUnavailableError(
-        "The selected Compute cannot enforce this repository network policy.",
-      );
+    if (revision.executionAdmission.mode === "standalone") {
+      if (!isNativeStagedRepositoryRevision(revision) || !compute.validateRepositoryCredentials) {
+        throw new DependencyUnavailableError(
+          "The staged revision has no supported native Repository binding.",
+        );
+      }
+      compute.validateRepositoryCredentials(revision.harness, revision.sandboxDriverId);
+      return;
     }
-    await compute.validateProtectedRepositoryNetworkPolicy(revision);
+    throw new DependencyUnavailableError(
+      "The selected Compute cannot enforce this repository network policy.",
+    );
   }
 }
 
@@ -122,8 +130,6 @@ interface RevisionCredentialDependencies {
   readonly state: Pick<PostgresPlatformState, "read" | "transactWithQueue">;
   readonly compute: ComputeDriver;
   readonly secretDriverId: string | undefined;
-  readonly credentialGateway: CredentialGatewayDriver | undefined;
-  readonly proxyDriver: LegacyEgressProxyDriver | undefined;
   readonly credentialDeliveryRef:
     NonNullable<AgentRevision["credentialDeployment"]>["driver"] | undefined;
   readonly currentTokenServiceInstanceId: () => string | undefined;
@@ -135,16 +141,10 @@ export async function resolveRevisionHarnessAuth(
   {
     state,
     secretDriverId,
-    credentialGateway,
-    proxyDriver,
     currentTokenServiceInstanceId,
   }: Pick<
     RevisionCredentialDependencies,
-    | "state"
-    | "secretDriverId"
-    | "credentialGateway"
-    | "proxyDriver"
-    | "currentTokenServiceInstanceId"
+    "state" | "secretDriverId" | "currentTokenServiceInstanceId"
   >,
   view?: PlatformReadView,
 ): Promise<
@@ -175,66 +175,30 @@ export async function resolveRevisionHarnessAuth(
     harnessAuth = { ...auth, backendRef: secret.backendRef };
   } else if (revision.harnessAuth.method === "credential_source") {
     const auth = revision.harnessAuth;
-    if (auth.tokenServiceInstanceId !== undefined) {
-      if (
-        !revision.credentialDeployment ||
-        currentTokenServiceInstanceId() !== auth.tokenServiceInstanceId
-      ) {
-        return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
-      }
-      const { source, withdrawal } = await resolveRevisionCredentialSource(
-        state,
-        revision,
-        auth,
-        view,
-      );
-      if (withdrawal !== undefined) {
-        return refuseRevisionInputs("CREDENTIAL_WITHDRAWN");
-      }
-      if (
-        source === undefined ||
-        source.ownerCapability !== "token_service" ||
-        source.tokenServiceInstanceId !== auth.tokenServiceInstanceId
-      ) {
-        return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
-      }
-      harnessAuth = auth;
-    } else {
-      if (credentialGateway === undefined || auth.credentialGatewayId !== credentialGateway.id) {
-        return refuseRevisionInputs("CREDENTIAL_GATEWAY_MISMATCH");
-      }
-      const { source, withdrawal } = await resolveRevisionCredentialSource(
-        state,
-        revision,
-        auth,
-        view,
-      );
-      // A withdrawn source never re-attaches to its revision, for example after Pod loss.
-      if (withdrawal !== undefined) {
-        return refuseRevisionInputs("CREDENTIAL_WITHDRAWN");
-      }
-      // A deleting source can no longer be attached, even to an admitted revision.
-      if (source === undefined) {
-        return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
-      }
-      if (source.egress !== undefined) {
-        const control = proxyDriver?.sourceControl;
-        const provider = control?.providers.find((entry) =>
-          isDeepStrictEqual(entry.ref, source.egress!.key.provider),
-        );
-        if (!provider || !isDeepStrictEqual(control?.backend, source.egress.key.backend)) {
-          return refuseRevisionInputs("EGRESS_PROVIDER_UNAVAILABLE");
-        }
-        // Provider defaults must reach the normal Harness too. In particular, a
-        // source with an omitted optional endpoint cannot escape its protected profile.
-        harnessAuth = {
-          ...auth,
-          source: { ...source, config: provider.normalizeConfig(source.config) },
-        };
-      } else {
-        harnessAuth = { ...auth, source };
-      }
+    if (
+      auth.tokenServiceInstanceId === undefined ||
+      !revision.credentialDeployment ||
+      currentTokenServiceInstanceId() !== auth.tokenServiceInstanceId
+    ) {
+      return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
     }
+    const { source, withdrawal } = await resolveRevisionCredentialSource(
+      state,
+      revision,
+      auth,
+      view,
+    );
+    if (withdrawal !== undefined) {
+      return refuseRevisionInputs("CREDENTIAL_WITHDRAWN");
+    }
+    if (
+      source === undefined ||
+      source.ownerCapability !== "token_service" ||
+      source.tokenServiceInstanceId !== auth.tokenServiceInstanceId
+    ) {
+      return refuseRevisionInputs("HARNESS_AUTH_SOURCE_UNAVAILABLE");
+    }
+    harnessAuth = auth;
   } else {
     harnessAuth = revision.harnessAuth;
   }
@@ -242,22 +206,15 @@ export async function resolveRevisionHarnessAuth(
 }
 
 export function createRevisionCredentialResolver(dependencies: RevisionCredentialDependencies) {
-  const {
-    state,
-    compute,
-    secretDriverId,
-    credentialGateway,
-    proxyDriver,
-    credentialDeliveryRef,
-    currentTokenServiceInstanceId,
-  } = dependencies;
+  const { state, compute, secretDriverId, credentialDeliveryRef, currentTokenServiceInstanceId } =
+    dependencies;
 
   async function resolveRevisionSecretContext(
     revision: Readonly<AgentRevision>,
     operation: "reconcile" | "withdraw",
   ): Promise<
     | { readonly context: ComputeRevisionContext }
-    | { readonly result: ReturnType<typeof refuseRevisionInputs>["result"] }
+    | { readonly result: { readonly outcome: "pending" | "permanent"; readonly code: string } }
   > {
     try {
       validateExecutionAdmission(compute, revision, credentialDeliveryRef);
@@ -267,7 +224,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     // Withdrawal can remove existing access even when the placement cannot install the policy.
     if (operation === "reconcile") {
       try {
-        await validateRepositoryNetworkPolicy(compute, revision);
+        validateRepositoryNetworkPolicy(compute, revision);
       } catch {
         return refuseRevisionInputs(
           revision.executionAdmission.mode === "unprotected"
@@ -281,7 +238,8 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
       return bindings;
     }
     if (
-      Object.keys(bindings.bindings).length > 0 &&
+      (Object.values(bindings.bindings).some(({ source }) => source.kind === "secret") ||
+        revision.networkProxy?.credentialSecretId !== undefined) &&
       (typeof secretDriverId !== "string" || revision.secretDriverId !== secretDriverId)
     ) {
       return refuseRevisionInputs("SECRET_DRIVER_MISMATCH");
@@ -290,6 +248,34 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     const resolved = await state.read(async (view) => {
       const projections: SecretEnvironmentProjection[] = [];
       for (const [name, binding] of Object.entries(bindings.bindings)) {
+        if (binding.source.kind === "credential_source") {
+          if (operation === "withdraw") {
+            continue;
+          }
+          const source = await view.credentialSources.findCredentialSource(
+            binding.source.namespaceId,
+            binding.source.id,
+          );
+          const withdrawal = await view.credentialSources.findCredentialWithdrawal(
+            revision.namespaceId,
+            revision.id,
+            binding.source.id,
+          );
+          if (
+            source?.namespaceId !== revision.namespaceId ||
+            binding.source.namespaceId !== revision.namespaceId ||
+            source.state !== "ready" ||
+            source.type !== "static" ||
+            source.ownerCapability !== "token_service" ||
+            !revision.gatewayTokenServiceInstanceId ||
+            source.tokenServiceInstanceId !== revision.gatewayTokenServiceInstanceId ||
+            currentTokenServiceInstanceId() !== revision.gatewayTokenServiceInstanceId ||
+            withdrawal !== undefined
+          ) {
+            return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+          }
+          continue;
+        }
         const secret = await view.secrets.findSecret(binding.source.namespaceId, binding.source.id);
         if (
           secret === undefined ||
@@ -297,7 +283,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
           secret.driverId !== secretDriverId ||
           !projectableSecretBackend(secret.backendRef)
         ) {
-          return undefined;
+          return refuseRevisionInputs("SECRET_BINDING_UNAVAILABLE");
         }
         projections.push({
           name,
@@ -307,18 +293,38 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
           backendRef: secret.backendRef,
         });
       }
-      return projections;
+      return { projections };
     });
 
-    if (resolved === undefined) {
-      return refuseRevisionInputs("SECRET_BINDING_UNAVAILABLE");
+    if ("result" in resolved) {
+      return resolved;
+    }
+
+    let networkProxyCredential: ComputeRevisionContext["networkProxyCredential"];
+    const networkProxySecretId = revision.networkProxy?.credentialSecretId;
+    if (networkProxySecretId !== undefined) {
+      const secret = await state.read((view) =>
+        view.secrets.findSecret(revision.namespaceId, networkProxySecretId),
+      );
+      if (
+        secret === undefined ||
+        secret.driverId !== secretDriverId ||
+        !projectableSecretBackend(secret.backendRef)
+      ) {
+        return refuseRevisionInputs("NETWORK_PROXY_SECRET_UNAVAILABLE");
+      }
+      networkProxyCredential = {
+        secretId: secret.id,
+        namespaceId: secret.namespaceId,
+        agentId: revision.agentId,
+        backendRef: secret.backendRef,
+      };
     }
 
     const model = await resolveRevisionHarnessAuth(revision, dependencies);
     if ("result" in model) {
       return model;
     }
-    const credentialSources: Readonly<CredentialSource>[] = [];
     for (const snapshot of revision.credentialSources ?? []) {
       // The Harness source is listed too; it resolves above through the Harness binding.
       if (snapshot.sourceId === revisionHarnessSourceId(revision)) {
@@ -331,13 +337,32 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
         ) {
           return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
         }
+        const bindings = revision.credentialDeployment.bindings.filter(
+          ({ sourceRef }) => sourceRef.id === snapshot.sourceId,
+        );
+        if (
+          bindings.length === 0 ||
+          bindings.some(
+            ({ consumer }) =>
+              consumer.kind !== "plugin" &&
+              consumer.kind !== "repository" &&
+              consumer.kind !== "credential_source",
+          )
+        ) {
+          return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+        }
         const { source, withdrawal } = await resolveRevisionCredentialSource(
           state,
           revision,
           snapshot,
         );
+        if (withdrawal?.state === "pending") {
+          return { result: { outcome: "pending", code: "CREDENTIAL_WITHDRAWAL_PENDING" } };
+        }
+        if (withdrawal?.state === "revoked") {
+          continue;
+        }
         if (
-          withdrawal !== undefined ||
           source === undefined ||
           source.ownerCapability !== "token_service" ||
           source.tokenServiceInstanceId !== snapshot.tokenServiceInstanceId
@@ -346,26 +371,7 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
         }
         continue;
       }
-      const sourceOwner = snapshot.credentialProxyId ?? snapshot.credentialGatewayId;
-      if (
-        sourceOwner !==
-        (snapshot.credentialProxyId === undefined ? credentialGateway?.id : proxyDriver?.id)
-      ) {
-        return refuseRevisionInputs("CREDENTIAL_GATEWAY_MISMATCH");
-      }
-      const { source, withdrawal } = await resolveRevisionCredentialSource(
-        state,
-        revision,
-        snapshot,
-      );
-      // A withdrawn non-model source stays detached; the revision keeps running without it.
-      if (withdrawal !== undefined) {
-        continue;
-      }
-      if (source === undefined) {
-        return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
-      }
-      credentialSources.push(source);
+      return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
     }
     const workspaceSetup = await state.read((view) =>
       view.workspaceSetups.find(revision.namespaceId, revision.agentId),
@@ -373,14 +379,31 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     if (workspaceSetup !== undefined && compute.supportsWorkspaceSetup !== true) {
       return refuseRevisionInputs("WORKSPACE_SETUP_UNSUPPORTED");
     }
+    const imported = Object.entries(revision.plugins?.plugins ?? {}).flatMap(([id, selection]) => {
+      const digest = selection.enabled ? importedPluginDigest(id) : undefined;
+      return digest === undefined ? [] : [{ id, digest }];
+    });
+    let importedMaterial:
+      Promise<Readonly<Record<string, InspectedPluginPackage>> | undefined> | undefined;
     return {
       context: {
-        ...(revision.egressPlan === undefined ? {} : revisionEgressReceipts(state, revision)),
-        secretEnvironment: Object.freeze(resolved),
+        secretEnvironment: Object.freeze(resolved.projections),
+        ...(networkProxyCredential === undefined ? {} : { networkProxyCredential }),
+        ...(imported.length > 0 && {
+          loadImportedPluginReleases: () =>
+            (importedMaterial ??= state.read(async (view) => {
+              const releases: Record<string, InspectedPluginPackage> = {};
+              for (const { id, digest } of imported) {
+                const release = await view.pluginReleases.find(revision.namespaceId, digest);
+                if (!release || release.digest !== digest) {
+                  return undefined;
+                }
+                releases[id] = release;
+              }
+              return releases;
+            })),
+        }),
         harnessAuth: model.harnessAuth,
-        ...(credentialSources.length === 0
-          ? {}
-          : { credentialSources: Object.freeze(credentialSources) }),
         ...(workspaceSetup === undefined ? {} : { workspaceSetup }),
       },
     };

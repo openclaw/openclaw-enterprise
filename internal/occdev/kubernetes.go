@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -218,9 +217,18 @@ func dockerHubReference(reference string) (string, bool) {
 	}
 }
 
+// Both local control-plane profiles import images that have no pullable registry
+// reference. Retain them until dev-down removes the node, including while no
+// Agent uses them. Disk-pressure eviction remains independently configured.
+func developmentImageGCArgs() []string {
+	return []string{
+		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
+		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
+	}
+}
+
 // runtimeFirstBuildNote matches scripts/dev-up's note for the Docker profile.
-const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this compiles Node.js from source first: " +
-	"15-60 minutes or longer, depending on CPUs and memory; later builds reuse the cache."
+const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
@@ -252,15 +260,13 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 			"--build-arg", "OPENCLAW_COMMIT=" + source.Commit,
 			"--build-arg", "OPENCLAW_SOURCE_SHA256=" + source.SourceArchiveSHA256,
 			"--build-arg", "OPENCLAW_BUILD_TIMESTAMP=" + source.BuildTimestamp}
-		if path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]; path != "" {
-			if err := validateBuildCAFile(path); err != nil {
-				return "", fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
-			}
-			args = append(args, "--secret", "id=build-ca,src="+path)
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
 		}
 		args = append(args, "--tag", image, ".")
 		// Startup keeps this tag, so its absence marks a first build on this
-		// engine, which is likely to compile Node.js with no build cache.
+		// engine, which is likely to run with no build cache.
 		if _, err := r.output(ctx, r.engine, "image", "inspect", "--format", "{{.Id}}", image); err != nil {
 			fmt.Fprintln(r.opts.Out, runtimeFirstBuildNote)
 		}
@@ -269,6 +275,17 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 		}
 	}
 	return r.importDevelopmentImage(ctx, s, image)
+}
+
+func (r *runner) appendBuildCAArgs(args []string) ([]string, error) {
+	path := r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"]
+	if path == "" {
+		return args, nil
+	}
+	if err := validateBuildCAFile(path); err != nil {
+		return nil, fmt.Errorf("OCC_DEVELOPMENT_BUILD_CA_FILE: %w", err)
+	}
+	return append(args, "--secret", "id=build-ca,src="+path), nil
 }
 
 // The engine parses --secret as comma-separated fields. Allow distribution CA
@@ -310,7 +327,9 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 		}
 		defer func() {
 			if _, err := r.output(context.WithoutCancel(ctx), r.engine, "image", "rm", selected); err != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("remove development staging image: %w", err))
+				cleanupErr := fmt.Errorf("remove development staging image %s: %w", selected, err)
+				fmt.Fprintf(r.opts.Err, "Warning: could not remove development staging image %s; remove it with `%s image rm %s`: %v\n", selected, r.engine, selected, err)
+				resultErr = joinStartupCleanup(resultErr, cleanupErr)
 			}
 		}()
 	}
@@ -341,7 +360,7 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 	archive := filepath.Join(s.directory, developmentImportArchive(selected))
 	defer func() {
 		if err := os.Remove(archive); err != nil && !os.IsNotExist(err) {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove development image archive: %w", err))
+			resultErr = joinStartupCleanup(resultErr, fmt.Errorf("remove development image archive: %w", err))
 		}
 	}()
 	// The staging tag names one complete image once it points at the platform
@@ -436,6 +455,10 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"configuration": map[string]any{"id": "config-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
+			"plugin": []map[string]any{
+				{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
+				{"id": "occ-plugin", "configuration": map[string]any{}},
+			},
 			"compute": map[string]any{"id": "compute-kubernetes", "configuration": map[string]any{
 				"authentication": auth, "images": map[string]any{"gateway": reference, "agent": reference, "requireImmutableDigest": true},
 				"resources":                   map[string]any{"gateway": gatewayResources, "agent": harnessResources, "namespace": map[string]any{"quota": map[string]string{"pods": "20"}, "containerDefaults": resources}},
@@ -451,9 +474,6 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	if codexSeccompProfile != "" {
 		compute := config["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)
 		compute["runtime"].(map[string]any)["codexSeccompProfile"] = codexSeccompProfile
-	}
-	config["drivers"].(map[string]any)["plugin"] = []map[string]any{
-		{"id": "codex-plugin", "configuration": map[string]any{"catalogSource": "openai-curated"}},
 	}
 	if s.SandboxDriver == "none" {
 		config["presets"] = map[string]any{"includeDefaults": true}
@@ -481,10 +501,8 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"port":    8080,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
-		config["drivers"].(map[string]any)["credential_gateway"] = map[string]any{
-			"id": openShellCredentialGatewayID,
-			// Native OpenClaw uses Node; retain both architecture-specific Codex allowances.
-			"configuration": map[string]any{"binaries": append(openShellCodexBinaries(), "/usr/local/bin/node")},
+		config["drivers"].(map[string]any)["token_service"] = map[string]any{
+			"id": "occ", "configuration": map[string]any{},
 		}
 		config["backend"] = []any{openShellBackendConfiguration(s)}
 	}
@@ -495,10 +513,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	return exclusiveWrite(filepath.Join(s.directory, "installation.yaml"), data, 0644)
 }
 
-const (
-	openShellSandboxID           = "sandbox-openshell-development"
-	openShellCredentialGatewayID = "credential-gateway-openshell-development"
-)
+const openShellSandboxID = "sandbox-openshell-development"
 
 // Match the kernel-resolved executable on both architectures of the pinned runtime.
 // The container engine may run remotely, so the launcher's architecture is not authoritative.
@@ -509,11 +524,10 @@ func openShellCodexBinaries() []string {
 	}
 }
 
-// openShellBackendConfiguration owns the gateway connection shared by the Sandbox and
-// Credential Gateway Drivers.
+// openShellBackendConfiguration owns the OpenShell management connection.
 func openShellBackendConfiguration(s *developmentState) map[string]any {
 	if s.authenticatedOpenShell() {
-		drivers := map[string]string{"sandbox": openShellSandboxID, "credential_gateway": openShellCredentialGatewayID}
+		drivers := map[string]string{"sandbox": openShellSandboxID}
 		return map[string]any{
 			"id": "openshell", "type": "openshell",
 			"configuration": map[string]any{
@@ -538,7 +552,7 @@ func openShellBackendConfiguration(s *developmentState) map[string]any {
 			"insecureTransport": "network-policy",
 			"requestTimeoutMs":  30000,
 		},
-		"drivers": map[string]string{"sandbox": openShellSandboxID, "credential_gateway": openShellCredentialGatewayID},
+		"drivers": map[string]string{"sandbox": openShellSandboxID},
 	}
 }
 

@@ -11,12 +11,12 @@ import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promi
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { verifyFirstAgentSandboxPolicy } from "../helpers/first-agent-sandbox-policy.ts";
 import { within } from "../helpers/wait-for.ts";
 
 const gatewayModule = new URL(
-  "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts",
+  "../../apps/controller/src/backends/openshell/gateway-client.ts",
   import.meta.url,
 );
 
@@ -448,6 +448,20 @@ test(
         executable: process.execPath,
         args: ["-e", "console.log('untrusted output');process.exitCode=17"],
         message: "The owned OpenShell policy port-forward exited (17)",
+      },
+      {
+        executable: process.execPath,
+        args: [
+          "-e",
+          `
+            const { closeSync, writeSync } = require("node:fs");
+            // No complete line can arrive after EOF, even though the child stays alive.
+            writeSync(1, "Forwarding from 127.0.0.1:43210 -> 8443");
+            closeSync(1);
+            setInterval(() => {}, 1_000);
+          `,
+        ],
+        message: "The owned OpenShell policy port-forward output ended before announcing a port",
       },
     ];
     for (const { executable, args, message } of cases) {

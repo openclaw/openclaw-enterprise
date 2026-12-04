@@ -411,7 +411,13 @@ esac
   await writeCommand(
     bin,
     "python3",
-    `if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
+    `# Run the actual receipt writer with its PATCH response and directory descriptors.
+if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
+    "$3" == "\${2%/*}/current-worker-deployment.json" && "$4" =~ ^[0-9a-f]{64}$ ]]; then
+  command -p python3 "$@"
+  exit $?
+fi
+if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
       "$1" == scripts/upgrade-preflight-state.py ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
@@ -585,6 +591,77 @@ fi
     },
   );
 
+  // Direct callers bypass the profile. Refuse even an empty fleet and a rehearsal
+  // before reserving evidence or dispatch state, regardless of the selected digest.
+  const stockInstallation = JSON.stringify({
+    drivers: {
+      sandbox: {
+        id: "strands-box-sandbox",
+        configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+      },
+      compute: {
+        configuration: { images: { gateway: runtimeImage, agent: baselineRuntimeImage } },
+      },
+    },
+  });
+  await writeFile(protectedFiles.installation, stockInstallation);
+  await writeFile(liveInstallation, stockInstallation);
+  for (const [name, flags] of [
+    ["apply", []],
+    ["preflight", ["--preflight-only"]],
+  ] as const) {
+    const evidence = join(directory, "stock-" + name);
+    await assert.rejects(
+      execute(upgradeScript, [...upgradeArguments(evidence, ["runtime"]), ...flags], {
+        cwd: repository,
+        env: environment,
+      }),
+      /separate Gateway and Agent images.*production-installation-changes.md/u,
+    );
+    for (const path of [evidence, evidence + ".dispatch-state"]) {
+      await assert.rejects(stat(path), { code: "ENOENT" });
+    }
+  }
+  // The initial input can change before the protected copy is made. Simulate the
+  // operator replacing it with the actual split baseline just before that copy.
+  await writeFile(protectedFiles.installation, installationDocument);
+  const copy = await writeCommand(
+    bin,
+    "cp",
+    `if [ "$1" = "$BASELINE" ]; then
+  command -p cp "$LIVE_INSTALLATION_FILE" "$BASELINE" || exit 1
+fi
+command -p cp "$@"
+`,
+  );
+  const swapped = join(directory, "stock-replaced");
+  try {
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(swapped, ["runtime"]), {
+        cwd: repository,
+        env: { ...environment, BASELINE: protectedFiles.installation },
+      }),
+      /separate Gateway and Agent images/u,
+    );
+    assert.equal(
+      await readFile(join(swapped, "before-live-installation.yaml"), "utf8"),
+      stockInstallation,
+    );
+    await assert.rejects(stat(join(swapped, "candidate-installation.yaml")), { code: "ENOENT" });
+  } finally {
+    await rm(copy);
+  }
+  // Controller-only still reaches the fixture's Helm template failure.
+  await assert.rejects(
+    execute(upgradeScript, upgradeArguments(join(directory, "stock-controller"), ["controller"]), {
+      cwd: repository,
+      env: environment,
+    }),
+    { code: 47 },
+  );
+  await writeFile(protectedFiles.installation, installationDocument);
+  await writeFile(liveInstallation, installationDocument);
+
   // The baseline yq branch cats JSON streams; jq's object validation is real.
   // Explicit null is the JSON output real yq emits for a trailing empty document.
   // Preserve ordered mapping documents, but refuse non-mappings anywhere.
@@ -653,6 +730,21 @@ fi
   const readinessCounter = join(directory, "readiness-counter");
   const runtimeCountCounter = join(directory, "runtime-count-counter");
   const commandLog = join(directory, "commands.log");
+  // Each simulated cluster keeps writer state across kubectl and Helm calls.
+  const writerState = `
+read_writer() {
+  component=$1
+  writer_file="$COMMAND_LOG.writer-$component"
+  generation=1
+  replicas=1
+  if [[ -f "$writer_file" ]]; then
+    read -r generation replicas <"$writer_file"
+  fi
+}
+write_writer() {
+  printf '%s %s\\n' "$((generation + 1))" "$1" >"$writer_file"
+}
+`;
   // Render the chart inputs preflight uses: controller entrypoints and images,
   // Installation mounts, and the initializer's migration identity.
   // Accepted upgrades retain their submitted values and advance the revision;
@@ -660,7 +752,7 @@ fi
   await writeCommand(
     bin,
     "helm",
-    `printf 'helm %s\\n' "$*" >>"$COMMAND_LOG"
+    `${writerState}printf 'helm %s\\n' "$*" >>"$COMMAND_LOG"
 revision_file="$LIVE_VALUES_FILE.revision"
 revision=1
 [[ ! -f "$revision_file" ]] || revision=$(cat "$revision_file")
@@ -703,6 +795,10 @@ elif [[ "$1" == upgrade && "$*" != *--dry-run=* ]]; then
     if [[ "$1" == --values ]]; then cp "$2" "$LIVE_VALUES_FILE"; break; fi
     shift
   done
+  for component in api worker; do
+    read_writer "$component"
+    write_writer 1 || exit
+  done
   printf '%s\\n' "$((revision + 1))" >"$revision_file"
   printf 'native Helm output\\n'
 elif [[ "$1" == template ]]; then
@@ -718,6 +814,10 @@ fi
     `${dispatchJson}if [[ "$*" == *'resourceAttributes'* ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
+case "\${!#}" in
+  */before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
+    PATH="$ORIGINAL_TOOL_PATH" exec jq "$@" ;;
+esac
 if [[ "$*" == '-S '* || "$*" == '-eS '* ]]; then
   cat
   exit 0
@@ -835,9 +935,61 @@ if (result !== undefined) {
   await writeCommand(
     bin,
     "kubectl",
-    `printf 'kubectl %s\\n' "$*" >>"$COMMAND_LOG"
+    `${writerState}printf 'kubectl %s\\n' "$*" >>"$COMMAND_LOG"
 case "$*" in
-  *' patch deployment/'*) printf 'native patch output\\n' ;;
+  patch|'patch '*|*' patch'|*' patch '*|'get deployment/'*|*' get deployment/'*)
+    # Check the argument boundaries before reading or updating writer state.
+    if [[ "$1" == --kubeconfig ]]; then
+      [[ -n "$2" && "$3" == --context && -n "$4" ]] || exit 91
+      shift 4
+    fi
+    if [[ "$1" == --request-timeout=* ]]; then
+      [[ "$1" =~ ^--request-timeout=[0-9]+s$ ]] || exit 91
+      shift
+    fi
+    [[ "$1" == --namespace && "$2" == openclaw-system ]] || exit 91
+    shift 2
+    case "$2" in
+      deployment/openclaw-enterprise-api) component=api ;;
+      deployment/openclaw-enterprise-worker) component=worker ;;
+      *) exit 91 ;;
+    esac
+    if [[ "$1" == get ]]; then
+      [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
+      read_writer "$component"
+      printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
+        "$component" "$component" "$generation" "$generation" "$component" "$replicas"
+      exit
+    fi
+    [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
+    preview=0
+    if [[ "$7" == --dry-run=server ]]; then
+      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.spec.replicas}' ]] || exit 91
+      preview=1
+    elif [[ "$component" == worker ]]; then
+      [[ $# == 8 && "$7" == --output && "$8" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
+    else
+      [[ $# == 6 ]] || exit 91
+    fi
+    read_writer "$component"
+    PATH="$ORIGINAL_TOOL_PATH" jq -es --arg uid "fixture-$component" --arg version "$generation" \\
+      --argjson replicas "$replicas" '. == [[
+        {op: "test", path: "/metadata/uid", value: $uid},
+        {op: "test", path: "/metadata/resourceVersion", value: $version},
+        {op: "test", path: "/spec/replicas", value: $replicas},
+        {op: "replace", path: "/spec/replicas", value: 0}
+      ]]' "$6" >/dev/null || exit 91
+    if ((preview)); then
+      printf '0'
+      exit
+    fi
+    write_writer 0 || exit
+    if [[ "$component" == worker ]]; then
+      printf 'fixture-worker\\t%s\\t0\\n' "$((generation + 1))"
+    else
+      printf 'native patch output\\n'
+    fi
+    ;;
   *' rollout status deployment/'*) printf 'native rollout output\\n' ;;
   *'exec gateway-test --container gateway -- env NODE_OPTIONS=--max-old-space-size=384 node /app/openclaw.mjs doctor --lint --json --severity-min error'*)
     if [[ "$DOCTOR_FAILURE" == "1" ]]; then
@@ -858,13 +1010,7 @@ case "$*" in
     exec "$(dirname "$0")/preflight-kubectl" "$@" ;;
 
   *'jsonpath='*) printf '%s\\n' "$OBSERVED_CONTROLLER_IMAGE" ;;
-  *' get deployment/openclaw-enterprise-'*)
-    for arg in "$@"; do
-      case "$arg" in deployment/openclaw-enterprise-*) component=\${arg##*-} ;; esac
-    done
-    printf '{"metadata":{"uid":"fixture-%s","resourceVersion":"1","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":1}}\\n' "$component" "$component"
-    ;;
-  *'get pods'*) printf '%s\\n' '{"items":[]}' ;;
+  *'get deployments,statefulsets,pods,persistentvolumeclaims '*|*'get pods'*) printf '%s\\n' '{"items":[]}' ;;
   *' get pod/'*) printf '%s\\n' '{"status":{"phase":"Succeeded"}}' ;;
   *' logs pod/'*) printf 'agent-drafts-accepted\\ninstallation-startup-ready\\n' ;;
 esac
@@ -936,6 +1082,8 @@ esac
   // Helm may produce useful stdout before failing; verbose output must expose
   // that saved evidence without changing the native status or failure receipt.
   const helmFailureEvidence = join(directory, "helm-failure-evidence");
+  // The failed attempt leaves its writers stopped. Later cases use separate state.
+  const helmFailureLog = join(directory, "helm-failure-commands.log");
   await assert.rejects(
     execute(
       upgradeScript,
@@ -944,7 +1092,7 @@ esac
         cwd: repository,
         env: {
           ...environment,
-          COMMAND_LOG: commandLog,
+          COMMAND_LOG: helmFailureLog,
           HELM_UPGRADE_FAILURE: "1",
           OBSERVED_CONTROLLER_IMAGE: controllerImage,
         },
@@ -953,11 +1101,22 @@ esac
     (error: unknown) => {
       const failure = processFailure(error);
       assert.equal(failure.code, 9, failure.stderr);
-      assert.equal(
-        failure.stdout.split("native patch output\n").at(-1),
-        "native Helm failure output\n",
+      assert.match(
+        failure.stdout,
+        /native patch output\nfixture-worker\t2\t0\nnative Helm failure output\n$/u,
       );
       return true;
+    },
+  );
+  // The confirmed stop must survive a failed Helm submission with the attempt and writer binding.
+  assert.deepEqual(
+    parseJson(await readFile(join(helmFailureEvidence, "worker-stop-confirmed.json"), "utf8")),
+    {
+      attempt: createHash("sha256")
+        .update(await readFile(join(helmFailureEvidence, "parameters.json")))
+        .digest("hex"),
+      uid: "fixture-worker",
+      generation: 2,
     },
   );
   const [helmAttempt] = await readdir(join(helmFailureEvidence, "helm-attempts"));
@@ -974,7 +1133,7 @@ esac
     "helm-upgrade\trelease\t9\n",
   );
   await writeFile(protectedFiles.values, valuesDocument, { mode: 0o600 });
-  await rm(commandLog);
+  await rm(helmFailureLog);
 
   // A controller release changes only the Helm-owned image. It must not replace
   // the Installation Secret or create Agent revisions; it checks active snapshots.
@@ -1147,7 +1306,16 @@ esac
   assert.match(completed.stdout, /native rollout output/u);
   assert.match(completed.stdout, /native Helm output/u);
   assert.match(completed.stderr, /Upgrade: Reconciling and deploying Agent revisions\./u);
-  assert.match(completed.stderr, /Upgrade: Checking Agent readiness and OpenClaw Doctor\./u);
+  assert.deepEqual(
+    completed.stderr
+      .split("\n")
+      .filter((line) => /^Upgrade: (Waiting for Agent|Starting OpenClaw Doctor)/u.test(line))
+      .map((line) => line.replace(timestampSuffix, "")),
+    [
+      "Upgrade: Waiting for Agent revisions and Pods to become ready.",
+      "Upgrade: Starting OpenClaw Doctor checks for Agent 1 of 1.",
+    ],
+  );
   assert.deepEqual(lastDispatchEntry(await readFile(readyEvidence + ".dispatch-state")), [
     "accept",
     "ns_test",

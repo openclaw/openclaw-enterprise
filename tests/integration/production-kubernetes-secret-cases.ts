@@ -153,21 +153,6 @@ export function registerExecutionClusterSecretCases({
         }),
         /executionCluster\.apiKubeconfigSecretName must name a dedicated Secret; occ-auth is also auth\.secretName/,
       );
-      for (const cidr of [
-        "not-a-cidr",
-        "10.1.1.1/33",
-        "0.0.0.0/0",
-        "12345::/64",
-        "::ffff:999.1.2.3/64",
-      ]) {
-        await assert.rejects(
-          render({ ...executionClusterValues, "executionCluster.apiCidrs[0]": cidr }),
-          /executionCluster\.apiCidrs/,
-          cidr,
-        );
-      }
-      await render({ ...executionClusterValues, "executionCluster.apiCidrs[0]": "10.1.1.0/28" });
-      await render({ ...executionClusterValues, "executionCluster.apiCidrs[0]": "2001:db8::/64" });
       // Enabling these features reserves the Secrets they read and the Secrets cert-manager writes.
       const collisions: readonly SecretCollision[] = [
         [chatgptValues, "occ-chatgpt-admin", "backend.chatgpt.secretName"],
@@ -219,23 +204,6 @@ export function registerDatabaseCaCases({
     "database CA mounts stay distinct from active production volume mounts",
     tooling,
     async () => {
-      const authorityValues = {
-        "egressAuthority.enabled": "true",
-        "egressAuthority.tlsSecretName": "authority-server-tls",
-        "egressAuthority.issuerSecretName": "gateway-jwt-keys",
-        "egressAuthority.clients[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
-          "openshell-system",
-        "egressAuthority.clients[0].podSelector.matchLabels.app": "openshell-gateway",
-      };
-      const custodyValues = {
-        ...authorityValues,
-        "preparedGitHub.custodySecretName": "prepared-github-custody",
-        "preparedGitHub.issuerCidrs[0]": "192.0.2.3/32",
-      };
-      const issuerCaValues = {
-        ...custodyValues,
-        "preparedGitHub.issuerCaConfigMapName": "prepared-github-issuer-ca",
-      };
       const optionalFeatures = {
         ...repositoryCredentialValues,
         ...gatewayRoutingValues,
@@ -245,7 +213,10 @@ export function registerDatabaseCaCases({
       for (const features of [
         {},
         optionalFeatures,
-        { ...issuerCaValues, "backend.openshell.clientSecretName": "dedicated-openshell-admin" },
+        {
+          "backend.openshell.clientSecretName": "dedicated-openshell-admin",
+          "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
+        },
       ]) {
         const objects = await resources((await render(features)).stdout);
         // Derive the existing mounts from shipped workloads, independently of the validation list.
@@ -297,10 +268,7 @@ export function registerDatabaseCaCases({
       // Paths reserved by optional features remain available when those features are disabled.
       for (const mountPath of [
         "/etc/openclaw/openshell",
-        "/etc/openclaw/egress/tls",
-        "/etc/openclaw/egress/issuer",
-        "/etc/openclaw/prepared-github",
-        "/etc/openclaw/prepared-github-issuer",
+        "/etc/openclaw/openshell-operator",
         "/etc/openclaw/execution",
         "/etc/openclaw/repository-registry",
         "/etc/openclaw/repository-ca",
@@ -317,12 +285,6 @@ export function registerDatabaseCaCases({
       ]) {
         await render({ ...databaseCaValues, "database.caMountPath": mountPath });
       }
-      // Custody does not reserve an issuer CA directory unless the issuer CA is mounted.
-      await render({
-        ...custodyValues,
-        ...databaseCaValues,
-        "database.caMountPath": "/etc/openclaw/prepared-github-issuer",
-      });
       const ordinary = (await render()).stdout;
       await render({
         ...externalGatewayRoutingValues,

@@ -4,11 +4,13 @@ import type {
   ChannelDriver,
   ComputeDriver,
   ConfigurationContext,
+  CredentialSourceReference,
   DriverConfigurationDescriptor,
   SandboxFacet,
-  Secret,
-  SecretDriver,
+  StaticCredentialSource,
+  TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
+import { validateConfiguration } from "@openclaw-enterprise/contracts";
 import {
   asRecord,
   hasControlCharacter,
@@ -22,17 +24,20 @@ import type { DriverRegistry } from "./driver-registry.ts";
 import {
   AgentDeletingError,
   ChannelDirectoryError,
-  DependencyUnavailableError,
   ModelDiscoveryError,
   NotImplementedError,
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
 import { exactNamespace } from "./resource-scope.ts";
-import { sameSecretBackend, secretOperation } from "./secret-operations.ts";
+import { driverOperation } from "./driver-operation.ts";
+import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 
 export interface LookupChannelDirectoryInput {
-  readonly secretId: string;
+  readonly sourceId: string;
+  /** The channel provider whose installed Channel Driver serves this lookup. */
+  readonly provider: string;
+  readonly context?: ChannelDirectoryLookupInput["context"];
   readonly kind: ChannelDirectoryLookupInput["kind"];
   readonly query?: string;
   readonly cursor?: string;
@@ -54,8 +59,10 @@ interface SetupDiscoveryDependencies {
     facet: SandboxFacet,
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
   readonly selectCompute: () => ComputeDriver;
-  readonly selectChannel: () => ChannelDriver;
-  readonly secretDriver: (driverId: string) => SecretDriver;
+  readonly channelDriver: (provider: string) => ChannelDriver | undefined;
+  readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
+  readonly gatewayStartupSourceDelivery:
+    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
 }
 
 function validateChannelDirectoryInput(
@@ -70,7 +77,18 @@ function validateChannelDirectoryInput(
     characters(value) <= max &&
     !value.includes("\u0000");
   if (
-    !bounded(input.secretId, 200) ||
+    !bounded(input.sourceId, 200) ||
+    !bounded(input.provider, 64) ||
+    !/^[a-z][a-z0-9_-]*$/.test(input.provider) ||
+    (input.context !== undefined &&
+      (!asRecord(input.context) ||
+        Object.keys(input.context).length > 8 ||
+        Object.entries(input.context).some(
+          ([key, value]) =>
+            !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(key) ||
+            !bounded(value, 200) ||
+            hasControlCharacter(value),
+        ))) ||
     (input.kind !== "users" && input.kind !== "channels") ||
     (input.query !== undefined && !bounded(input.query, 200, true)) ||
     (input.cursor !== undefined && !bounded(input.cursor, 2048)) ||
@@ -209,74 +227,88 @@ export class SetupDiscovery {
     signal?: AbortSignal,
   ): Promise<ChannelDirectoryResult> {
     const ids = validateChannelDirectoryInput(input);
-    const first = await this.channelDirectorySecret(principalId, namespaceId, input);
-    let driver: ChannelDriver;
-    try {
-      driver = this.dependencies.selectChannel();
-    } catch {
+    const first = await this.channelDirectorySource(principalId, namespaceId, input);
+    const driver = this.dependencies.channelDriver(input.provider);
+    if (driver === undefined) {
       throw new NotImplementedError(
         "channel_directory.lookup",
-        "Channel directory lookup is unavailable.",
+        "Channel directory lookup is unavailable for this provider.",
       );
     }
-    if (!first.driver.withValue) {
-      throw new DependencyUnavailableError(
-        "The selected Secret Driver cannot use credentials for directory lookup.",
+    // The provider's Driver declares its lookup fields; refuse others before resolving the Source.
+    const context = validateConfiguration(driver.directoryContextSchema(), input.context ?? {});
+    if (!context.success) {
+      throw new ChannelDirectoryError(
+        "invalid_request",
+        context.error.details.map(({ path, code }) => ({ path: `/context${path}`, code })),
       );
     }
-    const outcome = await secretOperation(() =>
-      first.driver.withValue!(first.secret, async (token) => {
-        if (!isNonEmptyString(token)) {
-          return { error: new ChannelDirectoryError("invalid_response") };
-        }
-        try {
-          // Recheck the exact target grant and Secret identity after backend I/O.
-          const current = await this.channelDirectorySecret(principalId, namespaceId, input);
-          if (!sameSecretBackend(first.secret, current.secret)) {
-            return {
-              validationError: new ResourceStateConflictError(
-                "The channel directory credential changed. Refresh and retry.",
-              ),
-            };
-          }
-        } catch (error) {
-          return { validationError: error };
-        }
-        try {
-          const result = await driver.lookupDirectory(
-            {
-              token,
-              kind: input.kind,
-              ...(input.query === undefined ? {} : { query: input.query }),
-              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-              ...(ids === undefined ? {} : { ids }),
-            },
-            signal,
-          );
-          return safeChannelDirectoryResult(result, ids, token);
-        } catch (error) {
-          return {
-            error: new ChannelDirectoryError(
-              error instanceof ChannelDirectoryError ? error.reason : "unavailable",
-            ),
-          };
-        }
-      }),
-    );
-    if ("validationError" in outcome) {
-      throw outcome.validationError;
+    // Source metadata lookup is asynchronous. Repeat exact authority immediately before custody.
+    await this.authorizeChannelDirectoryUse(principalId, namespaceId, input);
+    let token: string;
+    try {
+      const timeout = AbortSignal.timeout(CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS);
+      const resolved = await driverOperation(
+        () =>
+          first.owner.resolveCredential(
+            { sourceRef: first.ref, tokenServiceInstanceId: first.source.tokenServiceInstanceId },
+            signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+          ),
+        "TokenService",
+      );
+      if (!isNonEmptyString(resolved.credential) || !isNonEmptyString(resolved.version)) {
+        throw new ChannelDirectoryError("invalid_response");
+      }
+      token = resolved.credential;
+    } catch {
+      throw new ChannelDirectoryError("unavailable");
     }
+    // Recheck both target and Source authority, readiness, selected owner, and delivery
+    // qualification after owner I/O before the Channel Driver can contact its provider.
+    const current = await this.channelDirectorySource(principalId, namespaceId, input);
+    if (
+      current.source.tokenServiceInstanceId !== first.source.tokenServiceInstanceId ||
+      current.owner !== first.owner ||
+      current.compute !== first.compute
+    ) {
+      throw new ResourceStateConflictError(
+        "The channel directory credential changed. Refresh and retry.",
+      );
+    }
+    await this.authorizeChannelDirectoryUse(principalId, namespaceId, input);
+    let result: ChannelDirectoryResult;
+    try {
+      result = await driver.lookupDirectory(
+        {
+          token,
+          ...(input.context === undefined ? {} : { context: input.context }),
+          kind: input.kind,
+          ...(input.query === undefined ? {} : { query: input.query }),
+          ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+          ...(ids === undefined ? {} : { ids }),
+        },
+        signal,
+      );
+    } catch (error) {
+      if (!(error instanceof ChannelDirectoryError)) {
+        throw new ChannelDirectoryError("unavailable");
+      }
+      // Keep only the field path and code a Driver names; never its messages.
+      const details = error.details?.slice(0, 32).map(({ path, code }) => ({ path, code }));
+      throw new ChannelDirectoryError(error.reason, details);
+    }
+    const outcome = safeChannelDirectoryResult(result, ids, token);
     if ("error" in outcome) {
       throw outcome.error;
     }
     return outcome.value;
   }
 
-  private async channelDirectorySecret(
+  private async authorizeChannelDirectoryUse(
     principalId: string,
     namespaceId: string,
     input: LookupChannelDirectoryInput,
-  ): Promise<{ readonly secret: Readonly<Secret>; readonly driver: SecretDriver }> {
+  ): Promise<void> {
     if (input.agentId !== undefined) {
       await this.dependencies.authority.authorize(principalId, "update", {
         kind: "agent",
@@ -297,10 +329,23 @@ export class SetupDiscovery {
       });
     }
     await this.dependencies.authority.authorize(principalId, "operate", {
-      kind: "secret",
-      id: input.secretId,
+      kind: "credential_source",
+      id: input.sourceId,
       namespaceId,
     });
+  }
+
+  private async channelDirectorySource(
+    principalId: string,
+    namespaceId: string,
+    input: LookupChannelDirectoryInput,
+  ): Promise<{
+    readonly ref: CredentialSourceReference;
+    readonly source: Readonly<StaticCredentialSource>;
+    readonly owner: TokenServiceDriver;
+    readonly compute: ComputeDriver;
+  }> {
+    await this.authorizeChannelDirectoryUse(principalId, namespaceId, input);
     return this.dependencies.transactions.read(async (state) => {
       const namespace = await exactNamespace(state, namespaceId);
       if (input.agentId !== undefined) {
@@ -322,11 +367,37 @@ export class SetupDiscovery {
           );
         }
       }
-      const secret = await state.secrets.findSecret(namespace.id, input.secretId);
-      if (secret === undefined) {
-        throw new ScopeViolationError("The Secret does not belong to the exact Namespace.");
+      const source = await state.credentialSources.findCredentialSource(
+        namespace.id,
+        input.sourceId,
+      );
+      if (source === undefined) {
+        throw new ScopeViolationError(
+          "The Credential Source does not belong to the exact Namespace.",
+        );
       }
-      return { secret, driver: this.dependencies.secretDriver(secret.driverId) };
+      if (
+        source.ownerCapability !== "token_service" ||
+        source.type !== "static" ||
+        source.state !== "ready"
+      ) {
+        throw new ResourceStateConflictError(
+          "Channel directory lookup requires a ready static TokenService Credential Source.",
+        );
+      }
+      const owner = this.dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
+      const compute = this.dependencies.selectCompute();
+      if (this.dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true) {
+        throw new ResourceStateConflictError(
+          "The selected Compute and TokenService do not support Gateway Source delivery.",
+        );
+      }
+      return {
+        ref: { kind: "credential_source", namespaceId: namespace.id, id: source.id },
+        source,
+        owner,
+        compute,
+      };
     });
   }
 

@@ -31,7 +31,6 @@
     "port": 5432
   },
   "api": {
-    "modelDiscoveryCidrs": [],
     "clients": [
       {
         "namespace": "oce-system",
@@ -86,11 +85,5 @@
   },
   "worker": {
     "replicaCount": 0
-  },
-  "egressAuthority": {
-    "enabled": false
-  },
-  "openshellGit": {
-    "enabled": false
   }
 }
