@@ -134,13 +134,15 @@ jobs:
   cli:
     name: Prepare CLI
     if: ${{ !inputs.images_only && inputs.recovery_run_id == '' }}
-    needs: approval
+    needs: [approval, prepare]
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/cli-release-prepare.yml
     with:
       source_sha: ${{ inputs.source_sha }}
+      controller_digest: ${{ needs.prepare.outputs.controller_digest }}
+      runtime_digest: ${{ needs.prepare.outputs.runtime_digest }}
 
   qualify:
     name: Record qualified release

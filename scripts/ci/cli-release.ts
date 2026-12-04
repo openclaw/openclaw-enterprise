@@ -14,6 +14,8 @@ import {
 
 const cliWorkflow = `${repository}/.github/workflows/cli-release.yml@refs/heads/main`;
 const releaseWorkflow = `${repository}/.github/workflows/release-oce.yml@refs/heads/main`;
+const controllerImageRepository = "ghcr.io/openclaw/openclaw-enterprise-controller";
+const runtimeImageRepository = "ghcr.io/openclaw/openclaw-enterprise-runtime";
 const platforms = [
   ["darwin", "amd64"],
   ["darwin", "arm64"],
@@ -21,7 +23,43 @@ const platforms = [
   ["linux", "arm64"],
 ] as const;
 const sourcePattern = /^[a-f0-9]{40}$/u;
+const releaseTagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const nativeArch = process.arch === "x64" ? "amd64" : process.arch;
+
+export function releaseLdflags(version: string, env: NodeJS.ProcessEnv = process.env) {
+  assert.match(version, releaseTagPattern, "Release version tag must match vX.Y.Z.");
+  const chartVersion = version.slice(1);
+  const flags = [
+    "-s",
+    "-w",
+    `-X github.com/openclaw/openclaw-enterprise/internal/occcli.Version=${version}`,
+    `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseChartVersion=${chartVersion}`,
+  ];
+  const controllerDigest = env.RELEASE_CONTROLLER_DIGEST ?? "";
+  const runtimeDigest = env.RELEASE_RUNTIME_DIGEST ?? "";
+  if (controllerDigest !== "" || runtimeDigest !== "") {
+    assert.ok(
+      controllerDigest !== "" && runtimeDigest !== "",
+      "Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together.",
+    );
+    assert.match(
+      controllerDigest,
+      digestPattern,
+      "RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest.",
+    );
+    assert.match(
+      runtimeDigest,
+      digestPattern,
+      "RELEASE_RUNTIME_DIGEST must be a lowercase sha256 digest.",
+    );
+    flags.push(
+      `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${controllerImageRepository}@${controllerDigest}`,
+      `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${runtimeImageRepository}@${runtimeDigest}`,
+    );
+  }
+  return flags.join(" ");
+}
 
 function assertRecord(value: unknown): asserts value is Record<string, unknown> {
   assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
@@ -126,31 +164,22 @@ async function packageCli(directory: string) {
     );
     assert.equal(command("go", ["env", "GOVERSION"]).trim(), "go1.27.3");
   }
+  const ldflags = releaseLdflags(version, process.env);
   await mkdir(directory, { recursive: true });
   const checksums = [];
   for (const [os, arch] of platforms) {
     const name = assetName(version, os, arch);
     const path = join(directory, name);
-    command(
-      "go",
-      [
-        "build",
-        "-trimpath",
-        "-ldflags",
-        `-s -w -X github.com/openclaw/openclaw-enterprise/internal/occcli.Version=${version}`,
-        "-o",
-        path,
-        "./cmd/occ",
-      ],
-      {
-        env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch, GOTOOLCHAIN: "local" },
-        stdio: "pipe",
-      },
-    );
+    command("go", ["build", "-trimpath", "-ldflags", ldflags, "-o", path, "./cmd/occ"], {
+      env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch, GOTOOLCHAIN: "local" },
+      stdio: "pipe",
+    });
     await chmod(path, 0o755);
     const buildInfo = command("go", ["version", "-m", path]);
     assert.match(buildInfo, new RegExp(`\tGOOS=${os}(?:\n|$)`, "u"));
     assert.match(buildInfo, new RegExp(`\tGOARCH=${arch}(?:\n|$)`, "u"));
+    // Go omits -ldflags from BuildInfo when -trimpath is set (golang/go#52372).
+    assert.match(buildInfo, /\t-trimpath=true(?:\n|$)/u);
     if (process.env.SOURCE_SHA) {
       assert.match(buildInfo, new RegExp(`\tvcs.revision=${process.env.SOURCE_SHA}(?:\n|$)`, "u"));
       assert.match(buildInfo, /\tvcs.modified=false(?:\n|$)/u);

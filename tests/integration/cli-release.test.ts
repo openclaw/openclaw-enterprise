@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { missingReleaseAssets, verifyDownload } from "../../scripts/ci/cli-release.ts";
+import {
+  missingReleaseAssets,
+  releaseLdflags,
+  verifyDownload,
+} from "../../scripts/ci/cli-release.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type ReleasePlatform = {
@@ -83,7 +88,12 @@ test("CLI release builds four installable platform binaries and rejects changed 
   // Builds use the toolchain's normal cache (GOCACHEPROG or the setup-go cache on CI, the user
   // cache locally). A fresh cache recompiled the standard library for four platforms every run.
   const script = resolve("scripts/ci/cli-release.ts");
-  const buildEnv = { ...process.env, SOURCE_SHA: sha };
+  const buildEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    SOURCE_SHA: sha,
+    RELEASE_CONTROLLER_DIGEST: "",
+    RELEASE_RUNTIME_DIGEST: "",
+  };
   // The latest checkout must fail before compilation. Only the selected ancestor
   // can supply the binary bytes and embedded commit shared by the release.
   const wrongSource = spawnSync(process.execPath, [script, "package", output], {
@@ -190,4 +200,212 @@ test("CLI release builds four installable platform binaries and rejects changed 
   });
   assert.notEqual(substituted.status, 0);
   assert.match(substituted.stderr, /SHA256SUMS differs from the prepared artifact/u);
+});
+
+test("CLI release stamps digest-pinned image refs and rejects partial or malformed digests", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-cli-release-digests-");
+  const { source, sha } = await stageSourceFixture(directory);
+  const script = resolve("scripts/ci/cli-release.ts");
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, SOURCE_SHA: sha };
+  const controllerDigest = `sha256:${"a".repeat(64)}`;
+  const runtimeDigest = `sha256:${"b".repeat(64)}`;
+
+  const invalidCases: readonly {
+    name: string;
+    env: Record<string, string>;
+    pattern: RegExp;
+  }[] = [
+    {
+      name: "controller digest only",
+      env: { RELEASE_CONTROLLER_DIGEST: controllerDigest, RELEASE_RUNTIME_DIGEST: "" },
+      pattern: /Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together/u,
+    },
+    {
+      name: "runtime digest only",
+      env: { RELEASE_CONTROLLER_DIGEST: "", RELEASE_RUNTIME_DIGEST: runtimeDigest },
+      pattern: /Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together/u,
+    },
+    {
+      name: "uppercase controller digest",
+      env: {
+        RELEASE_CONTROLLER_DIGEST: `sha256:${"A".repeat(64)}`,
+        RELEASE_RUNTIME_DIGEST: runtimeDigest,
+      },
+      pattern: /RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest/u,
+    },
+    {
+      name: "short runtime digest",
+      env: {
+        RELEASE_CONTROLLER_DIGEST: controllerDigest,
+        RELEASE_RUNTIME_DIGEST: "sha256:1234",
+      },
+      pattern: /RELEASE_RUNTIME_DIGEST must be a lowercase sha256 digest/u,
+    },
+    {
+      name: "missing algorithm prefix",
+      env: {
+        RELEASE_CONTROLLER_DIGEST: "a".repeat(64),
+        RELEASE_RUNTIME_DIGEST: runtimeDigest,
+      },
+      pattern: /RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest/u,
+    },
+    {
+      name: "full image reference instead of digest",
+      env: {
+        RELEASE_CONTROLLER_DIGEST: `ghcr.io/openclaw/openclaw-enterprise-controller@${controllerDigest}`,
+        RELEASE_RUNTIME_DIGEST: runtimeDigest,
+      },
+      pattern: /RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest/u,
+    },
+  ];
+
+  for (const [index, entry] of invalidCases.entries()) {
+    const rejectedOutput = join(directory, `rejected-${index}`);
+    const result = spawnSync(process.execPath, [script, "package", rejectedOutput], {
+      cwd: source,
+      env: { ...baseEnv, ...entry.env },
+      encoding: "utf8",
+    });
+    assert.notEqual(result.status, 0, `${entry.name} must fail`);
+    assert.match(result.stderr, entry.pattern, entry.name);
+    assert.equal(existsSync(rejectedOutput), false, `${entry.name} must fail before compilation`);
+  }
+
+  const defaultOutput = join(directory, "default");
+  execFileSync(process.execPath, [script, "package", defaultOutput], {
+    cwd: source,
+    env: {
+      ...baseEnv,
+      RELEASE_CONTROLLER_DIGEST: "",
+      RELEASE_RUNTIME_DIGEST: "",
+    },
+  });
+
+  const stampedOutput = join(directory, "stamped");
+  execFileSync(process.execPath, [script, "package", stampedOutput], {
+    cwd: source,
+    env: {
+      ...baseEnv,
+      RELEASE_CONTROLLER_DIGEST: controllerDigest,
+      RELEASE_RUNTIME_DIGEST: runtimeDigest,
+    },
+  });
+
+  const manifest: unknown = JSON.parse(await readFile("package.json", "utf8"));
+  assert.ok(manifest !== null && typeof manifest === "object" && "version" in manifest);
+  const version = manifest.version;
+  assert.ok(typeof version === "string");
+  await assertPlatformArtifacts(defaultOutput, version);
+  await assertPlatformArtifacts(stampedOutput, version);
+  execFileSync(process.execPath, [script, "verify", defaultOutput], { cwd: source });
+  execFileSync(process.execPath, [script, "verify", stampedOutput], { cwd: source });
+
+  const defaultSums = (await readFile(join(defaultOutput, "SHA256SUMS"), "utf8"))
+    .trimEnd()
+    .split("\n");
+  const stampedSums = (await readFile(join(stampedOutput, "SHA256SUMS"), "utf8"))
+    .trimEnd()
+    .split("\n");
+  assert.equal(defaultSums.length, releasePlatforms.length);
+  assert.equal(stampedSums.length, releasePlatforms.length);
+  for (let index = 0; index < releasePlatforms.length; index += 1) {
+    assert.notEqual(
+      stampedSums[index],
+      defaultSums[index],
+      "Digest-stamped binary must differ from unstamped binary.",
+    );
+  }
+
+  // Go omits -ldflags from `go version -m` when `-trimpath` is enabled (golang/go#52372).
+  // Compile a probe without `-trimpath` using the exact releaseLdflags helper to verify
+  // both `go version -m` recording and real link-time stamping of internal/occdev vars.
+  const defaultFlags = releaseLdflags(`v${version}`, {});
+  const stampedFlags = releaseLdflags(`v${version}`, {
+    RELEASE_CONTROLLER_DIGEST: controllerDigest,
+    RELEASE_RUNTIME_DIGEST: runtimeDigest,
+  });
+  const expectedController = `ghcr.io/openclaw/openclaw-enterprise-controller@${controllerDigest}`;
+  const expectedRuntime = `ghcr.io/openclaw/openclaw-enterprise-runtime@${runtimeDigest}`;
+  const chartFlag = `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseChartVersion=${version}`;
+  const controllerFlag = `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${expectedController}`;
+  const runtimeFlag = `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${expectedRuntime}`;
+  assert.ok(defaultFlags.includes(chartFlag));
+  assert.ok(
+    !defaultFlags.includes("ReleaseControllerImage=") &&
+      !defaultFlags.includes("ReleaseRuntimeImage="),
+  );
+  assert.ok(
+    stampedFlags.includes(chartFlag) &&
+      stampedFlags.includes(controllerFlag) &&
+      stampedFlags.includes(runtimeFlag),
+  );
+
+  const probeDir = join(source, "cmd", "release-defaults-probe");
+  await mkdir(probeDir, { recursive: true });
+  await writeFile(
+    join(probeDir, "main.go"),
+    [
+      "package main",
+      "",
+      "import (",
+      '\t"encoding/json"',
+      '\t"fmt"',
+      '\t"github.com/openclaw/openclaw-enterprise/internal/occdev"',
+      ")",
+      "",
+      "func main() {",
+      "\tcontroller, runtime, imagesOK := occdev.ReleaseImages()",
+      "\tchartRepo, chartVersion, chartOK := occdev.ReleaseChartRef()",
+      "\tpayload, err := json.Marshal(map[string]any{",
+      '\t\t"controller": controller, "runtime": runtime, "imagesOK": imagesOK,',
+      '\t\t"chartRepo": chartRepo, "chartVersion": chartVersion, "chartOK": chartOK,',
+      "\t})",
+      "\tif err != nil {",
+      "\t\tpanic(err)",
+      "\t}",
+      "\tfmt.Println(string(payload))",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const runProbe = (name: string, ldflags: string) => {
+    const bin = join(directory, name);
+    execFileSync("go", ["build", "-ldflags", ldflags, "-o", bin, "./cmd/release-defaults-probe"], {
+      cwd: source,
+      env: { ...process.env, CGO_ENABLED: "0", GOTOOLCHAIN: "local" },
+    });
+    const buildInfo = execFileSync("go", ["version", "-m", bin], { encoding: "utf8" });
+    const output: unknown = JSON.parse(execFileSync(bin, [], { encoding: "utf8" }));
+    return { buildInfo, output };
+  };
+
+  const defaultProbe = runProbe("probe-default", defaultFlags);
+  assert.ok(defaultProbe.buildInfo.includes(chartFlag));
+  assert.ok(
+    !defaultProbe.buildInfo.includes("ReleaseControllerImage=") &&
+      !defaultProbe.buildInfo.includes("ReleaseRuntimeImage="),
+  );
+  assert.deepEqual(defaultProbe.output, {
+    controller: "",
+    runtime: "",
+    imagesOK: false,
+    chartRepo: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
+    chartVersion: version,
+    chartOK: true,
+  });
+
+  const stampedProbe = runProbe("probe-stamped", stampedFlags);
+  assert.ok(
+    stampedProbe.buildInfo.includes(chartFlag) &&
+      stampedProbe.buildInfo.includes(controllerFlag) &&
+      stampedProbe.buildInfo.includes(runtimeFlag),
+  );
+  assert.deepEqual(stampedProbe.output, {
+    controller: expectedController,
+    runtime: expectedRuntime,
+    imagesOK: true,
+    chartRepo: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
+    chartVersion: version,
+    chartOK: true,
+  });
 });

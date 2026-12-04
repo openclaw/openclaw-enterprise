@@ -393,6 +393,16 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   assert.equal(record(integration.with).source_sha, "${{ inputs.source_sha }}");
   assert.equal(release.jobs.approve?.environment, "integration-main-approval");
   assert.equal(integration.needs, "approval");
+  const cliPrepare = present(release.jobs.cli);
+  assert.deepEqual(cliPrepare.needs, ["approval", "prepare"]);
+  assert.equal(
+    record(cliPrepare.with).controller_digest,
+    "${{ needs.prepare.outputs.controller_digest }}",
+  );
+  assert.equal(
+    record(cliPrepare.with).runtime_digest,
+    "${{ needs.prepare.outputs.runtime_digest }}",
+  );
   const gate = present(
     release.jobs.qualify?.steps?.find((step) => record(step.env ?? {}).FULL_SUITE !== undefined),
   );

@@ -9,6 +9,16 @@ on:
       ci_run_id:
         description: Required for the standalone Release OCC CLI workflow
         type: string
+      controller_digest:
+        description: Optional release controller image digest pinned into occ
+        required: false
+        type: string
+        default: ""
+      runtime_digest:
+        description: Optional release runtime image digest pinned into occ
+        required: false
+        type: string
+        default: ""
     outputs:
       version:
         value: ${{ jobs.prepare.outputs.version }}
@@ -60,6 +70,9 @@ jobs:
         run: node scripts/ci/cli-release.ts validate
       - name: Cross-compile and verify four CLI binaries
         id: package
+        env:
+          RELEASE_CONTROLLER_DIGEST: ${{ inputs.controller_digest }}
+          RELEASE_RUNTIME_DIGEST: ${{ inputs.runtime_digest }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/occ-source" "$SOURCE_SHA"
           cd "$RUNNER_TEMP/occ-source"
