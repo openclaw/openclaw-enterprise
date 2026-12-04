@@ -6813,12 +6813,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     try {
       return await withComputeAbortSignal(signal, async () => {
-        if (
-          revision.repositoryCredentials !== undefined ||
-          revision.executionAdmission.mode === "protected" ||
-          revision.egressPlan !== undefined
-        ) {
+        if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
           return "unknown";
+        }
+        if (revision.repositoryCredentials !== undefined) {
+          if (!isNativeStagedRepositoryRevision(revision)) {
+            return "unknown";
+          }
+          // OpenShell delivers Source-backed Git like the model credential: custody, the
+          // Gateway Provider and policy, and withdrawal state outlive the worker. Box differs.
+          this.validateExecutionAdmission(revision, "stored");
+          if (this.sandboxDriverForRevision(revision)?.implementation !== "openshell") {
+            return "unknown";
+          }
         }
         const namespace = await this.ownedRepositoryNamespace(revision);
         return namespace !== undefined && !signal.aborted ? "not-applicable" : "unknown";
