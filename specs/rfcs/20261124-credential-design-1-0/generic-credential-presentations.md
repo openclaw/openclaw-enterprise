@@ -140,9 +140,8 @@ names case-insensitively.
 
 The [native OpenShell Driver](../../../apps/controller/src/drivers/token-service/openshell/driver.ts)
 currently creates an Authorization profile when it enrolls a static Source.
-An `x-api-key` rule needs a compatible Provider profile. Keep the preview's
-separate restriction on binding the same native Source twice in one Sandbox
-until the runtime can isolate those bindings.
+An `x-api-key` rule needs a compatible Provider profile. Bind a native Source
+only once per Sandbox until the runtime can isolate multiple bindings.
 
 [Independent placements](https://github.com/ai-openshell/openshell/issues/5963)
 would let one stored credential serve requests with different headers.

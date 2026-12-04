@@ -500,6 +500,7 @@ export function renderAgentLogs(
   // Status refreshes rebuild the picker enabled-state. A download still in flight
   // must stay disabled across those refreshes (issue 3387).
   let downloadPending = false;
+  let downloadAccessGeneration = 0;
   // Whether each log control is unavailable; describeDeniedControls applies it.
   const unavailable = new Map<HTMLButtonElement | HTMLInputElement | HTMLSelectElement, boolean>(
     [sourceSelect, previous, includeDebug, followButton, refreshButton, downloadButton].map(
@@ -1269,17 +1270,25 @@ export function renderAgentLogs(
   async function download() {
     const source = selectedSource();
     const pod = selectedPod();
-    if (downloadPending || !current() || logsDenied || !source || !readableSelection(source)) {
+    if (
+      downloadPending ||
+      !current() ||
+      logsDenied ||
+      runtimeOnly() ||
+      !source ||
+      !readableSelection(source)
+    ) {
       return;
     }
     const query = logQuery(source, pod);
     query.set("download", "true");
+    const accessGeneration = downloadAccessGeneration;
     downloadPending = true;
     unavailable.set(downloadButton, true);
     describeDeniedControls();
     try {
       const text = await read(`${base}/logs?${query}`, { responseType: "text" });
-      if (!current() || logsDenied) {
+      if (!current() || logsDenied || accessGeneration !== downloadAccessGeneration) {
         return;
       }
       if (typeof text !== "string") {
@@ -1313,7 +1322,9 @@ export function renderAgentLogs(
         context.onExpired();
         return;
       }
-      showLogReadError(error, source, { manualRead: true });
+      if (accessGeneration === downloadAccessGeneration) {
+        showLogReadError(error, source, { manualRead: true });
+      }
     } finally {
       downloadPending = false;
       unavailable.set(downloadButton, logsDenied || !readableSelection());
@@ -1678,6 +1689,8 @@ export function renderAgentLogs(
     }
     setHidden(logViewer, hidden);
     if (hidden) {
+      // A response admitted under the old grant must not create a download after revocation.
+      downloadAccessGeneration += 1;
       setFollow(false);
       clearShownLines();
     } else {

@@ -12,7 +12,6 @@ import {
   PreparedGitHubAppKeyError,
   startPreparedGitHubGitOwner,
 } from "./backends/repository-credentials/prepared-git-owner.ts";
-import { bindRepositoryGitTransport } from "./composition/repository-credentials/transport.ts";
 import { repositoryGitAuthority } from "./composition/repository-credentials/custody-selection.ts";
 import { closeResources } from "./composition/close-resources.ts";
 import {
@@ -127,9 +126,8 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
   let metricsListener: Awaited<ReturnType<typeof startMetricsListener>> | undefined;
   let metricsClosing: Promise<void> | undefined;
   let receiptServer: Awaited<ReturnType<typeof startRepositoryReceiptServer>> | undefined;
-  let repositoryGitTransport: Awaited<ReturnType<typeof bindRepositoryGitTransport>>;
   let preparedRepositoryGit: Awaited<ReturnType<typeof startPreparedGitHubGitOwner>> | undefined;
-  let sandboxOwner: InstalledDriver | undefined;
+  let credentialDeliveryRegistration: InstalledDriver | undefined;
   async function closeMetrics() {
     metricsClosing ??= (async () => {
       try {
@@ -242,7 +240,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         exists: (grant) => workerState.hasGatewayRuntimeGrant(grant),
       },
     });
-    sandboxOwner = drivers?.protectedDriver ?? drivers?.credentialDeliveryRegistration;
+    credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
     let computeDriver: ComputeDriver | undefined;
     if (drivers === undefined && mode === "development") {
       const { createDevelopmentDockerComputeDriver } =
@@ -275,18 +273,10 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         ...(issuerCaPath ? { ca: Buffer.from(await readPublicCaBundle(issuerCaPath)) } : {}),
         pool,
         registry: repositoryRegistry,
-        ...repositoryGitAuthority(drivers),
+        repositoryGitCustody: repositoryGitAuthority(drivers),
         report: (code, context, severity = "error") =>
           emitOccLogEvent(logger, { event: `worker.${severity}`, code, ...context }),
       });
-      repositoryGitTransport = await bindRepositoryGitTransport(
-        drivers,
-        preparedRepositoryGit.protectedGit,
-        pool,
-        (event) => emitOccLogEvent(logger, event),
-      );
-    } else if (drivers?.repositoryGitDriver || drivers?.repositoryTransport) {
-      throw new Error("The repository Git transport requires its selected prepared owner.");
     }
     let metrics: ReturnType<typeof createOccMetrics> | undefined;
     if (metricsSettings !== undefined) {
@@ -344,7 +334,6 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       try {
         await closeWorkerComposition({
           ...(readinessPath === undefined ? {} : { readinessPath }),
-          ...(repositoryGitTransport === undefined ? {} : { repositoryGitTransport }),
           ...(preparedRepositoryGit === undefined ? {} : { preparedRepositoryGit }),
           ...(receiptServer === undefined ? {} : { receiptServer }),
           closeMetrics,
@@ -359,17 +348,19 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     process.once("SIGTERM", shutdown);
     process.once("SIGINT", shutdown);
   } catch (error) {
-    await closeResources(repositoryGitTransport, preparedRepositoryGit, receiptServer, {
+    await closeResources(preparedRepositoryGit, receiptServer, {
       close: closeMetrics,
     }).catch(() => {});
     if (cleanupReadinessPath !== undefined) {
       await unlink(cleanupReadinessPath).catch(() => {});
     }
     if (worker !== undefined) {
-      // The worker closes its Sandbox registration; before it exists, close it here.
+      // The Worker owns credential delivery after startup. Close the registration here if startup failed first.
       await worker.stop().catch(() => {});
     } else {
-      await closeResources(sandboxOwner, { close: () => pool?.end() }).catch(() => {});
+      await closeResources(credentialDeliveryRegistration, { close: () => pool?.end() }).catch(
+        () => {},
+      );
     }
     let logger: OccLogger;
     try {

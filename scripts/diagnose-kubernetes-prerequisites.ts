@@ -1462,7 +1462,7 @@ async function diagnose(
     };
   }
 
-  let webhookCidrs: string[] | undefined;
+  let webhook: { cidrs: string[]; read: () => Promise<string[]> } | undefined;
   const eks = config.eks;
   if (eks) {
     const aws = async <T>(...args: string[]) =>
@@ -1551,42 +1551,45 @@ async function diagnose(
       },
     );
     if (identity?.status === "passed") {
+      const readWebhookCidrs = async () => {
+        if (!verifiedCluster) {
+          throw new Error("missing verified cluster");
+        }
+        const { vpcId, clusterSecurityGroupId } = verifiedCluster.resourcesVpcConfig;
+        if (!/^vpc-[a-f0-9]+$/.test(vpcId) || !/^sg-[a-f0-9]+$/.test(clusterSecurityGroupId)) {
+          throw new Error("incomplete EKS VPC inventory");
+        }
+        const result = await aws<NetworkInterfaces>(
+          "ec2",
+          "describe-network-interfaces",
+          "--filters",
+          `Name=vpc-id,Values=${vpcId}`,
+          `Name=group-id,Values=${clusterSecurityGroupId}`,
+          `Name=description,Values=Amazon EKS ${eks.cluster}`,
+        );
+        if (result.NextToken) {
+          throw new DiagnosticError("The EKS webhook interface inventory is incomplete.");
+        }
+        const addresses = result.NetworkInterfaces.flatMap((item) => {
+          if (!item.PrivateIpAddresses.length) {
+            throw new Error("empty interface address inventory");
+          }
+          return item.PrivateIpAddresses.map((address) => address.PrivateIpAddress);
+        });
+        if (addresses.length === 0 || addresses.some((address) => isIP(address) !== 4)) {
+          throw new DiagnosticError(
+            "The EKS webhook interface inventory has no complete IPv4 address set.",
+          );
+        }
+        return ipv4HostCidrs(addresses);
+      };
       await check(
         "webhook-addresses",
         "Refresh the named EKS control-plane interface inventory; reconcile infrastructure-owned webhook ingress /32s without widening them.",
         async () => {
-          if (!verifiedCluster) {
-            throw new Error("missing verified cluster");
-          }
-          const { vpcId, clusterSecurityGroupId } = verifiedCluster.resourcesVpcConfig;
-          if (!/^vpc-[a-f0-9]+$/.test(vpcId) || !/^sg-[a-f0-9]+$/.test(clusterSecurityGroupId)) {
-            throw new Error("incomplete EKS VPC inventory");
-          }
-          const result = await aws<NetworkInterfaces>(
-            "ec2",
-            "describe-network-interfaces",
-            "--filters",
-            `Name=vpc-id,Values=${vpcId}`,
-            `Name=group-id,Values=${clusterSecurityGroupId}`,
-            `Name=description,Values=Amazon EKS ${eks.cluster}`,
-          );
-          if (result.NextToken) {
-            throw new DiagnosticError("The EKS webhook interface inventory is incomplete.");
-          }
-          const addresses = result.NetworkInterfaces.flatMap((item) => {
-            if (!item.PrivateIpAddresses.length) {
-              throw new Error("empty interface address inventory");
-            }
-            return item.PrivateIpAddresses.map((address) => address.PrivateIpAddress);
-          });
-          if (addresses.length === 0 || addresses.some((address) => isIP(address) !== 4)) {
-            throw new DiagnosticError(
-              "The EKS webhook interface inventory has no complete IPv4 address set.",
-            );
-          }
-          webhookCidrs = ipv4HostCidrs(addresses);
+          webhook = { cidrs: await readWebhookCidrs(), read: readWebhookCidrs };
           return "webhookCidrs" in eks
-            ? comparison(eks.webhookCidrs, webhookCidrs)
+            ? comparison(eks.webhookCidrs, webhook.cidrs)
             : { status: "passed", summary: "Collected the selected EKS webhook addresses." };
         },
       );
@@ -1608,7 +1611,18 @@ async function diagnose(
     }
   }
 
-  let service: ApiService | null | undefined;
+  async function readApiService(): Promise<ApiService> {
+    const service = await getNamed<ApiService>(
+      "Service",
+      { namespace: "default", name: "kubernetes" },
+      false,
+    );
+    if (typeof service?.metadata?.uid !== "string" || !service.metadata.uid) {
+      throw new Error("incomplete API Service");
+    }
+    return service;
+  }
+  let apiService: ApiService | undefined;
   const api = await check(
     "kubernetes-api",
     "Verify the selected kubeconfig, credentials, TLS trust and private API route; retry this read from the intended operator network.",
@@ -1616,14 +1630,7 @@ async function diagnose(
       if (localFailure) {
         return localFailure;
       }
-      service = await getNamed<ApiService>(
-        "Service",
-        { namespace: "default", name: "kubernetes" },
-        false,
-      );
-      if (typeof service?.metadata?.uid !== "string" || !service.metadata.uid) {
-        throw new Error("incomplete API Service");
-      }
+      apiService = await readApiService();
       return {
         status: "passed",
         summary: "The selected identity can read the Kubernetes API Service.",
@@ -1638,7 +1645,7 @@ async function diagnose(
     blocker = { id: "kubernetes-api", summary: api.summary };
   }
 
-  async function readApiCidrs(): Promise<string[]> {
+  async function readApiCidrs(service: ApiService | undefined): Promise<string[]> {
     if (api.status !== "passed") {
       throw new DiagnosticError(api.summary);
     }
@@ -1665,15 +1672,26 @@ async function diagnose(
       const next = incomplete.action ? `\n  Next: ${incomplete.action}` : "";
       throw new DiagnosticError(`${incomplete.id}: ${incomplete.summary}${next}`);
     }
-    if (!webhookCidrs) {
+    if (!webhook) {
       throw new DiagnosticError("The EKS webhook interface inventory is incomplete.");
     }
-    const apiCidrs = await readApiCidrs();
+    const apiCidrs = await readApiCidrs(apiService);
+    // AWS and Kubernetes have no shared snapshot. Stop on the first observed change.
+    function requireUnchanged(previous: string[], current: string[]) {
+      if (!isDeepStrictEqual(previous, current)) {
+        throw new DiagnosticError(
+          "EKS addresses changed during collection. Run --inventory-eks again.",
+        );
+      }
+    }
+    requireUnchanged(webhook.cidrs, await webhook.read());
+    const confirmedService = await readApiService();
+    requireUnchanged(apiCidrs, await readApiCidrs(confirmedService));
     return {
       context: config.context,
       checkedAt: new Date().toISOString(),
       apiCidrs,
-      eks: { clusterArn: config.eks.clusterArn, webhookCidrs },
+      eks: { clusterArn: config.eks.clusterArn, webhookCidrs: webhook.cidrs },
     };
   }
 
@@ -1777,7 +1795,7 @@ async function diagnose(
     api.status === "passed"
       ? "Refresh the selected API Service and EndpointSlice inventory; reconcile the expected /32s and infrastructure-owned policies before installation."
       : "Resolve kubernetes-api before comparing API addresses.",
-    async () => comparison(config.apiCidrs, await readApiCidrs()),
+    async () => comparison(config.apiCidrs, await readApiCidrs(apiService)),
   );
 
   const dependency = config.serviceDependency;

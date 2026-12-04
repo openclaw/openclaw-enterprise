@@ -12,6 +12,7 @@ import type {
   SecretBindings,
   SecretMetadata,
   RepositoryNetworkGrant,
+  RepositoryRevisionStateSchema,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
@@ -737,11 +738,11 @@ export async function renderAgentDetail(
   {
     agent: preloadedAgent,
     confirmPermissions = false,
-    retryDeniedNativeAccess = false,
+    retryDeniedReads = false,
   }: {
     agent?: AgentRead | null;
     confirmPermissions?: boolean;
-    retryDeniedNativeAccess?: boolean;
+    retryDeniedReads?: boolean;
   } = {},
 ): Promise<AgentRead | null> {
   const { view, namespaceId, agentId, request, url } = context;
@@ -1112,6 +1113,7 @@ export async function renderAgentDetail(
     agent.executionMode === "dedicated" && configuredHarnessId(values) === "codex";
   const hasRepositoryPermissions = (values: OpenClawConfigurationDocument) =>
     isDedicatedCodex(values) &&
+    !agent.repositoryAccess?.githubInstallationId &&
     repositorySelections(agent.repositoryAccess).some(
       ({ profile }) => profile === "github-repository",
     );
@@ -1335,7 +1337,7 @@ export async function renderAgentDetail(
   setDelayedText(latestDeploymentNote, "", "Reading deployment history.");
   // A recorded outcome is the version and a status badge (spec 3.5). The separator stays in the
   // text for screen readers and text matching ("v7 · Failed"); the badge's gap shows it.
-  function setDeploymentOutcome(revision: Revision, label: string, tone?: string) {
+  function setDeploymentOutcome(revision: Revision, label: string | null, tone?: string) {
     const href = context.pageUrl(target(revision.id, "deployment"));
     const link = latestDeploymentValue.querySelector(":scope > a");
     const badge = latestDeploymentValue.querySelector<HTMLElement>(":scope > .badge");
@@ -1348,7 +1350,15 @@ export async function renderAgentDetail(
           delete badge.dataset.tone;
         }
       }
-      setText(badge, label);
+      if (label === null) {
+        setDelayedText(badge, "", "Loading…");
+      } else {
+        setText(badge, label);
+      }
+      return;
+    }
+    if (label === null) {
+      setDelayedText(latestDeploymentValue, `v${revision.revision} · `, "Loading…");
       return;
     }
     latestDeploymentValue.replaceChildren(
@@ -1750,6 +1760,9 @@ export async function renderAgentDetail(
         (limited && selected !== "draft" && !visibleRevisions.length && !olderCursor),
     );
     setHidden(versionSummary, agentWide || lacksSnapshot);
+    if (selectedTab === "workspace") {
+      setHidden(detailHeading, limited);
+    }
     setHidden(dangerZone, selectedTab !== "configuration" && !lacksSnapshot);
   }
   const versionLayout = element(
@@ -2103,7 +2116,7 @@ export async function renderAgentDetail(
         return undefined;
       }),
     {
-      retryDenied: retryDeniedNativeAccess,
+      retryDenied: retryDeniedReads,
       // One the caller cannot read is not named by its ID (finding D791).
       versionLabel: () =>
         unreadableCurrentLabel() === null ? currentVersionLabel() : "current version",
@@ -2488,8 +2501,7 @@ export async function renderAgentDetail(
   let directCredentialsSavedNotice = "";
   let directCredentialsSavedTone: "warning" | null = null;
   let activityPanel = deploymentStatus;
-  let invalidateActivity: ((cause: unknown) => void) | undefined;
-  let acceptActivity: ((record: AgentDeploymentStatusWire) => void) | undefined;
+  let activityReads: ReturnType<typeof createDeploymentStatusPanel> | null = null;
   let activityRevisionId: string | null | undefined;
   let detailLoadFinished = false;
   let latestRevisionResult: RevisionResult | null = null;
@@ -2507,8 +2519,9 @@ export async function renderAgentDetail(
   let versionRecord: ReturnType<typeof createVersionDeploymentEvidence> | null = null;
   const revisionsPromise = readRevisionPage(request, path).then(revisionsForPage);
   // Every revision summary listed so far, from the newest page and from older pages the viewer
-  // asked for. Summaries never change, and a revision appears once however pages shift.
+  // asked for. Deployment outcomes can change; a revision appears once however pages shift.
   const listedRevisions = new Map<string, Revision>();
+  const listedAsFailed = (id: string) => listedRevisions.get(id)?.deploymentStatus === "failed";
   // Whether an older page was loaded, and the cursor for the next one (null once complete).
   let olderPageLoaded = false;
   let olderCursor: string | null = null;
@@ -3186,10 +3199,11 @@ export async function renderAgentDetail(
     if (newerDeployment) {
       newerVersionListedAt = Date.now();
     }
-    const page = unknownVersion ? revisionsForPage(await readRevisionPage(request, path)) : null;
+    const result = unknownVersion ? await readRevisionPage(request, path) : null;
     if (superseded()) {
       return;
     }
+    const page = result ? revisionsForPage(result) : null;
     // A list with no new version or outcome changes nothing: the version chooser is not
     // rebuilt, so an open dropdown stays open and keeps focus.
     if (
@@ -3518,7 +3532,7 @@ export async function renderAgentDetail(
         `You cannot read the ${selectionDescription}. v${latest.revision} (${label}) is older.`,
       );
     } else if (!latestDeploymentStatus && !latestDeploymentUnavailable) {
-      setDelayedText(latestDeploymentValue, `v${latest.revision} · `, "Loading…");
+      setDeploymentOutcome(latest, null);
       setDelayedText(latestDeploymentNote, "", "Reading recorded deployment status.");
     } else {
       setDeploymentOutcome(
@@ -3707,14 +3721,14 @@ export async function renderAgentDetail(
     if (latestRevisionResult) {
       renderOverview(latestRevisionResult, viewedSnapshot);
     }
+    let older: readonly Revision[] = [];
     try {
-      const page = revisionsForPage(await readRevisionPage(request, path, olderCursor));
+      const result = await readRevisionPage(request, path, olderCursor);
       if (!context.isCurrent() || deleting) {
         return;
       }
-      for (const revision of page.revisions) {
-        listedRevisions.set(revision.id, revision);
-      }
+      const page = revisionsForPage(result);
+      older = page.revisions;
       olderPageLoaded = true;
       olderCursor = page.nextCursor;
     } catch (error) {
@@ -3730,12 +3744,16 @@ export async function renderAgentDetail(
       olderLoading = false;
     }
     if (latestRevisionResult) {
-      renderOverview(latestRevisionResult, viewedSnapshot);
+      renderOverview(latestRevisionResult, viewedSnapshot, older);
     }
     renderDetailHeading();
   }
 
-  function renderOverview(revisionResult: RevisionResult, snapshot: Snapshot | null) {
+  function renderOverview(
+    revisionResult: RevisionResult,
+    snapshot: Snapshot | null,
+    older: readonly Revision[] = [],
+  ) {
     latestRevisionResult = revisionResult;
     const newest = revisionResult.status === "fulfilled" ? revisionResult.value.revisions : [];
     // Until an older page is loaded, the newest page's cursor says whether older ones exist.
@@ -3743,7 +3761,15 @@ export async function renderAgentDetail(
     if (!olderPageLoaded && revisionResult.status === "fulfilled") {
       olderCursor = revisionResult.value.nextCursor;
     }
-    for (const revision of newest) {
+    const newlyFailed = new Set<string>();
+    for (const revision of [...older, ...newest]) {
+      // An overlapping page can predate the terminal result already accepted for this version.
+      if (listedAsFailed(revision.id) && revision.deploymentStatus !== "failed") {
+        continue;
+      }
+      if (revision.deploymentStatus === "failed" && !listedAsFailed(revision.id)) {
+        newlyFailed.add(revision.id);
+      }
       listedRevisions.set(revision.id, revision);
     }
     const revisions = [...listedRevisions.values()].sort((a, b) => b.revision - a.revision);
@@ -3765,6 +3791,14 @@ export async function renderAgentDetail(
     nativeAdmin.updateTarget();
     renderVersions(revisions, snapshot, revisionResult);
     updateDetailAccess();
+    // Reconcile each newly listed failure once. Activity owns the shared read while
+    // the viewed version is still the newest; otherwise the viewed version reads its own.
+    if (mostRecent && !activityChanged && newlyFailed.has(mostRecent.id)) {
+      activityReads?.recheckFailure();
+    }
+    if (selected !== mostRecent?.id && newlyFailed.has(selected)) {
+      versionRecord?.recheckFailure();
+    }
     if (activityChanged) {
       activityRevisionId = mostRecent?.id ?? null;
       // The version's record panel no longer gets this panel's reads.
@@ -3816,6 +3850,7 @@ export async function renderAgentDetail(
             {
               ...context,
               isCurrent: () => context.isCurrent() && activityRevisionId === mostRecent.id,
+              listedAsFailed,
               failureText: (error) => recordedFailureText(error, mostRecent.id),
             },
             path,
@@ -3902,8 +3937,10 @@ export async function renderAgentDetail(
                 // Share success and failure only with this same selected version.
                 if (record) {
                   versionRecord?.show(record, readError);
-                } else {
+                } else if (readFailed) {
                   versionRecord?.fail(readError);
+                } else {
+                  versionRecord?.waitForShared();
                 }
               }
               renderLatestDeployment();
@@ -3915,8 +3952,7 @@ export async function renderAgentDetail(
             firstLoad ? () => detailShown : undefined,
           )
         : null;
-      invalidateActivity = nextActivity?.invalidate;
-      acceptActivity = nextActivity?.accept;
+      activityReads = nextActivity;
       const nextPanel: HTMLElement =
         nextActivity ??
         element(
@@ -3986,6 +4022,10 @@ export async function renderAgentDetail(
   });
 
   const draftPath = `${namespacePath(namespaceId)}/configurations/${encodeURIComponent(agent.configurationId)}`;
+  if (retryDeniedReads) {
+    // Explicit Agent Refresh retries only this Agent's exact draft Configuration.
+    context.deniedReads?.forget(draftPath);
+  }
   const snapshotPath =
     selected === "draft" ? draftPath : `${path}/revisions/${encodeURIComponent(selected)}`;
 
@@ -4094,14 +4134,18 @@ export async function renderAgentDetail(
     }
     if ("revision" in found) {
       versionRecord = createVersionDeploymentEvidence(
-        { ...context, failureText: (error) => recordedFailureText(error, selected) },
+        {
+          ...context,
+          listedAsFailed,
+          failureText: (error) => recordedFailureText(error, selected),
+        },
         path,
         found,
         {
           shared: activityRevisionId === selected,
-          onRefused: (cause) => {
+          onInvalidRecord: (cause) => {
             if (context.isCurrent() && activityRevisionId === selected) {
-              invalidateActivity?.(cause);
+              activityReads?.invalidate(cause);
             }
           },
           onFreshRecord: (record) => {
@@ -4112,7 +4156,7 @@ export async function renderAgentDetail(
               record.namespaceId === namespaceId &&
               record.agentId === agentId
             ) {
-              acceptActivity?.(record);
+              activityReads?.accept(record);
             }
           },
           hasVisibleReadError: (cause) => {
@@ -7804,9 +7848,23 @@ export async function renderAgentDetail(
         );
       }
     } else {
+      // Read exact Git grants from the HTTP revision snapshot. The current draft
+      // can already name a different repository or access level.
+      type RevisionAccess = AgentRevision["repositoryCredentials"] &
+        Pick<Static<typeof RepositoryRevisionStateSchema>, "grants">;
+      const admitted: RevisionAccess | undefined = draft
+        ? undefined
+        : snapshot.repositoryCredentials;
       const repositoryBindings = draft
         ? repositorySelections(agent.repositoryAccess)
-        : snapshot.repositoryCredentials?.bindings;
+        : admitted?.bindings;
+      const repositoryLabels =
+        admitted?.grants?.map(({ repository, access }) => `${repository} · ${gitLabel(access)}`) ??
+        repositoryBindings?.map((binding) =>
+          draft
+            ? draftRepositorySummary(binding)
+            : `${binding.repositoryRef} · ${repositoryProfile(binding.profile)?.label ?? "Unknown access level"}`,
+        );
       const snapshotDirectSources = draft
         ? []
         : directCredentialSourceBindings(snapshot.credentialSources);
@@ -7819,12 +7877,7 @@ export async function renderAgentDetail(
         ["Backend (experimental)", draft ? agent.backendId : snapshot.backendId],
         [
           draft && reviewRepositories ? "Repository credential profiles" : "Repository access",
-          repositoryBindings
-            ?.map(
-              (binding) =>
-                `${binding.repositoryRef} · ${draft ? draftRepositoryLabel(binding) : (repositoryProfile(binding.profile)?.label ?? "Unknown access level")}`,
-            )
-            .join(", ") || (draft ? "None selected" : "None"),
+          repositoryLabels?.join(", ") || (draft ? "None selected" : "None"),
         ],
         [
           "Harness authentication",
@@ -7922,6 +7975,7 @@ export async function renderAgentDetail(
           snapshotHeading ?? element("h2", {}, "Configuration draft"),
           summary(values, details),
           !(draft && (reviewRepositories || agent.repositoryAccess?.githubAppClientId)) &&
+            !admitted?.grants &&
             repositoryBindings?.some((binding) => repositoryProfile(binding.profile)?.writes)
             ? element("p", { className: "hint repository-write-access" }, repositoryWriteAccessHelp)
             : null,
@@ -8014,19 +8068,19 @@ export async function renderAgentDetail(
     return holder;
   }
 
-  function draftRepositoryLabel(binding: { repositoryRef: string; profile: string }) {
+  function gitLabel(access: "read" | "write") {
+    return access === "write" ? "Read/write Git" : "Read-only Git";
+  }
+  function draftRepositorySummary(binding: { repositoryRef: string; profile: string }) {
     const selected = agent.repositoryAccess?.githubAppClientId
       ? agent.repositoryAccess.repositories.find(
           ({ repositoryRef }) => repositoryRef === binding.repositoryRef,
         )
       : undefined;
-    if (selected?.access === "write") {
-      return "Read/write Git";
-    }
-    if (selected?.access === "read") {
-      return "Read-only Git";
-    }
-    return repositoryProfile(binding.profile)?.label ?? "Unknown access level";
+    const label = selected?.access
+      ? gitLabel(selected.access)
+      : (repositoryProfile(binding.profile)?.label ?? "Unknown access level");
+    return `${selected?.repository ?? binding.repositoryRef} · ${label}`;
   }
 
   function repositoryAccessSummary(reason: string) {
@@ -8046,9 +8100,7 @@ export async function renderAgentDetail(
         ? element(
             "ul",
             { className: "repository-access-summary" },
-            ...bindings.map((binding) =>
-              element("li", {}, `${binding.repositoryRef} · ${draftRepositoryLabel(binding)}`),
-            ),
+            ...bindings.map((binding) => element("li", {}, draftRepositorySummary(binding))),
           )
         : null,
       !agent.repositoryAccess?.githubAppClientId &&
@@ -8114,7 +8166,7 @@ export async function renderAgentDetail(
         !dirty ||
         !fields?.isSettled() ||
         fields.blocksCreate() ||
-        (fields.bindings().length > 0 && !fields.hasValidSelection());
+        ((fields.bindings().length > 0 || fields.scoped()) && !fields.hasValidSelection());
       if (save.getAttribute("aria-busy") !== String(pending)) {
         save.setAttribute("aria-busy", String(pending));
       }

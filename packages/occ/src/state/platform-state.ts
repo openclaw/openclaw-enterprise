@@ -69,6 +69,8 @@ import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
 import { isDeepStrictEqual } from "node:util";
 import type {
+  GitHubRepositoryChange,
+  GitHubRepositoryLimit,
   ProtectedEgressSource,
   EgressInstallation,
   EgressMaterialEvidence,
@@ -621,7 +623,9 @@ function matchesGitHubRepositoryGrants(
     source?.ownerCapability !== "token_service" ||
     source.type !== "github-app-installation" ||
     source.state !== "ready" ||
-    source.clientId !== access.githubAppClientId ||
+    source.credentialClientId !== access.githubAppClientId ||
+    (access.githubInstallationId !== undefined &&
+      access.githubInstallationId !== source.scope.installationId) ||
     revision.harnessAuth.method !== "credential_source" ||
     source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
   ) {
@@ -652,6 +656,13 @@ function matchesGitHubRepositoryGrants(
     }
     const pin = admitted.grant.repositoryId;
     const matching = source.scope.repositories.filter(({ repositoryId, repository }) => {
+      if (access.githubInstallationId !== undefined) {
+        return (
+          pin === repositoryId &&
+          selection.repositoryRef === repositoryId &&
+          selection.repository === repository
+        );
+      }
       const canonical = repository.toLowerCase();
       return (
         pin === repositoryId ||
@@ -960,6 +971,15 @@ interface PlatformSnapshot {
   readonly namespaces: Map<string, Readonly<PersistedNamespace>>;
   readonly configurations: Map<string, Readonly<ConfigurationOwnership>>;
   readonly connectionTemplates: Map<string, Readonly<ConnectionTemplate>>;
+  githubVersion: string;
+  readonly githubLimits: Map<string, Required<Omit<GitHubRepositoryLimit, "namespaces">>>;
+  readonly githubAssignments: Map<
+    string,
+    GitHubRepositoryChange & {
+      clientId: string;
+      installationId: string;
+    }
+  >;
   readonly clientRegistrations: Map<string, ClientRegistration>;
   readonly connectionTemplateVersions: Map<string, Readonly<ConnectionTemplateVersion>>;
   readonly connectionTokenCustody: Map<string, Readonly<OAuthTokenCustody>>;
@@ -1128,6 +1148,9 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     namespaces: copyStoredMap(snapshot.namespaces),
     configurations: copyStoredMap(snapshot.configurations),
     connectionTemplates: new Map(snapshot.connectionTemplates),
+    githubVersion: snapshot.githubVersion,
+    githubLimits: new Map(snapshot.githubLimits),
+    githubAssignments: new Map(snapshot.githubAssignments),
     clientRegistrations: new Map(snapshot.clientRegistrations),
     connectionTemplateVersions: new Map(snapshot.connectionTemplateVersions),
     connectionTokenCustody: new Map(snapshot.connectionTokenCustody),
@@ -1542,9 +1565,9 @@ function assertCredentialSource(source: CredentialSource): void {
     : (source.type === "static" ||
         source.type === "oauth2-refresh-token" ||
         (source.type === "github-app-installation" &&
-          typeof source.clientId === "string" &&
+          typeof source.credentialClientId === "string" &&
           /^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-            source.clientId,
+            source.credentialClientId,
           ) &&
           validGitHubAppSourceScope(source.scope))) &&
       typeof source.tokenServiceInstanceId === "string" &&
@@ -1602,29 +1625,9 @@ function updateOAuthConsent(
     Pick<OAuthSourceConsent, "grantedScopes" | "revocationRequestedBy" | "revokedAt">
   >,
 ): OAuthCredentialSource {
-  const common = {
-    id: source.id,
-    namespaceId: source.namespaceId,
-    name: source.name,
-    type: source.type,
-    ownerCapability: source.ownerCapability,
-    tokenServiceInstanceId: source.tokenServiceInstanceId,
-    state: source.state,
-    createdAt: source.createdAt,
-  };
-  if (source.consent.kind === "connection_template") {
-    if (source.connectionTemplateId === undefined) {
-      throw new ResourceStateConflictError(
-        "The OAuth Source requires its configured Template version.",
-      );
-    }
-    return {
-      ...common,
-      connectionTemplateId: source.connectionTemplateId,
-      consent: { ...source.consent, ...update },
-    };
-  }
-  return { ...common, consent: { ...source.consent, ...update } };
+  const updated = { ...source };
+  updated.consent = { ...source.consent, ...update };
+  return updated;
 }
 
 function namespaceResourceExists(
@@ -1979,13 +1982,7 @@ function repositories(
       )) ||
     [...snapshot.credentialSources.values()].some(
       (source) =>
-        (source.type === "oauth2-refresh-token" &&
-          source.ownerCapability === "token_service" &&
-          source.consent.kind === "connection_template" &&
-          source.consent.oauthClientId === registrationId) ||
-        (source.ownerCapability === "token_service" &&
-          source.type === "github-app-installation" &&
-          source.clientId === registrationId),
+        source.ownerCapability === "token_service" && source.credentialClientId === registrationId,
     ) ||
     [...snapshot.authenticationStates.values()].some(
       (state) =>
@@ -1995,7 +1992,134 @@ function repositories(
     );
   const due = (row: ClientRegistration) =>
     row.cleanupAfter !== undefined && Date.parse(row.cleanupAfter) <= Date.now();
+  const assignmentKey = (clientId: string, installationId: string, repositoryId: string) =>
+    JSON.stringify([clientId, installationId, repositoryId]);
   const credentialClients: CredentialClientRepository = {
+    githubPolicy: async (id, installation, includeUnassigned = false) => {
+      const repositories = new Map<string, GitHubRepositoryLimit>();
+      if (includeUnassigned) {
+        for (const limit of snapshot.githubLimits.values()) {
+          repositories.set(limit.repositoryId, { ...limit, namespaces: [] });
+        }
+      }
+      for (const row of snapshot.githubAssignments.values()) {
+        if (row.clientId === id && row.installationId === installation) {
+          const { repositoryId, repository, namespaces } = row;
+          repositories.set(repositoryId, {
+            ...snapshot.githubLimits.get(repositoryId),
+            repositoryId,
+            repository,
+            namespaces,
+          });
+        }
+      }
+      return immutableCopy({
+        version: snapshot.githubVersion,
+        repositories: [...repositories.values()].sort((a, b) =>
+          a.repositoryId.localeCompare(b.repositoryId),
+        ),
+      });
+    },
+    lockGitHubPolicy: async () => snapshot.githubVersion,
+    advanceGitHubPolicy: async () => {
+      snapshot.githubVersion = crypto.randomUUID();
+      return snapshot.githubVersion;
+    },
+    githubAssignments: async (ids) => {
+      const pairs = new Map<string, { clientId: string; installationId: string }>();
+      for (const {
+        clientId,
+        installationId,
+        repositoryId,
+      } of snapshot.githubAssignments.values()) {
+        if (ids.includes(repositoryId)) {
+          pairs.set(JSON.stringify([clientId, installationId]), { clientId, installationId });
+        }
+      }
+      return [...pairs.values()];
+    },
+    setGitHubInstallations: async (id, installations) => {
+      const client = snapshot.clientRegistrations.get(id);
+      if (client?.kind !== "github-app" || !client.installations) {
+        throw new ResourceStateConflictError("The Client approvals cannot be changed.");
+      }
+      snapshot.clientRegistrations.set(
+        id,
+        immutableCopy({
+          ...client,
+          installations,
+          ...(!client.fixedTokenUrls && {
+            allowedTokenUrls: installations.map((i) => i.tokenUrl),
+          }),
+        }),
+      );
+      for (const [key, row] of snapshot.githubAssignments) {
+        if (
+          row.clientId === id &&
+          !installations.some((i) => i.installationId === row.installationId)
+        ) {
+          snapshot.githubAssignments.delete(key);
+        }
+      }
+    },
+    setGitHubLimit: async ({ repositoryId, repository, access }) => {
+      if (access === null) {
+        snapshot.githubLimits.delete(repositoryId);
+        return;
+      }
+      snapshot.githubLimits.set(repositoryId, {
+        repositoryId,
+        repository,
+        installationLimit: access,
+      });
+      for (const [key, row] of snapshot.githubAssignments) {
+        if (row.repositoryId !== repositoryId) {
+          continue;
+        }
+        if (access === "none") {
+          snapshot.githubAssignments.delete(key);
+        } else if (access === "read") {
+          snapshot.githubAssignments.set(key, {
+            ...row,
+            namespaces: row.namespaces.map(({ namespaceId }) => ({ namespaceId, access: "read" })),
+          });
+        }
+      }
+    },
+    setGitHubAssignments: async (
+      clientId,
+      installationId,
+      { repositoryId, repository, namespaces },
+    ) => {
+      const key = assignmentKey(clientId, installationId, repositoryId);
+      if (!namespaces.length) {
+        snapshot.githubAssignments.delete(key);
+        return;
+      }
+      const client = snapshot.clientRegistrations.get(clientId);
+      const limit = snapshot.githubLimits.get(repositoryId)?.installationLimit;
+      if (
+        client?.kind !== "github-app" ||
+        !client.installations?.some((i) => i.installationId === installationId) ||
+        limit === "none" ||
+        new Set(namespaces.map((n) => n.namespaceId)).size !== namespaces.length ||
+        namespaces.some(
+          (n) =>
+            !snapshot.namespaces.has(n.namespaceId) ||
+            (client.namespaceId && n.namespaceId !== client.namespaceId) ||
+            (n.access === "write" && limit === "read") ||
+            (n.apiLimits && n.access !== "write"),
+        )
+      ) {
+        throw new ResourceStateConflictError(
+          "The assignment exceeds the Client scope or Installation limit.",
+        );
+      }
+      snapshot.githubAssignments.set(
+        key,
+        immutableCopy({ clientId, installationId, repositoryId, repository, namespaces }),
+      );
+    },
     list: async () =>
       Object.freeze(
         Array.from(snapshot.clientRegistrations.values())
@@ -2015,6 +2139,7 @@ function repositories(
       return storedClient(row);
     },
     lock: async (id) => credentialClients.find(id),
+    lockForGitHubReview: async (id) => credentialClients.find(id),
     listCleanups: async (limit) =>
       [...snapshot.clientRegistrations.values()]
         .filter((row) => row.registrationState !== "teardown" && due(row))
@@ -2132,6 +2257,13 @@ function repositories(
       }
       if (
         snapshot.clientRegistrations.has(registration.id) ||
+        (registration.kind === "github-app" &&
+          registration.registrationId &&
+          [...snapshot.clientRegistrations.values()].some(
+            (existing) =>
+              existing.kind === "github-app" &&
+              existing.registrationId === registration.registrationId,
+          )) ||
         (registration.kind === "oauth2" &&
           Array.from(snapshot.clientRegistrations.values()).some(
             (existing) =>
@@ -2166,6 +2298,11 @@ function repositories(
           cleanupAfter: new Date().toISOString(),
         });
         return true;
+      }
+      for (const [key, row] of snapshot.githubAssignments) {
+        if (row.clientId === registrationId) {
+          snapshot.githubAssignments.delete(key);
+        }
       }
       return snapshot.clientRegistrations.delete(registrationId);
     },
@@ -3198,7 +3335,7 @@ function repositories(
         }
       }
       if (source.ownerCapability === "token_service" && source.type === "github-app-installation") {
-        const client = snapshot.clientRegistrations.get(source.clientId);
+        const client = snapshot.clientRegistrations.get(source.credentialClientId);
         if (
           client?.kind !== "github-app" ||
           client.cleanupAfter !== undefined ||
@@ -3235,7 +3372,7 @@ function repositories(
           const version = snapshot.connectionTemplateVersions.get(
             versionKey(source.connectionTemplateId, source.consent.version),
           );
-          const client = snapshot.clientRegistrations.get(source.consent.oauthClientId);
+          const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
             version.mode === "static" ||
@@ -3667,13 +3804,27 @@ function repositories(
         throw new ScopeViolationError("Invalid SandboxPolicy ownership or version.");
       }
       const grants = policy.repositoryNetworkPolicy;
+      const reset = existing.repositoryNetworkPolicy !== undefined && grants === undefined;
+      if (reset) {
+        const agent = snapshot.agents.get(key);
+        if (
+          existing.repositoryNetworkPolicy?.length !== 0 ||
+          policy.version !== expectedVersion + 1 ||
+          !isDeepStrictEqual(policy.additions, existing.additions) ||
+          agent?.status !== "active" ||
+          agent.desiredRuntimeState !== "stopped" ||
+          agent.activeRevisionId !== undefined ||
+          (agent.repositoryAccess?.repositories.length ?? 0) > 0
+        ) {
+          throw new ScopeViolationError("Invalid repository network policy transition.");
+        }
+      }
       if (grants !== undefined && !isCanonicalRepositoryGrantList(grants)) {
         throw new ScopeViolationError("Repository network policy grants must be canonical.");
       }
       if (
-        (existing.repositoryNetworkPolicy !== undefined && grants === undefined) ||
-        (policy.version === existing.version &&
-          !isDeepStrictEqual(grants, existing.repositoryNetworkPolicy))
+        policy.version === existing.version &&
+        !isDeepStrictEqual(grants, existing.repositoryNetworkPolicy)
       ) {
         throw new ScopeViolationError("Invalid repository network policy transition.");
       }
@@ -4693,12 +4844,27 @@ function repositories(
     (owner, at) => {
       const namespace = snapshot.namespaces.get(owner.namespaceId);
       const agent = snapshot.agents.get(agentKey(owner.namespaceId, owner.agentId));
+      const revision = snapshot.revisions
+        .get(agentKey(owner.namespaceId, owner.agentId))
+        ?.find((r) => r.id === owner.revisionId);
+      const queuedGit =
+        agent?.activeRevisionId !== owner.revisionId &&
+        revision?.credentialDeployment?.bindings.some(
+          (binding) => binding.consumer.kind === "repository",
+        ) &&
+        snapshot.operations.some(
+          (o) =>
+            o.kind === "agent_revision" &&
+            o.target === undefined &&
+            o.resourceId === owner.revisionId &&
+            o.namespaceId === owner.namespaceId,
+        );
       if (
         namespace?.status !== "ready" ||
         agent?.status !== "active" ||
-        agent.activeRevisionId !== owner.revisionId
+        (agent.activeRevisionId !== owner.revisionId && !queuedGit)
       ) {
-        throw new ScopeViolationError("Finite withdrawal requires the exact active revision.");
+        throw new ScopeViolationError("Finite withdrawal requires an active or queued revision.");
       }
       const original = snapshot.operations.find(
         (operation) =>
@@ -5089,6 +5255,9 @@ export class InMemoryPlatformState implements PlatformStateStore {
     namespaces: new Map(),
     configurations: new Map(),
     connectionTemplates: new Map(),
+    githubVersion: crypto.randomUUID(),
+    githubLimits: new Map(),
+    githubAssignments: new Map(),
     clientRegistrations: new Map(),
     connectionTemplateVersions: new Map(),
     connectionTokenCustody: new Map(),

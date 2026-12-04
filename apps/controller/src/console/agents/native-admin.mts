@@ -446,6 +446,15 @@ export function renderNativeAdminAccess(
     }
   }
 
+  // Reread once after a serving change or a change to the available launch mode.
+  function refresh() {
+    if (pending) {
+      rereadAfterPending = true;
+      return;
+    }
+    void load();
+  }
+
   return {
     section,
     launch,
@@ -459,11 +468,11 @@ export function renderNativeAdminAccess(
     ready: load({ retryDenied: options?.retryDenied ?? false }),
     applyPermissions({ administer, operate }: { administer: boolean; operate: boolean }) {
       launch.inert = !administer && !operate;
-      if (
+      const modeRevoked =
         compact &&
         current?.status === "available" &&
-        (current.mode === "admin" ? !administer : !operate)
-      ) {
+        (current.mode === "admin" ? !administer : !operate);
+      if (modeRevoked) {
         hideAccess();
         updateControls();
       }
@@ -474,14 +483,10 @@ export function renderNativeAdminAccess(
       if (administer || !operate) {
         retryModes?.delete("chat");
       }
-    },
-    // Rereads access once, for example after the active version or runtime state changes.
-    refresh() {
-      if (pending) {
-        rereadAfterPending = true;
-        return;
+      if (modeRevoked && (administer || operate)) {
+        refresh();
       }
-      void load();
     },
+    refresh,
   };
 }

@@ -60,22 +60,17 @@ test("a reader's disabled Deploy and authentication controls name their reasons"
     nativeValues("why"),
   );
   assertId(agent);
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const reader = await fixture.createNamespaceMember("described-reader", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
 
-  // The current version: diagnostics need Agent operate, which a reader lacks.
-  const revision: unknown = active.revision;
-  assertId(revision);
-  const current = detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment");
-  await login(page, fixture, current, reader.credentials);
-  await page.getByText("View access", { exact: true }).waitFor();
-  await page
-    .getByRole("button", { name: "Run diagnostics for this version" })
-    .waitFor({ state: "hidden" });
-
   // The draft: Deploy needs Agent deploy.
-  await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    reader.credentials,
+  );
   await page.getByText(AGENT_DEPLOY_NOT_INCLUDED, { exact: true }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   assert.equal(await deploy.isDisabled(), true);

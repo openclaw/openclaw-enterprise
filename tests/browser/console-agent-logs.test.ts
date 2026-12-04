@@ -4818,6 +4818,35 @@ for (const delayed of ["follow", "download"]) {
   });
 }
 
+test("a permission recheck discards a pending log download after Runtime replaces Logs", async (t) => {
+  const { logs, role, page } = await openAuthorizedRuntimeLogs(t, "download-recheck", "log text");
+  await waitForIdleFetches(page);
+  await page.clock.runFor(100);
+  await page.locator(settledView).waitFor();
+  const panel = await page.locator(".agent-logs").elementHandle();
+  const download = page.getByRole("button", { name: "Download", exact: true });
+  let downloads = 0;
+  page.on("download", () => {
+    downloads += 1;
+  });
+  const release = await holdGet(t, page, revisionLogRead(logs, "download"), () => download.click());
+
+  // The Controller admitted the download before the policy changed. Keep operate so the
+  // same panel remains mounted as Runtime while its log permission is withdrawn.
+  changeGrant(role, "read_logs", false);
+  await refocus(page);
+  await page.getByRole("tab", { name: "Runtime", selected: true }).waitFor();
+  await page.locator(".runtime-pod").first().waitFor();
+  assert.equal(await panel.evaluate((node) => node.isConnected), true, "keep the original panel");
+  const { response } = await release();
+  assert.equal(response.status(), 200);
+  assert.match(await response.text(), /log text/);
+  await waitForIdleFetches(page);
+  await page.clock.runFor(200);
+  assert.equal(downloads, 0);
+  assert.equal(await download.count(), 0);
+});
+
 // Back checks runtime status itself, not only through the permission answer: a status read
 // refused since, with that answer unchanged, keeps the cached Pod cards off screen. The answer
 // still allows operate, so the refusal is not a lost grant: nothing asks again.

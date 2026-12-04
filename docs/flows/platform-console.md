@@ -274,9 +274,9 @@ and readable revision data to hide tabs and discard a panel that loses access.
 The first available tab takes its place. Callers who cannot edit or deploy the
 draft see an access badge. The native access check separately controls chat.
 
-`console.mjs:deniedReadsFor` keeps audited Configuration and revision denials in
-tab storage for the signed-in account. **Retry**, when shown, clears the denial
-and reads the resource again. Logout clears the denials.
+`console.mjs:deniedReadsFor` stores audited Configuration and revision denials in
+account-scoped tab storage. **Retry** clears the denial and repeats the read.
+Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears all denials.
 
 `agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
 place. Tabs retain drafts across visits except during pending or failed reads,
@@ -299,7 +299,8 @@ Recovery focuses and scrolls to Logs, smoothly unless rebuilding or motion is re
 Direct navigation focuses and scrolls to output. Tab selection preserves it. Stop and Delete stay put.
 
 [Runtime logs](agent-runtime-logs.md) explains access and row handling.
-`readLogs: false` skips the audited text read. Refresh and sign-out clear remembered denials.
+`readLogs: false` skips the audited text read. Switching to **Runtime** discards
+pending log downloads. Refresh and logout clear remembered denials.
 Status `403` hides Pods but preserves authorized logs. Newly granted `operate` permits one retry.
 Revoking readable text triggers a fresh status check. Back rebuilds refused
 views. Rate notices update without rereading.

@@ -641,7 +641,6 @@ export function stockModelDelivery(
     launcher.namespace !== namespace.name ||
     revision.namespaceId !== namespace.id ||
     requirements.loginMode !== "api_key" ||
-    requirements.proxyWiring !== undefined ||
     requirements.workloadIdentity !== undefined
   ) {
     refuse();

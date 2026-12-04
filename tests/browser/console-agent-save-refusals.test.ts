@@ -777,13 +777,25 @@ test("a member without Agent operate reads workspace files without Save actions"
       });
     },
   );
+  const permissions = await holdRequests(
+    t,
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+    { once: true, method: "GET", afterServer: true },
+  );
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "workspace").href,
     member.credentials,
   );
+  await permissions.requested;
+  const heading = page.getByRole("heading", { name: "Live Agent workspace", exact: true });
+  await heading.waitFor();
+  await page.getByText("AGENTS.md loaded.", { exact: true }).waitFor();
+  permissions.release();
   await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await heading.isVisible(), false);
   assert.equal(await page.getByText(OPERATE_REASON, { exact: true }).isVisible(), false);
   for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]) {
     await page
