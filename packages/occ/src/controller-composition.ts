@@ -635,6 +635,7 @@ function createCredentialServices({
     installationId,
     transactions,
     authority,
+    githubAppRegistration: managedCredentialSources.githubAppRegistration,
     tokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
     tokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
     tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,

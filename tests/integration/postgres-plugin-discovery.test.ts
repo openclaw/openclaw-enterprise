@@ -316,11 +316,11 @@ test(
           namespaceId,
           name,
           connectionTemplateId,
+          credentialClientId: slackClientId,
           consent: {
             kind: "connection_template",
             ownerPrincipalId: principal.id,
             version: pinned.version,
-            oauthClientId: slackClientId,
           },
           grant: {
             accessToken: randomUUID(),
@@ -405,11 +405,11 @@ test(
         namespaceId,
         name: "Google Workspace account",
         connectionTemplateId: starter.id,
+        credentialClientId: googleClientId,
         consent: {
           kind: "connection_template",
           ownerPrincipalId: principal.id,
           version: gmailConsent.version,
-          oauthClientId: googleClientId,
         },
         grant: {
           accessToken: randomUUID(),

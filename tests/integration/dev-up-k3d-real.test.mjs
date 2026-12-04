@@ -212,13 +212,19 @@ test(
           "Standard OpenClaw",
           "default-codex",
         ]);
-        const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
-          method: "POST",
-          body: JSON.stringify({ harnessId: "codex" }),
-        });
-        assert.ok(
-          catalog.data.plugins.some(({ id }) => id === "codex-plugin:linear@openai-curated-remote"),
-        );
+        for (const [harnessId, pluginId] of [
+          ["codex", "codex-plugin:linear@openai-curated-remote"],
+          ["openclaw", "occ-plugin:slack@1.0.0"],
+        ]) {
+          const catalog = await request(`/namespaces/${namespace.id}/agents/plugins`, {
+            method: "POST",
+            body: JSON.stringify({ harnessId }),
+          });
+          assert.ok(
+            catalog.data.plugins.some(({ id }) => id === pluginId),
+            `Expected ${pluginId} in the ${harnessId} catalog`,
+          );
+        }
         // Provision the shipped dedicated Codex Preset through the same API used by
         // the console. Its native startup turn must complete against the deterministic
         // Responses fixture using a synthetic Secret; this is not live model inference.

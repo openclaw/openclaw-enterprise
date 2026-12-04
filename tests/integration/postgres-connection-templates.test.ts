@@ -518,6 +518,7 @@ function reserveOAuthAccount(
         name,
         type,
         connectionTemplateId,
+        credentialClientId: input.credentialClientId,
         ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "registering",

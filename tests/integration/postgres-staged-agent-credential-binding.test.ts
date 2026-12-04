@@ -3744,10 +3744,10 @@ test(
             namespaceId,
             name: "Box Linear Direct OAuth",
             connectionTemplateId: linearTemplateId,
+            credentialClientId: linearOAuthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: linearOAuthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4607,10 +4607,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Billing OAuth Direct Source",
             connectionTemplateId: billingTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: billingTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4721,10 +4721,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Plugin-Only OAuth Source",
             connectionTemplateId: pluginOnlyOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: pluginOnlyOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4764,10 +4764,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Unverified OAuth Source",
             connectionTemplateId: unverifiedOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: unverifiedOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4844,10 +4844,10 @@ test(
             namespaceId: directNamespaceId,
             name: "MCP Discovery Source",
             connectionTemplateId: mcpTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -6409,10 +6409,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Ledger OAuth Direct Source",
             connectionTemplateId: ledgerTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: ledgerTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {

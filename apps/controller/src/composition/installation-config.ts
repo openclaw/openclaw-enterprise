@@ -1307,8 +1307,8 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
-  // Select the delivery route before loading a Sandbox package. TokenService validation
-  // below enforces development mode and the matching Backend for OpenShell custody.
+  // Select the delivery route before loading a Sandbox package. We check the
+  // matching Backend and Gateway when we compose the Sandbox and TokenService.
   const tokenServiceId = asRecord(drivers.token_service)?.id;
   const stagedOpenShellGit =
     openShellBackend !== undefined &&
@@ -1401,7 +1401,7 @@ async function composeInstallationConfiguration(
         OCCTokenServiceDriver.implementation,
         OCCTokenServiceDriver,
       );
-    } else if (selection.id === "openshell" && options.mode === "development") {
+    } else if (selection.id === "openshell") {
       tokenServiceSelection = selected(
         selection,
         "token_service",
@@ -1409,7 +1409,7 @@ async function composeInstallationConfiguration(
         OpenShellTokenServiceDriver,
       );
     } else {
-      throw new Error("drivers.token_service.id must select occ, or openshell in development.");
+      throw new Error("drivers.token_service.id must select occ or openshell.");
     }
   }
   if (
@@ -1935,7 +1935,7 @@ async function composeInstallationConfiguration(
       !kubernetesCompute)
   ) {
     throw new Error(
-      "The OpenShell TokenService preview requires a fixed authenticated TLS Gateway and paired Kubernetes Compute and OpenShell Sandbox and Credential Proxy.",
+      "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
     );
   }
   const repositoryGitDriver = repositoryDeliveryMode === "protected" ? protectedDriver : undefined;

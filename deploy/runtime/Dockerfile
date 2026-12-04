@@ -416,21 +416,21 @@ RUN node scripts/postinstall-bundled-plugins.mjs \
     && node scripts/docker/verify-fs-safe-native.mjs --package-root /source --mode require
 # Bundled plugin chunks also live directly under dist and resolve dependencies
 # from the package root. Link missing names there without replacing core versions.
-RUN node --input-type=module <<'NODE'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-for (const plugin of ["codex", "slack"]) {
-  const root = resolve("dist/extensions", plugin);
-  const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    const destination = resolve("node_modules", name);
-    if (existsSync(destination)) continue;
-    const source = realpathSync(resolve(root, "node_modules", name));
-    mkdirSync(dirname(destination), { recursive: true });
-    symlinkSync(relative(dirname(destination), source), destination);
-  }
-}
-NODE
+RUN node --input-type=module -e '\
+    import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs"; \
+    import { dirname, relative, resolve } from "node:path"; \
+    for (const plugin of ["codex", "slack"]) { \
+      const root = resolve("dist/extensions", plugin); \
+      const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")); \
+      for (const name of Object.keys(manifest.dependencies ?? {})) { \
+        const destination = resolve("node_modules", name); \
+        if (existsSync(destination)) continue; \
+        const source = realpathSync(resolve(root, "node_modules", name)); \
+        mkdirSync(dirname(destination), { recursive: true }); \
+        symlinkSync(relative(dirname(destination), source), destination); \
+      } \
+    } \
+    '
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
 COPY --from=openclaw-source /tmp/openclaw-source.json /tmp/openclaw-source.json

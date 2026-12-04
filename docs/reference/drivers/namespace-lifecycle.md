@@ -37,8 +37,9 @@ and `recoverClientSecret` together. The former identifies the store before OCC
 reserves the Client. Registration writes to that store and returns a private
 receipt. A Driver with a stable address derived from the Client can omit both
 methods and the receipt. The bundled OCC Driver uses the stable address. The
-[OpenShell preview](../credential-sources/openshell.md)
-pins the original Workspace and Secret IDs for confidential Namespace OAuth Clients.
+[OpenShell Driver](../credential-sources/openshell.md) pins the original
+Workspace and Secret IDs for confidential OAuth Clients and GitHub App Clients
+registered in a Namespace.
 
 Throw `ClientRegistrationRefusedError` from `registerClientSecret` only when
 the Driver knows no write could start. For example, a required Workspace read

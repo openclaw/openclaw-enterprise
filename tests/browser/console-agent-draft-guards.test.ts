@@ -37,6 +37,7 @@ import type {
   ComputeDriver,
   SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
+import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import {
@@ -1267,6 +1268,10 @@ async function repositoryPolicyConsole(
     "console-model-owner",
     crypto.randomUUID(),
   );
+  const githubApp = repositoryRegistry && {
+    registry: repositoryRegistry,
+    repositoryNetworkPolicyCeiling: [...grants, limited],
+  };
   const tokenService = new OCCTokenServiceDriver(
     "console-model-owner",
     controller.installation.id,
@@ -1276,13 +1281,20 @@ async function repositoryPolicyConsole(
     undefined,
     undefined,
     issuer,
-    repositoryRegistry && {
-      registry: repositoryRegistry,
-      repositoryNetworkPolicyCeiling: [...grants, limited],
-    },
+    githubApp,
   );
   controller.registerDriver(tokenService);
   controller.selectDriver("token_service", tokenService.id);
+  const configure = (githubInstallationId?: string) =>
+    bindGitHubApp(
+      controller,
+      tokenService,
+      githubApp && githubInstallationId
+        ? { ...githubApp, registry: { ...githubApp.registry, githubInstallationId } }
+        : githubApp,
+      issuer,
+    );
+  configure();
   Object.assign(compute, {
     validateRepositoryCredentialSupport() {},
     validateWorkspaceSetup() {},
@@ -1321,6 +1333,7 @@ async function repositoryPolicyConsole(
     namespaceId,
     app,
     tooling,
+    configure,
   };
 }
 
@@ -1469,14 +1482,9 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   const otherClientId = await registerClient("Other repository App", otherNamespace.id);
   // A Client registered before the operator changed installations still belongs to the
   // same App and Namespace. Neither the picker nor a direct draft write may use it.
-  const owner = checkedController(fixture.controller).selectedDriver("token_service");
-  assert.ok(owner instanceof OCCTokenServiceDriver);
-  const previous = t.mock.getter(owner, "githubAppRegistration", () => ({
-    appId: fixtureAppId,
-    tokenUrl: apiOrigin + "/app/installations/999/access_tokens",
-  }));
+  setup.configure("999");
   const oldClientId = await registerClient("Previous installation", namespaceId);
-  previous.mock.restore();
+  setup.configure();
   const { page, agents } = await openRepositoryCreate(t, setup);
   await repositoryCheckbox(page, tooling.repository).check();
   const clientSelect = page.getByLabel("GitHub App Client");

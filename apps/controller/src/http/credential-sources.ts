@@ -111,7 +111,7 @@ export const credentialSourceHandlers = {
           namespaceId,
           {
             type: "github-app-installation",
-            clientId: body.clientId as string,
+            credentialClientId: body.clientId as string,
             repositoryRefs: body.repositoryRefs as readonly string[],
             name: body.name as string,
           },
