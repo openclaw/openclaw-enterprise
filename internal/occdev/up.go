@@ -340,36 +340,17 @@ func Up(ctx context.Context, opts Options) (result error) {
 	}
 	prepareCluster := func(ctx context.Context, r *runner) error {
 		fmt.Fprintf(r.opts.Out, "Creating k3d cluster %s...\n", state.Cluster)
-		clusterImage := r.setting("OCC_DEVELOPMENT_K3S_IMAGE", defaultK3sChannel)
-		if sandboxDriver == "openshell" {
-			clusterImage = openShellK3sImage
-		}
-		clusterArgs := []string{"cluster", "create", state.Cluster, "--timeout", (time.Duration(timeout) * time.Second).String(), "--env", "IPTABLES_MODE=legacy@server:0"}
-		resolverArgs, err := r.prepareDevelopmentResolver(ctx, state, clusterImage)
+		failed, err := r.createDevelopmentCluster(ctx, state, developmentK3dClusterSpec{
+			nodeImage:        r.developmentK3sNodeImage(profile),
+			timeoutSeconds:   timeout,
+			apiPort:          port,
+			diskThresholdPct: threshold,
+			extraArgs:        []string{"--network", state.ComposeProject + "_development"},
+		}, func() {
+			clusterAttempted = true
+		})
 		if err != nil {
-			return err
-		}
-		clusterArgs = append(clusterArgs, resolverArgs...)
-		clusterArgs = append(clusterArgs,
-			"--image", clusterImage,
-			"--servers", "1", "--agents", "0",
-			"--network", state.ComposeProject+"_development",
-			"--api-port", fmt.Sprintf("127.0.0.1:%d", port),
-			"--k3s-arg", "--tls-san=k3d-"+state.Cluster+"-serverlb@server:*",
-			"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
-			// Keep locally imported imagePullPolicy: Never digest aliases until
-			// dev-down removes the disposable node, matching the Kubernetes-only profile.
-			"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
-			"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
-			"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
-		)
-		clusterAttempted = true
-		if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
-			// A create that k3d fully rolled back leaves nothing to clean up.
-			clusterCreationFailed = !r.k3dRolledBackCleanly(ctx, err, state.Cluster)
-			return err
-		}
-		if err := r.checkDevelopmentNodeDNS(ctx, state); err != nil {
+			clusterCreationFailed = failed
 			return err
 		}
 		if err := r.writeKubeconfigs(ctx, state); err != nil {

@@ -6,9 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/netip"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -30,69 +28,6 @@ func developmentGatewayProbeLabels() map[string]string {
 		workloadRoleLabel:   developmentGatewayWorkload,
 		networkProfileLabel: ordinaryNetworkProfile,
 	}
-}
-
-// developmentResolverK3dDefault, as OCC_DEVELOPMENT_K3D_DNS_RESOLVER, keeps
-// k3d's own node resolver (its gateway DNS rewriting) on every host.
-const developmentResolverK3dDefault = "k3d"
-
-// Seams for tests: the host resolver files and the host operating system.
-var (
-	readHostResolverFile = os.ReadFile
-	developmentHostOS    = runtime.GOOS
-)
-
-// prepareDevelopmentResolver only changes the resolver of the owned k3d node.
-// An explicit setting takes precedence over automatic selection. nodeImage is
-// the image or channel the selected profile passes to k3d.
-func (r *runner) prepareDevelopmentResolver(ctx context.Context, state *developmentState, nodeImage string) ([]string, error) {
-	value := r.env["OCC_DEVELOPMENT_K3D_DNS_RESOLVER"]
-	if value == developmentResolverK3dDefault {
-		return nil, nil
-	}
-	if value == "" {
-		var origin string
-		value, origin = r.automaticDevelopmentResolver(ctx, nodeImage)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if value == "" {
-			return nil, nil
-		}
-		r.automaticNodeResolver, r.automaticNodeResolverOrigin = value, origin
-		fmt.Fprintf(r.opts.Out, "Using %s DNS resolver %s for the k3d node (set OCC_DEVELOPMENT_K3D_DNS_RESOLVER to choose another, or to %s to keep k3d's default).\n", origin, value, developmentResolverK3dDefault)
-	}
-	address, err := netip.ParseAddr(value)
-	if err != nil || !address.Is4() || !address.IsGlobalUnicast() {
-		return nil, fmt.Errorf("OCC_DEVELOPMENT_K3D_DNS_RESOLVER must be a non-loopback IPv4 address or %s", developmentResolverK3dDefault)
-	}
-	path := filepath.Join(state.directory, "node-resolv.conf")
-	if err := exclusiveWrite(path, []byte("nameserver "+address.String()+"\n"), 0644); err != nil {
-		return nil, err
-	}
-	// k3d's DNS fix rewrites /etc/resolv.conf and conflicts with an explicit mount.
-	r.env["K3D_FIX_DNS"] = "false"
-	return []string{"--volume", path + ":/etc/resolv.conf:ro@server:0"}, nil
-}
-
-// automaticDevelopmentResolver returns the node resolver for an unset
-// OCC_DEVELOPMENT_K3D_DNS_RESOLVER and where it came from, or "" to keep k3d's
-// default. Linux Docker uses the host's upstream resolver, where k3d's gateway
-// refuses queries on some iptables-nft hosts. On affected macOS setups, Docker
-// Desktop's gateway drops queries and the Mac's resolvers may be reachable only
-// from the host. For Docker Desktop, use the resolver Docker gives containers
-// on its default bridge. Other macOS engines keep k3d's default.
-func (r *runner) automaticDevelopmentResolver(ctx context.Context, nodeImage string) (address, origin string) {
-	if r.engine != "docker" {
-		return "", ""
-	}
-	switch developmentHostOS {
-	case "linux":
-		return hostUpstreamResolver(readHostResolverFile), "this host's upstream"
-	case "darwin":
-		return r.dockerDesktopBridgeResolver(ctx, nodeImage), "Docker Desktop's default-bridge"
-	}
-	return "", ""
 }
 
 type developmentProbeResource struct {

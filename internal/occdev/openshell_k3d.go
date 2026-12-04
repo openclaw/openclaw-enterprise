@@ -266,22 +266,25 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	fmt.Fprintf(r.opts.Out, "Creating Kubernetes-only k3d cluster %s...\n", state.Cluster)
-	clusterArgs := kubernetesOnlyClusterArgs(state, timeoutSeconds, kubernetesPort, threshold)
-	resolverArgs, err := r.prepareDevelopmentResolver(ctx, state, openShellK3sImage)
-	if err != nil {
-		return err
-	}
-	clusterArgs = append(clusterArgs, resolverArgs...)
+	extraArgs := kubernetesOnlyClusterPortArgs(state)
 	if signIn == developmentSignInKeycloak {
-		clusterArgs = append(clusterArgs, developmentKeycloakPortArgs()...)
+		extraArgs = append(extraArgs, developmentKeycloakPortArgs()...)
 	}
-	clusterAttempted = true
-	if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
-		// A create that k3d fully rolled back leaves nothing to clean up.
-		clusterCreationFailed = !r.k3dRolledBackCleanly(ctx, err, state.Cluster)
-		return err
-	}
-	if err := r.checkDevelopmentNodeDNS(ctx, state); err != nil {
+	nodeImage := r.developmentK3sNodeImage(Profile{
+		ComputeDriver: "kubernetes",
+		ControlPlane:  "kubernetes",
+		SandboxDriver: sandboxDriver,
+	})
+	clusterCreationFailed, err = r.createDevelopmentCluster(ctx, state, developmentK3dClusterSpec{
+		nodeImage:        nodeImage,
+		timeoutSeconds:   timeoutSeconds,
+		apiPort:          kubernetesPort,
+		diskThresholdPct: threshold,
+		extraArgs:        extraArgs,
+	}, func() {
+		clusterAttempted = true
+	})
+	if err != nil {
 		return err
 	}
 	if err := r.writeKubeconfigs(ctx, state); err != nil {
@@ -524,30 +527,18 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 	return r.installKubernetesControlPlane(ctx, state, inputs.controllerImage, inputs.postgresImage, inputs.routingPodCIDR != "", timeout)
 }
 
-// kubernetesOnlyClusterArgs pins the k3d node and keeps verified local images
-// for the Kubernetes-only profile.
-func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernetesPort, threshold int) []string {
+func kubernetesOnlyClusterPortArgs(state *developmentState) []string {
 	args := []string{
-		"cluster", "create", state.Cluster,
-		"--timeout", (time.Duration(timeoutSeconds) * time.Second).String(),
-		"--image", openShellK3sImage,
-		"--servers", "1", "--agents", "0",
-		"--api-port", fmt.Sprintf("127.0.0.1:%d", kubernetesPort),
 		"--port", fmt.Sprintf("127.0.0.1:%d:%d@loadbalancer", state.APIPort, developmentAPINodePort),
-		"--k3s-arg", "--tls-san=k3d-" + state.Cluster + "-serverlb@server:*",
-		"--env", "IPTABLES_MODE=legacy@server:0",
-		"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
-		// The local profile uses imagePullPolicy Never with verified digest aliases. Keep
-		// their content until dev-down removes the disposable node; ordinary image GC
-		// otherwise drops idle Sandbox images on a busy developer host.
-		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
-		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
-		"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
 	}
 	if state.BrowserPort != 0 {
 		args = append(args, "--port", fmt.Sprintf("127.0.0.1:%d:30081@loadbalancer", state.BrowserPort))
 	}
 	return args
+}
+
+func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernetesPort, threshold int) []string {
+	return baseDevelopmentClusterArgs(state.Cluster, pinnedDevelopmentK3sImage, timeoutSeconds, kubernetesPort, threshold, kubernetesOnlyClusterPortArgs(state)...)
 }
 
 // Selected release images must agree with each other and the Installation

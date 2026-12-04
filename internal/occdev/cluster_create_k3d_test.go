@@ -292,3 +292,60 @@ func TestK3dLastErrorTruncatesLongLines(t *testing.T) {
 		t.Fatalf("line not truncated cleanly: %d bytes", len(line))
 	}
 }
+
+func TestDevelopmentK3sNodeImageSelection(t *testing.T) {
+	const custom = "registry.example.test/development/k3s:v1.35.9-k3s1"
+	for _, test := range []struct {
+		name    string
+		profile Profile
+		env     map[string]string
+		want    string
+	}{
+		{"compose without sandbox defaults to channel", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "none"}, nil, defaultK3sChannel},
+		{"compose without sandbox honors explicit image", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "none"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, custom},
+		{"compose with openshell pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "openshell"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
+		{"compose with strands-box pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "compose", SandboxDriver: "strands-box"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
+		{"kubernetes-only without sandbox pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "kubernetes", SandboxDriver: "none"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
+		{"kubernetes-only with strands-box pins image", Profile{ComputeDriver: "kubernetes", ControlPlane: "kubernetes", SandboxDriver: "strands-box"}, map[string]string{"OCC_DEVELOPMENT_K3S_IMAGE": custom}, pinnedDevelopmentK3sImage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := &runner{env: test.env}
+			if got := r.developmentK3sNodeImage(test.profile); got != test.want {
+				t.Fatalf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+	for _, test := range []struct{ nodeImage, want string }{
+		{custom, custom},
+		{"+v1.35", pinnedDevelopmentK3sImage},
+		{"", pinnedDevelopmentK3sImage},
+	} {
+		if got := developmentProbeK3sImage(test.nodeImage); got != test.want {
+			t.Fatalf("developmentProbeK3sImage(%q) = %q, want %q", test.nodeImage, got, test.want)
+		}
+	}
+}
+
+func TestCreateDevelopmentClusterSkipsAttemptCallbackWhenResolverPreparationFails(t *testing.T) {
+	calls := fakeK3dCreate(t, "exit 0")
+	r := &runner{
+		engine: "docker",
+		env:    map[string]string{"OCC_DEVELOPMENT_K3D_DNS_RESOLVER": "127.0.0.53"},
+		opts:   Options{Out: io.Discard, Err: io.Discard},
+	}
+	attempted := false
+	failed, err := r.createDevelopmentCluster(context.Background(), &developmentState{
+		Cluster:   "occ-dev-test",
+		directory: t.TempDir(),
+	}, developmentK3dClusterSpec{
+		nodeImage:        pinnedDevelopmentK3sImage,
+		timeoutSeconds:   30,
+		apiPort:          6443,
+		diskThresholdPct: 5,
+	}, func() {
+		attempted = true
+	})
+	if err == nil || failed || attempted || calls() != 0 {
+		t.Fatalf("resolver failure must abort before cluster create: err=%v failed=%v attempted=%v calls=%d", err, failed, attempted, calls())
+	}
+}

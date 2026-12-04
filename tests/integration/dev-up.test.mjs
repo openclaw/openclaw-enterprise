@@ -313,11 +313,7 @@ test("dev-up rejects OpenShell when Kubernetes Compute is not selected", async (
 registerStackRollbackCases(kubernetesFixture);
 
 test("Kubernetes-only dev-up stops and rolls back when the node resolver refuses queries", async (t) => {
-  const fixture = await kubernetesFixture(t, "node-dns-refused");
-  fixture.env.OCC_DEVELOPMENT_CONTROL_PLANE = "kubernetes";
-  fixture.env.OCC_DEVELOPMENT_SANDBOX_DRIVER = "none";
-  fixture.env.DEV_UP_EXISTING_CONTROLLER_IMAGE = "1";
-  fixture.env.DEV_UP_EXISTING_RUNTIME_IMAGE = "1";
+  const fixture = await kubernetesOnlyFixture(t, "node-dns-refused");
   const result = await runDevUp([], fixture.env);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /cannot resolve registry-1\.docker\.io/);
@@ -348,6 +344,22 @@ const dockerDesktopFixture = {
   dockerDesktopResolvConf: "nameserver 127.0.0.11\nnameserver 192.168.65.7",
 };
 const desktopK3sImage = "registry.example.test/development/k3s:fixture";
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {"compose" | "kubernetes"} controlPlane
+ * @param {LifecycleScenario} scenario
+ * @param {Parameters<typeof createFixture>[1]} [options]
+ */
+async function dockerDesktopProfileFixture(t, controlPlane, scenario, options = {}) {
+  const merged = { ...dockerDesktopFixture, ...options };
+  const fixture =
+    controlPlane === "compose"
+      ? await kubernetesFixture(t, scenario, merged)
+      : await kubernetesOnlyFixture(t, scenario, merged);
+  delete fixture.env.OCC_DEVELOPMENT_K3D_DNS_RESOLVER;
+  return fixture;
+}
 
 /** @param {Awaited<ReturnType<typeof kubernetesFixture>>} fixture */
 async function dockerDesktopStartup(fixture) {
@@ -387,8 +399,7 @@ async function dockerDesktopStartup(fixture) {
 }
 
 test("Compose Kubernetes dev-up uses the selected image to probe Docker Desktop DNS before runtime import", async (t) => {
-  const fixture = await kubernetesFixture(t, "success", dockerDesktopFixture);
-  delete fixture.env.OCC_DEVELOPMENT_K3D_DNS_RESOLVER;
+  const fixture = await dockerDesktopProfileFixture(t, "compose", "success");
   fixture.env.OCC_DEVELOPMENT_K3S_IMAGE = desktopK3sImage;
   const result = await fixture.start();
   assert.equal(result.status, 0, result.stderr);
@@ -400,16 +411,13 @@ test("Compose Kubernetes dev-up uses the selected image to probe Docker Desktop 
     await readFile(join(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY, "node-resolv.conf"), "utf8"),
     "nameserver 192.168.65.7\n",
   );
-  const cleaned = await runDevDown(fixture.env);
-  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.equal((await runDevDown(fixture.env)).status, 0);
 });
 
 test("Kubernetes dev-up on macOS Docker Desktop warns when the bridge probe has no usable IPv4 nameserver", async (t) => {
-  const fixture = await kubernetesFixture(t, "success", {
-    ...dockerDesktopFixture,
+  const fixture = await dockerDesktopProfileFixture(t, "compose", "success", {
     dockerDesktopResolvConf: "nameserver 2001:db8::53",
   });
-  delete fixture.env.OCC_DEVELOPMENT_K3D_DNS_RESOLVER;
   const result = await fixture.start();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /no usable IPv4 nameserver/);
@@ -419,24 +427,19 @@ test("Kubernetes dev-up on macOS Docker Desktop warns when the bridge probe has 
   assert.doesNotMatch(result.stdout, /Using Docker Desktop's default-bridge DNS resolver/);
   const commands = await readJsonLines(fixture.env.SAFETY_LOG);
   const clusterCreate = commands.find(
-    (entry) => entry.command === "k3d" && entry.args[0] === "cluster" && entry.args[1] === "create",
+    ({ command, args }) => command === "k3d" && args[0] === "cluster" && args[1] === "create",
   );
   assert.ok(clusterCreate);
   assert.equal(
     clusterCreate.args.some((argument) => argument.includes(":/etc/resolv.conf:ro@server:0")),
     false,
   );
-  const cleaned = await runDevDown(fixture.env);
-  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.equal((await runDevDown(fixture.env)).status, 0);
 });
 
 for (const controlPlane of ["compose", "kubernetes"]) {
   test(`${controlPlane} dev-up rolls back before runtime import when automatic Docker Desktop DNS refuses`, async (t) => {
-    const fixture =
-      controlPlane === "compose"
-        ? await kubernetesFixture(t, "node-dns-refused", dockerDesktopFixture)
-        : await kubernetesOnlyFixture(t, "node-dns-refused", dockerDesktopFixture);
-    delete fixture.env.OCC_DEVELOPMENT_K3D_DNS_RESOLVER;
+    const fixture = await dockerDesktopProfileFixture(t, controlPlane, "node-dns-refused");
     fixture.env.OCC_DEVELOPMENT_K3S_IMAGE = desktopK3sImage;
     const result =
       controlPlane === "compose" ? await fixture.start() : await runDevUp([], fixture.env);

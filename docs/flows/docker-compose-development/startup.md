@@ -199,7 +199,7 @@ ownership and deletes only the recorded cluster at its recorded endpoint.
 
 Both profiles use legacy iptables. IPv4 overrides affect only node DNS.
 `k3d` skips discovery. Without either override,
-`internal/occdev/network_k3d.go:automaticDevelopmentResolver` selects Linux
+`internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver` selects Linux
 Docker's upstream or macOS Docker Desktop's bridge resolver. Both Docker Desktop
 probes bound pipe waits. Failed discovery keeps k3d's default.
 `internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops either profile

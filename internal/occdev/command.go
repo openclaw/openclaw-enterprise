@@ -30,8 +30,7 @@ type runner struct {
 	env    map[string]string
 	engine string
 	// Keep the automatically selected resolver and its source for DNS diagnostics.
-	automaticNodeResolver       string
-	automaticNodeResolverOrigin string
+	automaticResolver automaticNodeResolver
 	// legacyNATUnconfirmed records that the preflight could not confirm the
 	// host's legacy iptables nat table, so a k3d failure names it.
 	legacyNATUnconfirmed bool

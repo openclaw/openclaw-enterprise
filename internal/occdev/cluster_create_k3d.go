@@ -84,9 +84,84 @@ var k3dLegacyNATFailure = regexp.MustCompile(`(?i)can't initialize iptables|ipta
 // node that cannot load the nat table fails exactly that way.
 var k3dOtherFailure = regexp.MustCompile(`(?i)x509|certificate|tls:|status code '?\d{3}|\b404\b|no such host|server misbehaving|i/o timeout|Client\.Timeout|handshake timeout|pull access denied|manifest unknown|failed to pull|ErrImagePull|ImagePullBackOff|port is already allocated|driver failed programming external connectivity|all predefined address pools have been fully subnetted`)
 
-// defaultK3sChannel is the Compose profile's node image without OpenShell;
-// k3d resolves it through update.k3s.io.
+// pinnedDevelopmentK3sImage is the digest-pinned K3s node image used by the
+// Kubernetes control plane, any Sandbox Driver profile (OpenShell, Strands Box,
+// and future drivers), and pre-cluster probes when Compose selects a +channel.
+const pinnedDevelopmentK3sImage = "docker.io/rancher/k3s:v1.36.4-k3s1@sha256:edad48e12bf81c3a09ac1c05c0c0ffaaa22145980b989d6fae84543a76b83657"
+
+// defaultK3sChannel is the Compose profile's node image without a Sandbox
+// Driver; k3d resolves it through update.k3s.io.
 const defaultK3sChannel = "+v1.35"
+
+// developmentK3sNodeImage returns the k3d node image for profile. Only the
+// Compose control plane without a Sandbox Driver honors OCC_DEVELOPMENT_K3S_IMAGE;
+// the Kubernetes control plane and all Sandbox Driver profiles use the pinned image.
+func (r *runner) developmentK3sNodeImage(profile Profile) string {
+	if profile.ControlPlane == "kubernetes" || profile.SandboxDriver != defaultDevelopmentSandboxDriver {
+		return pinnedDevelopmentK3sImage
+	}
+	return r.setting("OCC_DEVELOPMENT_K3S_IMAGE", defaultK3sChannel)
+}
+
+// developmentProbeK3sImage returns a container image Docker can run directly
+// for pre-cluster probes, falling back to pinnedDevelopmentK3sImage for a k3d
+// +channel selector or empty string.
+func developmentProbeK3sImage(nodeImage string) string {
+	if nodeImage == "" || strings.HasPrefix(nodeImage, "+") {
+		return pinnedDevelopmentK3sImage
+	}
+	return nodeImage
+}
+
+type developmentK3dClusterSpec struct {
+	nodeImage        string
+	timeoutSeconds   int
+	apiPort          int
+	diskThresholdPct int
+	extraArgs        []string
+}
+
+// baseDevelopmentClusterArgs builds the k3d cluster create flags shared by all
+// local Kubernetes profiles (Compose or Kubernetes-only, any Sandbox Driver).
+func baseDevelopmentClusterArgs(cluster, nodeImage string, timeoutSeconds, apiPort, threshold int, extraArgs ...string) []string {
+	args := []string{
+		"cluster", "create", cluster,
+		"--timeout", (time.Duration(timeoutSeconds) * time.Second).String(),
+		"--image", nodeImage,
+		"--servers", "1", "--agents", "0",
+		"--api-port", fmt.Sprintf("127.0.0.1:%d", apiPort),
+		"--k3s-arg", "--tls-san=k3d-" + cluster + "-serverlb@server:*",
+		"--env", "IPTABLES_MODE=legacy@server:0",
+		"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
+		// Keep locally imported imagePullPolicy: Never digest aliases until dev-down
+		// removes the disposable node; ordinary image GC drops idle Sandbox images.
+		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
+		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
+		"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
+	}
+	return append(args, extraArgs...)
+}
+
+// createDevelopmentCluster prepares the node DNS resolver for spec.nodeImage,
+// creates the disposable k3d cluster, and verifies node DNS before image import.
+// onAttempt runs right before k3d starts; creationFailed is true only when a
+// failed create did not report a clean k3d rollback.
+func (r *runner) createDevelopmentCluster(ctx context.Context, state *developmentState, spec developmentK3dClusterSpec, onAttempt func()) (creationFailed bool, err error) {
+	clusterArgs := baseDevelopmentClusterArgs(state.Cluster, spec.nodeImage, spec.timeoutSeconds, spec.apiPort, spec.diskThresholdPct, spec.extraArgs...)
+	resolverArgs, err := r.prepareDevelopmentResolver(ctx, state, spec.nodeImage)
+	if err != nil {
+		return false, err
+	}
+	clusterArgs = append(clusterArgs, resolverArgs...)
+	if onAttempt != nil {
+		onAttempt()
+	}
+	if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
+		// A create that k3d fully rolled back leaves nothing to clean up.
+		return !r.k3dRolledBackCleanly(ctx, err, state.Cluster), err
+	}
+	return false, r.checkDevelopmentNodeDNS(ctx, state)
+}
 
 const k3sChannelLookupHint = "k3d could not resolve the K3s channel (OCC_DEVELOPMENT_K3S_IMAGE, default " + defaultK3sChannel + ") through update.k3s.io. Set OCC_DEVELOPMENT_K3S_IMAGE to an explicit Kubernetes 1.35-or-newer image and start again. See \"Local K3s image lookup fails\" in docs/guides/operate/troubleshooting.md."
 
