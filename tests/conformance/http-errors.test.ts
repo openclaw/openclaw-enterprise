@@ -29,7 +29,6 @@ import {
   ChannelDirectoryError,
   ConfigurationGenerationConflictError,
   ConfigurationHarnessError,
-  CredentialProxyAdmissionError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   DedicatedOpenClawSandboxError,
@@ -78,12 +77,10 @@ import {
   AGENT_NAME_CONFLICT,
   agentPrincipalDenied,
   callerDenied,
-  CREDENTIAL_PROXY_INSTALLATION_PREVIEW,
   DEPENDENCY_UNAVAILABLE,
   GENERIC_DENIAL,
   NAMESPACE_NOT_READY,
   namespaceListDenied,
-  PROXY_REGISTRATION_UNAVAILABLE,
   RESOURCE_CONFLICT,
   RESOURCE_NOT_FOUND,
   storedCredentialSourceConfig,
@@ -334,14 +331,14 @@ const cases = [
     { status: 409, code: "RESOURCE_CONFLICT", message: SERVICE_ACCOUNT_BACKEND_MISMATCH },
   ],
   [
-    "installation-wide access without the OpenShell Proxy preview names the setting",
-    new CredentialProxyAdmissionError("installationPreview"),
-    { status: 409, code: "RESOURCE_CONFLICT", message: CREDENTIAL_PROXY_INSTALLATION_PREVIEW },
-  ],
-  [
-    "an OpenShell gateway without the Proxy's middleware names the operator fix",
-    new RetryLaterError("proxyRegistration"),
-    { status: 503, code: "DEPENDENCY_UNAVAILABLE", message: PROXY_REGISTRATION_UNAVAILABLE },
+    "GitHub enrollment failure names the fix when the app cannot prepare access",
+    new RetryLaterError("githubRepositoryEnrollment"),
+    {
+      status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
+      message:
+        "GitHub access could not be prepared. Verify that the registered GitHub App is installed for the selected repositories, then retry.",
+    },
   ],
   [
     "a stored credential source that breaks a later Gateway rule names the replacement",
@@ -1204,7 +1201,7 @@ for (const [name, error, expected] of cases) {
     );
     assert.doesNotMatch(failure.message, /internal detail/);
     // The wire cap (256 characters) must not cut a mapped message, such as a trailing doc link.
-    type WireError = { error: Pick<ErrorResponse["error"], "message" | "reason"> };
+    type WireError = { error: Pick<ErrorResponse["error"], "message"> };
     const sent: { body?: WireError } = {};
     const headers = new Map<string, string>();
     const reply = {
@@ -1224,8 +1221,8 @@ for (const [name, error, expected] of cases) {
     assert.ok(sent.body);
     assert.equal(sent.body.error.message, failure.message);
     assert.equal(
-      sent.body.error.reason,
-      undefined,
+      Object.hasOwn(sent.body.error, "reason"),
+      false,
       "unrelated failures must not request a registration retry",
     );
     assert.equal(headers.has("retry-after"), false);
@@ -1263,8 +1260,6 @@ const NOT_PROVISIONING_REFUSALS = [
 
   "REPOSITORY_OPTIONS_UNAVAILABLE",
   "UNKNOWN_OUTCOME",
-  // Retained in the API error-code vocabulary; no current route raises it.
-  "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
 ];
 
 test("every API error code that may answer 503 is classified for Create Agent's and Deploy's pre-admission refusals", () => {

@@ -9,14 +9,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import {
-  InstalledDriver,
-  OpenClawController,
-  ResourceStateConflictError,
-} from "../../packages/occ/src/index.ts";
+import { OpenClawController, ResourceStateConflictError } from "../../packages/occ/src/index.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   editStoredRepositoryGrants,
@@ -34,6 +29,24 @@ import { registerSandboxPolicyWorkerRecovery } from "./postgres-agent-sandbox-po
 
 // These app instances share one durable TokenService owner, so they must share its custody store.
 const channelSourceSecretDriver = createTestSecretDriver({ id: "sandbox-policy-pg-secret" });
+
+function policyRequests(inject) {
+  return async (...args) => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const response = await inject(...args);
+      if (
+        response.statusCode !== 429 ||
+        !["SANDBOX_POLICY_RATE_LIMITED", "RATE_LIMITED"].includes(response.json().error?.code)
+      ) {
+        return response;
+      }
+      const seconds = Number(response.headers["retry-after"]);
+      assert.ok(Number.isFinite(seconds) && seconds >= 1 && seconds <= 5);
+      await delay(seconds * 1000);
+    }
+    assert.fail("policy request remained rate limited after honoring Retry-After");
+  };
+}
 
 async function createPolicyApp(
   t,
@@ -81,7 +94,7 @@ async function createPolicyApp(
     implementation: "openshell",
     backend: {
       id: "openshell",
-      drivers: { sandbox: "policy-openshell", credential_gateway: "policy-credentials" },
+      drivers: { sandbox: "policy-openshell" },
       client: new OpenShellGateway(
         { serviceName: "openshell-gateway" },
         { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
@@ -146,16 +159,7 @@ test(
   requiresPostgres,
   async (t) => {
     const fixture = await createPolicyApp(t);
-    const {
-      controller,
-      state,
-      pool,
-      inject,
-      deployAgent,
-      grant,
-      sandboxDriver,
-      sandboxConfiguration,
-    } = fixture;
+    const { controller, state, pool, inject, deployAgent, grant, sandboxDriver } = fixture;
     const second = { ...grant, id: "second", host: "second.example.org" };
     const cases = [
       { name: "empty", ceiling: [], input: [], allowed: true },
@@ -193,15 +197,6 @@ test(
         fault: "accessor",
         allowed: true,
       },
-      { name: "protected empty", ceiling: [], input: [], protected: true, allowed: true },
-      {
-        name: "protected Driver adds",
-        ceiling: [],
-        input: [],
-        replacement: [grant],
-        protected: true,
-      },
-      { name: "protected caller adds", ceiling: [grant], input: [grant], protected: true },
     ];
     for (const scenario of cases) {
       await t.test(scenario.name, async () => {
@@ -228,38 +223,8 @@ test(
           restarted.registerDriver(driver);
           restarted.selectDriver(capability, driver.id);
         }
-        if (scenario.protected) {
-          const proxyConfiguration = { middlewareName: "integrity", authorityScope: "execution" };
-          const proxy = new OpenShellLegacyEgressProxyDriver(proxyConfiguration, {
-            id: sandboxDriver.id,
-            sandbox: sandboxDriver,
-            backend: {
-              id: "openshell",
-              drivers: { sandbox: sandboxDriver.id, credential_proxy: sandboxDriver.id },
-              client: new OpenShellGateway({ serviceName: "openshell-gateway" }),
-            },
-          });
-          restarted.installDriver(
-            new InstalledDriver(
-              {
-                id: sandboxDriver.id,
-                implementation: "openshell",
-                configuration: { sandbox: sandboxConfiguration, proxy: proxyConfiguration },
-              },
-              {
-                capabilities: { sandbox: sandboxDriver, credential_proxy: proxy },
-                namespaceLifecycleHooks: sandboxNamespaceLifecycleBinding(
-                  controller.selectedDriver("compute"),
-                  sandboxDriver,
-                ).hooks,
-              },
-            ),
-            ["sandbox", "credential_proxy"],
-          );
-        } else {
-          restarted.registerDriver(sandboxDriver);
-          restarted.selectDriver("sandbox", sandboxDriver.id);
-        }
+        restarted.registerDriver(sandboxDriver);
+        restarted.selectDriver("sandbox", sandboxDriver.id);
         const app = fixture.createApp(restarted);
         const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
         const enabled = await inject("PATCH", `${path}/editing`, { enabled: true }, app);
@@ -374,19 +339,13 @@ test(
           } else {
             assert.deepEqual(await policy(), before, "refusal must not persist any policy change");
             assert.equal(save.statusCode, 409, save.body);
-            if (scenario.protected && scenario.input.length > 0) {
-              assert.equal(preview.statusCode, 409, preview.body);
-            } else {
-              assert.equal(preview.statusCode, 200, preview.body);
-              assert.equal(preview.json().data.success, false, preview.body);
-              assert.ok(
-                preview
-                  .json()
-                  .data.error.details.some(
-                    ({ code }) => code === (scenario.code ?? "INVALID_VALUE"),
-                  ),
-              );
-            }
+            assert.equal(preview.statusCode, 200, preview.body);
+            assert.equal(preview.json().data.success, false, preview.body);
+            assert.ok(
+              preview
+                .json()
+                .data.error.details.some(({ code }) => code === (scenario.code ?? "INVALID_VALUE")),
+            );
             if (scenario.code === "OUTSIDE_CEILING") {
               assert.equal(admissions, 0, "OCC must refuse the caller before Driver admission");
             } else if (scenario.replacement !== undefined || scenario.fault !== undefined) {
@@ -509,20 +468,14 @@ test(
             restarted.selectDriver(capability, driver.id);
           }
           if (scenario.noAdmission) {
-            // Use the existing external package's genuine Sandbox capability, with its
-            // real factory validation. Neither optional policy member is implemented.
+            // Use an external Sandbox with neither optional policy member.
             const external =
-              await import("../fixtures/driver-packages/protected-execution-driver/index.ts");
-            const registration = external.createDriver({
+              await import("../fixtures/driver-packages/external-sandbox-driver/index.ts");
+            const driver = external.createDriver({
               id: "deployment-no-policy",
               implementation: "deployment-no-policy-fixture",
-              configuration: {
-                endpoint: "https://127.0.0.1:443",
-                ca: "unused-admission-fixture-ca",
-              },
+              configuration: {},
             });
-            t.after(() => registration.close?.());
-            const driver = registration.capabilities.sandbox;
             assert.ok(driver);
             assert.equal(driver.networkPolicy, undefined);
             assert.equal(driver.admitNetworkPolicy, undefined);
@@ -629,21 +582,7 @@ test(
     const { pool, state, deployAgent, grant, providerRefusalGrant } = fixture;
     // This persistence journey submits many refusals in a burst. Honor the real HTTP budget;
     // capacity tests separately assert the first 429 and its rejection before body reads.
-    const inject = async (...args) => {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const response = await fixture.inject(...args);
-        if (
-          response.statusCode !== 429 ||
-          !["SANDBOX_POLICY_RATE_LIMITED", "RATE_LIMITED"].includes(response.json().error?.code)
-        ) {
-          return response;
-        }
-        const seconds = Number(response.headers["retry-after"]);
-        assert.ok(Number.isFinite(seconds) && seconds >= 1 && seconds <= 5);
-        await delay(seconds * 1000);
-      }
-      assert.fail("policy request remained rate limited after honoring Retry-After");
-    };
+    const inject = policyRequests(fixture.inject);
     const { namespace, agent, revision } = await deployAgent("Sandbox policy");
     const base = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
     const read = await inject("GET", base);
@@ -1380,8 +1319,12 @@ test(
   "Agent policy HTTP preserves and withdraws stored repository grants",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t);
-    await editStoredRepositoryGrants(fixture, fixture.grant);
+    const fixture = await createPolicyApp(t, true);
+    // This workflow also exercises enough pre-admission refusals to exhaust the shared budget.
+    await editStoredRepositoryGrants(
+      { ...fixture, inject: policyRequests(fixture.inject) },
+      fixture.grant,
+    );
   },
 );
 
@@ -1397,7 +1340,7 @@ test(
   "Channel credential handoff respects a concurrent Source permission revocation",
   requiresPostgres,
   async (t) => {
-    await verifyChannelPolicyHandoff(await createPolicyApp(t, false, { channelSources: true }));
+    await verifyChannelPolicyHandoff(t, await createPolicyApp(t, false, { channelSources: true }));
   },
 );
 
@@ -1410,7 +1353,6 @@ for (const boundary of /** @type {const} */ (["channel", "admission"])) {
         poolOptions: { options: "-c default_transaction_isolation=repeatable\\ read" },
         channelSources: true,
       });
-      Object.assign(fixture.sandboxDriver, { admitRepositoryNetworkPolicy: () => ({}) });
       await verifyDeploymentAuthorityAfterWait(fixture, boundary);
     },
   );
