@@ -199,7 +199,12 @@ are encrypted, the SQLite spool contains metadata only, and delivery uses the pr
 registered HTTPS endpoint. v6 projects those same records as generic activity while
 v5 remains unchanged. A synthetic public-hook workflow through real HTTPS and
 PostgreSQL proves the outage, scope, filtering, and replay path; installed runtime
-proof and model/channel producers remain required before enablement.
+proof remains required before enablement. Permitted Gateway `llm_input` and
+`llm_output` hooks now report partial, turn-scoped input and response for embedded
+OpenClaw and Codex; the hook payload is not a physical request or retry. Public
+channel receive/send hooks report content, available attachment details, explicit
+provenance and send success. Outbound turn correlation and dedicated OpenClaw worker
+conversation hooks remain unsupported unless upstream attribution is available.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
 For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture

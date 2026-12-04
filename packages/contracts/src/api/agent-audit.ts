@@ -187,6 +187,13 @@ const genericReference = Type.String({
 const genericFields = {
   agentRevisionId: Type.Optional(RevisionId),
   sessionId: Type.Optional(genericReference),
+  sessionKey: Type.Optional(genericReference),
+  channelId: Type.Optional(genericReference),
+  providerUpdateKind: Type.Optional(genericReference),
+  sendSuccess: Type.Optional(Type.Boolean()),
+  provenance: Type.Optional(
+    Type.Enum(["llm_input_hook", "llm_output_hook", "message_received_hook", "message_sent_hook"]),
+  ),
   turnId: Type.Optional(genericReference),
   messageId: Type.Optional(genericReference),
   modelCallId: Type.Optional(genericReference),
@@ -271,6 +278,16 @@ const genericFields = {
   observedBy: Type.Optional(Type.Enum(["gateway_hook", "runtime", "managed_mcp"])),
 };
 const actionSpecificFields: Record<string, readonly string[]> = {
+  sessionKey: ["agent.message.received", "agent.message.sent"],
+  channelId: ["agent.message.received", "agent.message.sent"],
+  providerUpdateKind: ["agent.message.received"],
+  sendSuccess: ["agent.message.sent"],
+  provenance: [
+    "agent.model_input.observed",
+    "agent.model_response.observed",
+    "agent.message.received",
+    "agent.message.sent",
+  ],
   deletedAgentId: ["agent.deletion.completed"],
   accessBindingsRemoved: ["agent.deletion.completed"],
   restrictionsRemoved: ["agent.deletion.completed"],

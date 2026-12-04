@@ -1857,9 +1857,14 @@ export {
   RUNTIME_AUDIT_ACTIONS,
   RUNTIME_AUDIT_MESSAGE_LINK_VALUES,
   RuntimeAuditObservationSchema,
+  GatewayRuntimeObservationSchema,
   projectRuntimeAgentAuditDetails,
 } from "./runtime-audit.ts";
-export type { RuntimeAuditObservation, RuntimeAuditSource } from "./runtime-audit.ts";
+export type {
+  RuntimeAuditObservation,
+  RuntimeAuditSource,
+  GatewayRuntimeObservation,
+} from "./runtime-audit.ts";
 
 export { DRIVER_CAPABILITIES, isDriverCapability } from "./drivers/index.ts";
 export type {

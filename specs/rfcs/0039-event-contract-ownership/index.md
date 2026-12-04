@@ -184,14 +184,7 @@ writer failures, and known gaps independently of the ledger. After recovery, app
 a gap observation with only known times and counts. Volatile queues can lose data
 on process failure; do not imply complete coverage.
 
-Runtime content travels to OCC over the private authenticated HTTPS listener.
-Keep protected text out of the Gateway's metadata spool and plaintext retry queues;
-seal volatile retry buffers under a process-local key. Tool arguments and results
-attach to the exact existing tool request and completed attempt when the public
-hooks can attribute them uniquely. v6 projects those signed facts as generic
-`agent.*` activity using the same event ID; v5 retains its historical meaning.
-Unknown policy, unavailable hooks, transport drops, and ambiguous attempts must
-not be presented as captured content or prevent tool execution.
+Use authenticated HTTPS and encrypted volatile buffers for [runtime content](runtime-audit-producers.md#milestone-4-protected-runtime-observations).
 
 ### 4. Protect content separately
 

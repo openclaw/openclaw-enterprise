@@ -27159,6 +27159,7 @@
                                       "agent.model_attempt.started",
                                       "agent.model_attempt.completed",
                                       "agent.model_attempt.observed",
+                                      "agent.model_input.observed",
                                       "agent.model_response.observed",
                                       "agent.model_error.observed",
                                       "agent.tool_call.requested",
@@ -27366,6 +27367,12 @@
                                       "auditDisposition": {
                                         "enum": ["keep", "delete_requested", "deleted"]
                                       },
+                                      "channelId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
                                       "coverage": {
                                         "enum": ["complete", "partial", "unsupported", "unknown"]
                                       },
@@ -27436,7 +27443,21 @@
                                           "egress_send"
                                         ]
                                       },
+                                      "provenance": {
+                                        "enum": [
+                                          "llm_input_hook",
+                                          "llm_output_hook",
+                                          "message_received_hook",
+                                          "message_sent_hook"
+                                        ]
+                                      },
                                       "provider": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "providerUpdateKind": {
                                         "maxLength": 256,
                                         "minLength": 1,
                                         "pattern": "^[A-Za-z0-9._:@/-]+$",
@@ -27523,7 +27544,14 @@
                                         "type": "string"
                                       },
                                       "reviewerType": { "enum": ["auto", "human"] },
+                                      "sendSuccess": { "type": "boolean" },
                                       "sessionId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "sessionKey": {
                                         "maxLength": 256,
                                         "minLength": 1,
                                         "pattern": "^[A-Za-z0-9._:@/-]+$",

@@ -4,6 +4,24 @@ rfc: index.md
 
 # Milestone 2 runtime audit
 
+## Milestone 4 protected runtime observations
+
+Runtime content travels to OCC over the private authenticated HTTPS listener. Keep
+protected text out of the Gateway's metadata spool and plaintext retry queues; seal
+volatile buffers under a process-local key. Tool arguments and uniquely attributable
+results attach to the original signed request and completed attempt. v6 projects those
+facts as generic `agent.*` activity using the same event IDs; v5 remains unchanged.
+Unknown policy, unavailable hooks, transport drops, and ambiguous attempts are not
+captured content and cannot prevent execution.
+
+The permitted `llm_input` and `llm_output` hooks report turn-scoped model input and
+response, with hook provenance and partial coverage. They do not identify a physical
+request or retry. Received channel hooks report their actual run ID when supplied;
+outbound hooks may report only a session key and success, which cannot prove delivery
+or disambiguate concurrent turns. Attachment observations contain details only, never
+bytes, paths, or links. Dedicated OpenClaw worker hook coverage requires independent
+verification; do not infer it from Gateway hooks or saved assistant text.
+
 An Installation administrator enables Control Plane audit once. Users deploy
 Agent revisions and send messages as usual. An authorized audit reader can
 find the session, turn, and model calls for each audited revision.

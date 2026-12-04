@@ -420,6 +420,50 @@ export const RUNTIME_AUDIT_ACTIONS = Object.freeze([
 export const RuntimeAuditObservationSchema = schemaUnion(
   gatewayObservationSchemas.map((schema) => schema.observation),
 );
+// New hook observations are v6-only. Keep the v5 runtime action set and validators frozen.
+const hookModel = {
+  sessionId: reference,
+  turnId: reference,
+  provider: reference,
+  model: reference,
+  observationUnit: Type.Literal("turn"),
+  provenance: Type.Enum(["llm_input_hook", "llm_output_hook"]),
+  coverage: Type.Literal("partial"),
+};
+const hookMessage = {
+  channelId: reference,
+  sessionKey: Type.Optional(reference),
+  turnId: Type.Optional(reference),
+  messageId: Type.Optional(reference),
+  provenance: Type.Enum(["message_received_hook", "message_sent_hook"]),
+  providerUpdateKind: Type.Optional(reference),
+  sendSuccess: Type.Optional(Type.Boolean()),
+  coverage: Type.Enum(["complete", "partial"]),
+};
+const hookSchemas = [
+  runtimeEvent("agent.model_input.observed", {
+    ...hookModel,
+    provenance: Type.Literal("llm_input_hook"),
+  }),
+  runtimeEvent("agent.model_response.observed", {
+    ...hookModel,
+    provenance: Type.Literal("llm_output_hook"),
+  }),
+  runtimeEvent("agent.message.received", {
+    ...hookMessage,
+    provenance: Type.Literal("message_received_hook"),
+  }),
+  runtimeEvent("agent.message.sent", {
+    ...hookMessage,
+    provenance: Type.Literal("message_sent_hook"),
+    sendSuccess: Type.Boolean(),
+  }),
+];
+export const GatewayRuntimeObservationSchema = schemaUnion([
+  ...gatewayObservationSchemas.map((schema) => schema.observation),
+  ...hookSchemas.map((schema) => schema.observation),
+]);
+export type GatewayRuntimeObservation = Static<typeof GatewayRuntimeObservationSchema>;
 export type RuntimeAuditObservation =
   Static<typeof RuntimeAuditObservationSchema> | Static<typeof network.observation>;
 export type RuntimeAuditSource = Static<typeof source> | "openshell";

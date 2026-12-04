@@ -10,6 +10,7 @@ import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
 import { createAuditSink } from "./sink.mjs";
+import { observeChannelHook, observeModelHook } from "./hook-observations.mjs";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
@@ -388,6 +389,16 @@ export default {
     );
     api.on("before_tool_call", (event, context) => active?.tools.beforeToolCall(event, context));
     api.on("after_tool_call", (event, context) => active?.tools.afterToolCall(event, context));
+    if (api.config?.plugins?.entries?.[id]?.hooks?.allowConversationAccess === true) {
+      api.on("llm_input", (event) => observeModelHook(active?.sink, "input", event));
+      api.on("llm_output", (event) => observeModelHook(active?.sink, "output", event));
+    }
+    api.on("message_received", (event, context) =>
+      observeChannelHook(active?.sink, "received", event, context),
+    );
+    api.on("message_sent", (event, context) =>
+      observeChannelHook(active?.sink, "sent", event, context),
+    );
     api.on("session_end", ({ sessionId, reason }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
         active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });

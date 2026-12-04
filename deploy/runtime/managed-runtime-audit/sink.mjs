@@ -30,8 +30,17 @@ const maxEventBytes = 4096;
 function encodeReference(value) {
   return typeof value === "string" ? runtimeAuditReference(value) : value;
 }
+function genericReference(value) {
+  if (typeof value !== "string") return value;
+  const safe = runtimeAuditReference(value);
+  return /^[A-Za-z0-9._:@/-]{1,256}$/u.test(safe)
+    ? safe
+    : `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
+}
 
 function encode(event) {
+  const generic =
+    event.action?.startsWith("agent.") && event.action !== "agent.tool_attempt.authorized";
   const sessionId = encodeReference(event.sessionId);
   // Message lookup needs both the original physical session ID and the original message ID.
   const canLink =
@@ -54,7 +63,18 @@ function encode(event) {
     reviewerId: encodeReference(event.reviewerId),
     nativeApprovalId: encodeReference(event.nativeApprovalId),
     transcriptMessageId: encodeReference(event.transcriptMessageId),
-    messageId: canLink ? event.messageId : undefined,
+    messageId: generic ? genericReference(event.messageId) : canLink ? event.messageId : undefined,
+    ...(generic
+      ? {
+          sessionId: genericReference(event.sessionId),
+          turnId: genericReference(event.turnId),
+          sessionKey: genericReference(event.sessionKey),
+          channelId: genericReference(event.channelId),
+          providerUpdateKind: genericReference(event.providerUpdateKind),
+          provider: genericReference(event.provider),
+          model: genericReference(event.model),
+        }
+      : {}),
     ...(isTurn && event.messageLink === "linked" && !canLink
       ? { messageLink: "invalid_reference" }
       : {}),

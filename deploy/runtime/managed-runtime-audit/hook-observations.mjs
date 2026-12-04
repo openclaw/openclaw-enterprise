@@ -1,0 +1,94 @@
+// Public, permission-checked OpenClaw hooks expose logical turn and channel facts.
+// They do not attest physical model requests, retry attempts, or downstream delivery.
+export function observeModelHook(sink, phase, event) {
+  if (
+    !sink?.emitWithContent ||
+    !event?.sessionId ||
+    !event.runId ||
+    !event.provider ||
+    !event.model
+  )
+    return;
+  const input = phase === "input";
+  const row = {
+    action: input ? "agent.model_input.observed" : "agent.model_response.observed",
+    sessionId: event.sessionId,
+    turnId: event.runId,
+    provider: event.provider,
+    model: event.model,
+    observationUnit: "turn",
+    provenance: input ? "llm_input_hook" : "llm_output_hook",
+    coverage: "partial",
+  };
+  const value = input
+    ? {
+        prompt: event.prompt,
+        systemPrompt: event.systemPrompt,
+        historyMessages: event.historyMessages,
+        tools: event.tools,
+        imagesCount: event.imagesCount,
+      }
+    : { assistantTexts: event.assistantTexts, lastAssistant: event.lastAssistant };
+  sink.emitWithContent(row, [
+    {
+      kind: input ? "model_request" : "model_response",
+      value,
+      available: input
+        ? typeof event.prompt === "string"
+        : Array.isArray(event.assistantTexts) || event.lastAssistant !== undefined,
+    },
+  ]);
+}
+
+export function observeChannelHook(sink, phase, event, context) {
+  if (!sink?.emitWithContent || typeof context?.channelId !== "string" || !context.channelId)
+    return;
+  const incoming = phase === "received";
+  const runId = event?.runId ?? context.runId;
+  const messageId = event?.messageId ?? context.messageId;
+  const row = {
+    action: incoming ? "agent.message.received" : "agent.message.sent",
+    channelId: context.channelId,
+    ...((event?.sessionKey ?? context.sessionKey)
+      ? { sessionKey: event?.sessionKey ?? context.sessionKey }
+      : {}),
+    ...(runId ? { turnId: runId } : {}),
+    ...(messageId ? { messageId } : {}),
+    ...(incoming && event?.providerUpdate?.kind
+      ? { providerUpdateKind: event.providerUpdate.kind }
+      : {}),
+    ...(!incoming ? { sendSuccess: event?.success === true } : {}),
+    provenance: incoming ? "message_received_hook" : "message_sent_hook",
+    coverage: "partial",
+  };
+  const items = [
+    {
+      kind: incoming ? "message_input" : "message_output",
+      value: event?.content,
+      available: typeof event?.content === "string",
+    },
+  ];
+  if (incoming) {
+    const media = Array.isArray(event?.media)
+      ? event.media
+      : Array.isArray(event?.originalMedia)
+        ? event.originalMedia
+        : undefined;
+    if (media?.length) {
+      const details = [];
+      for (let i = 0; i < Math.min(media.length, 256); i++) {
+        const item = media[i];
+        details.push({
+          ...(typeof item?.contentType === "string" ? { mimeType: item.contentType } : {}),
+          ...(typeof item?.kind === "string" ? { type: item.kind } : {}),
+        });
+      }
+      items.push({
+        kind: "attachment_details",
+        value: { count: media.length, attachments: details },
+        partial: media.length > details.length,
+      });
+    }
+  }
+  sink.emitWithContent(row, items);
+}

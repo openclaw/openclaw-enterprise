@@ -13,6 +13,7 @@ import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tool
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
+import { checkRuntimeHookContent } from "./postgres-runtime-hook-content-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
@@ -197,6 +198,7 @@ export async function checkRuntimeProtectedContent(
       output.json().data.content,
       /attachment-must-not-travel|https:\/\/example/u,
     );
+    await checkRuntimeHookContent(fixture, sink, agent.id, base, sessionId);
     // A lost HTTPS acknowledgement may deliver the same observation to another
     // controller. The protected sidecar must retain its identity and ciphertext.
     const replayCall = randomUUID();

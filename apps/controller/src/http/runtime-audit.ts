@@ -3,8 +3,9 @@ import { createServer } from "node:https";
 
 import { AuditEventFactory, verifyRuntimeAuditReplay } from "@openclaw-enterprise/audit";
 import {
-  RuntimeAuditObservationSchema,
+  GatewayRuntimeObservationSchema,
   type AuditContentKind,
+  type GatewayRuntimeObservation,
   type RuntimeAuditObservation,
   type RuntimeAuditSource,
 } from "@openclaw-enterprise/contracts";
@@ -19,6 +20,7 @@ import { RequestRateLimiter } from "./request-rate-limiter.ts";
 type RuntimeGrant = Omit<GatewayRuntimeAuditGrant, "runtimeSource"> & {
   runtimeSource: RuntimeAuditSource;
 };
+type EvidenceObservation = RuntimeAuditObservation | GatewayRuntimeObservation;
 export type GatewayRuntimeAuditWriter = Pick<
   PostgresPlatformState,
   | "appendGatewayRuntimeAudit"
@@ -34,7 +36,7 @@ const INGEST_RATE_BURST = 120;
 const INGEST_RATE_PER_SECOND = 120;
 const CaptureEnvelopeSchema = Type.Object(
   {
-    event: RuntimeAuditObservationSchema,
+    event: GatewayRuntimeObservationSchema,
     policyVersion: Type.String({
       minLength: 1,
       maxLength: 100,
@@ -43,7 +45,16 @@ const CaptureEnvelopeSchema = Type.Object(
     items: Type.Array(
       Type.Object(
         {
-          kind: Type.Enum(["tool_arguments", "tool_result"]),
+          kind: Type.Enum([
+            "tool_arguments",
+            "tool_result",
+            "model_request",
+            "model_response",
+            "message_input",
+            "message_output",
+            "attachment_details",
+            "channel_message_edit",
+          ]),
           value: Type.Optional(Type.Unknown()),
           available: Type.Optional(Type.Boolean()),
           partial: Type.Optional(Type.Boolean()),
@@ -58,10 +69,14 @@ const CaptureEnvelopeSchema = Type.Object(
 );
 type CaptureEnvelope = Static<typeof CaptureEnvelopeSchema>;
 const runtimeContentKinds: Partial<
-  Record<RuntimeAuditObservation["action"], readonly AuditContentKind[]>
+  Record<GatewayRuntimeObservation["action"], readonly AuditContentKind[]>
 > = {
   "openclaw.runtime.tool_call.requested": ["tool_arguments"],
   "openclaw.runtime.tool_attempt.completed": ["tool_result"],
+  "agent.model_input.observed": ["model_request"],
+  "agent.model_response.observed": ["model_response"],
+  "agent.message.received": ["message_input", "attachment_details", "channel_message_edit"],
+  "agent.message.sent": ["message_output"],
 };
 
 const ReplayEnvelopeSchema = Type.Object(
@@ -98,10 +113,10 @@ function credentialDigest(authorization: string | undefined): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function parseObservation(body: unknown): RuntimeAuditObservation {
+function parseObservation(body: unknown): GatewayRuntimeObservation {
   if (
     unstorableTextFailure("body", body) !== undefined ||
-    !Check(RuntimeAuditObservationSchema, body)
+    !Check(GatewayRuntimeObservationSchema, body)
   ) {
     throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
   }
@@ -126,7 +141,10 @@ function auditId(installationId: string, grant: RuntimeGrant, eventId: string): 
   return `aud_${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 
-function eventOutcome(event: RuntimeAuditObservation) {
+function eventOutcome(event: EvidenceObservation) {
+  if ("sendSuccess" in event && event.sendSuccess === false) {
+    return "failure";
+  }
   if ("decision" in event) {
     if (event.decision === "deny") {
       return "denied";
@@ -152,7 +170,7 @@ function eventOutcome(event: RuntimeAuditObservation) {
   return event.outcome === "blocked" ? "denied" : "failure";
 }
 
-function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: RuntimeAuditObservation) {
+function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: GatewayRuntimeObservation) {
   if (
     ("policy" in event &&
       ((event.policy === "codex_guardian" && grant.runtimeSource !== "codex") ||
@@ -191,7 +209,7 @@ function checkSourceRole(grant: GatewayRuntimeAuditGrant, event: RuntimeAuditObs
 export function auditEvidence(
   installationId: string,
   grant: RuntimeGrant,
-  event: RuntimeAuditObservation,
+  event: EvidenceObservation,
 ) {
   const { action, eventId, occurredAt, ...details } = event;
   // Repeated trace exports and queue retries refer to the same HTTP attempt.
@@ -218,7 +236,9 @@ export function auditEvidence(
     details: {
       ...details,
       agentRevisionId: grant.agentRevisionId,
-      runtimeSource: grant.runtimeSource,
+      ...(action.startsWith("agent.") && action !== "agent.tool_attempt.authorized"
+        ? {}
+        : { runtimeSource: grant.runtimeSource }),
     },
   });
   // A redacted identifier cannot link this observation to the correct execution.

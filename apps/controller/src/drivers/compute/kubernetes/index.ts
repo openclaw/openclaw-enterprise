@@ -3534,6 +3534,7 @@ function gatewayAuditPluginDocument(
   const deny = plugins.deny;
   const entries = asRecord(plugins.entries);
   const plugin = asRecord(entries?.[id]);
+  const hooks = asRecord(plugin?.hooks) ?? {};
   if (
     plugins.enabled === false ||
     plugin?.enabled === false ||
@@ -3552,7 +3553,14 @@ function gatewayAuditPluginDocument(
       ...plugins,
       ...(Array.isArray(allow) && allow.length > 0 ? { allow: [...new Set([...allow, id])] } : {}),
       load: { ...load, paths: [...new Set([...paths, "/app/oce-plugins/" + id])] },
-      entries: { ...entries, [id]: { ...plugin, enabled: true } },
+      entries: {
+        ...entries,
+        [id]: {
+          ...plugin,
+          enabled: true,
+          hooks: { ...hooks, allowConversationAccess: hooks.allowConversationAccess !== false },
+        },
+      },
     } as Record<string, OpenClawConfigurationValue>,
   };
 }
