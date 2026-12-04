@@ -329,7 +329,7 @@ test("production image upgrades preserve controller/runtime ownership and wait f
   const bin = join(directory, "bin");
   await mkdir(bin);
   // Use real JSON operations for the run's dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json ]]; then
+  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || ( "$1" == -n && "$2" == --slurpfile ) ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -418,7 +418,7 @@ if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
   exit $?
 fi
 if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
-      "$1" == scripts/upgrade-preflight-state.py ||
+      "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
@@ -680,6 +680,23 @@ command -p cp "$@"
         return true;
       },
     );
+
+    // A later document cannot supply routing for the first document's Compute
+    // selection. Refuse the conversion before Helm can submit the candidate.
+    const extraRouting = JSON.stringify({
+      drivers: { compute: { configuration: { gatewayRouting: { gatewayName: "other" } } } },
+    });
+    const ambiguous = `${installationDocument}\n${extraRouting}\n`;
+    await writeFile(liveInstallation, ambiguous);
+    await writeFile(protectedFiles.installation, ambiguous);
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(join(directory, "ambiguous-routing-evidence")), {
+        cwd: repository,
+        env: environment,
+      }),
+      /Gateway conversion requires one mapping/,
+    );
+    await writeFile(liveInstallation, installationDocuments);
 
     // Two valid maps in a different order remain a genuine baseline difference.
     await writeFile(
