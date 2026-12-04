@@ -676,8 +676,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
           : await prepareOccTokenServiceProviderCopy({
               client: initialTarget.client,
               reuseOnly,
-              withRepositoryRelease:
-                binding.consumer.kind === "repository" ? context.withRepositoryRelease : undefined,
+              withRepositoryRelease: context.withRepositoryRelease,
               workspace: initialTarget.workspace,
               namespaceId: context.namespace.id,
               binding,
@@ -731,8 +730,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               context.signal,
               { expectedResourceVersion: target.sandbox.resourceVersion, requestId: randomUUID() },
             );
-          const attached = await (binding.consumer.kind === "repository" &&
-          context.withRepositoryRelease
+          const attached = await (context.withRepositoryRelease
             ? context.withRepositoryRelease(attach)
             : attach());
           if (
