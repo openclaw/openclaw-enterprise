@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
 import {
   entries,
   hasPodIdentity,
-  hasResourceId,
   hasStringField,
   isArray,
   isRecord,
@@ -15,11 +12,9 @@ import {
 } from "./egress-observation-values.ts";
 import { observeConnectedOperation } from "./egress-connected-failure.ts";
 import { summarizeGatewayTurnResult } from "./egress-gateway-turn-observation.ts";
-import { deleteInstalledResource } from "./egress-installed-resource-cleanup.mjs";
 import { createCustodyTransitions } from "./egress-supplier-custody-transitions.ts";
 import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
-import { connectedReceiptRevision, assertConnectedResponse } from "./egress-connected-inputs.mjs";
-import { startSyntheticEgressProvider } from "../fixtures/synthetic-egress-provider.ts";
+import { connectedReceiptRevision } from "./egress-connected-inputs.mjs";
 
 export function enforcementCapabilities(input) {
   const fresh = input.authorityProfile === "fresh-whole-execution";
@@ -34,206 +29,6 @@ export function enforcementCapabilities(input) {
         ]
       : ["http-credential-verified-connector"]),
   ].map((name) => "openshell.supervisor-middleware." + name + ".v1");
-}
-
-/**
- * Owns only confirmed resource IDs; an uncertain create remains in the ledger.
- * @param {import("node:test").TestContext} t
- * @param {Awaited<ReturnType<typeof import("./egress-installed-stack.mjs").arrangeRealPrerequisites>>} setup
- * @param {Awaited<ReturnType<typeof import("./egress-installed-stack.mjs").observePreparedStack>>} stack
- * @param {Awaited<ReturnType<typeof import("./egress-installed-stack.mjs").createRunEvidence>>} evidence
- */
-export async function registerCleanupAndStartProvider(
-  t,
-  setup,
-  stack,
-  evidence,
-  startProvider = startSyntheticEgressProvider,
-) {
-  const {
-    input,
-    controller,
-    selection,
-    f: { waitFor },
-  } = setup;
-  const { namespacePath, placement, controllerPods } = stack;
-  const { ledger, directory, credentials, request, api, checkpoint } = evidence;
-  const providerCleanup = [];
-  let provider;
-  const ownedSandboxes = [];
-  const podUids = new Set();
-  // Register cleanup before the first creation request. An unknown create outcome
-  // remains in the ledger for the parent; never replay a mutation to hide it.
-  t.after(async () => {
-    const failures = ledger.pendingCreate ? ["unconfirmed create; reconcile ledger"] : [];
-    if (ledger.pendingDeploy) {
-      failures.push("unreconciled deployment; inspect exact Agent operation in ledger");
-    }
-    const clean = async (name, action) => {
-      try {
-        await action();
-      } catch {
-        failures.push(name);
-      }
-    };
-    const ownedAgents = ledger.resources.filter(({ kind }) => kind === "agents");
-    for (const ownedAgent of ownedAgents) {
-      await clean("Agent/" + ownedAgent.id, async () => {
-        const deleted = await request(
-          "DELETE",
-          `${namespacePath}/agents/${ownedAgent.id}`,
-          undefined,
-          true,
-        );
-        assert.ok([202, 404].includes(deleted.status));
-        assertConnectedResponse(deleted, deleted.status);
-        await waitFor(
-          "owned Agent deletion",
-          async () => {
-            const observed = await request(
-              "GET",
-              `${namespacePath}/agents/${ownedAgent.id}`,
-              undefined,
-              true,
-            );
-            if (observed.status === 404) {
-              assertConnectedResponse(observed, 404);
-              return true;
-            }
-            assertConnectedResponse(observed, 200);
-            return undefined;
-          },
-          180_000,
-        );
-      });
-    }
-    // Check every observed identity after deleting only Agents we created. Earlier
-    // revisions and both simultaneous executions count even if their API rows are gone.
-    if (ownedAgents.length) {
-      await clean("owned Kubernetes workloads", async () => {
-        const agentIds = ownedAgents.map(({ id }) => id);
-        const cleanup = createOpenShellKubernetesFixture({
-          ...selection,
-          commandTimeoutMs: 20_000,
-        });
-        await cleanup.waitFor(
-          "all observed owned Sandbox and Pod identities gone",
-          async () => {
-            const pods = await cleanup.resources("pods", placement);
-            const sandboxes = await cleanup.customResources("sandboxes.agents.x-k8s.io", placement);
-            const owned = ({ metadata: m }) =>
-              podUids.has(m.uid) ||
-              agentIds.includes(m.labels?.["openclaw.dev/agent"]) ||
-              ownedSandboxes.some(
-                ({ name, uid, id }) =>
-                  m.uid === uid || m.name === name || m.labels?.["openshell.ai/sandbox-id"] === id,
-              );
-            return !pods.some(owned) && !sandboxes.some(owned);
-          },
-          180_000,
-        );
-        const deployments = ledger.phases.filter(({ phase }) => phase === "deploy-request");
-        if (ownedSandboxes.length < deployments.length) {
-          failures.push(
-            "Sandbox identity not observed for every deploy; parent reconciliation required",
-          );
-        }
-      });
-    }
-    for (const kind of [
-      "iam/access-bindings",
-      "credential-sources",
-      "iam/roles",
-      "secrets",
-      "configurations",
-    ]) {
-      for (const owned of ledger.resources.filter((entry) => entry.kind === kind)) {
-        const ordinal = ledger.resources.indexOf(owned) + 1;
-        const label = `${kind} resource #${ordinal}; see cleanup-resource observations`;
-        await clean(label, async () => {
-          const repository = kind === "credential-sources" && provider?.retirementEvidence;
-          const removed = await deleteInstalledResource({
-            remove: () =>
-              request("DELETE", `${namespacePath}/${kind}/${owned.id}`, undefined, true),
-            record: (details) =>
-              checkpoint("cleanup-resource", {
-                kind,
-                ordinal,
-                ...details,
-                ...(repository && { issuer: provider.retirementEvidence() }),
-              }),
-            prepared: repository && {
-              databaseUrl: setup.databaseUrl,
-              namespaceId: stack.namespace.id,
-              sourceId: owned.id,
-            },
-          });
-          if (!removed) {
-            failures.push(label);
-          }
-        });
-      }
-    }
-    await clean("provider observations", () =>
-      writeFile(
-        join(directory, "upstream.json"),
-        JSON.stringify(provider?.observations ?? [], null, 2) + "\n",
-        { mode: 0o600 },
-      ),
-    );
-    for (const close of providerCleanup) {
-      await clean("synthetic HTTPS listener", close);
-    }
-    ledger.cleanup = failures.length ? "incomplete" : "complete";
-    await checkpoint("cleanup", { failures });
-    assert.deepEqual(failures, [], "owned resources remain; use the preserved ledger");
-  });
-  // Custody is registered before listen: failed setup must also close the
-  // listener, and bind failures must not leave a pending cleanup unobserved.
-  provider = await startProvider(
-    { after: (close) => providerCleanup.push(close) },
-    { ...input.provider, model: controller.model, protect: evidence.protect },
-    credentials,
-  );
-  /** @param {string} kind @param {unknown} body */
-  const create = async (kind, body) => {
-    t.signal.throwIfAborted();
-    assert.ok(isRecord(body), "expected a resource creation request");
-    const name = body.name;
-    assert.ok(name === undefined || typeof name === "string", "expected a resource name");
-    ledger.pendingCreate = { kind, name };
-    await checkpoint("create-request", { kind, name: body.name });
-    const value = await api("POST", `${namespacePath}/${kind}`, body, 201);
-    assert.ok(hasResourceId(value), "expected the created resource identity");
-    ledger.resources.push({ kind, id: value.id, name });
-    delete ledger.pendingCreate;
-    await checkpoint("created", { kind, id: value.id });
-    return value;
-  };
-  await checkpoint("prepared-stack-observed", {
-    placement,
-    controllerPods: controllerPods.map(({ metadata }) => metadata.uid),
-  });
-  /** @param {unknown} sandbox */
-  const recordSandbox = async (sandbox) => {
-    assert.ok(hasPodIdentity(sandbox), "expected the owned Sandbox identity");
-    const { name, uid } = sandbox.metadata;
-    const id = readString(record(record(sandbox.metadata).labels)["openshell.ai/sandbox-id"]);
-    assert.ok(uid && id, "the Sandbox must identify its Kubernetes UID and supplier owner");
-    assert.ok(!ownedSandboxes.some((entry) => entry.uid === uid), "fresh owned Sandbox identity");
-    ownedSandboxes.push({ name, uid, id });
-    await checkpoint("sandbox-observed", { sandboxName: name, sandboxUid: uid, sandboxId: id });
-    return id;
-  };
-  const recordPods = async (...pods) => {
-    const uids = pods.map(({ metadata }) => metadata.uid);
-    assert.ok(uids.every(Boolean));
-    for (const uid of uids) {
-      podUids.add(uid);
-    }
-    await checkpoint("pods-observed", { uids });
-  };
-  return { provider, create, recordSandbox, recordPods };
 }
 
 const gatewayContainer = "gateway";

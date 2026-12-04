@@ -4,38 +4,6 @@ import assert from "node:assert/strict";
 import { record } from "./egress-observation-values.ts";
 import { selectLiveControllerPods } from "./egress-installed-stack.mjs";
 import { observeInstalledProtection } from "./egress-installed-agent.mjs";
-import { protectedConfigurationBody } from "./egress-connected-inputs.mjs";
-import { credentialFreeRepository } from "../fixtures/egress-custody-repository-origin.ts";
-
-export async function admitRepositoryAgent(
-  setup,
-  stack,
-  evidence,
-  owned,
-  name = "custody-" + evidence.runId,
-) {
-  const { create } = owned;
-  const configuration = await create(
-    "configurations",
-    protectedConfigurationBody(setup.controller.model),
-  );
-  // Bind an actual Agent ID into this newly consented, whole-execution source.
-  // The Agent has no repository transport binding, executable pin, or model Secret.
-  const agent = await create("agents", {
-    name,
-    configurationId: configuration.id,
-    executionMode: "dedicated",
-    harnessAuth: { method: "runtime" },
-  });
-  const route = stack.namespacePath + "/agents/" + agent.id;
-  const role = await create("iam/roles", {
-    name,
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
-  const transport = await evidence.api("POST", route + "/runtime-credentials", {});
-  assert.equal(transport.transportConfigured, true);
-  return { agent, role, route };
-}
 
 export async function activateRepositoryAgent(setup, stack, evidence, owned, admitted) {
   const { agent, source, route } = admitted;
@@ -65,7 +33,7 @@ export async function activateRepositoryAgent(setup, stack, evidence, owned, adm
   );
   const sandbox = await setup.f.waitForSandbox(stack.placement, revision);
   const sandboxId = await owned.recordSandbox(sandbox);
-  const repository = credentialFreeRepository.full_name;
+  const repository = "fixture/credential-free";
   const installed = await observeInstalledProtection(
     setup,
     stack,

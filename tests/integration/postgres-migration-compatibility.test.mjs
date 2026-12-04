@@ -1720,6 +1720,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
+    installation: ["github_policy_version"],
     namespaces: ["participants_ran"],
   };
   const hasPresets =
@@ -1856,7 +1857,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preLegacyProxySourceRetirement"],
+      [113, "preGitHubDiscovery"],
+      [114, "preLegacyProxySourceRetirement"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3310,7 +3312,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preLegacyProxySourceRetirement"],
+      [113, "preGitHubDiscovery"],
+      [114, "preLegacyProxySourceRetirement"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3507,6 +3510,17 @@ test(
         }
         if (history === "preHumanAuthenticationResults") {
           await assertSignInResultStorage(db.app);
+        }
+        if (history === "preGitHubDiscovery") {
+          // The upgrade gives the existing Installation a review version.
+          // Reapplying migrations must keep a pending administrator review valid.
+          const readVersion = async () =>
+            (await db.app.query("SELECT github_policy_version FROM occ.installation")).rows[0]
+              .github_policy_version;
+          const version = await readVersion();
+          assert.equal(typeof version, "string");
+          assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
+          assert.equal(await readVersion(), version);
         }
         if (history === "preGatewayManagedMode") {
           await db.app.query(
@@ -4614,7 +4628,7 @@ test(
 
     const receiptsBefore = await historyReceipts(db.migrator);
     // An installed release can run 0105 with active prepared Git. The combined
-    // upgrade must hold 0114 while that execution is still active.
+    // upgrade must hold 0117 while that execution is still active.
     assert.deepEqual(
       await runHistoryCommand(
         db,
@@ -5415,7 +5429,7 @@ test(
     );
 
     // Even after the 0095 blockers clear, a source-free protected execution must
-    // retire on the installed release before the 0114 upgrade can stop writers.
+    // retire on the installed release before the 0117 upgrade can stop writers.
     const protectedRevisionId = `rev_${randomUUID()}`;
     const driver = {
       id: "legacy-proxy",
@@ -5786,7 +5800,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preLegacyProxySourceRetirement"],
+      [113, "preGitHubDiscovery"],
+      [114, "preLegacyProxySourceRetirement"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5945,7 +5960,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preLegacyProxySourceRetirement"],
+      [113, "preGitHubDiscovery"],
+      [114, "preLegacyProxySourceRetirement"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6091,15 +6107,28 @@ async function assertLegacyProxySourceRetirement(context, db) {
      VALUES($1,$2,'occ-token-service','fixture-store')`,
     [installation, instance],
   );
-  const managed = (
-    await db.app.query(
-      `INSERT INTO occ.credential_sources
-         (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
-       VALUES($1,$2,'Managed Source','static','{}','token_service','ready',now(),$3)
-       RETURNING *`,
-      [managedSource, namespace, instance],
-    )
-  ).rows;
+  await db.app.query(
+    `INSERT INTO occ.credential_sources
+       (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+     VALUES($1,$2,'Managed Source','static','{}','token_service','ready',now(),$3)`,
+    [managedSource, namespace, instance],
+  );
+  // Retiring Proxy metadata must preserve GitHub Sources, reviewed limits and the review version.
+  await seedGitHubRepoSource(db, namespace, instance);
+  await db.app.query(
+    `INSERT INTO occ.github_repository_limits(repository_id,repository,access)
+     VALUES ('30001','acme/app','read')`,
+  );
+  const readSources = async () =>
+    (await db.app.query("SELECT * FROM occ.credential_sources ORDER BY id")).rows;
+  const readLimits = async () =>
+    (
+      await db.app.query(
+        "SELECT github_policy_version, l.* FROM occ.installation CROSS JOIN occ.github_repository_limits l",
+      )
+    ).rows;
+  const managed = await readSources();
+  const limits = await readLimits();
   const secretMetadata = (
     await db.app.query(
       `INSERT INTO occ.secrets
@@ -6419,7 +6448,8 @@ async function assertLegacyProxySourceRetirement(context, db) {
   assert.deepEqual(await runHistoryMigration(db, "production"), ready);
   await assertCompletedHistory(db, previous);
   assert.equal((await proxyRows()).rowCount, 0);
-  assert.deepEqual((await db.app.query("SELECT * FROM occ.credential_sources")).rows, managed);
+  assert.deepEqual(await readSources(), managed);
+  assert.deepEqual(await readLimits(), limits);
   assert.deepEqual((await db.app.query("SELECT * FROM occ.secrets")).rows, secretMetadata);
   assert.deepEqual(
     (
@@ -6571,7 +6601,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preLegacyProxySourceRetirement"],
+      [113, "preGitHubDiscovery"],
+      [114, "preLegacyProxySourceRetirement"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6604,6 +6635,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
                 [110, "CREATE FUNCTION"],
@@ -6654,6 +6686,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubDiscovery") {
+          // Fail the final revision guard after the approval tables and grants exist.
+          failAt =
+            "IF to_regprocedure('occ.guard_github_revision_identity()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubSourceLifecycle") {
           // Reject the cleanup index after 0113 changes the Source constraints and grants.
           failAt = "";

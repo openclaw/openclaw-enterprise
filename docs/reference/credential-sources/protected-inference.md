@@ -23,9 +23,8 @@ profile uses the OpenShell `/**` matcher for verified absolute executable
 paths. The supervisor checks process identity, and the middleware checks each
 credentialed operation.
 
-An installed sender needs its own [dispatch and response custody qualification](../../testing/protected-repository-custody.md)
-for this profile. A credential-free metadata request exercises only the shared
-exchange.
+The [historical custody checks](../../testing/protected-repository-custody.md#qualify-installed-custody)
+used a credential-free metadata request to exercise the shared exchange.
 
 ## Execution admission cutoff
 

@@ -73,7 +73,7 @@ export function githubAppCredentialSourceMetadata(
     state: source.state,
     createdAt: source.createdAt,
     ref: credentialSourceRef(source),
-    clientId: source.clientId,
+    clientId: source.credentialClientId,
     scope: {
       appId,
       installationId,
@@ -121,7 +121,7 @@ export async function oauthCredentialSourceMetadata(
     source.connectionTemplateId,
     source.consent.version,
   );
-  const client = await view.credentialClients.find(source.consent.oauthClientId);
+  const client = await view.credentialClients.find(source.credentialClientId);
   if (!version || !client || client.kind !== "oauth2" || client.issuer !== version.issuer) {
     throw new ResourceStateConflictError("The original OAuth consent registration is unavailable.");
   }
@@ -133,6 +133,7 @@ export async function oauthCredentialSourceMetadata(
       : {}),
     consent: Object.freeze({
       ...source.consent,
+      oauthClientId: source.credentialClientId,
       issuer: version.issuer,
       tokenUrl: version.tokenUrl,
       clientId: client.clientId,

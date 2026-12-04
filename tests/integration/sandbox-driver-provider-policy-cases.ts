@@ -400,9 +400,7 @@ export function registerManagedPluginPolicyCases(): void {
     assert.equal(detachedNetworks["oce-google-requests"], undefined);
   });
 
-  // The launch policy takes network_middlewares from the egress policy or the plugin guard,
-  // never both: only this refusal keeps the two maps apart.
-  test("a managed Google plugin is refused with repository credentials, proxy wiring or an egress plan", () => {
+  test("a managed Google plugin is refused with repository credentials or an egress plan", () => {
     const { revision: fixture, requirements } = runtimeSandboxFixture(
       openShellDriver(workspaceGatewayClient()),
       { harnessId: "openclaw" },

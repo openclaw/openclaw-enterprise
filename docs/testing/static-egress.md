@@ -57,8 +57,8 @@ state/results for diagnosis and [cleanup recovery](postgresql.md).
 
 ## Authority and provider fixtures
 
-Acceptance is synthetic. Qualify [installation-bound exchange and response custody](protected-repository-custody.md)
-on the installed pair separately.
+These synthetic checks covered one part of the old profile. The installed pair
+required separate [exchange and response custody checks](protected-repository-custody.md#qualify-installed-custody).
 
 `static-egress.test.mjs` exercises Fastify authentication, source and Agent admission,
 native IAM, controller transactions, OpenShell adapters, Ed25519 identity, TLS gRPC
@@ -379,6 +379,5 @@ streaming and full Egress MVP delivery need separate proof.
 
 ## Installed repository response and dispatch custody
 
-Use the [dedicated qualification](protected-repository-custody.md) to prepare the
-synthetic issuer, observe the exact authorization commit, exercise two clients and
-a replacement, and check the response boundary on the installed pair.
+The [historical custody checks](protected-repository-custody.md#qualify-installed-custody)
+record how the installed pair handled authorization, dispatch and responses.

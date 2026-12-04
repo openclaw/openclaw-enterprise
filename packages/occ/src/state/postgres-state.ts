@@ -143,7 +143,7 @@ import type { IAMPolicyRepository } from "@openclaw-enterprise/contracts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
 import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
-import type { PlatformOperation } from "../ports/platform-operations.ts";
+import type { AgentOperation, PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
   PlatformStateStore,
@@ -786,7 +786,7 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         ...owned,
         state,
         type,
-        clientId: text(row, "github_app_client_id"),
+        credentialClientId: text(row, "github_app_client_id"),
         scope: jsonObject(row.github_app_scope) as unknown as GitHubAppInstallationScope,
       });
     }
@@ -815,11 +815,11 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         state,
         type,
         connectionTemplateId: text(row, "connection_template_id"),
+        credentialClientId: text(row, "oauth_client_id"),
         consent: {
           ...consent,
           kind: "connection_template",
           version: row.oauth_consent_version as number,
-          oauthClientId: text(row, "oauth_client_id"),
         },
       });
     }
@@ -4380,9 +4380,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                       ? JSON.stringify(source.consent.account)
                       : null,
                     source.consent.kind === "connection_template" ? source.consent.version : null,
-                    source.consent.kind === "connection_template"
-                      ? source.consent.oauthClientId
-                      : null,
+                    source.credentialClientId ?? null,
                     source.consent.ownerPrincipalId,
                     source.consent.requestedScopes,
                     source.consent.grantedScopes,
@@ -4392,7 +4390,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                 : [null, null, null, null, null, null, null, null, null]),
               ...(source.ownerCapability === "token_service" &&
               source.type === "github-app-installation"
-                ? [source.clientId, JSON.stringify(source.scope)]
+                ? [source.credentialClientId, JSON.stringify(source.scope)]
                 : [null, null]),
               source.ownerCapability === "token_service" && source.backendRef !== undefined
                 ? JSON.stringify(source.backendRef)
@@ -6786,12 +6784,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           let agentId: string | undefined;
           let revisionId: string | undefined;
           let namespaceTarget: "ready" | "deleted" | undefined;
-          let agentTarget:
-            | "stopped"
-            | "deleted"
-            | "sandbox_policy"
-            | typeof CREDENTIAL_WITHDRAWAL_TARGET
-            | undefined;
+          let agentTarget: AgentOperation["target"];
           if (operation.kind === "namespace") {
             if (namespaceId !== operation.resourceId) {
               throw new ScopeViolationError("Namespace work does not match its exact owner.");

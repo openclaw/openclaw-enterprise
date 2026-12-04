@@ -100,7 +100,6 @@
     "conformance/plugin-driver-openclaw-tool-denial-cases.ts",
     "fixtures/codex-catalog-peer.mts",
     "fixtures/egress-custody-postgres-observer.ts",
-    "fixtures/egress-custody-repository-origin.ts",
     "conformance/standing-approval-history-cases.ts",
     "conformance/oauth-connection-fixtures.ts",
     "conformance/oauth-renewal-claim-cases.ts",
