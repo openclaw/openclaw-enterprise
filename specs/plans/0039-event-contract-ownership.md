@@ -180,3 +180,5 @@ review and workload evidence. No export service or customer infrastructure is re
 - 2026-11-20 12:08: Adapt Milestone 3 to the Gateway plugin in #6397. (authoring-run/fb9d5c95-634f-48b0-b530-57f4e4070cf4 - fdfeb68f18ed3c13a1d6264c1873eedca50ba3a6)
 - 2026-11-19 13:59: Add Milestone 3 delivery and verification. (authoring-run/b27b9b49-3582-4508-b240-99f8b49e047d - 0a07df5f47c4f46422e79d3bf1a7127e6c20cc9a)
 - 2026-11-18 17:36: Refocus the draft on control-plane audit. (authoring-run/612e8009-6fb8-4bb3-8bca-d93dd03873a9 - cea7d46c6956c59ba9604a710022159930eb5aa4)
+
+M4 contract progress: the backend defines protected content descriptors and a single opt-in Installation policy with explicit retention and capacity bounds. Storage, independent content authorization, lifecycle enforcement, and producer coverage remain required before enablement.

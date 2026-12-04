@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
+import type { AuditContentDescriptor } from "./audit-content.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
@@ -1787,7 +1788,25 @@ export interface AuditEvent extends Scope {
   readonly reasonCode?: string;
   readonly outcome: AuditOutcome;
   readonly details?: Readonly<Record<string, unknown>>;
+  /** Descriptors only; protected payloads are stored and authorized separately. */
+  readonly content?: readonly AuditContentDescriptor[];
 }
+
+export {
+  AGENT_AUDIT_ACTIONS,
+  AUDIT_CONTENT_KINDS,
+  AuditContentDescriptorSchema,
+  InstallationAuditCapturePolicySchema,
+  NamespaceAuditCapturePolicySchema,
+} from "./audit-content.ts";
+export type {
+  AgentAuditAction,
+  AuditContentDescriptor,
+  AuditContentKind,
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
+  ModelObservationUnit,
+} from "./audit-content.ts";
 
 export {
   RUNTIME_AUDIT_ACTIONS,

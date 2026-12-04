@@ -7,6 +7,7 @@ import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { Check } from "typebox/value";
 import { pathToFileURL } from "node:url";
 import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
 import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-message-route.ts";
@@ -31,6 +32,8 @@ import {
 } from "../../packages/audit/src/index.ts";
 import {
   AGENT_AUDIT_MESSAGE_BYTES,
+  AuditContentDescriptorSchema,
+  InstallationAuditCapturePolicySchema,
   type AgentRevision,
   type AuditEvent,
   type ComputeDriver,
@@ -2334,4 +2337,33 @@ test("transaction-local audit overflow follows rollback, unknown commit, and con
     "a confirmed commit establishes the dropped observation",
   );
   await state.close();
+});
+
+test("protected audit content descriptors and opt-in policy require explicit, coherent state", () => {
+  const policy = { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false };
+  assert.equal(Check(InstallationAuditCapturePolicySchema, policy), true);
+  assert.equal(Check(InstallationAuditCapturePolicySchema, { ...policy, enabled: true }), false);
+  assert.equal(
+    Check(InstallationAuditCapturePolicySchema, {
+      ...policy,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 1048576,
+    }),
+    true,
+  );
+  assert.equal(
+    Check(InstallationAuditCapturePolicySchema, { ...policy, prompts: true }),
+    false,
+    "content kinds cannot be enabled independently",
+  );
+  const descriptor = { kind: "tool_result", capturePolicyVersion: "policy-1", status: "captured" };
+  assert.equal(Check(AuditContentDescriptorSchema, descriptor), false);
+  assert.equal(Check(AuditContentDescriptorSchema, { ...descriptor, ref: randomUUID() }), true);
+  assert.equal(Check(AuditContentDescriptorSchema, { ...descriptor, status: "disabled" }), true);
+  assert.equal(
+    Check(AuditContentDescriptorSchema, { ...descriptor, status: "disabled", ref: randomUUID() }),
+    false,
+  );
 });
