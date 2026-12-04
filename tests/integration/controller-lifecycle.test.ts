@@ -462,16 +462,23 @@ test("the controller selects explicitly registered Sandbox Drivers with closed f
   controller.registerDriver(alternating);
   assert.equal(reads, 1);
 
-  // Every optional provider-owned Harness member is refused at registration when malformed.
   for (const member of [
     "harnessEndpoint",
     "harnessStatus",
-    "enrollHarness",
     "withdrawHarnessExposure",
     "harnessResource",
     "workspaceNodePeerLabels",
-    "observeHeldRepositoryGitPreview",
   ]) {
+    controller.registerDriver({
+      ...createSandboxDriver({ id: `undefined-${member}` }),
+      [member]: undefined,
+    });
+    controller.registerDriver({
+      ...createSandboxDriver({ id: `callable-${member}` }),
+      [member]: () => {
+        throw new Error("Registration must not invoke Harness operations");
+      },
+    });
     assert.throws(
       () =>
         controller.registerDriver({
@@ -493,6 +500,14 @@ test("the controller selects explicitly registered Sandbox Drivers with closed f
     );
   }
 });
+
+// Former Harness operation names are available for provider metadata.
+for (const member of ["enrollHarness", "observeHeldRepositoryGitPreview"]) {
+  test(`Sandbox registration accepts metadata named ${member}`, () => {
+    const { controller } = createController();
+    controller.registerDriver({ ...createSandboxDriver(), [member]: "provider metadata" });
+  });
+}
 
 test("controller validates selected lifecycle hooks and registered Driver ownership", () => {
   for (const hooks of [

@@ -3,6 +3,7 @@ import type {
   NamespaceLifecycleHooks,
   Driver,
   DriverCapability,
+  SandboxDriver,
   SandboxFacet,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -211,12 +212,10 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
 const SANDBOX_HARNESS_OPERATIONS = [
   "harnessEndpoint",
   "harnessStatus",
-  "enrollHarness",
   "withdrawHarnessExposure",
   "harnessResource",
   "workspaceNodePeerLabels",
-  "observeHeldRepositoryGitPreview",
-] as const;
+] as const satisfies readonly (keyof SandboxDriver)[];
 
 // Optional provider-owned Harness members. Compute's runtime checks would otherwise turn a
 // malformed declaration into a silent fallback or a failure at the first deployment.
