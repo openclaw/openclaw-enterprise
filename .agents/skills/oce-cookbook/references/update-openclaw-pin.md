@@ -128,7 +128,9 @@ pnpm config-schema:check
 
 The generator stops when the image's recorded commit or patches differ from the
 checkout. The diff has one line for each top-level setting and hint path that
-changed. A patch-only change needs the same regeneration.
+changed. After a patch-only change, CI's Image Runtime Startup lane compares the
+file with its runtime image. If the lane fails on that comparison, commit the
+file from its `config-schema` artifact.
 
 Use [local checks](../../../../docs/testing/local.md) for changed code and documentation, then
 exercise the affected behavior with the [integration guides](../../../../docs/testing/README.md).

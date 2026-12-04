@@ -50,8 +50,15 @@ schema. When the read fails, each tab shows the JSON only.
 ## Keep the schema current
 
 The schema is the generated file `deploy/runtime/openclaw-config-schema.json`.
-`pnpm config-schema:check` fails when the file records another OpenClaw commit
-or other patches than the checkout builds. The
-[pin-update recipe](../../../.agents/skills/oce-cookbook/references/update-openclaw-pin.md)
-regenerates the file. See the [schema flow](../../flows/agent-configuration-schema.md)
-for the implementation.
+Two checks keep it current:
+
+- `pnpm config-schema:check` fails when the file records another OpenClaw
+  commit than the checkout pins. It needs no image.
+- In CI, the Image Runtime Startup lane compares the file with what the runtime
+  image of the checkout prints. A carried patch that changes a setting fails
+  this check. The failed lane keeps the regenerated file as its `config-schema`
+  artifact. Download that file and commit it.
+
+The [pin-update recipe](../../../.agents/skills/oce-cookbook/references/update-openclaw-pin.md)
+regenerates the file from a local image. See the
+[schema flow](../../flows/agent-configuration-schema.md) for the implementation.
