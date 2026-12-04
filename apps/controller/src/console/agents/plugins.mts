@@ -127,6 +127,7 @@ interface PluginEditorOptions {
   onState(
     state: Pick<PluginDraft, "dirty" | "outcomeUnknown" | "reloadRequired"> & { saving: boolean },
   ): void;
+  onAccountAttached(plugins: NonNullable<PluginAgent["plugins"]>, configurationId: string): void;
   /** Receives the confirmed PATCH response. */
   onSaved(savedAgent: Readonly<Record<string, unknown>>): void;
   onReload(): void;
@@ -211,6 +212,7 @@ export function renderAgentPlugins(
     draft,
     path,
     onState,
+    onAccountAttached,
     onSaved,
     onReload,
     savedNotice = "",
@@ -418,13 +420,21 @@ export function renderAgentPlugins(
         };
         pending = false;
         updateState();
-        if (!stage(sourceId)) {
+        // Stage the same binding in the clean editor text. The confirmed GET can reorder
+        // keys, and the live draft can contain other edits that have not been saved.
+        const cleanPlugins: unknown = JSON.parse(initialText);
+        const cleanSelection = isPluginSelections(cleanPlugins)
+          ? cleanPlugins[slot.pluginId]
+          : undefined;
+        if (!cleanSelection || !stage(sourceId)) {
           reloadRequired = true;
           return "Account attached. Reload plugin selections to reconcile your draft.";
         }
+        bindPluginAccount(cleanSelection, slot, sourceId);
         baseline.plugins = confirmedPlugins;
-        initialText = JSON.stringify(confirmedPlugins, null, 2);
+        initialText = JSON.stringify(cleanPlugins, null, 2);
         agent = { ...agent, plugins: confirmedPlugins };
+        onAccountAttached(confirmedPlugins, baseline.configurationId);
         return connectionNotice.message;
       } catch (cause) {
         const { status } = requestFailure(cause);

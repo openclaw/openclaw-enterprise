@@ -7,18 +7,22 @@ import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { ANY_EXECUTABLE, type PluginDesiredState } from "../../packages/contracts/src/index.ts";
+import {
+  ANY_EXECUTABLE,
+  ConfigurationValidationError,
+  type PluginDesiredState,
+} from "../../packages/contracts/src/index.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "../helpers/default-users-iam.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
-import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { openShellProviderStoreClient } from "./sandbox-driver-credential-fixture.ts";
+import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
@@ -56,7 +60,6 @@ test(
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     // Exercise the selected native Drivers with controlled OpenShell transport.
-    const providerClient = openShellProviderStoreClient();
     const installation = {
       ...buildSandboxInstallation(),
       runtime: { nativeWorkerSupport: "custom-image" },
@@ -90,7 +93,7 @@ test(
       computeId: controller.selectedDriver("compute").id,
       tokenServiceId: "occ",
       core,
-      gatewayClient: completeOpenShellGatewayClient(providerClient),
+      gatewayClient: workspaceGatewayClient(),
     });
     assert.ok(runtime.credentialDeliveryRegistration);
     assert.equal(Object.hasOwn(runtime.installation.drivers, "credential_gateway"), false);
@@ -145,7 +148,7 @@ test(
       secrets: {},
     });
     assert.equal(oldEnrollment.statusCode, 400, oldEnrollment.body);
-    assert.match(oldEnrollment.body, /through TokenService/);
+    assert.equal(oldEnrollment.json().error.code, "INVALID_REQUEST");
 
     const pat = "at-codex-pat-integration";
     const enrolled = await request("POST", `${base}/credential-sources`, {
@@ -316,5 +319,95 @@ test(
     assert.equal(apiKey.statusCode, 201, apiKey.body);
     const modelOnly = await deployAgent("API key Agent", undefined, apiKey.json().data.id);
     assert.deepEqual(modelOnly.sandboxPolicy?.defaults, revision.sandboxPolicy.defaults);
+
+    // Hosted Codex PAT deployments must still qualify declared artifact rules and refuse a
+    // misconfigured Installation rule that grants read_write access.
+    const writableInstallation = {
+      ...buildSandboxInstallation(),
+      runtime: { nativeWorkerSupport: "custom-image" },
+    };
+    Object.assign(writableInstallation.drivers, {
+      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+    });
+    const writableSandboxPolicy = writableInstallation.drivers.sandbox.configuration.policy;
+    const writableArtifactRule = {
+      ...artifactRule,
+      endpoints: [{ ...artifactRule.endpoints[0]!, access: "read_write" }],
+    };
+    Object.assign(writableSandboxPolicy, {
+      networkPolicies: [...writableSandboxPolicy.networkPolicies, writableArtifactRule],
+      codexArtifactRuleNames: [writableArtifactRule.name],
+    });
+    const writableRuntime = await loadSelectedOpenShellAgentInstallation(t, {
+      installation: writableInstallation,
+      computeId: controller.selectedDriver("compute").id,
+      tokenServiceId: "occ",
+      core,
+      gatewayClient: workspaceGatewayClient(),
+    });
+    const writableNative = new OpenClawController(controller.installation, {
+      state,
+      ...installationControllerOptions(writableRuntime.installation),
+      credentialSourceDelivery: credentialSourceDeliveryBinding(writableRuntime),
+      namespaceLifecycleBindings: writableRuntime.namespaceLifecycleBindings,
+      sandboxNetworkPolicyCeiling: [],
+      iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
+      backends: writableRuntime.installation.backend,
+      recordOperations: true,
+    });
+    for (const capability of ["iam", "configuration", "secret"] as const) {
+      const selected = controller.selectedDriver(capability);
+      writableNative.registerDriver(selected);
+      writableNative.selectDriver(capability, selected.id);
+    }
+    writableNative.registerDriver(writableRuntime.computeDriver);
+    writableNative.selectDriver("compute", writableRuntime.computeDriver.id);
+    assert.equal(
+      await writableNative.activateTokenServiceInstance("occ", storeIdentity),
+      instanceId,
+    );
+    writableNative.registerDriver(tokenService);
+    writableNative.selectDriver("token_service", tokenService.id);
+    installSelectedSandboxDrivers(writableNative, writableRuntime);
+    assert.ok(writableRuntime.pluginDrivers);
+    writableNative.installPluginDrivers(writableRuntime.pluginDrivers);
+    const writableApp = createApp(writableNative);
+    const writableAgent = await inject(
+      "POST",
+      `${base}/agents`,
+      {
+        name: "Hosted plugin writable artifact Agent",
+        executionMode: "dedicated",
+        configurationId,
+        harnessAuth: { method: "credential_source", sourceId },
+        credentialSources: [{ sourceId }],
+        plugins: { [linear]: { enabled: true } },
+      },
+      writableApp,
+    );
+    assert.equal(writableAgent.statusCode, 201, writableAgent.body);
+    const writableAgentId: string = writableAgent.json().data.id;
+    await assert.rejects(
+      writableNative.deployAgent(
+        principal.id,
+        { namespaceId, agentId: writableAgentId },
+        resolveApprovedHarness,
+      ),
+      (error: unknown) =>
+        error instanceof ConfigurationValidationError &&
+        error.error.details[0]?.path === "/policy/codexArtifactRuleNames",
+    );
+    const refusedDeploy = await inject(
+      "POST",
+      `${base}/agents/${writableAgentId}/deploy`,
+      undefined,
+      writableApp,
+    );
+    assert.equal(refusedDeploy.statusCode, 500, refusedDeploy.body);
+    assert.equal(refusedDeploy.json().error.code, "INTERNAL_ERROR");
+    assert.deepEqual(
+      await state.read((view) => view.revisions.listRevisions(namespaceId, writableAgentId)),
+      [],
+    );
   },
 );

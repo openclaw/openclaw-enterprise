@@ -383,7 +383,7 @@ function permissionDescription(
         return `Requires ${action} permission on the ${name} when the request changes the Agent's saved gatewayManagedMode setting.`;
       }
       if (condition === "github_app_client_selection") {
-        return `Requires ${action} permission on the ${name} when selecting or changing the Agent's GitHub App Client.`;
+        return `Requires ${action} permission on the ${name} to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment.`;
       }
       if (condition === "github_app_source_for_deployment") {
         return `Requires ${action} permission on the exact ${name} used for the Agent's saved GitHub App repository access.`;

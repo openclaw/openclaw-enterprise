@@ -19,6 +19,7 @@ override grants, and one action never implies another. See
 | `administer`         | Run Installation administration, access the exact Agent’s native admin UI, or read its runtime log text. It does not imply `read`, `deploy`, or other actions.                                                                  |
 | `publish_plugins`    | Preview and publish a plugin release in one Namespace.                                                                                                                                                                          |
 | `read_logs`          | Read the exact Agent’s runtime log text without `administer`. Not granted by bootstrap; grant it through a Namespace Role.                                                                                                      |
+| `manage_policy`      | Change sandbox policy additions or request live application on the exact Agent. See [policy authority](../sandbox-policies.md#authority-and-admission) for the other required permissions.                                      |
 | `read_audit`         | Read selected audit metadata for one Agent. Requires a direct AccessBinding on the Agent and a human session.                                                                                                                   |
 | `read_audit_content` | Open a linked user message, tool argument summary, or classifier reason. Requires a human session and direct grants for both `read_audit` and `read_audit_content` on the Agent.                                                |
 
@@ -147,8 +148,11 @@ operation was not authorized.`
   bound Secret and `credential_source:operate` on each source. The deploy
   [writes the missing grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
   for each source the caller can operate.
-- Selecting or changing an Agent's GitHub App Client requires
-  `installation:administer`. Deploying the saved GitHub access also requires
+- GitHub App administration, optional Installation limits, Namespace grants and
+  assigning or changing an Agent's Client require `installation:administer`. This
+  also covers changing or clearing a Console-managed GitHub installation.
+  An authorized Agent editor can choose repositories
+  for the assigned Client and account within Namespace policy. Deploying the saved GitHub access also requires
   `agent:manage_policy` and `sandbox_policy:read` and `update`. The caller needs
   `credential_source:operate` on the Source and `credential_source:create` in the
   Namespace if deployment needs to create one.
@@ -195,12 +199,13 @@ operation was not authorized.`
 
 The [Namespace policy API](../authorization.md#manage-namespace-policy) accepts
 the per-kind actions in the table above on `agent`, `agent_revision`,
-`configuration`, `credential_source`, `preset`, `secret`, and `service_account`,
-except `create`.
+`configuration`, `credential_source`, `preset`, `sandbox_policy`, `secret`, and
+`service_account`, except `create`.
 It refuses, with `400 INVALID_REQUEST`, a Role with a combination no operation
 checks, such as `secret:read_logs` or `configuration:deploy`, because it would
 grant nothing, and a Role with any `create` Permission, which no exact-resource
-binding can grant. On `namespace` it accepts only `read`.
+binding can grant. On the exact Namespace in the request path, a Role can
+grant `read` or `publish_plugins`.
 It can bind an existing human Principal or a Namespace-local ServicePrincipal
 to an existing exact resource, including the path Namespace itself. Exact
 Namespace access does not grant access to child resources.
