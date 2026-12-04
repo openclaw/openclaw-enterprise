@@ -8,7 +8,7 @@ import { channelEgressOptions, installChannelFleet } from "../helpers/channel-eg
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
 import { gatewaySourceWorkerFixture } from "./postgres-worker-credential-scenarios.ts";
 
@@ -254,7 +254,7 @@ test(
     const revision = await deploy();
     placeholder.id = revision.id;
     await fixture.start(compute, { transformDrivers: () => runtime });
-    await waitFor("reserved listener credential to be cleared", () => writes.length >= 2);
+    await waitUntil("reserved listener credential to be cleared", () => writes.length >= 2);
     assert.ok(
       isDeepStrictEqual(writes.slice(0, 2), [
         { state: "reserved", data: { credential: Buffer.from(value).toString("base64") } },
