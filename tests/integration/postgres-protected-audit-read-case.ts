@@ -77,7 +77,8 @@ export async function checkProtectedReads(
   assert.equal((await app.inject({ method: "GET", url: contentPath })).statusCode, 401);
   assert.equal((await inject("GET", contentPath)).statusCode, 403);
   const iam = `/namespaces/${namespace.id}/iam`;
-  const grant = async (action: "read_audit" | "read_audit_content") => {
+  const grant = async (action: "read_audit" | "read_audit_content", subject = target) => {
+    const iam = `/namespaces/${subject.namespace.id}/iam`;
     const role = await inject("POST", `${iam}/roles`, {
       permissions: [{ action, resourceKind: "agent" }],
     });
@@ -87,11 +88,18 @@ export async function checkProtectedReads(
       subjectId: principal.id,
       roleId: role.json().data.id,
       resourceKind: "agent",
-      resourceId: agent.id,
+      resourceId: subject.agent.id,
     });
     assert.equal(binding.statusCode, 201, binding.body);
     return binding.json().data.id as string;
   };
+  const onlyContent = await grant("read_audit_content");
+  assert.equal(
+    (await inject("GET", contentPath)).statusCode,
+    403,
+    "a content grant never replaces metadata permission",
+  );
+  assert.equal((await inject("DELETE", `${iam}/access-bindings/${onlyContent}`)).statusCode, 204);
   await grant("read_audit");
   const page = await inject("GET", `${base}?limit=100`);
   assert.equal(page.statusCode, 200, page.body);
@@ -112,6 +120,18 @@ export async function checkProtectedReads(
   );
   const contentBinding = await grant("read_audit_content");
   assert.equal((await inject("GET", `${base}/aud_${randomUUID()}/content/${ref}`)).statusCode, 404);
+  const sibling = await fixture.deployAgent("Other permitted audit target");
+  await grant("read_audit", sibling);
+  await grant("read_audit_content", sibling);
+  const otherBase = `/namespaces/${sibling.namespace.id}/agents/${sibling.agent.id}/audit-events`;
+  assert.equal((await inject("GET", otherBase)).statusCode, 200);
+  const wrongTarget = await inject("GET", `${otherBase}/${id}/content/${ref}`);
+  assert.equal(
+    wrongTarget.statusCode,
+    404,
+    "a real event and reference cannot be read under a different permitted Agent",
+  );
+  assert.equal(wrongTarget.body.includes("private protected message"), false);
   const migrator = new pg.Client({ connectionString: migrationUrl });
   await migrator.connect();
   let readRequestId: string;
@@ -161,6 +181,15 @@ export async function checkProtectedReads(
     await expiry.query(
       "UPDATE occ.audit_content_descriptors SET expires_at=clock_timestamp()-interval '1 second' WHERE ref=$1",
       [ref],
+    );
+    assert.equal(
+      (await expiry.query("SELECT 1 FROM occ.audit_content_payloads WHERE ref=$1", [ref])).rowCount,
+      1,
+    );
+    assert.equal(
+      (await inject("GET", contentPath)).statusCode,
+      404,
+      "expiry applies even before the cleanup job runs",
     );
     await expiry.query("SELECT occ.expire_audit_content(100)");
   } finally {
