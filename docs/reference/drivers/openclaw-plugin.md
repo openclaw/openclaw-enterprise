@@ -45,6 +45,10 @@ Compute uses `plugins install --no-enable`, refreshes the native registry, and
 checks the plugin ID, package name, version, integrity, and resolved source path
 before applying the selected policy. A runtime without `--no-enable` cannot
 prepare the package. Identity or integrity failure prevents Gateway startup.
+Deploy matching controller and runtime images for Dedicated OpenClaw. If a
+retained Sandbox has a different worker startup command, stop the Agent and
+deploy a new revision. This also applies to Agents without Google.
+
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
 It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
@@ -147,11 +151,9 @@ Authorize the **whole operation**. Google enforces the token's permissions.
 OpenShell does not check Google query parameters, headers or bodies against
 the operation map. A CLI flag cannot restrict what another call can request.
 For example, a full Gmail message can contain MIME attachments. A write
-endpoint could accept different payloads or a method override. Port 443 alone cannot require TLS on OpenShell 0.1.11. Use verified
-HTTPS clients. Leave the account disconnected if you need stricter controls.
-
-Deploy matching controller and runtime images. If a retained Sandbox has a
-different startup command, Stop the Agent and deploy a new revision. See
+endpoint could accept different payloads or a method override. Port 443 alone
+cannot require TLS on OpenShell 0.1.11. Use verified HTTPS clients. Leave the
+account disconnected if you need stricter controls. See
 [setup and verification](../../guides/topics/openclaw-plugins.md#deploy-and-verify).
 
 ## Limits

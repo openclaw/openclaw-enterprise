@@ -40,24 +40,31 @@ const googleActions = Object.values(googleCatalog.operations).flatMap(
   },
 );
 
+function googleRequest(
+  install: ManagedCliInstall,
+  { host, method, path }: { host: string; method: string; path: string },
+): PluginDeploymentNetworkRequirement["match"] {
+  return {
+    binary: install.binaryPath,
+    host,
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method, path },
+  };
+}
+
 function googleNetworks(
   install: ManagedCliInstall,
   purpose: "action" | "discovery",
 ): PluginDeploymentNetworkRequirement[] {
   const routes = purpose === "action" ? googleActions : googleDiscovery;
   const rules = new Map<string, PluginDeploymentNetworkRequirement>();
-  for (const { host, method, path } of routes) {
-    const id = `${purpose}:${host}:${method}:${path}`;
+  for (const route of routes) {
+    const id = `${purpose}:${route.host}:${route.method}:${route.path}`;
     rules.set(id, {
       id,
       toolId: install.executable,
       purpose: "invocation",
-      match: {
-        binary: install.binaryPath,
-        host,
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method, path },
-      },
+      match: googleRequest(install, route),
     });
   }
   return [...rules.values()];
@@ -89,8 +96,10 @@ export const googleWorkspaceCredentialPolicy = {
       template.mode === "manual" &&
       template.issuer === slot.issuer &&
       template.tokenUrl === slot.tokenEndpoint &&
-      googleNetworks(install, "action").some(
-        ({ match }) => intersectCredentialRequests([match], template.destinations).length > 0,
+      googleActions.some(
+        (route) =>
+          intersectCredentialRequests([googleRequest(install, route)], template.destinations)
+            .length > 0,
       )
     );
   },

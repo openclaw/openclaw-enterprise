@@ -5555,6 +5555,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       sandbox,
       context.revision,
       context.signal,
+      "withdraw",
     );
     const admitted = stagedCredentialPolicies(
       baseline,
@@ -5794,6 +5795,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     sandbox: OpenShellSandboxResponse,
     _revision: Readonly<AgentRevision>,
     _signal: AbortSignal,
+    _operation?: "withdraw",
   ): Promise<Readonly<Record<string, unknown>>> {
     const baseline = asRecord(sandbox.spec?.policy);
     if (baseline === undefined) {

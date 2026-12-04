@@ -81,17 +81,102 @@ function assertRetainedCommand(command: unknown, expected: string): void {
   assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
 }
 
+const collection = "/gmail/v1/users/me/messages";
+
+async function withGoogleRead(model: AgentRevision, path: string) {
+  const google = managedGoogleInstall;
+  const deployment = model.credentialDeployment!;
+  const googleSource = { ...deployment.bindings[0]!.sourceRef, id: "cs_google" };
+  const selection = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: google.releaseSha256,
+      credentials: { account: googleSource.id },
+    },
+  };
+  const description = await new OCCPluginDriver().describeDeployment({
+    plugin: { catalog: "driver", pluginId: google.id },
+    selection,
+    connections: { account: { default: googleSource } },
+  });
+  const account = description.credentials.account?.default;
+  assert.ok(account);
+  const reviewed = description.networkRequirements.find(
+    ({ id, match }) =>
+      account.requests.some((rule) => rule.networkRequirementId === id) &&
+      match.host === "gmail.googleapis.com" &&
+      match.requestPolicy?.type === "http" &&
+      match.requestPolicy.method === "GET" &&
+      match.requestPolicy.path === collection + "/**",
+  )?.match;
+  assert.ok(reviewed?.binary === google.binaryPath);
+  const gmail = {
+    host: reviewed.host,
+    port: 443,
+    path,
+    methods: ["GET"] as const,
+  };
+  const [googleRequest] = intersectCredentialRequests([reviewed], [gmail]);
+  assert.ok(googleRequest?.binary === google.binaryPath);
+  const discovery = description.networkRequirements
+    .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
+    .map(({ match }) => match);
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: JSON.stringify(["plugin", google.id, "account", "default"]),
+    sourceRef: account.sourceRef,
+    consumer: {
+      kind: "plugin",
+      pluginId: google.id,
+      requirement: "account",
+      connection: "default",
+    },
+    projection: account.projection,
+  };
+  const tokenServiceInstanceId = model.credentialSources?.[0]?.tokenServiceInstanceId;
+  assert.ok(tokenServiceInstanceId);
+  const pluginSource = {
+    sourceId: pluginBinding.sourceRef.id,
+    sourceType: "oauth2-refresh-token" as const,
+    tokenServiceInstanceId,
+  };
+  const revision: AgentRevision = {
+    ...model,
+    plugins: {
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      plugins: { [google.id]: selection },
+    },
+    credentialSources: [...model.credentialSources!, pluginSource],
+    credentialDeployment: {
+      ...deployment,
+      networkAccessPolicy: {
+        allowed: [...deployment.networkAccessPolicy.allowed, googleRequest, ...discovery],
+      },
+      bindings: [...deployment.bindings, pluginBinding],
+      injectionPolicies: [
+        ...deployment.injectionPolicies,
+        {
+          bindingRef: pluginBinding.bindingRef,
+          allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
+        },
+      ],
+    },
+  };
+  return { revision, gmail, googleRequest, pluginBinding, pluginSource };
+}
+
 async function stagedModelFixture({
   mode,
   nativeSourceOwner,
   harnessId,
   agentGrant,
+  googleList = false,
   configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
   mode: "service" | "legacy";
   nativeSourceOwner: boolean;
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
+  googleList?: boolean;
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
   const gateway = workspaceGatewayClient();
@@ -138,7 +223,7 @@ async function stagedModelFixture({
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
   };
-  const revision: AgentRevision = {
+  const model: AgentRevision = {
     ...completeSandboxRevision(fixture.revision, {
       method: "credential_source",
       sourceId: binding.sourceRef.id,
@@ -173,6 +258,7 @@ async function stagedModelFixture({
       ],
     },
   };
+  const revision = googleList ? (await withGoogleRead(model, collection)).revision : model;
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   const live = { policy: {} as Record<string, unknown>, version: 1 };
   gateway.createSandbox = async (request) => {
@@ -213,6 +299,59 @@ async function stagedModelFixture({
     modelTarget,
     sandbox,
   };
+}
+
+export async function verifyManagedGoogleWithdrawal(): Promise<void> {
+  const { gateway, driver, revision, context, live, modelTarget, sandbox } =
+    await stagedModelFixture({
+      mode: "service",
+      nativeSourceOwner: true,
+      harnessId: "openclaw",
+      agentGrant: false,
+      googleList: true,
+    });
+  const bindings = revision.credentialDeployment!.bindings;
+  const providers = bindings.map(({ sourceRef }) => openShellProviderName(sourceRef.id));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: { ...sandbox.spec!, providers: [...(sandbox.spec!.providers as string[]), ...providers] },
+  });
+  const snapshot = revision.sandboxPolicy!;
+  await driver.applyNetworkPolicy(context, {
+    snapshot,
+    expectedProviderVersion: sandbox.resourceVersion!,
+    operationId: revision.id,
+  });
+  const rules = live.policy.network_policies as Record<
+    string,
+    { endpoints: { path?: string; deny_rules?: unknown }[] }
+  >;
+  const list = Object.values(rules)
+    .flatMap(({ endpoints }) => endpoints)
+    .find(({ path }) => path === collection);
+  assert.ok(list?.deny_rules);
+  gateway.getSandboxConfig = async (workspace) => ({
+    workspace,
+    policy: live.policy,
+    version: live.version,
+    configuration_admitted: true,
+  });
+  const withdraw = () =>
+    driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, bindings[1]!.bindingRef);
+  // Only the earlier list policy can omit the denial. A changed path still blocks withdrawal.
+  list.path = "/gmail/v1/users/me/threads";
+  await assert.rejects(withdraw(), /differs from the admitted credential routes/);
+  list.path = collection;
+  delete list.deny_rules;
+  await assert.rejects(
+    driver.observeNetworkPolicy(context, snapshot),
+    /differs from its admitted baseline/,
+  );
+  await withdraw();
+  const next = live.policy.network_policies as typeof rules;
+  const paths = Object.values(next).flatMap(({ endpoints }) => endpoints.map(({ path }) => path));
+  assert.ok(!paths.includes(collection));
+  assert.ok(paths.includes("/v1/responses"));
 }
 
 export async function verifyManagedCodexModelPolicy(): Promise<void> {
@@ -1428,108 +1567,44 @@ ${NATIVE_WORKER_ENTRYPOINT}
     consumer: { kind: "model" as const, providerId: "openai" },
     projection: { environment: "OPENAI_API_KEY" },
   };
-  const google = managedGoogleInstall;
-  const googleSource = { ...binding.sourceRef, id: "cs_google" };
+  const { revision, gmail, googleRequest, pluginBinding, pluginSource } = await withGoogleRead(
+    {
+      ...base,
+      credentialSources: [
+        { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
+      ],
+      executionAdmission: { version: 8, mode: "standalone" },
+      sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
+      credentialDeployment: {
+        driver: {
+          id: driver.id,
+          implementation: driver.implementation,
+          configurationId: "a".repeat(64),
+        },
+        proxyDriverId: driver.id,
+        networkAccessPolicy: {
+          allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
+        },
+        bindings: [binding],
+        injectionPolicies: [
+          {
+            bindingRef: binding.bindingRef,
+            allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+          },
+        ],
+      },
+    },
+    collection + "/**",
+  );
   // ExecSandbox supplies the installed Provider keys. Only the admitted aliases may reach launch.
   const modelKey = nativeSourceOwner
     ? openShellSourceCredentialEnvironment(modelSourceId)
     : "OPENAI_API_KEY";
   const pluginKey = nativeSourceOwner
-    ? openShellSourceCredentialEnvironment(googleSource.id)
+    ? openShellSourceCredentialEnvironment(pluginSource.sourceId)
     : "GOG_ACCESS_TOKEN";
   const fresh = "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey;
   const freshPlugin = "openshell:resolve:env:s" + "b".repeat(64) + "_" + pluginKey;
-  const selection = {
-    enabled: true,
-    driverPolicy: {
-      releaseSha256: google.releaseSha256,
-      credentials: { account: googleSource.id },
-    },
-  };
-  const description = await new OCCPluginDriver().describeDeployment({
-    plugin: { catalog: "driver", pluginId: google.id },
-    selection,
-    connections: { account: { default: googleSource } },
-  });
-  const account = description.credentials.account?.default;
-  assert.ok(account);
-  const collection = "/gmail/v1/users/me/messages";
-  const reviewed = description.networkRequirements.find(
-    ({ id, match }) =>
-      account.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === "gmail.googleapis.com" &&
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === collection + "/**",
-  )?.match;
-  assert.ok(reviewed?.binary === google.binaryPath);
-  // Keep an earlier list-only revision for withdrawal across a controller upgrade.
-  const gmail = {
-    host: reviewed.host,
-    port: 443,
-    path: nativeSourceOwner ? collection + "/**" : collection,
-    methods: ["GET"] as const,
-  };
-  const [googleRequest] = intersectCredentialRequests([reviewed], [gmail]);
-  assert.ok(googleRequest?.binary === google.binaryPath);
-  const discovery = description.networkRequirements
-    .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
-    .map(({ match }) => match);
-  const pluginBinding: DeploymentCredentialBinding = {
-    bindingRef: JSON.stringify(["plugin", google.id, "account", "default"]),
-    sourceRef: account.sourceRef,
-    consumer: {
-      kind: "plugin",
-      pluginId: google.id,
-      requirement: "account",
-      connection: "default",
-    },
-    projection: account.projection,
-  };
-  const pluginSource = {
-    sourceId: pluginBinding.sourceRef.id,
-    sourceType: "oauth2-refresh-token" as const,
-    tokenServiceInstanceId: "tokens",
-  };
-  const revision: AgentRevision = {
-    ...base,
-    plugins: {
-      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-      plugins: { [google.id]: selection },
-    },
-    credentialSources: [
-      { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId: "tokens" },
-      pluginSource,
-    ],
-    executionAdmission: { version: 8, mode: "standalone" },
-    sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
-    credentialDeployment: {
-      driver: {
-        id: driver.id,
-        implementation: driver.implementation,
-        configurationId: "a".repeat(64),
-      },
-      proxyDriverId: driver.id,
-      networkAccessPolicy: {
-        allowed: [
-          { binary: grant.binary, host: grant.host, ports: grant.ports },
-          googleRequest,
-          ...discovery,
-        ],
-      },
-      bindings: [binding, pluginBinding],
-      injectionPolicies: [
-        {
-          bindingRef: binding.bindingRef,
-          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
-        },
-        {
-          bindingRef: pluginBinding.bindingRef,
-          allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
-        },
-      ],
-    },
-  };
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
   const setup = {
     id: "staged-initial-workspace",
@@ -2064,7 +2139,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     resourceVersion: "1",
   });
   const pluginProvider = nativeSourceOwner
-    ? openShellProviderName(googleSource.id)
+    ? openShellProviderName(pluginSource.sourceId)
     : openShellCredentialProviderName(pluginBinding);
   assert.notEqual(pluginProvider, provider);
   gateway.providers.set(pluginProvider, {
@@ -2133,7 +2208,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   );
   const gmailEndpoint = compiledEndpoints.find((endpoint) => endpoint.path === gmail.path);
   assert.ok(gmailEndpoint);
-  const reads = (nativeSourceOwner ? [collection, gmail.path] : [collection]).map((path) => ({
+  const reads = [collection, gmail.path].map((path) => ({
     method: "GET",
     path,
   }));
@@ -2213,24 +2288,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
     ),
   );
   const activeVersion = policyVersion;
-  // Older literal reads can lack the HEAD denial. Subtree reads always required it.
-  // Refuse any other drift before changing the loaded policy.
+  // A subtree without the HEAD denial has drifted. Refuse to overwrite it.
   const originalDenials = gmailEndpoint.deny_rules;
-  if (nativeSourceOwner) {
-    Reflect.deleteProperty(gmailEndpoint, "deny_rules");
-  } else {
-    gmailEndpoint.deny_rules = [{ method: "GET", path: gmail.path }];
-  }
+  Reflect.deleteProperty(gmailEndpoint, "deny_rules");
   await assert.rejects(
     driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef),
     /differs from the admitted credential routes/,
   );
   assert.equal(policyVersion, activeVersion);
-  if (nativeSourceOwner) {
-    gmailEndpoint.deny_rules = originalDenials;
-  } else {
-    Reflect.deleteProperty(gmailEndpoint, "deny_rules");
-  }
+  gmailEndpoint.deny_rules = originalDenials;
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.deepEqual(policyRevision, { ...activePolicy, network_policies: retainedNetworks });
   assert.equal(policyVersion, activeVersion + 1);
