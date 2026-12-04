@@ -46,8 +46,7 @@ go build -trimpath -o bin/occ ./cmd/occ
 ```
 
 The first start builds and imports both images unless you selected published
-images. With no build cache, the runtime build first compiles Node.js from
-source, which takes 15-60 minutes or longer depending on CPUs and memory; later
+images. With no build cache, the runtime build can take several minutes; later
 starts reuse the cache. Wait for `OpenClaw Enterprise development stack is ready.`
 and `Deployment: Kubernetes only`. The
 command prints the browser console URL and CA certificate, then the API URL,
