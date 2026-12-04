@@ -8,6 +8,10 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
+- 2026-12-04 03:09: Bound Docker DNS probe cleanup. (authoring-run/ede6d1df-bc40-46e9-993e-a9035b9228e1 - ab46d53ff7060f3580c45b67a2062912967e7cf9)
+
+- 2026-12-04 02:52: Keep Docker Desktop DNS discovery and rollback in both profiles. (authoring-run/dda9a307-1097-42af-a109-1787437efe6e - c5c0fa2278e73b3e5346512b64cea0503fcc61d6)
+
 - 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
 
 - 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.

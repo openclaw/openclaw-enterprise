@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-03
-last_updated_session: authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331
+updated: 2026-12-04
+last_updated_session: authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579
 ---
 
 # Credential source lifecycle flow
@@ -61,29 +61,36 @@ graph TD
 
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
 
-OpenShell TokenService enforces the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
+Installation startup rejects retired `credential_gateway` and `credential_refresh`
+Backend members (`packages/occ/src/backends.ts:validateOpenShellBackend`).
 
-Ordinary metadata reads need a Sandbox network rule; the [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
+[Production startup](production-startup.md) accepts OpenShell TokenService. The
+Driver checks the [credential size limit](../reference/credential-sources/openshell.md#static-sources)
+before importing profiles or changing Providers.
 
-For confidential OAuth or GitHub App Clients in OpenShell custody, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) identifies the Workspace. OCC locks the Client through publication and records the Secret ID. The Driver checks both IDs before use. Worker removes matching orphans without reading values; possible late writes retain reservations until cleanup or confirmed Workspace removal.
+Public metadata uses a separate Sandbox rule. The [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is retired.
 
-For Template consent, OCC checks the selected owner’s renewal support before
-offering a Client. The OpenShell preview uses
-`apps/controller/src/drivers/token-service/openshell/refresh.ts:supportsOpenShellRenewal`.
-[Source metadata](../reference/credential-sources.md#read-and-list-sources)
-retains the original Template version and Client.
-[Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if that version lacks configuration.
+For confidential OAuth and GitHub Apps, [OpenShell](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts)
+checks Workspace and Secret IDs. OCC locks the Client through publication and
+records the Secret ID. Worker removes orphans without reading values. Possible
+late writes retain reservations until cleanup or confirmed Workspace removal.
 
-Both Drivers use [`buildOAuthSource`](../../apps/controller/src/drivers/token-service/source-metadata.ts)
-to record the account, consent and scopes.
-In [`OpenShellTokenServiceDriver.enrollOAuth`](../../apps/controller/src/drivers/token-service/openshell/driver.ts),
-the Driver commits the Provider identity on a registering Source. In a second
-transaction, the Driver and [Provider store](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
-check the same Workspace, Provider and Client before enabling renewal. The
-Gateway can then refresh independently. The [Driver guide](../../apps/controller/src/drivers/token-service/openshell/README.md)
-explains how the files divide this work.
+For [Template consent](connection-templates.md), `packages/occ/src/oauth-consent.ts:matchesConnection`
+checks scope, method, issuer and token URL. Both Drivers accept Installation
+or Namespace public Clients. [Source metadata](../reference/credential-sources.md#read-and-list-sources)
+pins the Client and Template version.
+[Reconnect](../reference/connection-templates.md#reconnect-an-incompatible-grant) if unconfigured.
 
-A TokenService Driver can return a `registering` OAuth Source. In `packages/occ/src/oauth-consent.ts:publishOAuthSource`, OCC rechecks the caller’s session and permissions, then atomically records consent, applies any creator binding and publishes `ready`. Browser consent grants the owner exact Source access; device login uses any configured creator role. If publication fails, Agents cannot use the Source. An administrator can retire it.
+Both Drivers [record](../../apps/controller/src/drivers/token-service/source-metadata.ts)
+account, consent and scopes. [OpenShell enrollment](../../apps/controller/src/drivers/token-service/openshell/driver.ts)
+commits Provider identity, then [rechecks](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
+Workspace, Provider and Client before enabling [Gateway renewal](../reference/credential-sources/openshell.md#oauth-accounts)
+with the saved URL and MCP resource.
+
+`packages/occ/src/oauth-consent.ts:publishOAuthSource` rechecks session and authority,
+then atomically records consent, grants creator access and publishes `ready`.
+Browser consent grants exact Source access. Device login uses its configured role.
+Failed registrations remain unusable but removable.
 
 #### Device authorization and configuration
 
@@ -101,13 +108,13 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 OCC checks Source readiness, owner, Namespace, and caller and Agent permissions.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants and derived requests must fit the Installation ceiling. A matching plaintext request can still receive the key on OpenShell.
+OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
 
 [Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a different Source, a Sandbox and a Static Template or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each direct binding names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests. OAuth also requires active matching consent.
 
 OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use direct routes (`binary: "/**"`) without a saved Agent network rule. HTTP rules replace port 443 on exact hosts and keep approved model requests. Admission rejects covering wildcards and conflicting `HEAD` grants on new revisions. The compiler denies `HEAD` on direct `GET`-only routes, including subtree bases. Proxy verifies denials. Saved policies still compile for withdrawal and Stop. REST Plugin `GET` permits `HEAD`. Static or manual OAuth Templates specifying methods must cover `HEAD` on that host, port and full path.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
 - [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
 
 OCC rechecks model, Plugin and direct Template versions together, then the selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit. Version mismatches return `409`. The revision stores the versions and approved requests. Changing those requests requires a new deployment.
@@ -127,7 +134,7 @@ For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/con
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`. Box reloads OAuth from `-refresh`. Each complete mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
-For one stock executable, admission freezes [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat) within the Installation ceiling. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add exact requests for managed PATs. Both use placeholders. Worker projects trusted OAuth account metadata.
+For every Sandbox process, admission freezes [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat). [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add exact requests for managed PATs. Both use placeholders. Worker projects trusted OAuth account metadata.
 
 Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks the full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from the Agent revision and Sandbox resource version. Compute waits for Sandbox policy and Proxy readiness.
 
@@ -145,7 +152,7 @@ On Stop, Compute deletes the Sandbox and retains the saved target until Proxy co
 
 OCC checks exact `agent:operate`, records withdrawal and queues reconciliation; Worker rechecks the requester.
 
-On OpenShell, Sandbox verifies the reduced injection policy and preserves independent, non-overlapping network grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the binding from its recorded target and confirms a `REVOKED` receipt or Sandbox absence. Unconfirmed removal remains pending with `DEPENDENCY_UNAVAILABLE`.
+On OpenShell, [withdrawal](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts) preserves independent grants and rejects overlaps. Only withdrawal accepts an older literal Plugin read without its `HEAD` denial. If the read stays, the Sandbox adds the denial. Proxy detaches the binding from its recorded target and confirms a `REVOKED` receipt or Sandbox absence. Unconfirmed removal remains pending with `DEPENDENCY_UNAVAILABLE`.
 
 On Box, withdrawing the model Source blocks new OCC HTTP chats. Withdrawing only a direct or GitHub Source leaves the model eligible for chat. After any withdrawal, refresh checks refuse delivery for every Source on that revision. The Pod can still use cached material. Stop Agent and confirm the Pod and its copies are gone to complete withdrawal.
 
@@ -184,14 +191,16 @@ Delivery failure leaves committed material in custody. PATCH audits the update a
 
 #### Issue and renew a GitHub installation token
 
-[Register the Client](../../packages/occ/src/credential-client-administration.ts) with the [registry token URL](../../apps/controller/src/drivers/repo/github/access/registry.ts), preserved across key rotation. Before granting access, use `repositories: []` without `installationAccess`.
+[Register the Client](../../packages/occ/src/credential-client-administration.ts) for the selected GitHub accounts or the installation in the configured registry. The Source references this Client for renewal. Agents never receive its key.
 
-Deployment checks Namespace readiness, registry, ceiling and Agent grants. Reuse requires matching TokenService, Client, App, installation, repositories and permissions. Read-only deployments request read access. One permission map covers all repositories; Sandboxes enforce routes.
+[Admission](agent-repository-credentials.md) resolves the installation, repositories and permissions. Reuse requires the same Namespace, TokenService, Client and scope. One permission map covers the token. Sandboxes enforce routes.
 
-- [OCC](../../apps/controller/src/drivers/token-service/occ/driver.ts) signs with its private key. The [issuer](../../apps/controller/src/drivers/token-service/github-app-issuer.ts) pins short-name owners, releases the database connection, and uses verified HTTPS and IDs, or verifies the installation owner with a signed request before minting by name. It checks repository identities, permissions, expiry and ceiling; saving rechecks Namespace and Client under lock. Ceiling violations and known save failures trigger best-effort revocation; uncertain commits do not. If the Source is absent from your list, ask a Namespace operator to verify registration before retrying. Deployment skips out-of-ceiling Sources and retires new grant mismatches.
-- [OpenShell](../../apps/controller/src/drivers/token-service/openshell/github-app.ts) records Provider ownership, Workspace Secret reference, repository IDs and permissions, then confirms issuance before publication. Gateway signs and renews; GitHub enforces scope. [Deployment](../../apps/controller/src/drivers/token-service/openshell/provider.ts) waits on temporary failures, immediately returns `GITHUB_APP_CONFIGURATION_REQUIRED` for configuration or reauthorization failures, and permits withdrawal.
+Before issuance, [OCC checks the scope](../../apps/controller/src/connections/github-app-enrollment.ts) against current grants. Each store locks the Client before publication. For Console grants it also compares the reviewed policy version under lock. Removing and restoring a grant during enrollment requires a new request.
 
-OCC scans every five seconds. Box starts renewal at half usable lifetime, bounded to 45–120 seconds; older receipts and other paths use 45 seconds. Locked renewal rechecks registry and ceiling and mints by verified ID. A new token needs 60 usable seconds; a different, shorter-lived or insufficient token defers renewal to 45 seconds, preserving usable scoped tokens. Delivery may miss expiry. Pending retries alternate with due minting; [Box delivery](../../apps/controller/src/composition/token-service.ts) remains pending for excluded routes. Proxy checks recipients.
+- [OCC](../../apps/controller/src/drivers/token-service/occ/driver.ts) releases the database connection before contacting GitHub. The [issuer](../../apps/controller/src/connections/github-app-issuer.ts) mints by ID or verifies the installation owner before minting by name. OCC checks IDs, permissions, expiry and repository limits. It attempts revocation after a known refusal. If the commit outcome is uncertain, verify registration before retrying.
+- [OpenShell](../../apps/controller/src/drivers/token-service/openshell/github-app.ts) records Provider ownership, Workspace Secret reference, repository IDs and permissions. OCC checks the version again before enabling independent renewal. The Gateway signs and renews. [Deployment](../../apps/controller/src/drivers/token-service/openshell/provider.ts) waits on temporary failures, returns `GITHUB_APP_CONFIGURATION_REQUIRED` for configuration or reauthorization failures, and permits withdrawal.
+
+OCC scans every five seconds. Box starts renewal at half usable lifetime, bounded to 45–120 seconds; older receipts and other paths use 45 seconds. Locked renewal rechecks repository grants and limits and mints by verified ID. A new token needs 60 usable seconds; a different, shorter-lived or insufficient token defers renewal to 45 seconds, preserving usable scoped tokens. Delivery may miss expiry. Pending retries alternate with due minting; [Box delivery](../../apps/controller/src/composition/token-service.ts) remains pending for excluded routes. Proxy checks recipients.
 
 TokenService saves a shorter deadline for the same token even on cancellation. For an expired or rejected token it closes local access before trying revocation. Proxy sends an inert replacement. On receipt the Pod daemon retires the old version and refuses Git and API lookups at expiry. Box may use its cache until refresh or provider refusal.
 
@@ -239,6 +248,12 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-04 20:20: Distinguish public Client metadata from confidential Workspace Secrets during renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
+- 2026-12-04 03:21: Trace Plugin HEAD denials and withdrawal of older rules. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
+- 2026-12-04 00:56: Link OpenShell custody to production startup. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
+
 - 2026-12-03 18:59: Reconcile OpenShell issuance with OCC Box renewal and rejected-grant recovery. (authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331 - 8f970020a1e93918b279bfdf16b479d36dd1a69a)
+
+- 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

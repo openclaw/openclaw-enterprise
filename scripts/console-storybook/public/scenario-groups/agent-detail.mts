@@ -673,14 +673,15 @@ export function createAgentDetailScenarios({
         path: `${revision}&tab=configuration`,
         deployed: true,
         readOnlyPermissionSummary: true,
+        rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
         description:
-          "The permission answer denies Configuration update, so a version's Configuration tab offers Open draft instead of Edit current Configuration. The draft it opens shows the saved JSON with no editor. The API still decides.",
+          "A viewer can inspect the saved version's Configuration, Plugins, Channels, and deployment without draft actions.",
         steps: [
-          "Find Open draft below the Configuration snapshot, and no Edit current Configuration.",
-          "Choose Draft repositories beside the snapshot heading. Check that the Repositories tab opens read-only. Use Back and check that Draft repositories has focus.",
-          "Choose Open draft: the draft opens read-only, with no Edit Configuration button.",
+          "Check View access and open View admitted native configuration.",
+          "Switch to Plugins and back to Configuration. Check that the draft actions and the Policy denials, Logs, and Access tabs are absent.",
+          "Open Workspace files and check that the file is readable with no Save action.",
         ],
-        gap: "The permission answer is simulated; the API still authorizes every save.",
+        gap: "Simulated permission and revision responses.",
       },
       agentHeaderActions: {
         group: "Pages/Agent detail",
@@ -1696,7 +1697,7 @@ export function createAgentDetailScenarios({
         name: "No eligible OAuth Client for a Plugin Template",
         rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
         description:
-          "The selected Template has no compatible Client. An Installation administrator can open the Template to copy its callback URL and register a Client.",
+          "The selected Template has no compatible Client. An Installation administrator can choose Register client on the Template row and copy its callback URL.",
         gap: "Client eligibility is simulated; this does not prove Namespace authorization or TokenService custody.",
       },
       pluginAccountConsentClientsLoading: {
