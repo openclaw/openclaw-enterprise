@@ -2870,6 +2870,15 @@ export class ControllerWorker {
     cleanupRevisionId: string,
     effect: RepositoryCleanupEffect,
   ): Promise<RepositoryCleanupSettlement> {
+    // A withdrawal can commit while we wait for the Namespace lock without changing the
+    // Namespace or Agent row. A final withdrawal scan needs a fresh snapshot after that wait.
+    const settleWithdrawals =
+      effect.runtime?.kind === "stopped"
+        ? this.retiredWithdrawalSettlement(effect.runtime.revision)
+        : undefined;
+    const queueOptions = settleWithdrawals
+      ? { ...this.queueOptions, readCommitted: true }
+      : this.queueOptions;
     return this.state.transactWithQueue(async (unit, queue) => {
       const expiry = effect.runtime?.kind === "expiry" ? effect.runtime : undefined;
       let { settled } = effect;
@@ -2891,7 +2900,7 @@ export class ControllerWorker {
           // Admission can record another withdrawal after the first retirement scan commits.
           // Close it under the same Namespace and Agent locks that clear the active pointer.
           if (agent.activeRevisionId === stoppedRevision.id) {
-            await this.settleRetiredBoxWithdrawals(unit, claim, stoppedRevision);
+            await settleWithdrawals?.(unit, claim);
           }
           await unit.agents.compareAndClearActiveRevision(
             claim.namespaceId,
@@ -3023,7 +3032,7 @@ export class ControllerWorker {
       }
       await queue.complete(claim, {});
       return { settled: true, code: "REPOSITORY_CLEANUP_COMPLETE" };
-    }, this.queueOptions);
+    }, queueOptions);
   }
 
   private async withdrawExpiredRepositoryAccess(
@@ -4023,15 +4032,23 @@ export class ControllerWorker {
     await this.retireRevisionCredentials(claim, revision);
   }
 
+  private retiredWithdrawalSettlement(revision: Readonly<AgentRevision>) {
+    // Box cannot detach staged credentials individually. Withdrawals remain pending
+    // until Compute confirms shutdown of the exact Pod and its projections.
+    const deployment = revision.credentialDeployment;
+    if (deployment?.driver.implementation !== "strands-box") {
+      return undefined;
+    }
+    return (unit: PlatformUnitOfWork, claim: ClaimedWork) =>
+      this.settleRetiredBoxWithdrawals(unit, claim, revision, deployment);
+  }
+
   private async settleRetiredBoxWithdrawals(
     unit: PlatformUnitOfWork,
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
+    deployment: NonNullable<AgentRevision["credentialDeployment"]>,
   ): Promise<void> {
-    const deployment = revision.credentialDeployment;
-    if (deployment?.driver.implementation !== "strands-box") {
-      return;
-    }
     if (
       revision.executionAdmission.version !== 8 ||
       deployment.bindings.length === 0 ||
@@ -4082,14 +4099,12 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
-    // Box cannot detach staged credentials individually. Withdrawals remain pending
-    // until Compute confirms shutdown of the exact Pod and its projections.
-    const deployment = revision.credentialDeployment;
-    if (deployment?.driver.implementation === "strands-box") {
+    const settleWithdrawals = this.retiredWithdrawalSettlement(revision);
+    if (settleWithdrawals) {
       await this.state.transactWithQueue(async (unit, queue) => {
         await this.lockClaimScope(unit, claim);
         requireClaimRenewal(await queue.heartbeat(claim));
-        await this.settleRetiredBoxWithdrawals(unit, claim, revision);
+        await settleWithdrawals(unit, claim);
       }, this.queueOptions);
     }
     const gatewaySources = gatewaySourceIds(revision);
