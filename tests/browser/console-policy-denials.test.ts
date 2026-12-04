@@ -16,7 +16,6 @@ import {
   hasFocus,
   login,
   newPage,
-  nextFrames,
   pathRequests,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
@@ -362,14 +361,16 @@ test("denial selection spans pages, keeps the inspected window, and requests app
   await tab.getByRole("button", { name: "Allow selected (5)", exact: true }).waitFor();
   const refreshed = page.waitForResponse(
     (response) =>
+      response.request().method() === "GET" &&
       response
         .url()
         .startsWith(`${fixture.origin}${agentPath}/deployments/${revision.id}/runtime/logs?`) &&
       !new URL(response.url()).searchParams.has("cursor"),
   );
   await tab.getByRole("button", { name: "Refresh denials", exact: true }).click();
-  await refreshed;
-  await nextFrames(page);
+  assert.equal((await refreshed).status(), 200);
+  // The response headers can arrive before the refreshed window replaces the old selection.
+  await tab.getByText("Loading policy denials…", { exact: true }).waitFor({ state: "hidden" });
   assert.equal(await tab.locator(".sandbox-selection-actions").isVisible(), false);
   assert.equal(await tab.getByRole("button", { name: /^Allow selected/ }).count(), 0);
   assert.equal(await tab.getByLabel(/^Select page/).isChecked(), false);
