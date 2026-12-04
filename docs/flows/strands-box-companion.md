@@ -190,7 +190,7 @@ token expiry); Pod projection can lag Secret writes.
 [Worker](../../apps/controller/src/worker.ts) fails and queues retirement in one transaction.
 So does a first activation stopped by a pending staged withdrawal (`CREDENTIAL_WITHDRAWN`), when
 retries end or at the convergence deadline. After a second lost lease the withdrawal stays pending
-until Stop or the next deployment.
+until Stop.
 
 After Compute confirms shutdown and credential removal, retirement and Stop settle late
 withdrawals (`WITHDRAWAL_REVISION_RETIRED`) under the Namespace and Agent locks before clearing

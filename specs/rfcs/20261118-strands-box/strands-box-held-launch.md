@@ -158,7 +158,7 @@ hardcoded implementation name—for staged retirement semantics:
   - Stale-lease recovery adds no rule. A published deployment that loses its final lease gets its
     one recovery pass through Worker, which applies the rule above.
   - Limit: after a second lost lease, the revision stays active with its withdrawal pending until
-    Stop or the next deployment, as for a withdrawal filed after activation.
+    Stop, as for a withdrawal filed after activation.
 - **Atomic late-withdrawal settlement.** After Compute confirms Pod and credential removal, both
   retirement cleanup and explicit Agent Stop re-scan pending staged withdrawals under the Namespace
   and Agent locks using a Read Committed snapshot and record `revoked`
