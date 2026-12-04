@@ -153,8 +153,8 @@ The saved draft and a deployed version show a read-only form. In the open
 editor, each edit calls `onChange` with a copy of the document. A text or
 number control also calls it as the reader types, without a redraw, so the
 unsaved-work guard of the page has the text before the control loses focus.
-An emptied box that removes its setting does so when the reader presses Enter
-or leaves the box, so the key keeps its place in the JSON. An emptied text box
+An emptied box that removes its setting does so at once. If the reader then
+types a value, the key keeps its place in the JSON. An emptied text box
 writes empty text when the schema accepts it. It removes the setting when the
 schema has a minimum length, a format, or a pattern that empty text does not
 match, and when the setting is a credential.

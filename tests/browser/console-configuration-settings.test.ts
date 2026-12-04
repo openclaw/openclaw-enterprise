@@ -398,13 +398,15 @@ test("Settings keeps what a reader typed when the next click changes the same li
   await viewButton(page, "Settings").click();
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
 
-  // A number that the reader empties and types again keeps its place in the JSON. The emptied
-  // box does not remove the key while the reader types, so the draft is the same text and a
+  // An emptied number box unsets the setting at once, so a reload asks first. A number that the
+  // reader then types again keeps its place in the JSON: the draft is the same text and a
   // reload does not ask.
   await search.fill("gateway.port");
   await search.press("Enter");
   const port = settingRow(page, "gateway.port").getByRole("spinbutton");
   await port.fill("");
+  assert.equal("port" in JSON.parse(await jsonEditor(page).inputValue()).gateway, false);
+  assert.equal(await asksBeforeUnload(page), true);
   await port.pressSequentially("18789");
   await port.press("Tab");
   assert.equal(await jsonEditor(page).inputValue(), draft);
