@@ -7,8 +7,6 @@ import {
 import type { ControllerOptions, ModelCredentialPreset } from "@openclaw-enterprise/occ";
 import { asRecord, splitModelRef } from "@openclaw-enterprise/utils";
 
-import { OPEN_SHELL_CODEX_BINARIES } from "../drivers/sandbox/openshell/codex-artifacts.ts";
-
 const authorization = { header: "authorization" } as const;
 function modelRequest(destination: StaticKeyTemplateValues["destinations"][number]) {
   return { ...destination, presentation: authorization };
@@ -73,7 +71,6 @@ export const resolveModelCredentialPreset: NonNullable<
         : codexAccountDestinations
       ).map(modelRequest),
       hostedAccountPresentation: authorization,
-      binaries: OPEN_SHELL_CODEX_BINARIES,
       projection: { environment: "CODEX_ACCESS_TOKEN" },
     };
   }
@@ -127,11 +124,6 @@ export const resolveModelCredentialPreset: NonNullable<
       providerId: selected.provider,
       provider,
       destinations: destinations.map(modelRequest),
-      ...(harness.id === "codex" && { binaries: OPEN_SHELL_CODEX_BINARIES }),
-      ...(harness.id === "openclaw" &&
-        harness.mode === "dedicated" && {
-          defaultBinary: "/usr/local/bin/node",
-        }),
       projection: { environment: "OPENAI_API_KEY" },
     };
   } catch {

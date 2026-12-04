@@ -48,8 +48,6 @@ import {
   type GitHubAppEnrollment,
 } from "../connections/github-app-enrollment.ts";
 import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
-import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
-import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import {
@@ -106,12 +104,6 @@ async function credentialStoreIdentity(
     throw new Error("The TokenService credential store identity is invalid.");
   }
   return value;
-}
-
-export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers | undefined) {
-  return drivers?.openShellTokenServiceBackend
-    ? { ...oauthIssuerOperations, supportsRenewal: supportsOpenShellRenewal }
-    : oauthIssuerOperations;
 }
 
 export function bindGitHubApp(
