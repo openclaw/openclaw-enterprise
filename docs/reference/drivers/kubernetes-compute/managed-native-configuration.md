@@ -57,6 +57,12 @@ issue triggers `gateway-tool-policy`. Settings outside that policy trigger
 `gateway-config` if no policy setting failed. A newer database can also stop
 startup at `gateway-tool-policy` without identifying an invalid setting.
 
+Configuration save refuses some of these values before a Gateway exists. One is
+a `utilityModel`, under `agents.defaults` or an Agent entry, that is not text or
+an object with only `primary` and `fallbacks`: the message names `""`, which
+turns off utility model calls. A Configuration saved before that check still
+reaches this startup check.
+
 ## Custom Codex provider capabilities
 
 `runtime.modelProvider.supportsStandaloneWebSearch` defaults to false. Set it to true

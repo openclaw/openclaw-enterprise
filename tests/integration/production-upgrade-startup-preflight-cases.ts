@@ -1247,8 +1247,34 @@ exec "$0.fixture" "$@"
           [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
         );
 
-        // Resume the same evidence after verification succeeds on the second attempt.
+        // The migrator can now reach an older copy of the same Installation.
+        // Its pending history contradicts the successful verification on disk.
         const resume = ["--resume", "--migration-history-checked"];
+        const values = join(f.directory, "values.json");
+        const originalValues = await stat(values);
+        const journal = f.evidence + ".migration-state.json";
+        const verified = await readFile(journal);
+        await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+        const held = await f.state();
+        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal((await stat(values)).ino, originalValues.ino);
+        assert.deepEqual(held.secret, stopped.secret);
+        assert.deepEqual(await readFile(journal), verified);
+
+        // Resume the same attempt once the database reports the completed history.
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...held,
+            preflightResults: {
+              "--check-for-installation": {
+                phase: "Succeeded",
+                log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+              },
+            },
+          }),
+        );
         const created = async () =>
           list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
         const beforeRejection = await created();
@@ -2521,6 +2547,75 @@ exec "$0.fixture" "$@"
     await assertStoppedBeforeWriters(f);
   });
 
+  // The Pod is scheduled but its volume never mounts, so it reports no status
+  // condition; only the kubelet's event names the missing ConfigMap. The mount
+  // event repeated after the other warning, so its series time must win.
+  const unmountablePod = {
+    status: {
+      phase: "Pending",
+      containerStatuses: [{ name: "api", state: { waiting: { reason: "ContainerCreating" } } }],
+    },
+    events: [
+      {
+        reason: "FailedMount",
+        message:
+          'MountVolume.SetUp failed for volume "repository-registry" : configmap "gone" not found',
+        eventTime: "2026-11-25T14:20:00.000000Z",
+        series: { count: 3, lastObservedTime: "2026-11-25T14:25:00.000000Z" },
+      },
+      {
+        reason: "BackOff",
+        message: "older than the last mount failure",
+        lastTimestamp: "2026-11-25T14:21:00Z",
+      },
+    ],
+  };
+
+  test("a preflight Pod that cannot mount a volume names the mount failure", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightResults: { api: unmountablePod },
+    });
+    await assert.rejects(f.run("--preflight-only", "--timeout-seconds", "3"), (error) => {
+      assert.match(
+        commandStderr(error),
+        /the api startup preflight did not finish before the timeout \(FailedMount: MountVolume\.SetUp failed .*configmap "gone" not found\)/,
+      );
+      return true;
+    });
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // Once the Job deadline removes the Pod, the helper can no longer ask Kubernetes why.
+  test("a preflight Pod removed after a mount failure keeps its last event in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "replace-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only");
+    assert.match(failure.stderr, /cannot establish the api startup preflight child Pod identity/);
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // The deadline fails the Job while its unmountable Pod is still listed, so the
+  // identity check passes and the refusal must still carry the saved mount event.
+  test("a preflight Job that hits its deadline keeps the mount failure in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "deadline-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only", "--timeout-seconds", "30");
+    assert.match(
+      failure.stderr,
+      /the api startup preflight Job failed; see preflight-api-job-status\.json/,
+    );
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
   test("an Installation the selected controller image loads passes the preflight and upgrades", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2840,6 +2935,10 @@ exec "$0.fixture" "$@"
     ["older", "a worker reporting the channel policy check unavailable warns and reaches Stop"],
     ["no-result", "a successful worker with no channel policy check result refuses before Stop"],
     [
+      "legacy-proxy-unsettled",
+      "the channel one-off refuses unsettled legacy Proxy delivery before stopping Agents or writers",
+    ],
+    [
       "collision",
       "the channel one-off preserves an Installation key matching the channel input filename",
     ],
@@ -2899,6 +2998,7 @@ exec "$0.fixture" "$@"
             : scenario === "no-result"
               ? "installation-startup-ready\n"
               : undefined;
+        const legacyProxyUnsettled = scenario === "legacy-proxy-unsettled";
         const executionNamespace = {
           metadata: {
             name: executionName,
@@ -2989,6 +3089,14 @@ exec "$0.fixture" "$@"
           channelTransition: true,
           ...(workerLog && {
             preflightResults: { worker: { phase: "Succeeded", log: workerLog } },
+          }),
+          ...(legacyProxyUnsettled && {
+            preflightResults: {
+              migration: {
+                phase: "Failed",
+                log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"}\n',
+              },
+            },
           }),
           ...(twoCluster && {
             executionCluster: {
@@ -3300,6 +3408,16 @@ exec "$0.fixture" "$@"
             failure.stderr,
           );
           await assertStoppedBeforeWriters(f);
+        } else if (legacyProxyUnsettled) {
+          assert.equal(failure.code, 1);
+          assert.match(
+            failure.stderr,
+            /Stop affected Agents and settle their pending legacy Proxy work on the installed controller/,
+          );
+          assert.match(failure.stderr, /No Agent or OCC writer was stopped/);
+          assert.deepEqual(f.stopRequests, []);
+          const state = await assertStoppedBeforeWriters(f);
+          assert.equal(state.helmSubmissions ?? 0, 0);
         } else if (scenario === "no-result") {
           assert.deepEqual(f.stopRequests, []);
           assert.match(

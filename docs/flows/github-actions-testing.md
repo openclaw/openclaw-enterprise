@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-03 12:42"
-last_updated_session: "authoring-run/d217e062-37c3-4816-870d-ee8a6573376b"
+updated: "2026-12-03 16:35"
+last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
 ---
 
 # GitHub Actions testing flow
@@ -119,25 +119,27 @@ Installation and Skipper Git each permit one per branch.
 `scripts/ci/full-integration-reuse.ts:validateResults` permits first-attempt `all`
 reuse; otherwise lanes run fresh.
 
-After successful preflight, installation QA and Slack Live can run in parallel on `main`.
-Release OCE queues both on Slack Live when `source_sha` selects a commit.
-Either can start first; neither starts after cancellation.
-The aggregate requires [both results when both jobs are selected](../testing/ci/full-integration.md#scenarios).
+After preflight on `main`, installation QA and Slack Live can overlap.
+With `source_sha`, both queue on Slack Live in either order. Cancellation prevents
+starts. [Aggregation](../testing/ci/full-integration.md#scenarios) requires both selected results.
 
-Migration and application suites own separate PostgreSQL servers. Each Kubernetes
-fixture lane owns a cluster and PostgreSQL server and verifies NetworkPolicy enforcement.
-The shared action requires bridge netfilter before creating k3d nodes. Blacksmith runs
-repository credential HTTP, PostgreSQL, Unix-control, and credential-material checks.
-`scripts/ci/run-tests.ts:runLane` runs files sequentially except audited
-`parallelFiles`. State and cleanup stay runner-local.
+Migration and application suites use separate PostgreSQL servers. Each Kubernetes
+fixture lane owns its cluster and PostgreSQL server and verifies NetworkPolicy.
+The action checks bridge netfilter before k3d startup. Blacksmith runs repository
+credential HTTP, PostgreSQL, Unix-control and credential-material checks.
+`scripts/ci/run-tests.ts:runLane` runs only audited `parallelFiles` concurrently.
+Runners own state and cleanup.
 
-Only the native IAM barrier test receives its migrated, disposable PostgreSQL database and application and migrator connection details, which the CLI excludes from `GITHUB_ENV`. The unregistered supplier stays there. Production writers require separate barrier verification.
+Only the native IAM barrier test gets its disposable migrated database and application and migrator connections outside `GITHUB_ENV`. Its unregistered supplier stays local. Verify production writers separately.
 
 `runtime-artifact` supplies CI `image-lanes`, Full Integration's `image-lanes-same-sha`
 and Docker Model Runtime, and [First Agent Smoke](../testing/ci/first-agent-smoke.md).
 Aggregates check producer and consumers.
 
-[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares resources, runs tests, cleans up and uploads sanitized results. Callers set source, credentials, environment and timeout; tests stop five minutes early.
+`scripts/ci/first-agent-smoke/images.ts:buildImages` labels the registry before handoff
+and waits for parallel commands before reporting failure.
+
+[run-ci-lane](../../.github/actions/run-ci-lane/action.yml) prepares, tests, cleans up and uploads sanitized results. Callers supply source, credentials, environment and timeout. Tests reserve five minutes.
 
 PR merge-ref and main dependency caches exclude results and credential-bearing state. Protected jobs never promote PR artifacts.
 
@@ -296,6 +298,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 16:35: Trace registry handoff. (authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4 - f582e3f8509673237c7267dedd08c4c5b153ae2d)
 
 - 2026-12-03 12:42: Locate direct causes. (authoring-run/d217e062-37c3-4816-870d-ee8a6573376b - 0f7b19331790b5e487fb1b1917283b555a5603f1)
 

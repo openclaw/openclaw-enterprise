@@ -1452,6 +1452,78 @@ test("fresh image upgrades refuse retired channel settings before dispatch", asy
   }
 });
 
+test("fresh runtime selection preserves separate stock Box images", async (t) => {
+  const f = await fixture(t);
+  const selected = await selectCheckout(f, runtimeImage);
+  const baseline = join(f.rendered, "installation.yaml");
+  const agent = "registry.example/companion@sha256:" + "c".repeat(64);
+  const stock = {
+    id: "strands-box-sandbox",
+    configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+  };
+  const writeBaseline = (sandbox: object, gateway = runtimeImage) =>
+    writeFile(
+      baseline,
+      JSON.stringify({
+        drivers: { sandbox, compute: { configuration: { images: { gateway, agent } } } },
+      }),
+    );
+  await writeBaseline(stock);
+  const publication = ["controller", "runtime"].map((image) => ({
+    image,
+    destination: "ghcr.io/openclaw/openclaw-enterprise-" + image,
+    digest: "sha256:" + "d".repeat(64),
+    sourceSha: selected.sourceRevision,
+    tag: "sha-" + selected.sourceRevision,
+    runId: "1",
+    attempt: "1",
+  }));
+  await writeFile(join(f.directory, "publication.json"), JSON.stringify(publication));
+  const before = (await readdir(f.directory)).sort();
+  // Selecting even the current Gateway would overwrite the companion. A publication
+  // selects a runtime implicitly. Both must stop before approval or evidence allocation.
+  for (const profile of [
+    selected,
+    { ...selected, images: {}, imagePublication: "publication.json" },
+  ]) {
+    await writeFile(f.profile, JSON.stringify(profile));
+    for (const action of ["plan", "apply", "preflight"]) {
+      const result = run(action, f, [], { automaticEvidence: true });
+      assert.equal(result.status, 2, result.stdout + result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /separate Gateway and Agent images/);
+      assert.match(result.stderr, /production-installation-changes.md/);
+    }
+  }
+  assert.deepEqual((await readdir(f.directory)).sort(), before);
+
+  // The same two image names are valid without the bundled stock launcher.
+  await writeFile(f.profile, JSON.stringify(selected));
+  for (const sandbox of [
+    { ...stock, id: "another-sandbox" },
+    { ...stock, package: "external-driver" },
+    { ...stock, configuration: { kubernetes: {} } },
+  ]) {
+    await writeBaseline(sandbox);
+    const result = run("plan", f);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  await writeBaseline(stock, agent);
+  const single = run("plan", f);
+  assert.equal(single.status, 0, single.stderr);
+  await writeBaseline(stock);
+  // An interrupted run still needs its original recovery path, even if the local
+  // baseline still contains both images. Reach native validation without a cluster.
+  await mkdir(f.evidence, { mode: 0o700 });
+  await writeFile(join(f.evidence, "prepared"), "", { mode: 0o600 });
+  const resume = run("resume", f, ["--auto-approve"], { env: { OCC_URL: "http://127.0.0.1:9" } });
+  assert.match(resume.stderr, /OCC_URL must use HTTPS/);
+  await selectCheckout(f);
+  const controller = run("plan", f);
+  assert.equal(controller.status, 0, controller.stderr);
+  assert.match(controller.stdout, /Agents: keep current revisions/);
+});
+
 test("fresh upgrade operations refuse preprovisioned Namespace baselines before preview", async (t) => {
   const f = await fixture(t);
   await selectCheckout(f);

@@ -18,13 +18,13 @@ import type {
   CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { waitForAppliedProvider } from "../helpers/openshell-applied-provider.ts";
 import { watchCodexModelRequest } from "../helpers/openshell-codex-model-request.ts";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 const selection = "OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT";
 const gatewayInput = "OCC_TEST_OPENSHELL_TOKEN_SERVICE";
 const poll = { intervalMs: 1000, timeoutMs: 120_000 };
-const readiness = "PROVIDER_READINESS_STATE_READY";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -349,53 +349,7 @@ test(
     assert.ok(
       Array.isArray(sandbox.spec?.providers) && sandbox.spec.providers.includes(providerName),
     );
-    async function waitForAppliedProvider(version: string): Promise<void> {
-      // Request one observation for this version, then poll only its exact receipt.
-      const initial = await gateway.getSandboxProviderStatus(
-        workspace,
-        sandboxName,
-        providerName,
-        rpc(),
-      );
-      const receiptId = initial.receipt?.receiptId;
-      assert.ok(receiptId);
-      assert.equal(initial.receipt?.desired?.providerResourceVersion, version);
-      await waitUntil(
-        "the exact Provider version to reach the running Sandbox",
-        async () => {
-          const { state, receipt, observed } = await gateway.getSandboxProviderStatus(
-            workspace,
-            sandboxName,
-            providerName,
-            rpc(),
-            receiptId,
-          );
-          assert.equal(receipt?.receiptId, receiptId);
-          if (state !== readiness) {
-            return false;
-          }
-          const desired = receipt?.desired;
-          assert.ok(desired);
-          assert.equal(desired.providerResourceVersion, version);
-          assert.equal(receipt?.provider, providerName);
-          assert.equal(receipt?.workspace, workspace);
-          assert.equal(desired.providerId, provider?.id);
-          assert.equal(desired.sandboxId, sandbox?.id);
-          assert.ok(
-            observed?.credentialsInstalled &&
-              observed.policyActive &&
-              observed.launchEnvironmentInstalled,
-          );
-          assert.equal(observed.providerEnvRevision, desired.providerEnvRevision);
-          assert.equal(observed.configRevision, desired.configRevision);
-          assert.equal(observed.attachmentEpoch, desired.attachmentEpoch);
-          assert.equal(observed.policyHash, desired.policyHash);
-          return true;
-        },
-        poll,
-      );
-    }
-    await waitForAppliedProvider(provider.resourceVersion);
+    await waitForAppliedProvider(gateway, workspace, sandbox, provider);
 
     async function modelTurn() {
       const nonce = `OPEN-SHELL-${randomUUID()}`;
@@ -424,7 +378,7 @@ test(
     if (harness === "codex") {
       // If automatic renewal ran during the first turn, we cannot attribute the
       // change from the original serving version to this rotation.
-      await waitForAppliedProvider(provider.resourceVersion);
+      await waitForAppliedProvider(gateway, workspace, sandbox, provider);
       const renewed = await data<CredentialSourceWire>("POST", `${sourcePath}/rotate`, 200);
       assertSource(renewed);
       const refresh = renewed.status?.refresh;
@@ -456,7 +410,7 @@ test(
       (await gateway.getProviderProfile(workspace, providerName, rpc()))?.resourceVersion,
       profile.resourceVersion,
     );
-    await waitForAppliedProvider(rotated.resourceVersion);
+    await waitForAppliedProvider(gateway, workspace, sandbox, rotated);
     const stillRunning = await readSandbox();
     assert.equal(stillRunning?.id, sandbox.id);
     assert.equal(stillRunning?.mainProcessInstanceId, sandbox.mainProcessInstanceId);
@@ -467,7 +421,7 @@ test(
       );
       await modelTurn();
       await expectModelRequest();
-      await waitForAppliedProvider(rotated.resourceVersion);
+      await waitForAppliedProvider(gateway, workspace, sandbox, rotated);
       assert.equal((await data<Agent>("GET", agentPath, 200)).activeRevisionId, revision.id);
     }
 

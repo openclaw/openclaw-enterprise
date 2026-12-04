@@ -96,21 +96,54 @@ const { step, smokeStep, initialAdmissions, timings, writeTimingReport } = creat
 const proofResults: string[] = [];
 const retirementNotices: RetirementNotices = { completed: 0, rows: [] };
 
-async function smoke() {
-  if (!process.env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY) {
-    try {
-      const images: unknown = JSON.parse(
-        await readFile(join(workDirectory, "images.json"), "utf8"),
-      );
-      Object.assign(process.env, images);
-    } catch {
-      throw new Error("Run `node scripts/ci/first-agent-smoke.ts images` first.");
-    }
+async function readSmokeImageEnvironment(): Promise<NodeJS.ProcessEnv> {
+  const contents = await readFile(join(workDirectory, "images.json"), "utf8").catch(
+    (error: unknown) => {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return undefined;
+      }
+      throw error;
+    },
+  );
+  if (contents === undefined) {
+    return process.env;
   }
-  const modelDirectory = process.env.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
+  const saved: unknown = JSON.parse(contents);
+  assert.ok(
+    saved && typeof saved === "object" && !Array.isArray(saved),
+    "Invalid smoke images.json",
+  );
+  // Replace the entire selection, including any optional settings absent from this build.
+  const images: NodeJS.ProcessEnv = {};
+  for (const name of [
+    "OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER",
+    "OCC_DEVELOPMENT_POSTGRES_IMAGE",
+    "OCC_DEVELOPMENT_CONTROLLER_IMAGE",
+    "OCC_KUBERNETES_RUNTIME_IMAGE",
+    "OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY",
+    "OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE",
+  ]) {
+    const value: unknown = Reflect.get(saved, name);
+    assert.ok(value === undefined || typeof value === "string", `Invalid ${name} in images.json`);
+    images[name] = value;
+  }
+  assert.ok(
+    images.OCC_DEVELOPMENT_CONTROLLER_IMAGE && images.OCC_KUBERNETES_RUNTIME_IMAGE,
+    "Missing controller or runtime image in images.json",
+  );
+  return images;
+}
+
+async function smoke() {
+  const images = await readSmokeImageEnvironment();
+  const modelDirectory = images.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
+  if (!modelDirectory) {
+    throw new Error("Run `node scripts/ci/first-agent-smoke.ts images` first.");
+  }
   const adminPassword = randomUUID();
   const environment: NodeJS.ProcessEnv & { OCC_DEVELOPMENT_STATE_DIRECTORY: string } = {
     ...process.env,
+    ...images,
     OPENCLAW_DEV_PASSWORD: adminPassword,
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
@@ -168,8 +201,7 @@ async function smoke() {
       routeModelProvider(
         stack,
         modelDirectory,
-        process.env.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE ||
-          process.env.OCC_KUBERNETES_RUNTIME_IMAGE,
+        images.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE || images.OCC_KUBERNETES_RUNTIME_IMAGE,
         {
           credentialLabels: { salt: credentialSalt.toString("hex"), hashes: credentialHashes },
           slackStandIn: true,
@@ -334,7 +366,6 @@ async function smoke() {
       await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
     });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
-    assert.ok(modelDirectory, "First Agent smoke has no controlled provider directory");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
     const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>

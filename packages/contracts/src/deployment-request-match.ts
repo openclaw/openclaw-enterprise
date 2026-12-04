@@ -10,6 +10,12 @@ import type {
 import { networkMatchDetails, SandboxNetworkGrantSchema, validDnsHost } from "./sandbox-policy.ts";
 import { validRequestPath } from "./request-path.ts";
 
+/**
+ * The executable path of a credentialed HTTP route that every process in the Sandbox may use.
+ * OpenShell matches this glob against every absolute executable path.
+ */
+export const ANY_EXECUTABLE = "/**";
+
 type Destination = Pick<DeploymentRequestMatch, "host" | "ports">;
 type PortRanges = DeploymentRequestMatch["ports"];
 

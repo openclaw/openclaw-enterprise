@@ -207,14 +207,13 @@ operations before capture. A pre-upgrade archive can restore successfully and
 omit those writes. Take a fresh archive and receipt snapshot while writers
 remain stopped.
 
-Use the protected password file, TLS settings and PostgreSQL clients from the
-rehearsal. Set `CANDIDATE_MIGRATION_DATABASE_URL` privately to the retained
-candidate database's `occ_migrator` login. Provision the required roles on the
-target PostgreSQL server and create a separate, empty database. Confirm that
-`RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL` both name that
-target, using the restore identity and dedicated migrator respectively.
-Preserve ownership and grants.
-Keep the candidate intact. Do not restore over it, add `--clean`, or drop schemas.
+Use the rehearsal's protected password file, TLS settings and PostgreSQL clients.
+Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the retained candidate's `occ_migrator`.
+Provision the required roles and a separate, empty database. The restore below
+does not grant database-level `CREATE`. Confirm `occ_migrator` has it there and
+`occ_app` does not. Point `RESTORE_DATABASE_URL` and `RESTORED_MIGRATION_DATABASE_URL`
+at that target with the restore and migrator logins respectively. Preserve ownership
+and grants. Never restore over the candidate, add `--clean`, or drop schemas.
 
 Run the block with Bash and jq from the root of the candidate release checkout
 with its dependencies installed. Set `EXPECTED_CANDIDATE_HISTORY` from the

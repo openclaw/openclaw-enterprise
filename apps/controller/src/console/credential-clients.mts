@@ -1,8 +1,13 @@
-import type { CredentialClient, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClient,
+  GitHubAppRegistration,
+  Namespace,
+} from "@openclaw-enterprise/contracts";
 import { refusedAsNonAdministrator, requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import { oauthCatalog } from "./oauth-catalog.mjs";
 import { oauthDeleteButton } from "./oauth-deletion.mjs";
+import { openGitHubAccess, type GitHubDiscovery } from "./github-app-access.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import {
   availabilityLabel,
@@ -16,26 +21,73 @@ import {
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 
-function issuerDetails(client: OAuthClient) {
+export async function loadCredentialClients(context: Pick<ConsolePageContext, "request">) {
+  const { data, meta } = (await context.request("/credential-clients", {
+    installationAdministration: "required",
+    expectedStatus: 200,
+    includeMeta: true,
+  })) as {
+    data: CredentialClient[];
+    meta: {
+      githubAppRegistration?: GitHubAppRegistration;
+      githubDiscovery?: GitHubDiscovery;
+      githubAppScopes?: ("namespace" | "installation")[];
+    };
+  };
+  if (!Array.isArray(data)) {
+    throw new Error("Invalid Client catalog response.");
+  }
+  return {
+    clients: data,
+    githubApp: meta.githubAppRegistration,
+    githubDiscovery: meta.githubDiscovery,
+    scopes: meta.githubAppScopes ?? [],
+  };
+}
+
+function issuerDetails(client: CredentialClient) {
+  const github = client.kind === "github-app";
+  const identity = github ? client.appId : client.issuer;
   if (!client.allowedTokenUrls.length) {
     return element(
       "div",
       {},
-      client.issuer,
+      identity,
       element(
         "p",
         { className: "hint" },
-        "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
+        github && client.installations
+          ? "No GitHub installations approved. Review installations to grant access."
+          : github
+            ? "Register a new client for the configured GitHub installation before deploying."
+            : "This client has no allowed token URLs. Retire dependent Sources, delete this client and register it again to connect or renew accounts.",
       ),
     );
   }
   const urls = element(
     "details",
     {},
-    element("summary", {}, `Allowed token URLs (${client.allowedTokenUrls.length})`),
+    element(
+      "summary",
+      {},
+      `${github ? "Allowed installation token URLs" : "Allowed token URLs"} (${client.allowedTokenUrls.length})`,
+    ),
     ...client.allowedTokenUrls.map((url) => element("div", {}, url)),
   );
-  return element("div", {}, client.issuer, urls);
+  return element(
+    "div",
+    {},
+    identity,
+    github && client.installations
+      ? element(
+          "div",
+          {},
+          client.installations.map((item) => item.accountLogin).join(", ") ||
+            "No approved installations",
+        )
+      : null,
+    urls,
+  );
 }
 
 export function renderCredentialClients(
@@ -51,26 +103,49 @@ export function renderCredentialClients(
     "Authentication",
   ]);
   section.classList.add("credential-client-catalog");
+  let catalog: Awaited<ReturnType<typeof loadCredentialClients>>;
   async function refresh(message?: string) {
     create.disabled = true;
     list.replaceChildren();
     notice.textContent = "Loading credential clients…";
     try {
-      const data = (await context.request("/credential-clients", {
-        installationAdministration: "required",
-      })) as CredentialClient[];
+      const loaded = await loadCredentialClients(context);
       if (!context.isCurrent()) {
         return;
       }
-      const visible = data.filter((item) => availableInNamespace(item, currentNamespace));
+      catalog = loaded;
+      const visible = catalog.clients.filter((item) =>
+        availableInNamespace(item, currentNamespace),
+      );
       showRows(
         visible.map((item) => {
           const scope = availabilityLabel(item, namespaces);
           const github = item.kind === "github-app";
           const actions = [];
+          if (github && item.installations) {
+            actions.push(
+              button(
+                "Manage repositories",
+                () =>
+                  openGitHubAccess(
+                    context,
+                    section,
+                    item,
+                    namespaces,
+                    catalog.githubDiscovery,
+                    () => void refresh(),
+                  ),
+                {
+                  size: "sm",
+                  "aria-label": "Manage repositories for " + item.displayName,
+                },
+              ),
+            );
+          }
           if (
-            github ||
-            (item.allowedTokenUrls.length > 0 && item.tokenEndpointAuthMethod !== "none")
+            (github && !!item.installations) ||
+            (item.allowedTokenUrls.length > 0 &&
+              (github || item.tokenEndpointAuthMethod !== "none"))
           ) {
             actions.push(rotationButton(item));
           }
@@ -80,7 +155,7 @@ export function renderCredentialClients(
           return {
             name: item.displayName,
             details: github
-              ? ["GitHub App", item.appId, scope, "Signing key"]
+              ? ["GitHub App", issuerDetails(item), scope, "Signing key"]
               : [
                   "OAuth 2.0",
                   issuerDetails(item),
@@ -109,11 +184,27 @@ export function renderCredentialClients(
   }
 
   function edit() {
+    const { githubApp, githubDiscovery, scopes } = catalog;
     openCredentialClientRegistration(context, {
       parent: section,
       namespaces,
+      ...(githubApp && { githubApp }),
+      ...(githubDiscovery && { githubDiscovery }),
+      githubAppScopes: scopes,
+      currentNamespace,
       onClose(client) {
         void refresh(client ? "Registered " + client.displayName + "." : undefined);
+        if (client?.kind === "github-app" && client.installations) {
+          openGitHubAccess(
+            context,
+            section,
+            client,
+            namespaces,
+            githubDiscovery,
+            () => void refresh(),
+            true,
+          );
+        }
       },
     });
   }
@@ -141,7 +232,7 @@ export function renderCredentialClients(
       label: github ? "New private key file" : "New client secret",
       control: value,
       help: github
-        ? "The selected TokenService verifies the key before replacement. Subsequent mints use it without a restart."
+        ? "OCC verifies the replacement key with GitHub. New tokens use the key without a restart."
         : "Subsequent OAuth exchanges use the replacement secret.",
     });
     const cancel = button("Cancel", () => dialog.close());
@@ -220,7 +311,9 @@ export function renderCredentialClients(
           result.displayName !== client.displayName ||
           result.namespaceId !== client.namespaceId ||
           (client.kind === "github-app" &&
-            (result.kind !== "github-app" || result.appId !== client.appId)) ||
+            (result.kind !== "github-app" ||
+              result.appId !== client.appId ||
+              !sameTokenUrls(result.allowedTokenUrls, client.allowedTokenUrls))) ||
           (client.kind === "oauth2" &&
             (result.kind !== "oauth2" ||
               result.issuer !== client.issuer ||

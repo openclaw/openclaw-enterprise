@@ -195,7 +195,7 @@ Synchronous tool admission writes (`tool_attempt.admitted` and managed MCP
 request, policy, and approval writes) hit that 90 % tier, so covered tool
 dispatches are blocked even while `accepts_new_events` is still `true`. When
 `accepts_new_events` is `false`, the API also blocks covered control-plane
-requests, repository and egress send receipts, and audit pages, and the worker
+requests, Repository broker send receipts, and audit pages, and the worker
 stops claiming covered jobs and logs `worker.error` with
 `AUDIT_CAPACITY_EXCEEDED`. The [Gateway queue](#recover-delayed-runtime-events)
 keeps buffering asynchronous runtime events up to its limits. Preserve existing rows and monitor

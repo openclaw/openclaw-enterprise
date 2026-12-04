@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-03
-last_updated_session: authoring-run/2843eebf-3600-483e-b02d-b052743946d5
+last_updated_session: authoring-run/6fedb47a-5ebf-4066-bfe6-67cd61395ce8
 ---
 
 # Console Agent editing and runtime requests
@@ -58,42 +58,41 @@ graph TD
 
 `apps/controller/src/console/agents/detail.mts:renderAgentDetail`
 
-After the Agent read, `loadDetails` settles history/snapshot independently.
-History errors warn beside readable drafts, blocking Deploy.
-`snapshotErrorPanel` explains Configuration refusal and hides drafts. `401` returns to sign-in.
+`loadDetails` settles history/snapshot independently. History errors warn beside readable drafts
+and block Deploy. `snapshotErrorPanel` hides drafts on Configuration refusal; `401` returns to sign-in.
 
 Browsing: `packages/occ/src/agent-queries.ts:listAgents`, `listRevisions`,
-`getAgentForBrowsing`, and `getRevisionForBrowsing`.
-`packages/occ/src/state/postgres-state.ts:browseSavedConfiguration` returns metadata
-and `configurationReadError` on decode failure. Operational reads/queries stay strict. Unreadable drafts block editing/deployment without defaults.
-**Selected for service** uses `activeRevisionId`.
-**Viewing version** switches `revision=draft`/`revision=<id>` without activation.
-With Configuration `read`, **Draft credentials** and **Draft repositories** open drafts without copying snapshots.
-**Load older versions** appends, retaining selection and focusing the picker after pagination.
-`deploymentStatus`/`deploymentErrorCode` mark failures after reload, excluding superseded/stopped.
+`getAgentForBrowsing`, `getRevisionForBrowsing`.
+`packages/occ/src/state/postgres-state.ts:browseSavedConfiguration` returns metadata and
+`configurationReadError` on decode failure; operational reads stay strict. Unreadable drafts
+block editing/deployment. **Selected for service** uses `activeRevisionId`; **Viewing version**
+switches `revision=draft`/`revision=<id>` without activation. Configuration `read` opens
+**Draft credentials**/**Draft repositories** without copying snapshots. **Load older versions**
+appends, retains selection, and focuses the picker. `deploymentStatus`/`deploymentErrorCode`
+mark reload failures except superseded/stopped versions.
 
-**Deployment** shows activity, records and diagnostics (`agents/deployment-evidence.mts`).
-Open panels hold their height while replacements load. `console.css` can anchor the viewed record.
-Queued responses respect the fold. Failures show recovery. `renderTab` offers Retry for transient errors.
-Completion folds after `FIRST_ACTIVITY_WAIT_MS` unless cleanup, warnings,
-repository access or overview errors need attention. Outcomes remain.
+`agents/deployment-evidence.mts` renders activity, records, and diagnostics. Open panels hold
+height; `console.css` anchors the record. Queued replies respect folds; failures show recovery, and transient errors offer Retry. Completion folds after `FIRST_ACTIVITY_WAIT_MS` except for cleanup, warnings,
+repository access, or overview errors.
 
-**Refresh deployment** queues the latest readable record, then parallel Agent/history
-reads. Known success allows all three concurrently. **Refresh record** rereads the
-viewed version, preserves focus and ignores repeats. `createDeploymentStatusPanel`
-polls pending deployments/cleanup across tabs and outages. `show` never calls
-`onFreshRecord`, which retries failed overviews on fresh matching terminal reads.
-`terminalOverview` shares per-outcome reads. `recordGeneration` rejects stale records.
-After success, `detail.mts:versionNotice` awaits selection. Unknown status stays read-only.
-Agent responses confirm selection. Failed Agent/history checks show **Last known selection**
-unless a newer response, including Stop, confirmed it. History warnings persist.
-Cleanup warnings preserve selection. Only post-success reads confirm
-newer hidden selections. Failures preserve that ordering for the same selection.
-Refusals clear caches/reads, opening details. Matching errors share alerts. `401` expires sessions.
-Revision changes replace **View deployment**. Otherwise focus stays.
+**Refresh deployment** reads the record before parallel Agent/history reads; known success permits
+concurrency. **Refresh record** preserves focus and ignores repeats. `createDeploymentStatusPanel`
+polls pending work/cleanup across tabs/outages. `terminalOverview` shares reads; `recordGeneration`
+rejects stale replies. `onFreshRecord`, unlike `show`, retries failed overviews on matching terminal reads.
 
-Each surface shows revision-specific `repositoryAccess.message` beside unchanged outcomes.
-Conditions reveal details without deploying. Missing guidance leaves repository health unknown.
+If `detail.mts:renderOverview` lists the same Agent revision as failed, it clears earlier success
+and refreshes panels. Activity shares the newest viewed version's read; older versions read
+independently. **Completed** clears during loading without unfolding.
+Both panels reject records that contradict the failure and offer manual refresh.
+
+`detail.mts:versionNotice` awaits selection after success; unknown status stays read-only. Agent
+replies confirm selection; failed checks show **Last known selection** unless a newer reply
+(including Stop) confirmed it. History warnings persist; cleanup preserves selection. Only
+post-success reads confirm newer hidden selections; failures preserve ordering. Refusals clear
+caches/reads and open details; matching errors share alerts; `401` expires sessions. Revision
+changes replace **View deployment**; otherwise focus stays.
+
+`repositoryAccess.message` appears without deployment; absent guidance leaves repository health unknown.
 
 `agents/deployment-recovery.mts` places failure recovery above the summary;
 `deployment-failure-steps.ts` classifies `deploy-again`, `logs` or `change`.
@@ -259,6 +258,10 @@ source**. Pending access survives navigation and holds deployment until confirme
 members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
 Admission remains authoritative; confirmed access does not prove provider readiness.
 
+Direct Save refuses a changed list on reread and asks for **Reload direct API credentials**.
+After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
+requests. The list stays saved and the warning groups Sources by next step.
+
 Authentication and JSON Save preflight 403 call `detail.mts:retireSaveRead`. The shell's
 `onProtectedReadDenied` clears that Agent's scoped drafts and retires its view before
 completion handlers run. The causal receipt and request ID remain; history cannot restore data. Binding preflight uses the same boundary. Retry receipts preserve
@@ -330,13 +333,6 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
-- 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
-
-- 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
-
-- 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
-
-- 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)
-- 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)
+- 2026-12-03 23:35: Refresh records after a failure on the same Agent revision. (authoring-run/6fedb47a-5ebf-4066-bfe6-67cd61395ce8 - 762b10ba1f48ac148a2da36b0c9ecafe8b6d858f)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

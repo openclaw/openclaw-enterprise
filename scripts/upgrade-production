@@ -661,6 +661,17 @@ def installation_candidate_allowed(before, candidate):
     return settings_equal(normalized, expected)
 
 
+def separate_stock_box_images(installation):
+    sandbox = setting(installation, "drivers", "sandbox")
+    images = setting(installation, "drivers", "compute", "configuration", "images")
+    return (
+        setting(sandbox, "id") == "strands-box-sandbox"
+        and "package" not in sandbox
+        and isinstance(setting(sandbox, "configuration", "kubernetes", "stockLauncher"), dict)
+        and setting(images, "gateway") != setting(images, "agent")
+    )
+
+
 def retired_channel_setting(values):
     if "slackProxy" in values:
         return "slackProxy"
@@ -760,6 +771,13 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
     installation = mappings.get("candidate Installation", before_installation)
     if operation not in ("resume", "migration-apply"):
         validate_candidate_inputs(parser, before_values, values, before_installation, installation)
+        if "runtime" in profile.get("images", {}) and separate_stock_box_images(before_installation):
+            parser.error(
+                "The local stock Strands Box baseline has separate Gateway and Agent images. "
+                "A runtime upgrade would replace both with one image. Omit the runtime for a "
+                "controller-only upgrade, or follow docs/guides/deploy/production-installation-changes.md "
+                "to update the image pair and keep the admission policy in sync."
+            )
 
     migration = setting(values, "database", "upgradeMigration")
     if migration is None:

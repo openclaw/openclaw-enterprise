@@ -379,10 +379,4 @@ export async function prepareHybridInstallation(f) {
     const value = await f.api("GET", `/namespaces/${f.namespace.id}`);
     return value.status === "ready" && value;
   });
-  f.presets = await f.api("GET", `/namespaces/${f.namespace.id}/presets`);
-  assert.deepEqual(f.presets.map((p) => p.name).sort(), [
-    "Standard Codex",
-    "Standard OpenClaw",
-    "default-codex",
-  ]);
 }

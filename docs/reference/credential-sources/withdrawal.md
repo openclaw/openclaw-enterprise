@@ -34,24 +34,55 @@ For a staged TokenService Source with OpenShell, the Worker rechecks the request
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
 Sandbox target. Sandbox removes the binding's injection rule and exclusive network access while preserving independent, non-overlapping credential-free grants. An overlapping retained grant prevents confirmed native reduction. Proxy detaches the Provider and checks its native receipt. The Worker
 records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
-the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry. Proxy retains an OpenShell Provider
-still attached to another Agent and retires its owned Provider and profile after the last binding is
-removed. TokenService keeps the Source and its credential; other Agents using that Source retain their
-access once detachment settles. While a withdrawn or narrowed Agent's Sandbox is still attached to a shared
-exact-set GitHub App Source (for example after a repository access downgrade or GitHub App Client
-change), the Proxy refuses delivery of renewed tokens for that shared Source, including during
-manual rotation. OCC logs `git-source.delivery-recipient-warning` with the blocked `agentId`,
-`revisionId` and `reason`. For a repository access downgrade, it queues withdrawal if needed.
-Authorized peers resume refresh automatically once detachment completes.
-Independent per-peer refresh while another peer's withdrawal is pending is tracked as a follow-up. With OpenShell custody, the authoritative Provider and profile remain
-until Source deletion.
+the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry.
+
+Withdrawal keeps the Source and its credential. Other Agents can continue using
+the same Provider. After the last binding detaches, the Provider's lifetime
+depends on who stores the credential.
+
+- With OCC custody, Proxy removes its delivery copy, including the Provider and
+  profile.
+- With [OpenShell custody](openshell.md), the Provider holds the Source
+  credential. Removing the Source deletes the Provider and its profile.
+
+OCC automatically retires deployment-created GitHub Sources after the last
+reference clears. Manually enrolled Sources remain until you delete them.
+OpenShell renews independently while the Provider exists. Issued tokens can
+remain valid at GitHub until expiry.
+
+For [Console-managed Git](../repository-credentials/access-levels.md#console-managed-access),
+a narrower approval blocks new use when OCC saves it. OCC learns of GitHub
+changes only when it checks access, for example during discovery, deployment
+or Worker preparation. If a list omits an approved repository, OCC checks it
+directly because entries can move between pages. An inconclusive lookup blocks
+that request and preserves existing grants. OpenShell renews independently.
+
+On a saved reduction or confirmed loss, OCC records withdrawal for affected
+queued and running revisions. The Worker removes their access even if the
+editor who discovered the change lacks Agent `operate`. Other authorized
+Agents can keep sharing the Source. You need not withdraw each Source manually.
+Reapproval requires a new deployment for withdrawn revisions. Access can
+continue until removal succeeds. For urgent containment, revoke access at GitHub.
+
+With OCC custody of a shared GitHub App Source, a withdrawn Agent or one whose access has
+narrowed can block delivery of renewed tokens to everyone while its Sandbox
+remains attached. This also applies to manual rotation. For example, changing
+the GitHub App Client can invalidate a saved binding.
+
+Check `git-source.delivery-recipient-warning` for the `agentId`, `revisionId`
+and `reason`. OCC queues withdrawal when needed after a repository access
+downgrade. For `repository_policy_changed`, check the Installation ceiling
+and repository registry. Stop or withdraw revisions whose saved requests no
+longer qualify. Once they detach, automatic renewal can resume if the Source
+and remaining Agents still qualify.
 
 Direct template-associated `credential_source` bindings on OpenShell
 also support live per-binding withdrawal (including alongside an active `repository` binding)
-without stopping the Agent, and OAuth renewal rechecks each recipient Agent's live
-`servicePrincipalId` `credential_source:operate` grant, consent state, and withdrawal state before
-resolving the token and again just before updating the Provider. Withdrawal after that last check
-can race with delivery.
+without stopping the Agent. With OCC custody, a static rotation or OAuth renewal rechecks each recipient Agent's live
+`servicePrincipalId` `credential_source:operate` grant on the pushed Source, consent state, and withdrawal state before
+resolving the token and again just before updating the Provider. A grant lost on another Source does not block it. Withdrawal after that last check
+can race with delivery. With [OpenShell custody](openshell.md#direct-bindings), the Gateway renews the
+Source's own Provider without that recheck, so access continues until the binding is withdrawn.
 
 For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
 Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation

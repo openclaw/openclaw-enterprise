@@ -46,7 +46,7 @@ import {
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { waitUntil, within } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
 // Production callers create an event with the factory, then append it to the sink.
 async function record(sink: InMemoryAuditSink, input: AuditEventCreationInput) {
@@ -617,6 +617,93 @@ test("dedicated runtime model attempt subscriber accepts HTTP status codes 100..
   );
 });
 
+type RuntimeAuditSink = NonNullable<ReturnType<typeof createAuditSink>>;
+
+function emitSession(sink: RuntimeAuditSink, sessionId: string, eventId?: string) {
+  sink.emit({
+    action: "openclaw.runtime.session.started",
+    sessionId,
+    ...(eventId === undefined ? {} : { eventId }),
+  });
+}
+
+function emitTrackedSession(sink: RuntimeAuditSink, sessionId: string) {
+  const eventId = randomUUID();
+  emitSession(sink, sessionId, eventId);
+  return eventId;
+}
+
+function runtimeAuditQueue(queueDirectory: string, endpoint: string) {
+  const path = join(queueDirectory, "observations.sqlite");
+  const source = "openclaw";
+
+  function forRevision(revisionId: string, token: string) {
+    const scope = createHash("sha256")
+      .update(JSON.stringify([source, endpoint, revisionId]))
+      .digest("hex");
+    const sign = createRuntimeAuditReplaySigner(token);
+
+    function signedRow(sessionId: string) {
+      const eventId = randomUUID();
+      const body = JSON.stringify({
+        action: "openclaw.runtime.session.started",
+        sessionId,
+        eventId,
+        occurredAt: new Date().toISOString(),
+      });
+      return { scope, revisionId, eventId, body, ...sign({ revisionId, source, endpoint, body }) };
+    }
+
+    function insertRows(
+      rows: readonly ReturnType<typeof signedRow>[],
+      heldStatus: number | null = null,
+    ) {
+      using db = new DatabaseSync(path);
+      db.exec("BEGIN");
+      const insert = db.prepare(
+        "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature, held_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const row of rows) {
+        insert.run(
+          row.scope,
+          row.revisionId,
+          source,
+          endpoint,
+          row.body,
+          row.verifier,
+          row.signature,
+          heldStatus,
+        );
+      }
+      db.exec("COMMIT");
+    }
+
+    function seedRows(prefix: string, count: number, heldStatus: number | null = null) {
+      const rows = Array.from({ length: count }, (_, i) => signedRow(`${prefix}-${i}`));
+      insertRows(rows, heldStatus);
+      return rows.map((row) => row.eventId);
+    }
+
+    return { signedRow, insertRows, seedRows };
+  }
+
+  function readRows() {
+    using db = new DatabaseSync(path, { readOnly: true });
+    return db
+      .prepare(
+        "SELECT revision_id AS revisionId, json_extract(body, '$.eventId') AS eventId, held_status FROM observations ORDER BY rowid",
+      )
+      .all()
+      .map(({ revisionId, eventId, held_status }) => {
+        assert.ok(typeof revisionId === "string" && typeof eventId === "string");
+        assert.ok(held_status === null || typeof held_status === "number");
+        return { revisionId, eventId, held_status };
+      });
+  }
+
+  return { path, forRevision, readRows };
+}
+
 async function runtimeAuditSinkFixture(
   t: TestContext,
   respond: (
@@ -624,7 +711,13 @@ async function runtimeAuditSinkFixture(
     body: Record<string, unknown>,
   ) => number | { status: number; headers?: Record<string, string> },
 ) {
-  const root = await temporaryDirectory(t, "runtime-audit-sink-");
+  // Dispose in reverse acquisition order, including when setup or an earlier close fails.
+  const cleanup = new AsyncDisposableStack();
+  t.after(() => cleanup.disposeAsync());
+  const root = await temporaryDirectory(
+    { after: (remove) => cleanup.defer(remove) },
+    "runtime-audit-sink-",
+  );
   const certDir = join(root, "tls");
   const queueDirectory = join(root, "queue");
   await mkdir(certDir, { mode: 0o700 });
@@ -649,26 +742,20 @@ async function runtimeAuditSinkFixture(
       });
     },
   );
+  cleanup.defer(async () => {
+    if (server.listening) {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+        server.closeAllConnections();
+      });
+    }
+  });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       server.off("error", reject);
       resolve();
     });
-  });
-  const openSinks: Array<{ close(): Promise<void> }> = [];
-  // Close sinks and keep-alive connections before waiting for the server to close.
-  t.after(async () => {
-    const results = await Promise.allSettled(openSinks.map((entry) => entry.close()));
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-    for (const result of results) {
-      if (result.status === "rejected") {
-        throw result.reason;
-      }
-    }
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -687,10 +774,15 @@ async function runtimeAuditSinkFixture(
     await writeFile(tokenFile, `${token}\n`);
     const sink = createAuditSink(paths);
     assert.ok(sink);
-    openSinks.push(sink);
+    cleanup.defer(() => sink.close());
     return sink;
   };
-  return { endpointUrl, queueDirectory, openRevisionSink };
+  return {
+    endpointUrl,
+    queueDirectory,
+    openRevisionSink,
+    queue: runtimeAuditQueue(queueDirectory, endpointUrl),
+  };
 }
 
 test("runtime audit sink holds invalid queue rows without blocking subsequent valid observations", async (t) => {
@@ -699,159 +791,75 @@ test("runtime audit sink holds invalid queue rows without blocking subsequent va
     body: Record<string, unknown>;
   }[] = [];
   let replayStatus = 204;
-  const { endpointUrl, queueDirectory, openRevisionSink } = await runtimeAuditSinkFixture(
-    t,
-    (path, body) => {
-      received.push({ path, body });
-      return path === "/internal/runtime-audit/replay" ? replayStatus : 204;
-    },
-  );
+  const { queue, openRevisionSink } = await runtimeAuditSinkFixture(t, (path, body) => {
+    received.push({ path, body });
+    return path === "/internal/runtime-audit/replay" ? replayStatus : 204;
+  });
   const revisionId = "rev_current";
-  const source = "openclaw";
   const token = randomBytes(32).toString("base64url");
 
   // Initialize the SQLite schema through the real sink, then inject two invalid rows ahead of a valid one.
   const initializer = await openRevisionSink(revisionId, token);
   await initializer.close();
-  const scope = createHash("sha256")
-    .update(JSON.stringify([source, endpointUrl, revisionId]))
-    .digest("hex");
-  const signReplay = createRuntimeAuditReplaySigner(token);
-  const corruptBody = JSON.stringify({
-    action: "openclaw.runtime.session.started",
-    sessionId: "corrupt-session",
-    eventId: randomUUID(),
-    occurredAt: new Date().toISOString(),
-  });
-  const signed = signReplay({
-    revisionId,
-    source,
-    endpoint: endpointUrl,
-    body: corruptBody,
-  });
-  const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
-  try {
-    const insert = db.prepare(
-      "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    );
-    // Same scope with mismatched revisionId fails local scope validation.
-    insert.run(
-      scope,
-      "rev_mismatched",
-      source,
-      endpointUrl,
-      corruptBody,
-      signed.verifier,
-      signed.signature,
-    );
-    // Different scope with an oversized revisionId pushes the replay envelope past the 16 KiB cap.
-    insert.run(
-      "other-scope",
-      "r".repeat(16_500),
-      source,
-      endpointUrl,
-      corruptBody,
-      signed.verifier,
-      signed.signature,
-    );
-  } finally {
-    db.close();
-  }
+  const original = queue.forRevision(revisionId, token);
+  const signed = original.signedRow("corrupt-session");
+  // A mismatched revision under the current scope must fail local validation after signing.
+  const mismatched = { ...signed, revisionId: "rev_mismatched" };
+  // A different scope takes the replay path, where the envelope exceeds the 16 KiB cap.
+  const oversized = { ...signed, scope: "other-scope", revisionId: "r".repeat(16_500) };
+  original.insertRows([mismatched, oversized]);
 
   const sink = await openRevisionSink(revisionId, token);
-  const validEventId = randomUUID();
-  sink.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "valid-session",
-    eventId: validEventId,
+  const validEventId = emitTrackedSession(sink, "valid-session");
+  // The sink deletes a delivered row after the receiver has answered.
+  const held = await waitFor("valid observation to drain past invalid queued rows", () => {
+    if (
+      !received.some(
+        (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === validEventId,
+      )
+    ) {
+      return undefined;
+    }
+    const rows = queue.readRows();
+    return rows.length === 2 ? rows : undefined;
   });
-  const observer = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
-    readOnly: true,
-  });
-  try {
-    const stored = observer.prepare(
-      "SELECT revision_id, held_status FROM observations ORDER BY rowid",
-    );
-    // The sink deletes a delivered row after the receiver has answered.
-    await waitUntil(
-      "valid observation to drain past invalid queued rows",
-      () =>
-        received.some(
-          (entry) =>
-            entry.path === "/internal/runtime-audit" && entry.body.eventId === validEventId,
-        ) && stored.all().length === 2,
-    );
-    const rows = stored.all() as {
-      revision_id: string;
-      held_status: number | null;
-    }[];
-    assert.deepEqual(
-      rows.map((row) => row.held_status),
-      [400, 400],
-    );
-  } finally {
-    observer.close();
-  }
+  assert.deepEqual(held, [
+    { revisionId: mismatched.revisionId, eventId: signed.eventId, held_status: 400 },
+    { revisionId: oversized.revisionId, eventId: signed.eventId, held_status: 400 },
+  ]);
   await sink.close();
 
   // Same-revision credential rotation: rows signed by an older verifier must route through
   // /internal/runtime-audit/replay, and deferring that old verifier must not block live events.
   const rotatedToken = randomBytes(32).toString("base64url");
-  const priorEventId = randomUUID();
-  const priorBody = JSON.stringify({
-    action: "openclaw.runtime.session.started",
-    sessionId: "prior-credential-session",
-    eventId: priorEventId,
-    occurredAt: new Date().toISOString(),
-  });
-  const priorSigned = signReplay({
-    revisionId,
-    source,
-    endpoint: endpointUrl,
-    body: priorBody,
-  });
-  const rotationDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
-  try {
-    rotationDb
-      .prepare(
-        "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        scope,
-        revisionId,
-        source,
-        endpointUrl,
-        priorBody,
-        priorSigned.verifier,
-        priorSigned.signature,
-      );
-  } finally {
-    rotationDb.close();
-  }
+  const prior = original.signedRow("prior-credential-session");
+  original.insertRows([prior]);
   replayStatus = 503;
   const rotatedSink = await openRevisionSink(revisionId, rotatedToken);
-  const liveEventId = randomUUID();
-  rotatedSink.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "rotated-live-session",
-    eventId: liveEventId,
-  });
+  const liveEventId = emitTrackedSession(rotatedSink, "rotated-live-session");
   await waitUntil(
     "live observation to deliver directly while older same-revision verifier is deferred",
     () =>
       received.some(
         (entry) =>
           entry.path === "/internal/runtime-audit/replay" &&
-          entry.body.verifier === priorSigned.verifier &&
+          entry.body.verifier === prior.verifier &&
+          entry.body.body === prior.body &&
           entry.body.revisionId === revisionId,
       ) &&
       received.some(
         (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === liveEventId,
-      ),
+      ) &&
+      !queue.readRows().some((row) => row.eventId === liveEventId),
   );
+  await rotatedSink.close();
+  assert.deepEqual(queue.readRows(), [
+    ...held,
+    { revisionId, eventId: prior.eventId, held_status: null },
+  ]);
   assert.equal(
     received.some(
-      (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === priorEventId,
+      (entry) => entry.path === "/internal/runtime-audit" && entry.body.eventId === prior.eventId,
     ),
     false,
   );
@@ -867,170 +875,84 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
   let replayStatus = 503;
   const deliveredDirect = new Set<string>();
   const deliveredReplay = new Set<string>();
-  let attemptedAuthEvent = false;
-  const { endpointUrl, queueDirectory, openRevisionSink } = await runtimeAuditSinkFixture(
-    t,
-    (path, payload) => {
-      if (path === "/internal/runtime-audit/replay") {
-        if (replayStatus === 204 && typeof payload.body === "string") {
-          const inner = JSON.parse(payload.body) as { eventId?: string };
-          if (inner.eventId) {
-            deliveredReplay.add(inner.eventId);
-          }
+  let attemptedAuthEventId: string | undefined;
+  const { queue, openRevisionSink } = await runtimeAuditSinkFixture(t, (path, payload) => {
+    if (path === "/internal/runtime-audit/replay") {
+      if (replayStatus === 204 && typeof payload.body === "string") {
+        const inner = JSON.parse(payload.body) as { eventId?: string };
+        if (inner.eventId) {
+          deliveredReplay.add(inner.eventId);
         }
-        return replayStatus;
       }
+      return replayStatus;
+    }
+    if (path === "/internal/runtime-audit" && typeof payload.eventId === "string") {
       if (directStatus === 401 && payload.sessionId === "auth-deferred") {
-        attemptedAuthEvent = true;
+        attemptedAuthEventId = payload.eventId;
       }
-      if (directStatus === 204 && typeof payload.eventId === "string") {
+      if (directStatus === 204) {
         deliveredDirect.add(payload.eventId);
       }
-      return directStatus;
-    },
-  );
-  const seedRows = (
-    revisionId: string,
-    token: string,
-    count: number,
-    heldStatus: number | null,
-    prefix: string,
-  ) => {
-    const scope = createHash("sha256")
-      .update(JSON.stringify(["openclaw", endpointUrl, revisionId]))
-      .digest("hex");
-    const signReplay = createRuntimeAuditReplaySigner(token);
-    const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
-    const ids: string[] = [];
-    try {
-      db.exec("BEGIN");
-      const insert = db.prepare(
-        "INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature, held_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      );
-      for (let i = 0; i < count; i += 1) {
-        const eventId = randomUUID();
-        ids.push(eventId);
-        const body = JSON.stringify({
-          action: "openclaw.runtime.session.started",
-          sessionId: `${prefix}-${i}`,
-          eventId,
-          occurredAt: new Date().toISOString(),
-        });
-        const signed = signReplay({
-          revisionId,
-          source: "openclaw",
-          endpoint: endpointUrl,
-          body,
-        });
-        insert.run(
-          scope,
-          revisionId,
-          "openclaw",
-          endpointUrl,
-          body,
-          signed.verifier,
-          signed.signature,
-          heldStatus,
-        );
-      }
-      db.exec("COMMIT");
-    } finally {
-      db.close();
     }
-    return ids;
-  };
-  const readRows = () => {
-    const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
-      readOnly: true,
-    });
-    try {
-      return (
-        db
-          .prepare(
-            "SELECT json_extract(body, '$.eventId') AS eventId, held_status FROM observations ORDER BY rowid",
-          )
-          .all() as { eventId: string; held_status: number | null }[]
-      ).map(({ eventId, held_status }) => ({ eventId, held_status }));
-    } finally {
-      db.close();
-    }
-  };
-  const clearRows = () => {
-    const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
-    try {
-      db.exec("DELETE FROM observations");
-    } finally {
-      db.close();
-    }
-  };
+    return directStatus;
+  });
+  const { readRows } = queue;
   const overflowWarning =
     "The Gateway could not queue a runtime audit event. The record is missing.";
+  const overflowCount = () => warnings.filter((warning) => warning === overflowWarning).length;
 
   // 1. Per-scope cap (256) and total cap across scopes (512) emit overflow warnings and drain cleanly.
-  const tokenA = randomBytes(32).toString("base64url");
-  const tokenB = randomBytes(32).toString("base64url");
-  const tokenC = randomBytes(32).toString("base64url");
-  const initSink = await openRevisionSink("rev_cap_a", tokenA);
-  await initSink.close();
-  seedRows("rev_cap_a", tokenA, 254, null, "a");
-  const sinkA = await openRevisionSink("rev_cap_a", tokenA);
-  sinkA.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "a-254",
-  });
-  sinkA.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "a-255",
-  });
-  assert.equal(warnings.filter((w) => w === overflowWarning).length, 0);
-  sinkA.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "a-overflow",
-  });
-  assert.equal(warnings.filter((w) => w === overflowWarning).length, 1);
-  assert.equal(readRows().length, 256);
-  await sinkA.close();
-
-  seedRows("rev_cap_b", tokenB, 255, null, "b");
-  const sinkB = await openRevisionSink("rev_cap_b", tokenB);
-  sinkB.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "b-255",
-  });
-  assert.equal(warnings.filter((w) => w === overflowWarning).length, 1);
-  sinkB.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "b-overflow",
-  });
-  assert.equal(warnings.filter((w) => w === overflowWarning).length, 2);
-  assert.equal(readRows().length, 512);
-  await sinkB.close();
+  // Each revision signs its seeded rows with the same credential the sink reads.
+  function revision(id: string) {
+    const token = randomBytes(32).toString("base64url");
+    return {
+      open: () => openRevisionSink(id, token),
+      seedRows: queue.forRevision(id, token).seedRows,
+    };
+  }
+  const a = revision("rev_cap_a");
+  const b = revision("rev_cap_b");
+  // Let the sink create the schema before inserting the first batch.
+  const initializer = await a.open();
+  await initializer.close();
+  for (const { scope, name, seed, total, overflows } of [
+    { scope: a, name: "a", seed: 254, total: 256, overflows: 1 },
+    { scope: b, name: "b", seed: 255, total: 512, overflows: 2 },
+  ]) {
+    scope.seedRows(name, seed);
+    const sink = await scope.open();
+    for (let i = seed; i < 256; i += 1) {
+      emitSession(sink, `${name}-${i}`);
+    }
+    assert.equal(overflowCount(), overflows - 1);
+    const full = readRows();
+    assert.equal(full.length, total);
+    emitSession(sink, `${name}-overflow`);
+    assert.equal(overflowCount(), overflows);
+    assert.deepEqual(readRows(), full);
+    await sink.close();
+  }
 
   // Total pending capacity (512) blocks a third scope until older rows drain.
+  const fullQueue = readRows();
+  assert.equal(fullQueue.length, 512);
+  const tokenC = randomBytes(32).toString("base64url");
   const sinkC = await openRevisionSink("rev_cap_c", tokenC);
-  sinkC.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "c-overflow",
-  });
-  assert.equal(warnings.filter((w) => w === overflowWarning).length, 3);
-  assert.equal(readRows().length, 512);
+  emitSession(sinkC, "c-overflow");
+  assert.equal(overflowCount(), 3);
+  assert.deepEqual(readRows(), fullQueue);
   await sinkC.close();
 
   // Keep 4 replayable rows from prior scopes and confirm replay drain clears the backlog.
-  clearRows();
-  const replayIds = [
-    ...seedRows("rev_cap_a", tokenA, 2, null, "a-drain"),
-    ...seedRows("rev_cap_b", tokenB, 2, null, "b-drain"),
-  ];
+  {
+    using db = new DatabaseSync(queue.path);
+    db.exec("DELETE FROM observations");
+  }
+  const replayIds = [...a.seedRows("a-drain", 2), ...b.seedRows("b-drain", 2)];
   directStatus = 204;
   replayStatus = 204;
   const drainer = await openRevisionSink("rev_cap_c", tokenC);
-  const liveAfterDrain = randomUUID();
-  drainer.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "c-live",
-    eventId: liveAfterDrain,
-  });
+  const liveAfterDrain = emitTrackedSession(drainer, "c-live");
   await waitUntil("prior-scope backlog and live row to drain cleanly", () => {
     return (
       replayIds.every((id) => deliveredReplay.has(id)) &&
@@ -1041,106 +963,99 @@ test("runtime audit sink enforces per-scope and total caps, caps held rows witho
   await drainer.close();
 
   // 2. Held 400 rows are capped at 64 (oldest evicted) and do not starve 256 fresh pending writes.
-  const heldToken = randomBytes(32).toString("base64url");
-  const seededHeldIds = seedRows("rev_held_cap", heldToken, 62, 400, "old-held");
+  const heldScope = revision("rev_held_cap");
+  const seededHeldIds = heldScope.seedRows("old-held", 62, 400);
   directStatus = 400;
-  const heldSink = await openRevisionSink("rev_held_cap", heldToken);
-  const freshBadIds: string[] = [];
-  for (let i = 0; i < 6; i += 1) {
-    const eventId = randomUUID();
-    freshBadIds.push(eventId);
-    heldSink.emit({
-      action: "openclaw.runtime.session.started",
-      sessionId: `bad-${i}`,
-      eventId,
-    });
-  }
-  await waitUntil("all 6 HTTP 400 rows to be held and total held rows pruned to 64", () => {
-    const rows = readRows();
-    return (
-      rows.length === 64 &&
-      rows.every((row) => row.held_status === 400) &&
-      freshBadIds.every((id) => rows.some((row) => row.eventId === id))
-    );
-  });
+  const heldSink = await heldScope.open();
+  const freshBadIds = Array.from({ length: 6 }, (_, i) => emitTrackedSession(heldSink, `bad-${i}`));
+  const heldRows = await waitFor(
+    "all 6 HTTP 400 rows to be held and total held rows pruned to 64",
+    () => {
+      const rows = readRows();
+      return rows.length === 64 &&
+        rows.every((row) => row.held_status === 400) &&
+        freshBadIds.every((id) => rows.some((row) => row.eventId === id))
+        ? rows
+        : undefined;
+    },
+  );
   assert.deepEqual(
-    readRows().map((row) => row.eventId),
+    heldRows.map((row) => row.eventId),
     [...seededHeldIds.slice(4), ...freshBadIds],
     "oldest held rows must be evicted when exceeding the 64-row held cap",
   );
   {
-    using countDb = new DatabaseSync(join(queueDirectory, "observations.sqlite"), {
-      readOnly: true,
-    });
+    using countDb = new DatabaseSync(queue.path, { readOnly: true });
     assert.equal(countDb.prepare("SELECT count FROM dropped_held WHERE id = 1").get()?.count, 4);
   }
   await heldSink.close();
 
   // Even with 64 held rows already in SQLite, the full 256 per-scope pending quota remains usable.
-  seedRows("rev_held_cap", heldToken, 255, null, "pending-with-held");
+  heldScope.seedRows("pending-with-held", 255);
   directStatus = 503;
-  const liveAfterHeld = await openRevisionSink("rev_held_cap", heldToken);
-  const overflowBefore = warnings.filter((w) => w === overflowWarning).length;
-  const finalPendingId = randomUUID();
-  liveAfterHeld.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "live-256th",
+  const liveAfterHeld = await heldScope.open();
+  const overflowBefore = overflowCount();
+  const finalPendingId = emitTrackedSession(liveAfterHeld, "live-256th");
+  const fullWithHeld = readRows();
+  assert.equal(fullWithHeld.length, 64 + 256);
+  assert.deepEqual(fullWithHeld.at(-1), {
+    revisionId: "rev_held_cap",
     eventId: finalPendingId,
+    held_status: null,
   });
   assert.equal(
-    warnings.filter((w) => w === overflowWarning).length,
+    overflowCount(),
     overflowBefore,
     "held rows must not count against the 256 per-scope pending capacity",
   );
-  liveAfterHeld.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "live-257th",
-  });
-  assert.equal(warnings.filter((w) => w === overflowWarning).length, overflowBefore + 1);
+  emitSession(liveAfterHeld, "live-257th");
+  assert.equal(overflowCount(), overflowBefore + 1);
+  assert.deepEqual(readRows(), fullWithHeld);
   await liveAfterHeld.close();
 
   // Keep 3 pending rows alongside the 64 held rows and verify pending drains without touching held rows.
-  const db = new DatabaseSync(join(queueDirectory, "observations.sqlite"));
-  try {
+  {
+    using db = new DatabaseSync(queue.path);
     db.exec("DELETE FROM observations WHERE held_status IS NULL");
-  } finally {
-    db.close();
   }
-  const drainLiveIds = seedRows("rev_held_cap", heldToken, 3, null, "drain-live");
+  const drainLiveIds = heldScope.seedRows("drain-live", 3);
   directStatus = 204;
-  const drainLive = await openRevisionSink("rev_held_cap", heldToken);
+  const drainLive = await heldScope.open();
   await waitUntil(
     "pending live rows to drain while 64 held rows remain",
     () => drainLiveIds.every((id) => deliveredDirect.has(id)) && readRows().length === 64,
   );
   await drainLive.close();
+  assert.deepEqual(readRows(), heldRows);
 
   // 3. HTTP 401 on direct /internal/runtime-audit is deferred (not permanently held) and recovers.
   directStatus = 401;
   warnings.length = 0;
   const authToken = randomBytes(32).toString("base64url");
   const authSink = await openRevisionSink("rev_auth_defer", authToken);
-  const authEventId = randomUUID();
-  authSink.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "auth-deferred",
-    eventId: authEventId,
-  });
-  await waitUntil("receiver to answer 401 to the direct audit event", () => attemptedAuthEvent);
-  const after401 = readRows().find((row) => row.eventId === authEventId);
-  assert.deepEqual(after401, { eventId: authEventId, held_status: null });
+  const authEventId = emitTrackedSession(authSink, "auth-deferred");
+  await waitUntil("direct request for the 401 case", () => attemptedAuthEventId === authEventId);
+  // The receiver sees the request before the sink handles its reply. Close waits for the active drain.
+  await authSink.close();
+  assert.ok(warnings.includes("Runtime audit delivery is delayed. The Gateway will retry."));
+  assert.deepEqual(readRows(), [
+    ...heldRows,
+    { revisionId: "rev_auth_defer", eventId: authEventId, held_status: null },
+  ]);
   assert.equal(
     warnings.some((message) => message.includes("held for manual retry (HTTP 401)")),
     false,
   );
-  await authSink.close();
 
   directStatus = 204;
   const recoveredSink = await openRevisionSink("rev_auth_defer", authToken);
-  await waitUntil("deferred HTTP 401 row to deliver once credentials recover", () =>
-    deliveredDirect.has(authEventId),
+  await waitUntil(
+    "deferred HTTP 401 row to deliver once credentials recover",
+    () =>
+      deliveredDirect.has(authEventId) && !readRows().some((row) => row.eventId === authEventId),
   );
   await recoveredSink.close();
+  assert.deepEqual(readRows(), heldRows);
 });
 
 test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty references", async (t) => {
@@ -1157,11 +1072,7 @@ test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty r
   const sink = await openRevisionSink("rev_retry_after", token);
   assert.equal(sink.revisionId, "rev_retry_after");
   const eventId = randomUUID();
-  sink.emit({
-    action: "openclaw.runtime.session.started",
-    sessionId: "",
-    eventId,
-  });
+  emitSession(sink, "", eventId);
   await waitUntil(
     "429 event to retry after clamped Retry-After floor",
     () => attempts.length === 2,
