@@ -291,17 +291,7 @@ test(
     );
     const routing = configuration.drivers.compute.configuration.gatewayRouting;
     const probe = async () => {
-      const id = (
-        await f.run("podman", [
-          "ps",
-          "--quiet",
-          "--filter",
-          `label=com.docker.compose.project=${f.cluster}`,
-          "--filter",
-          "label=com.docker.compose.service=controller",
-        ])
-      ).trim();
-      assert.equal(id.split(/\s+/).filter(Boolean).length, 1);
+      const id = await f.serviceContainerId("controller");
       // Check the provider that actually created the controller and its Pod membership.
       const provider = await f.run("podman", [
         "inspect",

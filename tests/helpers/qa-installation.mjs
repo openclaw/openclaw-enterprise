@@ -227,6 +227,21 @@ export async function createQaInstallation(
         return data;
       }
     },
+    async serviceContainerId(service, { all = false } = {}) {
+      const id = (
+        await f.run(engine, [
+          "ps",
+          ...(all ? ["--all"] : []),
+          "--quiet",
+          "--filter",
+          `label=com.docker.compose.project=${cluster}`,
+          "--filter",
+          `label=com.docker.compose.service=${service}`,
+        ])
+      ).trim();
+      assert.equal(id.split(/\s+/).filter(Boolean).length, 1, `one ${service} container`);
+      return id;
+    },
     async compose(...args) {
       return f.run(engine, [
         "compose",
@@ -507,18 +522,7 @@ export async function createQaInstallation(
     // Theme and Preset preparation recreate these containers. Keep the exact
     // addresses admitted by the launcher's private Envoy NetworkPolicy.
     for (const service of ["controller", "worker-kubernetes"]) {
-      const id = (
-        await f.run(engine, [
-          "ps",
-          "--all",
-          "--quiet",
-          "--filter",
-          `label=com.docker.compose.project=${cluster}`,
-          "--filter",
-          `label=com.docker.compose.service=${service}`,
-        ])
-      ).trim();
-      assert.equal(id.split(/\s+/).filter(Boolean).length, 1, `one ${service} container`);
+      const id = await f.serviceContainerId(service, { all: true });
       const networks = JSON.parse(
         await f.run(engine, ["inspect", "--format", "{{json .NetworkSettings.Networks}}", id]),
       );

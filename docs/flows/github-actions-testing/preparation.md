@@ -68,10 +68,9 @@ creating state. The CLI validates environment names and rejects CR/LF values
 before appending any assignment. It excludes `NODE_OPTIONS`.
 
 `scripts/ci/image-build-cache.ts:imageBuildArgs` restores read-only caches, including
-`k3d-otel`. With caching, `prepareLane` primes selected `sourceBuildFiles`.
-OpenShell lanes and installers build source. Tests inherit builder and epoch.
-Preparation keeps cache credentials. The `podman` profile in
-`.github/actions/run-ci-lane/action.yml` skips Buildx and image-cache credentials.
+`k3d-otel`. With caching, `prepareLane` primes `sourceBuildFiles`; OpenShell lanes and
+installers build source. Tests inherit builder and epoch, not cache credentials.
+The `podman` profile in `.github/actions/run-ci-lane/action.yml` skips Buildx and cache credentials.
 
 `openshell-build-inputs` resolves the `integration-main` controller base.
 `scripts/ci/warm-image-cache.ts` validates it before Buildx setup and builds
@@ -136,16 +135,16 @@ Extraction journals IDs before removal. Cleanup removes containers and anonymous
 directory and SQL copy. It rejects existing paths and retires failed records.
 `OPENCLAW_CI_POSTGRES_INIT_SQL` selects the container-readable `migrations/init-local.sql` copy.
 
-Docker (`0`) and Podman (empty port) assign loopback ports. Tests inspect mappings
-and Docker's request. Missing, non-loopback or `55432` mappings
-leave `0` pending and block connection. Mixed lanes start PostgreSQL before k3d.
-Model lanes attach PostgreSQL to k3d before discovery because attachment can
-reassign ports. They keep it attached until removing PostgreSQL first.
+Docker (`0`) and Podman (empty port) assign loopback ports; tests check mappings
+and Docker's request. Missing, non-loopback or `55432` mappings block connection.
+Mixed lanes start PostgreSQL before k3d; model lanes attach PostgreSQL to k3d
+before discovery (attachment can reassign ports) and remove PostgreSQL first.
 
-`scripts/ci/cleanup.ts:cleanupComposePostgres` checks ownership against state.
-Cleanup removes verified empty directories and, after Compose teardown, verified SQL.
-Uncertain ownership, unexpected files or failed teardown preserve state. Subnet exhaustion retains the error and planned resource and
-prints [owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
+`scripts/ci/cleanup.ts:cleanupComposePostgres` validates the directory against state.
+Unconfirmed ownership preserves contents/state. Directory confirmation alone permits
+empty-directory removal; confirmed SQL is removed after Compose teardown. Unexpected
+contents or teardown failure retain state. Subnet exhaustion preserves the original
+error and planned resource and prints [owned cleanup](../../testing/postgresql.md#subnet-pool-exhaustion).
 
 `scripts/ci/prepare.ts:readState` rejects malformed lane, selected-file, env, and defaults fields; owners validate resources.
 `prepareLane` atomically publishes without replacement; `prepareFile` registers fresh children. Cleanup verifies files, identity, lane, and path. Worker death remains recoverable; mismatches, symlinks, and failures preserve journals and parent references.
@@ -211,12 +210,15 @@ not include tenant workloads or complete Pod specifications.
 
 The runtime image recipe pins compatible OpenClaw, Codex-plugin and Slack-plugin releases together with the Codex app-server version required by the plugin. Image startup smoke verifies fresh-home plugin loading, actual app-server initialization, and nested Codex home ownership for generated images and credential files before credentialed tests. Routing additionally requires the Gateway identity-scope contract; embedded continuity requires outgoing media to remain visible through history and artifact APIs across Pod replacement. Image builds alone prove none of these outcomes.
 
-`scripts/ci/image-build-cache.ts:reuseEngineImage` probes the engine by BuildKit's
-SHA-256 config digest and builds on failure. Both share `CI_RUNNER_DEADLINE_MS`
-minus three minutes for preparation and tests. Exhaustion reports `Image build out of lane time`
-and leaves owned tags for cleanup without starting another build. Local runs and
-main's cache warmer have no lane deadline. Within the warmer's 45-minute job,
-each image build (including its first stage) and each export has a 20-minute limit.
+`scripts/ci/image-build-cache.ts:reuseEngineImage` uses BuildKit's scalar
+SHA-256 config digest to inspect the engine. A failed reuse probe falls back to
+the build. In CI, both share the remaining `CI_RUNNER_DEADLINE_MS` budget,
+reserving three minutes for preparation and tests. Exhaustion reports `Image
+build out of lane time`, starts no further build, and leaves owned-tag removal to
+job cleanup. Local runs and main's cache warmer have no lane deadline. The warmer
+gives each image one shared 20-minute build budget, including any first stage.
+Each cache export has a separate 20-minute limit within the 45-minute job.
+These are cancellation limits, not expected durations.
 
 For dedicated Codex preparation (and installed repository-credential preparation, once that lane is available again), each owned node supplies its actual `RuntimeDefault` syscall profile from a restricted probe Pod. In the same command path, preparation first verifies that `RuntimeDefault` denies the pinned Codex Bubblewrap sandbox, then preserves that baseline, adds the version-pinned Bubblewrap calls, installs the resulting Localhost profile, verifies its hash and effective OCI policy, and requires actual sandbox execution through the profile. A missing profile must prevent container creation. The selected relative profile path is passed to the live fixture as `runtime.codexSeccompProfile`; only the dedicated Codex container uses it. Node profile files belong to the disposable cluster, and temporary probe resources are cleaned before model tests. The live fixture checks the effective configured model before paid model turns. OpenShell continues to own containment for its provider-created Harness.
 
@@ -277,10 +279,7 @@ See [lane verification](../../testing/ci/run-lanes.md).
 
 ## Changelog
 
-- 2026-12-03 23:52: Describe the port request and what each engine exposes. (authoring-run/400c23a7-0344-4885-a387-602e222a2554 - d4ae0996e96b)
-- 2026-12-03 23:41: Document Podman image preparation. (authoring-run/990b5215-5427-45e7-aefb-4393ae2834a3 - 7ddeec1def7c6f89eab764cb62fecc49f792a538)
-
-- 2026-12-03 22:40: Trace the accompanying Podman cache exclusion. (authoring-run/5254f345-90fd-480d-bd09-5d1d3c812eb1 - 79d08140e11ca72b7593159d024ee2bef31c3533)
+- 2026-12-04 00:50: Document Podman cache exclusion and engine-neutral PostgreSQL port checks.
 
 - 2026-12-03 18:27: Link selection. (authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd - d15276cbe49c96cec687f9f02068a5ec947c3ebb)
 

@@ -8,42 +8,11 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
-- 2026-12-03 23:25: Enforce the saved Pod setting. (authoring-run/e9b75934-0d3e-468f-a41a-ff772fd85761 - 3d216a0f9fe7243403a02ebbe83a115b883e9060)
-
-- 2026-12-03 22:58: Clarify Podman cleanup and private mount retention. (authoring-run/10f61824-7f5c-48fe-8de9-1273995997f4 - ac362591c6e41c564d212e4fd7dc732e43580314)
-
-- 2026-12-03 22:40: Trace provider selection, bootstrap lookup and process groups in the accompanying changes. (authoring-run/5254f345-90fd-480d-bd09-5d1d3c812eb1 - 79d08140e11ca72b7593159d024ee2bef31c3533)
-
-- 2026-12-03 13:36: Reconcile TypeScript worker startup and Podman deadlines. (authoring-run/bade86cc-99e2-4021-a996-402f57d52c3b - 501749052cd04e81555a8b3e22e35c448e266568)
-
-- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
-
-- 2026-12-02 05:31: Retain kubeconfigs and deadlines. (authoring-run/add4055c-b672-497b-a914-d354ffe8968e - 6b7abb58122a284bcfb4845295357ffcc352ba17)
-
-- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
-- 2026-11-25 09:14: Reconcile upstream TokenService custody provisioning and preserve native startup history in the accompanying rebase. (authoring-run/08ec27db-e96d-423f-93a9-a560c469d16c - 879ceacc2bb3a8d13fd4a2d55fc8f76b5e49146a)
-
-- 2026-11-25 07:01: Prepare TokenService custody before hybrid API startup in the accompanying fix. (authoring-run/db490261-6cbc-4662-9f41-d9fa970a7ef4 - 9179a24e4202bf26da0f2c75fdc94db4cc753315)
-
-- 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
-
-- 2026-11-18 22:31: Fix native bootstrap container discovery. (authoring-run/4305c3cc-b3b5-4f82-9eaa-9237672fbf4d - cd9e0ae68e78e7004ce9e93039ccc2ebd2dfb757)
-
-- 2026-11-18 22:15: Drain bootstrap Compose providers before rollback. (authoring-run/4305c3cc-b3b5-4f82-9eaa-9237672fbf4d - 1b0e6c3e0cfea0532b55e8d1f815e4a939ead034)
-
-- 2026-11-18 21:57: Reconcile native Compose configuration and cancellation with precreated bootstrap credentials in the accompanying uncommitted integration. (authoring-run/4305c3cc-b3b5-4f82-9eaa-9237672fbf4d - 5783a737f848b6ab7780225e33bf6a5e54d87b5d)
-
-- 2026-11-17 01:37: Remove duplicate full-access probe; retain real Agent qualification. (authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a - 8d3f95dd5)
-
 - 2026-11-16 22:56: Add explicit container-boundary development verification without changing workspace-write defaults. (authoring-run/e151ca6f-93f3-4976-bad1-585c8dde1264 - ac72edfbf884219d7392f32fd245173dffccf922)
 
 - 2026-11-16 15:50: Resolve Compose password precedence, prepare private mounts, refuse retained PostgreSQL storage, and verify before export. (authoring-run/a92d5e93-e5c6-44c1-acf1-b4d08ee54a70 - 8d64b41e408e3d3f093d3547beb3a71fec3f4f88)
 
 - 2026-11-16 09:42: Replace output-volume extraction with private credential preparation and authenticated Installation discovery in the accompanying uncommitted implementation. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
-
-- 2026-11-14 03:39: Remove repeated startup explanations after the Podman refresh. (authoring-run/1ced20ff-7099-45bc-9dd0-f2f3a617b2dc - f5bb87eba48ce7d8d41e520a8e9c0ccc497284ba)
-
-- 2026-11-13 17:08: Trace the resolved Compose snapshot, image retention, and provider cancellation. (authoring-run/807a71f5-237d-4e19-97e2-adeb12df0c2c - ecca730b4bf065962763f7b5aae79c89c2cb7958)
 
 - 2026-11-12 00:24: Correct readiness ownership. (authoring-run/289927cc-a9eb-477c-8cfa-1f6c9aa9f291 - 6b44940d40419e4cd9889cf4b0316d95a798be56)
 

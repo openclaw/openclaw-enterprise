@@ -14,7 +14,7 @@ func PrepareBootstrapMounts(ctx context.Context, opts Options, directory string)
 	if err != nil {
 		return err
 	}
-	return r.prepareServiceMounts(ctx, directory, append([]string{"compose"}, opts.ComposeArgs...), "bootstrap", bootstrapMountFiles())
+	return r.prepareServiceMounts(ctx, directory, append([]string{"compose"}, opts.ComposeArgs...), "bootstrap", bootstrapMountFiles)
 }
 
 // PrepareBrowserTLSMounts assigns ownership on disposable browser-proxy TLS mount copies
@@ -37,9 +37,7 @@ func mountPreparationRunner(opts Options) (*runner, error) {
 	return r, nil
 }
 
-func bootstrapMountFiles() []string {
-	return []string{"mount-admin-password", "mount-admin-service-key"}
-}
+var bootstrapMountFiles = []string{"mount-admin-password", "mount-admin-service-key"}
 
 func (r *runner) prepareBootstrapMounts(ctx context.Context, state *developmentState) error {
 	// The Kubernetes launcher builds outside its readiness budget and must
@@ -65,7 +63,7 @@ func (r *runner) prepareBootstrapMounts(ctx context.Context, state *developmentS
 	if len(matches) != 1 {
 		return fmt.Errorf("expected one bootstrap container for credential ownership")
 	}
-	return r.assignServiceMounts(ctx, state.directory, "bootstrap", matches[0], bootstrapMountFiles())
+	return r.assignServiceMounts(ctx, state.directory, "bootstrap", matches[0], bootstrapMountFiles)
 }
 
 func (r *runner) prepareServiceMounts(ctx context.Context, directory string, prefix []string, service string, files []string) error {
@@ -86,16 +84,25 @@ func (r *runner) prepareServiceMounts(ctx context.Context, directory string, pre
 }
 
 func (r *runner) assignServiceMounts(ctx context.Context, directory, service, id string, files []string) error {
-	data, err := r.output(ctx, r.engine, "inspect", "--format", `{"image":{{json .Image}},"user":{{json .Config.User}}}`, id)
+	image, owner, err := r.inspectContainerReader(ctx, service, id, "credential")
 	if err != nil {
 		return err
+	}
+	// Only disposable mount copies change owner. Host recovery inputs remain private and readable.
+	return r.assignComposeFileOwner(ctx, &developmentState{directory: filepath.Clean(directory)}, image, owner, files)
+}
+
+func (r *runner) inspectContainerReader(ctx context.Context, service, id, role string) (string, [2]int, error) {
+	data, err := r.output(ctx, r.engine, "inspect", "--format", `{"image":{{json .Image}},"user":{{json .Config.User}}}`, id)
+	if err != nil {
+		return "", [2]int{}, err
 	}
 	var container struct {
 		Image string `json:"image"`
 		User  string `json:"user"`
 	}
 	if err := json.Unmarshal(data, &container); err != nil || container.Image == "" {
-		return fmt.Errorf("could not resolve %s reader image", service)
+		return "", [2]int{}, fmt.Errorf("could not resolve %s reader image", service)
 	}
 	args := []string{"run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	if container.User != "" {
@@ -104,14 +111,13 @@ func (r *runner) assignServiceMounts(ctx context.Context, directory, service, id
 	args = append(args, "--entrypoint", "node", container.Image, "-p", "JSON.stringify([process.getuid(),process.getgid()])")
 	data, err = r.output(ctx, r.engine, args...)
 	if err != nil {
-		return err
+		return "", [2]int{}, err
 	}
 	var owner []int
 	if err := json.Unmarshal(data, &owner); err != nil || len(owner) != 2 || owner[0] <= 0 || owner[1] < 0 {
-		return fmt.Errorf("%s must use a non-root credential reader", service)
+		return "", [2]int{}, fmt.Errorf("%s must use a non-root %s reader", service, role)
 	}
-	// Only disposable mount copies change owner. Host recovery inputs remain private and readable.
-	return r.assignComposeFileOwner(ctx, &developmentState{directory: filepath.Clean(directory)}, container.Image, [2]int{owner[0], owner[1]}, files)
+	return container.Image, [2]int{owner[0], owner[1]}, nil
 }
 
 func (r *runner) composeServiceContainerID(ctx context.Context, prefix []string, service string) (string, error) {

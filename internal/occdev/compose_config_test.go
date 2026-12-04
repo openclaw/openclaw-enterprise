@@ -61,7 +61,7 @@ func TestResolvedComposeValidatesInheritedPublicationsAndFreezesInputs(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			services := resolved.(map[string]any)["services"].(map[string]any)
+			services := resolved["services"].(map[string]any)
 			postgres := services["postgres"].(map[string]any)
 			if _, exists := postgres["extends"]; exists {
 				t.Fatal("snapshot still depends on an extends source")

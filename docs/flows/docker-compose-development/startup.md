@@ -9,8 +9,9 @@ last_updated_session: "authoring-run/51f54154-d330-4025-a51e-ff03657cfa25"
 ## Overview
 
 `scripts/dev-up` runs PostgreSQL, migration, bootstrap, API, and worker in Compose
-or owned k3d; Kubernetes-only is the default (`internal/occdev/profile.go:ResolveProfile`).
-Readiness requires authenticated Installation, bootstrap Namespace, and, for OpenShell, Workspace readiness.
+or an owned k3d cluster, by default the Kubernetes-only profile
+(`internal/occdev/profile.go:ResolveProfile`). Startup requires authenticated Installation and
+bootstrap Namespace readiness, plus Workspace readiness for OpenShell.
 
 ## Entry Points
 
@@ -94,10 +95,13 @@ after recipe edits: tags survive changes. The recipe controls plugin/gateway/Cod
 
 `compose.yaml:services.postgres`, `compose.yaml:services.migrate`
 
-PostgreSQL initializes `occ_postgres_data` with local-only administrator credentials;
-SQL creates `occ_migrator` and `occ_app`. Migration then uses
-`OCC_MIGRATION_DATABASE_URL` and Drizzle. API and worker never use migrator or
-administrator URLs.
+Compose starts PostgreSQL with the local `occ_postgres_data` volume. Local-only
+administrator credentials initialize the database; checked-in SQL creates the
+less-privileged `occ_migrator` and `occ_app` roles.
+
+Through Compose, `dev-up` runs migration after PostgreSQL, using
+`OCC_MIGRATION_DATABASE_URL` and Drizzle. API and worker never use the migrator
+or PostgreSQL administrator URL.
 
 ### 3. Initialize before starting the API or worker
 
@@ -150,7 +154,7 @@ When `OCC_CONFIG_PATH` is absent, PostgreSQL-backed development selects the
 filesystem Configuration Driver from `OCC_DEVELOPMENT_CONFIGURATION_ROOT`.
 Compose sets that root to `/app/.development/configurations` and backs it with
 the `occ_configuration_data` named volume, mounted only into the controller.
-PostgreSQL stores OCC metadata.
+PostgreSQL remains the OCC metadata system of record.
 
 <span id="5-the-worker-selects-docker-compute-and-claims-durable-work" class="anchor-alias"></span>
 
@@ -375,12 +379,14 @@ Startup rollback attempts to remove newly exported keys.
 
 ### 15. Start and remove the optional Keycloak profile
 
-`internal/occdev/keycloak_k3d.go:installDevelopmentKeycloak`.
+`internal/occdev/keycloak_k3d.go:installDevelopmentKeycloak`,
+`internal/occdev/keycloak_k3d.go:signInDevelopmentKeycloak`,
+`internal/occdev/down.go:cleanup`.
 
-`OCC_DEVELOPMENT_SIGN_IN=keycloak` provisions Keycloak in Kubernetes-only sandbox
-`none` before readiness, then enables OIDC and attaches Alice to the administrator.
-The [Keycloak lifecycle](keycloak.md) covers validation, DNS/TLS, Helm passes,
-recovery and destructive teardown.
+With `OCC_DEVELOPMENT_SIGN_IN=keycloak`, Kubernetes-only sandbox `none` provisions
+Keycloak before authenticated readiness, then enables OIDC and attaches Alice to
+the administrator. See the [Keycloak lifecycle](keycloak.md) for validation,
+DNS/TLS, both Helm passes, recovery and destructive teardown.
 
 ## Debugging and Verification
 
@@ -420,12 +426,14 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
-- 2026-12-03 23:53: Restore bootstrap lookup timeout and stop unsafe retries. (authoring-run/51f54154-d330-4025-a51e-ff03657cfa25 - d4ae0996e96b80e0af1e9fdd66980b50b5ae2508)
+- 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.
 
-- 2026-12-03 23:41: Reconcile provider selection, private reader mounts and cleanup in the accompanying changes. (authoring-run/990b5215-5427-45e7-aefb-4393ae2834a3 - 7ddeec1def7c6f89eab764cb62fecc49f792a538)
+- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
 
-- 2026-12-03 22:58: Reconcile service-specific reader ownership and Podman provider draining. (authoring-run/b76562d4-4552-4390-b962-45bba5b8e025 - c4071f43e31dfa0d8e1042cbbb7af28a449dbe92)
+- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 
-- 2026-12-03 21:36: Reconcile rollback verification with the shared cleanup helper and deadlines. (authoring-run/d297cde1-2a2d-4691-aeb0-72dd622aeb40 - 3f0f98a29a5a52b980a7c26e0f20d6d4604fdfc3)
+- 2026-11-24 23:47: Document private Namespace creation during Compose and OpenShell startup. (authoring-run/f9dc0945-c022-47d3-8c97-555d11f20d19 - 454af32efa)
+
+- 2026-11-17 01:37: Remove duplicate full-access probe; retain real Agent qualification. (authoring-run/28767d0f-55e0-4d91-abb6-1f25ff793a2a - 8d3f95dd5)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

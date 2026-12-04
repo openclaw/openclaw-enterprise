@@ -361,12 +361,13 @@ func (r *runner) pinEndpoint(ctx context.Context) error {
 			return fmt.Errorf("Podman API socket is not reachable; start the selected Podman socket service: %w", err)
 		}
 		socket, _, err := parsePodmanInfoSocket(data)
-		if err != nil || unixEndpoint(socket) == "" {
+		hostSocket := unixEndpoint(socket)
+		if err != nil || hostSocket == "" {
 			return fmt.Errorf("Podman API did not report an absolute engine-host socket path")
 		}
 		// API clients use the host-reachable endpoint; bind mounts are resolved
 		// on the engine host, which can differ for a Podman machine.
-		r.env["DOCKER_SOCK"] = strings.TrimPrefix(unixEndpoint(socket), "unix://")
+		r.env["DOCKER_SOCK"] = strings.TrimPrefix(hostSocket, "unix://")
 		r.env["OCC_CONTAINER_ENGINE_SOCKET"] = r.env["DOCKER_SOCK"]
 	}
 	return nil

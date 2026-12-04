@@ -121,11 +121,25 @@ test(
       }
       await rm(root, { recursive: true });
     });
-    const components: unknown = JSON.parse(
-      docker(["version", "--format", "{{json .Server.Components}}"]),
-    );
-    assert.ok(Array.isArray(components), "Container server must identify its components");
-    const podman = components.some((component) => asRecord(component)?.Name === "Podman Engine");
+    let dockerServer: boolean | undefined;
+    const isDockerServer = () => {
+      if (dockerServer === undefined) {
+        const server = asRecord(JSON.parse(docker(["version", "--format", "{{json .Server}}"])));
+        const platform = String(asRecord(server?.Platform)?.Name ?? "").toLowerCase();
+        const components = Array.isArray(server?.Components) ? server.Components : [];
+        const genuine =
+          platform.includes("docker") ||
+          components.some((component) => asRecord(component)?.Name === "Engine");
+        const podman =
+          platform.includes("podman") ||
+          components.some(
+            (component) =>
+              String(asRecord(component)?.Name ?? "").toLowerCase() === "podman engine",
+          );
+        dockerServer = genuine && !podman;
+      }
+      return dockerServer;
+    };
     const ports = new Set<number>();
     // Keep both real servers alive: the engine, rather than a released caller-side
     // probe, must assign distinct usable ports to the independent preparations.
@@ -181,7 +195,7 @@ test(
       assert.equal(requested?.host_ip, "127.0.0.1");
       assert.equal(String(requested?.published), "0");
       assert.equal(requested?.target, 5432);
-      if (!podman) {
+      if (isDockerServer()) {
         const bindings = JSON.parse(
           docker(["inspect", "--format", "{{json .HostConfig.PortBindings}}", container]),
         );

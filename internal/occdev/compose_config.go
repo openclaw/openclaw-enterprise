@@ -15,7 +15,7 @@ import (
 // resolveCompose freezes the complete model before validation and relocation.
 // podman-compose config does not expand extends, so its output cannot be used
 // as either the publication/ownership boundary or a standalone saved snapshot.
-func (r *runner) resolveCompose(ctx context.Context, state *developmentState) (any, error) {
+func (r *runner) resolveCompose(ctx context.Context, state *developmentState) (map[string]any, error) {
 	files := []string{"compose.yaml", "compose.kubernetes.yaml"}
 	if state.BrowserPort != 0 {
 		files = append(files, "compose.native-admin.yaml")
@@ -75,21 +75,23 @@ func (r *runner) resolveCompose(ctx context.Context, state *developmentState) (a
 	if err != nil {
 		return nil, fmt.Errorf("could not encode resolved Compose configuration")
 	}
-	var rendered any
+	var rendered map[string]any
 	if err := json.Unmarshal(data, &rendered); err != nil {
 		return nil, fmt.Errorf("could not read resolved Compose configuration")
+	}
+	if rendered == nil {
+		return nil, fmt.Errorf("invalid rendered Compose mapping")
 	}
 	if r.engine == "podman" {
 		// This profile manages independently networked containers. podman-compose
 		// otherwise creates an unlabelled, empty-sharing Pod outside our ownership
 		// inventory, which cannot be safely recovered by project labels.
-		model := rendered.(map[string]any)
-		settings, _ := model["x-podman"].(map[string]any)
+		settings, _ := rendered["x-podman"].(map[string]any)
 		if settings == nil {
 			settings = map[string]any{}
 		}
 		settings["in_pod"] = false
-		model["x-podman"] = settings
+		rendered["x-podman"] = settings
 	}
 	return rendered, nil
 }

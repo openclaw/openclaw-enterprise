@@ -175,13 +175,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	r.env["OCC_DEVELOPMENT_INSTALLATION_CONFIG"] = filepath.Join(directory, "installation.yaml")
 	r.env["OCC_DEVELOPMENT_KUBECONFIG"] = filepath.Join(directory, "container-kubeconfig")
 	r.env["OCC_DEVELOPMENT_NETWORK_NAME"] = state.ComposeProject + "_development"
-	rendered, err := r.resolveCompose(ctx, state)
+	configuration, err := r.resolveCompose(ctx, state)
 	if err != nil {
 		return err
-	}
-	configuration, ok := rendered.(map[string]any)
-	if !ok {
-		return fmt.Errorf("invalid rendered Compose mapping")
 	}
 	password, ok := configuration["x-openclaw-bootstrap-password"].(string)
 	if !ok {
@@ -189,21 +185,21 @@ func Up(ctx context.Context, opts Options) (result error) {
 	}
 	r.env["OPENCLAW_DEV_PASSWORD"] = password
 	delete(configuration, "x-openclaw-bootstrap-password")
-	if err := setKubernetesBridgeGateway(rendered); err != nil {
+	if err := setKubernetesBridgeGateway(configuration); err != nil {
 		return err
 	}
 	if sandboxDriver == "openshell" {
-		if err := addComposeGatewayRouting(rendered, state); err != nil {
+		if err := addComposeGatewayRouting(configuration, state); err != nil {
 			return err
 		}
-		if err := validateComposeNativeAdmin(rendered, state); err != nil {
+		if err := validateComposeNativeAdmin(configuration, state); err != nil {
 			return err
 		}
 	}
-	if err := r.validateResourceOwnership(ctx, rendered, state); err != nil {
+	if err := r.validateResourceOwnership(ctx, configuration, state); err != nil {
 		return err
 	}
-	data, err := json.Marshal(rendered)
+	data, err := json.Marshal(configuration)
 	if err != nil {
 		return err
 	}
@@ -299,10 +295,10 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if err := r.prepareBootstrapCredentials(state); err != nil {
 		return err
 	}
-	if err := prepareComposeBootstrapSQL(rendered, state); err != nil {
+	if err := prepareComposeBootstrapSQL(configuration, state); err != nil {
 		return err
 	}
-	snapshot, err := yaml.Marshal(escapeInterpolation(rendered))
+	snapshot, err := yaml.Marshal(escapeInterpolation(configuration))
 	if err != nil {
 		return err
 	}
