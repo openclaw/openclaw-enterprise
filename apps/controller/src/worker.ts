@@ -2413,11 +2413,11 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     verifyMembership = false,
-  ): Promise<boolean> {
+  ): Promise<ReadonlySet<string> | undefined> {
     if (revision.executionAdmission.mode !== "standalone") {
       await this.assertRepositoryAuthority(claim, revision);
       this.repositoryCredentials.validate(revision);
-      return false;
+      return undefined;
     }
     if (!isNativeStagedRepositoryRevision(revision)) {
       throw new RepositoryCredentialAuthorityError("REPOSITORY_RUNTIME_UNSUPPORTED");
@@ -2433,7 +2433,7 @@ export class ControllerWorker {
     const authorized = await this.withClaimHeartbeat(claim, (signal) =>
       this.authorizedCredentialDeployment(claim, revision, signal, verifyMembership),
     );
-    return !authorized.bindings.some(({ consumer }) => consumer.kind === "repository");
+    return new Set(authorized.sources.keys());
   }
 
   private async prepareRevision(
@@ -2648,12 +2648,12 @@ export class ControllerWorker {
     context: ComputeRevisionContext,
   ): Promise<{ readonly observation: ComputeReadiness; readonly context: ComputeRevisionContext }> {
     let prepared = context;
-    let repositoryAlreadyRevoked = false;
+    let preparedSourceIds: ReadonlySet<string> | undefined;
     if (revision.repositoryCredentials !== undefined) {
       if (revision.executionAdmission.mode === "standalone") {
         // This recipient never opens a repository session. It must independently satisfy
         // the current Repo, issuer, Source, IAM and frozen native policy checks first.
-        repositoryAlreadyRevoked = await this.assertCurrentRepositoryAuthority(claim, revision);
+        preparedSourceIds = await this.assertCurrentRepositoryAuthority(claim, revision);
       } else {
         const repositoryCredentials = await this.repositoryCredentials.prepare(claim, revision);
         prepared = {
@@ -2684,7 +2684,7 @@ export class ControllerWorker {
           claim,
           revision,
           true,
-          repositoryAlreadyRevoked,
+          preparedSourceIds,
         ),
         configureCredentialDeployment: (expected, signal) =>
           this.configureCredentialDeployment(claim, revision, expected, signal),
@@ -6178,6 +6178,16 @@ export class ControllerWorker {
     if (denied !== undefined) {
       return denied;
     }
+    return this.authorizeRevisionResources(claim, revision, operation, view);
+  }
+
+  private async authorizeRevisionResources(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    operation: "reconcile" | "withdraw",
+    view?: PlatformReadView,
+    preparedSourceIds?: ReadonlySet<string>,
+  ): Promise<RevisionDispatchResult | undefined> {
     const driver = this.iam;
     const configurationAuthorization: AuthorizationRequest = {
       principalId: claim.actorId,
@@ -6238,6 +6248,14 @@ export class ControllerWorker {
     const withdrawnSourceIds = new Set(
       withdrawals.map(({ credentialSourceId }) => credentialSourceId),
     );
+    // During a staged write, material prepared before a withdrawal must not be
+    // released. Already detached Sources are absent from the prepared set.
+    if (
+      preparedSourceIds &&
+      withdrawals.some(({ credentialSourceId }) => preparedSourceIds.has(credentialSourceId))
+    ) {
+      throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
+    }
     const sources: ResourceRef[] = revisionCredentialSourceIds(revision)
       .filter((id) => !withdrawnSourceIds.has(id))
       .map((id) => ({ kind: "credential_source", id, namespaceId: revision.namespaceId }));
@@ -6881,13 +6899,16 @@ export class ControllerWorker {
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     activating: boolean,
-    alreadyRevoked: boolean,
+    preparedSourceIds: ReadonlySet<string> | undefined,
   ): CredentialDeploymentContext["withRepositoryRelease"] {
     const binding = revision.credentialDeployment?.bindings.find(
       ({ consumer }) => consumer.kind === "repository",
     );
     if (!binding) {
       return undefined;
+    }
+    if (!preparedSourceIds) {
+      throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
     }
     const fence: NonNullable<CredentialDeploymentContext["withRepositoryRelease"]> = (release) =>
       this.dispatchFencedRevisionWrite(
@@ -6916,6 +6937,7 @@ export class ControllerWorker {
             unit,
           );
           const removal = await queue.repositoryExpiryState({ namespaceId, agentId, revisionId });
+          const alreadyRevoked = !preparedSourceIds.has(binding.sourceRef.id);
           // A confirmed withdrawal has already detached Git. It must not prevent
           // maintenance of the remaining non-repository routes.
           if (
@@ -6935,18 +6957,18 @@ export class ControllerWorker {
           ) {
             throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
           }
-          if (source) {
-            // A Namespace IAM edit can revoke just this Source during target or
-            // transport preparation without changing the Agent or its saved grants.
-            for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
-              const denied = await this.checkGrant(this.iam, {
-                principalId,
-                action: "operate",
-                resource: binding.sourceRef,
-              });
-              this.requireDeploymentAuthorization(claim, revision, denied);
-            }
-          }
+          // The final request can carry credentials from several Sources in one Secret.
+          this.requireDeploymentAuthorization(
+            claim,
+            revision,
+            await this.authorizeRevisionResources(
+              claim,
+              revision,
+              "reconcile",
+              unit,
+              preparedSourceIds,
+            ),
+          );
         },
       );
     return (release) => fence(() => withRepositoryTransportFence(fence, release));
@@ -7047,7 +7069,7 @@ export class ControllerWorker {
             claim,
             revision,
             false,
-            !current.bindings.some(({ consumer }) => consumer.kind === "repository"),
+            new Set(current.sources.keys()),
           ),
         } satisfies CredentialDeploymentContext,
         {

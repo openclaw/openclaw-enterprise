@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { ComputeCleanupFailedError } from "../../apps/controller/src/drivers/compute/cleanup-failure.ts";
 import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { withRepositoryTransportFence } from "../../apps/controller/src/admission/repository-release.ts";
+import { certificateAuthority, signedLeaf } from "../helpers/certificates.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -193,6 +197,7 @@ async function fixture(
   t: TestContext,
   workspaceNamespace: string = namespace.name,
   namespaceId: string = namespace.id,
+  wire?: Awaited<ReturnType<typeof authenticatedGateway>>,
 ) {
   const placedNamespace = { ...namespace, id: namespaceId, name: workspaceNamespace };
   const sandbox = {
@@ -814,8 +819,13 @@ async function fixture(
     Object.fromEntries(
       Object.entries(methods).map(([name, handler]) => [
         name,
-        (call: { request: Wire }, done: Grpc.sendUnaryData<Wire>) => {
+        (call: { request: Wire; metadata: Grpc.Metadata }, done: Grpc.sendUnaryData<Wire>) => {
           try {
+            if (wire && call.metadata.get("authorization")[0] !== wire.expected) {
+              throw Object.assign(new Error("missing Gateway authentication"), {
+                code: grpc.status.UNAUTHENTICATED,
+              });
+            }
             const reply = handler(call.request);
             done(reply ? null : { code: grpc.status.NOT_FOUND }, reply);
           } catch (error) {
@@ -825,9 +835,10 @@ async function fixture(
       ]),
     ),
   );
-  const port = await bindWireServer(server);
+  const port = await bindWireServer(server, wire?.credentials);
   const client = new GrpcOpenShellGatewayClient({
-    endpoint: `127.0.0.1:${port}`,
+    endpoint: `${wire ? "https://" : ""}127.0.0.1:${port}`,
+    ...wire?.client,
   });
   t.after(() => {
     client.close();
@@ -5812,8 +5823,12 @@ for (const [label, directExecutable] of [
     checkDirectCoexistence(t, directExecutable));
 }
 
-async function checkDirectCoexistence(t: TestContext, directExecutable: string) {
-  const f = await fixture(t);
+async function directDelivery(
+  t: TestContext,
+  directExecutable: string,
+  wire?: Awaited<ReturnType<typeof authenticatedGateway>>,
+) {
+  const f = await fixture(t, namespace.name, namespace.id, wire);
   const grants = [{ repository: "fixture/write", access: "write" as const }];
   const publish: DeploymentRequestMatch = {
     binary: "/usr/local/bin/gh",
@@ -5904,6 +5919,64 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     },
   };
 
+  // Configure all three bindings on the Sandbox and verify live withdrawal preserves repository + model.
+  f.sandbox.spec.policy = structuredClone(baseline);
+  f.state.policyStatus = {
+    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+    active_version: 1,
+  };
+  const input: ConfigureInput = {
+    ...configuration,
+    bindings: [
+      f.suppliedBinding,
+      {
+        binding: repository,
+        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+      },
+      {
+        binding: directBinding,
+        resolveCredential: async () => ({
+          credential: "synthetic-direct-oauth-v1",
+          version: "direct-v1",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }),
+      },
+    ],
+    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
+  };
+  return {
+    f,
+    context,
+    input,
+    baseline,
+    repository,
+    directBinding,
+    directSourceId,
+    directRequest,
+    authorization,
+    gitRules,
+    repoRequests,
+    metadata,
+    directRule,
+  };
+}
+
+async function checkDirectCoexistence(t: TestContext, directExecutable: string) {
+  const {
+    f,
+    context,
+    input,
+    baseline,
+    repository,
+    directBinding,
+    directSourceId,
+    directRequest,
+    authorization,
+    gitRules,
+    repoRequests,
+    metadata,
+    directRule,
+  } = await directDelivery(t, directExecutable);
   // A direct Source can also use github.com itself. Git revalidation must distinguish
   // its exact request from an extra network grant or a route into the repository.
   const policy = context.revision.credentialDeployment!;
@@ -6017,31 +6090,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     assert.throws(otherExecutable, /overlaps the Repository credential route/i);
   }
 
-  // Configure all three bindings on the Sandbox and verify live withdrawal preserves repository + model.
-  f.sandbox.spec.policy = structuredClone(baseline);
-  f.state.policyStatus = {
-    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
-    active_version: 1,
-  };
-  await f.proxy.configureDeployment(context, {
-    ...configuration,
-    bindings: [
-      f.suppliedBinding,
-      {
-        binding: repository,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
-      },
-      {
-        binding: directBinding,
-        resolveCredential: async () => ({
-          credential: "synthetic-direct-oauth-v1",
-          version: "direct-v1",
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        }),
-      },
-    ],
-    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
-  });
+  await f.proxy.configureDeployment(context, input);
   const modelProviderName = openShellProviderName(binding.sourceRef.id);
   const repoProviderName = openShellProjectedCredentialProviderName(
     repository.sourceRef.id,
@@ -6172,6 +6221,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     [...(f.sandbox.spec.providers ?? [])].sort(),
     [modelProviderName, repoProviderName].sort(),
   );
+  assert.ok(f.state.policyStatus);
   assert.equal(
     Object.values(record(record(f.state.policyStatus.revision).policy).network_policies as Wire)
       .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
@@ -6283,4 +6333,152 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string) 
     { sandboxId: configuration.targetRef.sandboxId, bindingRef: directBinding.bindingRef },
   ]);
   assert.deepEqual(f3.sandbox.spec.providers, [modelProviderName]);
+}
+
+async function authenticatedGateway(t: TestContext, onRead: () => void) {
+  const dir = await temporaryDirectory(t, "gateway-release-");
+  const ca = await certificateAuthority(dir, { caName: "Synthetic Gateway CA", days: 1 });
+  const leaf = await signedLeaf(dir, ca, {
+    name: "server",
+    commonName: "localhost",
+    subjectAltName: "IP:127.0.0.1",
+    days: 1,
+  });
+  const token = randomUUID();
+  const path = join(dir, "bearer");
+  await writeFile(path, token, { mode: 0o600 });
+  return {
+    credentials: grpc.ServerCredentials.createSsl(
+      null,
+      [{ private_key: await readFile(leaf.keyPath), cert_chain: await readFile(leaf.certPath) }],
+      false,
+    ),
+    expected: `Bearer ${token}`,
+    client: {
+      rootCertificatePath: ca.caPath,
+      auth: {
+        mode: "bearerTokenFile" as const,
+        get path() {
+          onRead();
+          return path;
+        },
+      },
+    },
+  };
+}
+
+class SyntheticPreDispatchDenial extends Error {
+  readonly principalId: string;
+  readonly sourceId: string;
+
+  constructor(principalId: string, sourceId: string) {
+    super(`Pre-dispatch denial for ${principalId} on ${sourceId}`);
+    this.principalId = principalId;
+    this.sourceId = sourceId;
+  }
+}
+
+for (const recipient of ["model", "direct", "repository"] as const) {
+  for (const operation of ["create", "attach"] as const) {
+    for (const withdraw of [false, true]) {
+      test(`OpenShell ${recipient} ${operation} ${withdraw ? "refuses" : "allows"} dispatch at Gateway authentication`, async (t) => {
+        // Arm only the real RPC named by this case. The client's bearer lookup runs
+        // after preparation and before the authenticated request can reach the peer.
+        let armed = false;
+        let observed = false;
+        let withdrawn = false;
+        let refused = false;
+        const wire = await authenticatedGateway(t, () => {
+          if (armed) {
+            armed = false;
+            observed = true;
+            withdrawn = withdraw;
+          }
+        });
+        const { f, context, input, repository, directBinding } = await directDelivery(
+          t,
+          ANY_EXECUTABLE,
+          wire,
+        );
+        const name =
+          recipient === "model"
+            ? openShellProviderName(binding.sourceRef.id)
+            : recipient === "repository"
+              ? openShellProjectedCredentialProviderName(
+                  repository.sourceRef.id,
+                  repository.projection.environment,
+                )
+              : openShellProjectedCredentialProviderName(
+                  directBinding.sourceRef.id,
+                  directBinding.projection.environment,
+                );
+        const sourceId =
+          recipient === "model"
+            ? binding.sourceRef.id
+            : recipient === "repository"
+              ? repository.sourceRef.id
+              : directBinding.sourceRef.id;
+        if (operation === "create") {
+          const create = f.client.createProvider.bind(f.client);
+          t.mock.method(f.client, "createProvider", (...args: Parameters<typeof create>) => {
+            armed = args[0].name === name;
+            return create(...args);
+          });
+        } else {
+          const attach = f.client.attachSandboxProviderWithReceipt.bind(f.client);
+          t.mock.method(
+            f.client,
+            "attachSandboxProviderWithReceipt",
+            (...args: Parameters<typeof attach>) => {
+              armed = args[2] === name;
+              return attach(...args);
+            },
+          );
+        }
+        const denial = new SyntheticPreDispatchDenial("deployer-principal", sourceId);
+        // The Worker checks once before asynchronous setup. Re-enter its check at the RPC send.
+        const guard = async <T>(send: () => Promise<T>) => {
+          if (withdrawn) {
+            refused = true;
+            throw denial;
+          }
+          return send();
+        };
+        let caught: unknown;
+        const delivery = f.proxy.configureDeployment(
+          {
+            ...context,
+            withRepositoryRelease: (send) => guard(() => withRepositoryTransportFence(guard, send)),
+          },
+          input,
+        );
+        const result = await delivery.then(
+          () => "sent",
+          (error: unknown) => {
+            caught = error;
+            return "refused";
+          },
+        );
+        assert.ok(observed, "the real client must select its bearer during the targeted operation");
+        const sent =
+          operation === "create"
+            ? f.state.creates.filter((x) => record(record(x.provider).metadata).name === name)
+            : f.state.attaches.filter((x) => x.provider === name);
+        assert.equal(
+          sent.length,
+          withdraw ? 0 : 1,
+          "authenticated Gateway writes for the selected Provider",
+        );
+        assert.equal(refused, withdraw);
+        assert.equal(result, withdraw ? "refused" : "sent");
+        if (withdraw) {
+          assert.equal(
+            caught,
+            denial,
+            "typed pre-dispatch refusal must propagate unchanged through OpenShell material handoff",
+          );
+        }
+      });
+    }
+  }
 }

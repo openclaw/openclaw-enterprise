@@ -187,8 +187,9 @@ Pending observations defer convergence.
 
 `ControllerWorker.withRevisionDispatch` locks IAM, Namespace and Agent under
 Read Committed, rechecks authority and running state, and renews the claim.
-For initial repository delivery and activation, Drivers recheck Worker authorization
-after transport preparation, before dispatch to the recipient. Replies settle outside the locks.
+For repository-bearing staged writes and activation, Drivers recheck Worker
+authorization across all prepared Sources after transport preparation, before
+dispatch, propagating pre-dispatch refusals while replies settle outside the locks.
 
 For [exclusive replacement](../reference/drivers/compute.md#production-revision-stages)
 (`requiresStoppedPredecessors`), `apps/controller/src/worker.ts:ControllerWorker.prepareRevision`

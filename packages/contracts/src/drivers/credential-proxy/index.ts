@@ -434,7 +434,13 @@ export interface CredentialUpdateNotification {
 
 /** Trusted, material-free context for a staged credential deployment. */
 export interface CredentialDeploymentContext {
-  /** Serialize the final recipient-specific write with edits to the Agent's saved repository access. */
+  /**
+   * Worker authorization gate for repository-bearing staged writes and Harness activation.
+   * Required before starting any new material write, Provider creation/attachment, policy
+   * update, or activation; omit only for readback-only recovery of an already-committed
+   * effect. Drivers must re-enter it at the send boundary after asynchronous transport
+   * preparation and propagate pre-dispatch refusals without lost-reply fallback.
+   */
   readonly withRepositoryRelease?: (<T>(release: () => Promise<T>) => Promise<T>) | undefined;
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;

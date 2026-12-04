@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 
+import {
+  isPreDispatchReleaseRefusal,
+  runRepositoryRelease,
+} from "../../../admission/repository-release.ts";
 import type {
   DeploymentCredentialBinding,
   CredentialDeploymentConfiguration,
@@ -368,9 +372,13 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   };
   let provider: OpenShellProviderResponse | undefined;
   try {
-    const create = () => client.createProvider(transfer, signal);
-    provider = await (input.withRepositoryRelease ? input.withRepositoryRelease(create) : create());
+    provider = await runRepositoryRelease(input.withRepositoryRelease, () =>
+      client.createProvider(transfer, signal),
+    );
   } catch (error) {
+    if (isPreDispatchReleaseRefusal(error)) {
+      throw error;
+    }
     if (!(error instanceof OpenShellProviderAlreadyExistsError)) {
       signal.throwIfAborted();
       refuse();

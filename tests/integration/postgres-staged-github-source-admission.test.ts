@@ -1206,6 +1206,8 @@ function openShellGitCase(mode: "configured" | "live") {
         workspace,
         namespaceId,
         binding,
+        // This fixture directly seeds the existing copy for the subsequent renewal checks.
+        withRepositoryRelease: (send) => send(),
         requireCurrentVersion: true,
         resolveCredential: () => owner.resolveCredential(source, t.signal),
         signal: t.signal,
@@ -4465,6 +4467,50 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Strands Box refuses activation after direct Source withdrawal at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "withdraw", target: "direct" },
+  ],
+  [
+    "Strands Box accepts activation with direct Source at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "control", target: "direct" },
+  ],
+  [
+    "Strands Box refuses activation after model Source withdrawal at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "withdraw", target: "model" },
+  ],
+  [
+    "Strands Box refuses material after deployer loses repository Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "actor", target: "repository" },
+  ],
+  [
+    "Strands Box refuses material after Agent loses repository Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "agent", target: "repository" },
+  ],
+  [
+    "Strands Box refuses material after deployer loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "actor", target: "model" },
+  ],
+  [
+    "Strands Box refuses material after Agent loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "agent", target: "model" },
+  ],
+  [
+    "Strands Box accepts material with model Source authority at SDK authentication",
+    { kind: "downgrade", during: "material", revoke: "control", target: "model" },
+  ],
+  [
+    "Strands Box refuses activation after deployer loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "actor", target: "model" },
+  ],
+  [
+    "Strands Box refuses activation after Agent loses model Source authority at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "agent", target: "model" },
+  ],
+  [
+    "Strands Box accepts activation with model Source authority at SDK authentication",
+    { kind: "downgrade", during: "activation", revoke: "control", target: "model" },
+  ],
+  [
     "Strands Box refuses stale Git delivery after Agent Source IAM removal during material",
     { kind: "downgrade", during: "material", revoke: "agent" },
   ],
@@ -4842,6 +4888,26 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     };
 
     // Bootstrap with a placeholder grant first so we can enroll Sources & save the Agent.
+    async function createDirectSource(
+      active: Awaited<ReturnType<typeof makeBoxRuntime>>,
+    ): Promise<string> {
+      const ghUserTemplate = await active.request("POST", "/connection-templates", {
+        namespaceId,
+        displayName: "GitHub User Direct API",
+        mode: "static",
+        destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
+      });
+      assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
+      const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
+        name: "GitHub User Direct Source",
+        type: "static",
+        connectionTemplateId: ghUserTemplate.json().data.id,
+        secret: `ghp-user-direct-${randomUUID()}`,
+      });
+      assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
+
+      return ghUserSource.json().data.id;
+    }
     const bootstrap = await makeBoxRuntime({
       profile: "openai-responses",
       agentId: randomUUID(),
@@ -4882,12 +4948,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       defaultProfile: "github-repository",
       repositories: [{ repositoryRef: "app", access }],
     });
+    const directSourceId =
+      "target" in scenario && scenario.target === "direct"
+        ? await createDirectSource(bootstrap)
+        : undefined;
     const agentRes = await bootstrap.request("POST", `${base}/agents`, {
       name: `Strands Box PR Agent ${randomUUID()}`,
       configurationId: configRes.json().data.id,
       executionMode: "dedicated",
       harnessAuth: { method: "credential_source", sourceId: modelSourceId },
-      credentialSources: [{ sourceId: modelSourceId }],
+      credentialSources: [
+        { sourceId: modelSourceId },
+        ...(directSourceId ? [{ sourceId: directSourceId, environment: "DIRECT_USER_TOKEN" }] : []),
+      ],
       ...(clientId && { repositoryAccess: repositoryAccess("write") }),
     });
     assert.equal(agentRes.statusCode, 201, agentRes.body);
@@ -5204,6 +5277,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const deployment = revision.credentialDeployment;
     assert.ok(deployment);
     assert.deepEqual(deployment.bindings.map(({ consumer }) => consumer.kind).sort(), [
+      ...(directSourceId ? ["credential_source"] : []),
       "model",
       "repository",
     ]);
@@ -5224,7 +5298,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
     ];
     const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
-    const expected = [modelRoute, ...metadata, ...repository];
+    const directRoute = request("api.github.com", "GET", "/user");
+    const directBinding = deployment.bindings.find(
+      ({ consumer }) => consumer.kind === "credential_source",
+    );
+    const expected = [
+      modelRoute,
+      ...metadata,
+      ...(directSourceId ? [directRoute] : []),
+      ...repository,
+    ];
     assert.deepEqual(deployment.networkAccessPolicy.allowed, expected);
     const authenticated = (match: ReturnType<typeof request>) => ({
       ...match,
@@ -5233,6 +5316,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.deepEqual(deployment.injectionPolicies, [
       { bindingRef: "model", allowedRequests: [authenticated(modelRoute)] },
       { bindingRef: "repository", allowedRequests: repository.map(authenticated) },
+      ...(directBinding
+        ? [{ bindingRef: directBinding.bindingRef, allowedRequests: [authenticated(directRoute)] }]
+        : []),
     ]);
 
     // Stored revision passes Compute execution admission validation cleanly.
@@ -5323,7 +5409,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const seed = asRecord(JSON.parse(Buffer.from(payload, "base64").toString("utf8")));
         assert.ok(seed);
         const deliveries = seed.deliveries;
-        assert.ok(Array.isArray(deliveries) && deliveries.length === 2);
+        assert.ok(Array.isArray(deliveries) && deliveries.length === (directSourceId ? 3 : 2));
+        if (directSourceId) {
+          assert.ok(
+            deliveries.some((delivery) => asRecord(delivery)?.sourceId === directSourceId),
+            "direct Source must be in the prepared material",
+          );
+        }
         const [git, model] = [sourceId, modelSourceId].map((id) =>
           deliveries.map(asRecord).find((delivery) => delivery?.sourceId === id),
         );
@@ -5351,8 +5443,28 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             return;
           }
           if ("revoke" in scenario) {
+            if (directSourceId) {
+              assertSeed();
+            }
             const subjectId =
               scenario.revoke === "actor" ? delegateDeployer : revision.servicePrincipalId;
+            const modelTarget = "target" in scenario && scenario.target === "model";
+            const revokedId = modelTarget ? modelSourceId : sourceId;
+            const retainedId = modelTarget ? sourceId : modelSourceId;
+            if (scenario.revoke === "withdraw") {
+              const reply = await active.request(
+                "POST",
+                `${base}/agents/${agentId}/credential-sources/${directSourceId ?? modelSourceId}/withdraw`,
+              );
+              assert.equal(reply.statusCode, 202, reply.body);
+              assert.equal(reply.json().data.state, "pending");
+              changed = true;
+              return;
+            }
+            if (scenario.revoke === "control") {
+              changed = true;
+              return;
+            }
             const grants = await state.read(({ iamPolicy }) =>
               iamPolicy.listAccessBindings(namespaceId),
             );
@@ -5360,9 +5472,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               (g) =>
                 g.subjectId === subjectId &&
                 g.resourceKind === "credential_source" &&
-                g.resourceId === sourceId,
+                g.resourceId === revokedId,
             );
-            assert.equal(exact.length, 1, "one exact repository Source grant");
+            assert.equal(exact.length, 1, "one exact Source grant");
             const can = async (principalId: string, id: string) =>
               (
                 await active.boxed.selectedDriver("iam").authorize({
@@ -5371,18 +5483,18 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                   resource: { kind: "credential_source", id, namespaceId },
                 })
               ).allowed;
-            assert.equal(await can(subjectId, sourceId), true);
+            assert.equal(await can(subjectId, revokedId), true);
             const revoked = await active.request(
               "DELETE",
               `${base}/iam/access-bindings/${exact[0]!.id}`,
             );
             assert.equal(revoked.statusCode, 204, revoked.body);
-            assert.equal(await can(subjectId, sourceId), false);
-            assert.equal(await can(subjectId, modelSourceId), true);
+            assert.equal(await can(subjectId, revokedId), false);
+            assert.equal(await can(subjectId, retainedId), true);
             assert.equal(
               await can(
                 scenario.revoke === "actor" ? revision.servicePrincipalId : delegateDeployer,
-                sourceId,
+                revokedId,
               ),
               true,
             );
@@ -5416,7 +5528,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         if (scenario.during === "queued") {
           await downgrade();
         }
-        if (
+        let posts: readonly string[] = [];
+        if ("target" in scenario) {
+          posts = await harness.observeAuthenticatedCreate(
+            scenario.during === "material" ? "Secret" : "ConfigMap",
+            scenario.during === "material" ? materialName : releaseName,
+            () => settledAfterChange.run(downgrade),
+          );
+        } else if (
           scenario.during !== "queued" &&
           scenario.during !== "material" &&
           scenario.during !== "supersede"
@@ -5430,8 +5549,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             },
           );
         }
-        if (scenario.during === "material" || scenario.during === "supersede") {
-          const proxy = active.boxed.selectedDriver("credential_proxy_delivery");
+        if (
+          !("target" in scenario) &&
+          (scenario.during === "material" || scenario.during === "supersede")
+        ) {
+          const proxy = active.boxed.selectedDriver("credential_proxy");
           assert.ok(proxy instanceof StrandsBoxCredentialProxyDriver);
           const configure = proxy.configureDeployment.bind(proxy);
           t.mock.method(
@@ -5459,6 +5581,44 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const settled = await settledAfterChange.reached();
           assert.equal(settled.revisionId, revisionId);
           assert.ok(changed, "the real saved Agent must change before this release");
+          if ("target" in scenario) {
+            if (scenario.revoke === "control") {
+              assert.deepEqual(posts, [
+                "/api/v1/namespaces/" +
+                  k8sNamespace +
+                  "/" +
+                  (scenario.during === "material" ? "secrets" : "configmaps"),
+              ]);
+              assert.equal(harness.materialCreates(), 1);
+              assert.equal(harness.releaseCreates(), 1);
+              return;
+            }
+            assert.deepEqual(posts, [], "no SDK POST after loss of Source authority");
+          }
+          if (
+            "revoke" in scenario &&
+            (scenario.revoke === "actor" || scenario.revoke === "agent")
+          ) {
+            const expectedPrincipalId =
+              scenario.revoke === "actor" ? delegateDeployer : revision.servicePrincipalId;
+            const expectedSourceId =
+              "target" in scenario && scenario.target === "model" ? modelSourceId : sourceId;
+            const events = await state.transact((unit) => unit.audit.list());
+            const denial = events.find(
+              (event) =>
+                event.kind === "authorization_denial" &&
+                event.namespaceId === namespaceId &&
+                event.details?.revisionId === revisionId &&
+                event.authorization?.principalId === expectedPrincipalId &&
+                event.authorization?.action === "operate" &&
+                event.authorization?.resource.kind === "credential_source" &&
+                event.authorization?.resource.id === expectedSourceId,
+            );
+            assert.ok(
+              denial,
+              `persisted authorization_denial for ${expectedPrincipalId} on ${expectedSourceId}`,
+            );
+          }
           if (scenario.during === "queued" || scenario.during === "material") {
             assert.equal(harness.materialCreates(), 0, "stale repository material CREATE");
             assert.equal(materialUid(), undefined, "stale repository material was staged");
@@ -7092,20 +7252,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     await assertRenewal(false, "Pending Source withdrawal must block offline renewal");
 
     // Check direct API and repository coexistence through deployment admission.
-    const ghUserTemplate = await active.request("POST", "/connection-templates", {
-      namespaceId,
-      displayName: "GitHub User Direct API",
-      mode: "static",
-      destinations: [{ host: "api.github.com", port: 443, path: "/user", method: "GET" }],
-    });
-    assert.equal(ghUserTemplate.statusCode, 201, ghUserTemplate.body);
-    const ghUserSource = await active.request("POST", `${base}/credential-sources`, {
-      name: "GitHub User Direct Source",
-      type: "static",
-      connectionTemplateId: ghUserTemplate.json().data.id,
-      secret: `ghp-user-direct-${randomUUID()}`,
-    });
-    assert.equal(ghUserSource.statusCode, 201, ghUserSource.body);
+    const directId = await createDirectSource(active);
 
     // Clear the synthetic active revision from the offline renewal checks above so we can deploy
     // successor revisions exercising api.github.com:443 coexistence on Strands Box.
@@ -7197,7 +7344,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       configurationId: configRes.json().data.id,
       credentialSources: [
         { sourceId: modelSourceId },
-        { sourceId: ghUserSource.json().data.id, environment: "DIRECT_USER_TOKEN" },
+        { sourceId: directId, environment: "DIRECT_USER_TOKEN" },
       ],
     });
     assert.equal(patchDisjoint.statusCode, 200, patchDisjoint.body);

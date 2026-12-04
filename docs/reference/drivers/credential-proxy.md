@@ -91,6 +91,28 @@ authorized for its binding's Source only. Keep credentials out of public status,
 logs, and receipts. Resolving a value for delivery does not authorize an upstream
 request.
 
+### Staged release handoff
+
+For any repository-bearing staged deployment, `CredentialDeploymentContext.withRepositoryRelease`
+guards new external writes in `configureDeployment` (material creation, Provider
+creation and attachment, and combined policy publication) and in
+[`SandboxDriver.activateStagedHarness`](sandbox.md#methods).
+
+- **Missing callback:** Refuse any new write or activation without dispatching when
+  `withRepositoryRelease` is absent. Readback-only recovery may proceed without it
+  only when the expected material, Provider attachment, policy, or release already
+  exists and matches the admitted revision.
+- **Send-boundary timing:** Calling `withRepositoryRelease` only before asynchronous
+  SDK discovery or peer authentication is insufficient. Drivers and transports must
+  re-enter the Worker's check immediately before the recipient-specific request is
+  sent so the Worker can recheck current revision state, saved repository access,
+  withdrawals, and IAM grants across every prepared Source under lock.
+- **Refused callback vs. uncertain reply:** If the callback throws before the request
+  starts, zero transport writes occur; Drivers must propagate the Worker's typed
+  pre-dispatch refusal unchanged so IAM denials are audited rather than turned into
+  generic delivery or readback errors. Use lost-reply readback recovery only when a
+  request actually started and its reply is uncertain.
+
 ## Lifecycle
 
 ```mermaid

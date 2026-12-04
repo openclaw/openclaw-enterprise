@@ -1,4 +1,7 @@
-import { dispatchRepositoryTransport } from "../../admission/repository-release.ts";
+import {
+  dispatchRepositoryTransport,
+  isPreDispatchReleaseRefusal,
+} from "../../admission/repository-release.ts";
 import {
   ADMISSION_LIMIT_DETAILS,
   POD_LABELS_NOT_PERMITTED_DETAILS,
@@ -2879,6 +2882,9 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         signal,
       );
     } catch (error) {
+      if (isPreDispatchReleaseRefusal(error)) {
+        throw error;
+      }
       signal.throwIfAborted();
       if (error instanceof OpenShellAdmissionLimitError) {
         throw new OpenShellAdmissionLimitError(

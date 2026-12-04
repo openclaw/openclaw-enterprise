@@ -20,6 +20,10 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import {
+  dispatchRepositoryTransport,
+  withRepositoryTransportFence,
+} from "../../apps/controller/src/admission/repository-release.ts";
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
@@ -1225,7 +1229,61 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     /credential delivery does not match/,
   );
   assert.equal(resources.has("Secret/" + name + "-material"), false);
-  const { credentialProjections } = await proxy.configureDeployment(context, deliveryInput);
+  // A typed refusal at the transport send boundary must propagate unchanged
+  // (not convert to lost-reply readback), while a lost reply after send started still recovers.
+  class MaterialHandoffRefusal extends Error {}
+  const handoffRefusal = new MaterialHandoffRefusal("IAM revoked before Secret POST");
+  let refuseAtTransport = false;
+  let dropAfterWrite = false;
+  const fencedContext = {
+    ...context,
+    withRepositoryRelease: <T>(send: () => Promise<T>) => {
+      const fence = async <R>(next: () => Promise<R>) => {
+        if (refuseAtTransport) {
+          throw handoffRefusal;
+        }
+        return next();
+      };
+      return fence(() => withRepositoryTransportFence(fence, send));
+    },
+  };
+  const interceptedCreate = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
+    if (ref.kind === "Secret" && ref.metadata?.name === name + "-material") {
+      return dispatchRepositoryTransport(async () => {
+        const written = create(ref);
+        if (dropAfterWrite) {
+          throw new Error("lost material reply after write");
+        }
+        return written;
+      });
+    }
+    return create(ref);
+  });
+  let outerChecked = false;
+  const transportOnlyContext = {
+    ...fencedContext,
+    withRepositoryRelease: <T>(send: () => Promise<T>) => {
+      const fence = async <R>(next: () => Promise<R>) => {
+        if (outerChecked && refuseAtTransport) {
+          throw handoffRefusal;
+        }
+        outerChecked = true;
+        return next();
+      };
+      return fence(() => withRepositoryTransportFence(fence, send));
+    },
+  };
+  refuseAtTransport = true;
+  await assert.rejects(
+    proxy.configureDeployment(transportOnlyContext, deliveryInput),
+    (error: unknown) => error === handoffRefusal,
+  );
+  assert.equal(resources.has("Secret/" + name + "-material"), false);
+  refuseAtTransport = false;
+  dropAfterWrite = true;
+  const { credentialProjections } = await proxy.configureDeployment(fencedContext, deliveryInput);
+  interceptedCreate.mock.restore();
+  assert.equal(resources.has("Secret/" + name + "-material"), true);
   assert.deepEqual(
     (await proxy.configureDeployment(unguarded, deliveryInput)).credentialProjections,
     credentialProjections,

@@ -1,4 +1,8 @@
-import { withRepositoryTransportCheck } from "../../../admission/repository-release.ts";
+import {
+  isPreDispatchReleaseRefusal,
+  runRepositoryRelease,
+  withRepositoryTransportCheck,
+} from "../../../admission/repository-release.ts";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -386,13 +390,14 @@ async function createMaterial(
     context.signal.throwIfAborted();
     try {
       return await withRepositoryTransportCheck(requireOwner, () => target.client.create(secret));
-    } catch {
+    } catch (error) {
+      if (isPreDispatchReleaseRefusal(error)) {
+        throw error;
+      }
       return "lost" as const;
     }
   };
-  const reply = await (context.withRepositoryRelease
-    ? context.withRepositoryRelease(release)
-    : release());
+  const reply = await runRepositoryRelease(context.withRepositoryRelease, release);
   if (reply === "lost") {
     return reply;
   }

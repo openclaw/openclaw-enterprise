@@ -343,7 +343,11 @@ export interface SandboxDriver extends Driver {
     context: SandboxHarnessContext,
     projections: readonly CredentialProjection[],
   ): Promise<void>;
-  /** Start the prepared Harness during authorized revision activation. */
+  /**
+   * Start the prepared Harness during authorized revision activation.
+   * For a new repository-bearing activation, require and invoke `withRepositoryRelease`
+   * at the send boundary; readback-only recovery of an existing release may omit it.
+   */
   activateStagedHarness?(
     context: SandboxNamespaceContext &
       Pick<CredentialDeploymentContext, "revision" | "withRepositoryRelease">,
