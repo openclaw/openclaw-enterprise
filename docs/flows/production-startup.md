@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: 2026-12-04
-last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
+last_updated_session: authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21
 ---
 
 # Production Startup Flow
@@ -89,8 +89,10 @@ before connection, the tool reports no GET sent. It rechecks policy before
 each GET and never follows redirects or replays requests.
 Service checks compare NetworkPolicy egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
-verifies account, ARN, endpoint and CA before reading Service and EndpointSlice
-addresses. It compares TLS hostnames case-insensitively for ASCII and preserves kubectl's SNI.
+verifies account, ARN, endpoint and CA. TLS hostname matching ignores ASCII case
+and preserves kubectl's SNI. It reads EKS interfaces, the API Service and
+EndpointSlices twice under one deadline. A change to either address list
+stops output.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
@@ -372,6 +374,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
 - 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
 
