@@ -34,20 +34,15 @@ with Shift+Left. Switch browser tabs and return. After the access check, press
 Shift+Left again. The selection should extend one more character to the left.
 
 At desktop and 390-pixel widths, open **Pages / Agent detail / Channels access
-could not be checked on tab return** in its own preview tab. Open **Edit Slack**
-with the keyboard, then choose **Cancel** and confirm focus returns to **Edit
-Slack**. Switch to another browser tab and return. The fixture returns one
-HTTP 503 for the Agent permission check. Confirm **Channels** stays selected
-and receives focus. Read the access-check message on the Channels panel and
-check that the Slack card and **Deploy new version** describe why their actions
-are unavailable. Choose **Refresh** in the page header and check that **Edit
-Slack** is available again and the access-check message clears. Reload the
-preview to repeat.
-
-After Cancel, scroll to the bottom with **Channels** in view. Switch browser
-tabs and return twice to see the failed check and recovery. Each time, the
-Channels tab should stay in the same place on screen unless the page is too
-short to allow it.
+could not be checked on tab return** in its own preview tab. Open **Edit Slack** by
+keyboard, choose **Cancel**, confirm focus returns to **Edit Slack**. Switch
+browser tabs and return: the fixture's Agent permission check returns one HTTP
+503. **Channels** stays selected and receives focus. Read its access-check message;
+the Slack card and **Deploy new version** explain their unavailable actions.
+Choose header **Refresh**: **Edit Slack** becomes available and the message clears.
+Reload to repeat. After Cancel, scroll to the bottom with **Channels** visible.
+Return from a tab twice for failure and recovery; Channels stays at the
+same screen position unless the page is too short.
 
 For retained Harness settings, open **Pages / Agent detail / Retained Harness
 history** (`retainedHarnessHistory`). Load older versions, select v1 and read the
@@ -117,6 +112,13 @@ enables Deploy on that draft without a Deploy request.
 In **Deployment needs Secret operate**, access stays denied.
 
 In **Current version's Sandbox lost**, revisit the version. Check the warning.
+
+Open **Completed deployment fails on return** in its own tab. Wait until v1’s
+summary and deployment record show **Completed**, then switch tabs and return.
+When the picker marks v1 **Failed**, neither may retain **Completed** during the
+delayed record load; both then show **Failed**. v1 stays in view, no version is
+selected for service, and neither refresh button is touched. Storybook simulates
+the maintenance failure.
 
 In **Bootstrap failure with cleanup pending**, hover over **Deployment** (scroll
 sideways on phones). When v7 fails, the tab stays put. Click without moving.
@@ -190,46 +192,45 @@ visible until **Credentials** opens. Repeat signed in.
    **Needs attention**. Choose **Retry** and check that the notice disappears
    and the four files load.
 7. Open **Pages / Agent detail / New version in progress, then current**. Follow
-   the reset steps to test a stationary pointer on **Refresh deployment** through
-   completion and the delayed overview reread. Clicking during that reread gives immediate
-   busy feedback and schedules one refresh. Reset, Tab to
-   **v7** under **Latest visible deployment**, and wait for **Completed**. Focus
-   stays visible and Enter opens v7’s **Deployment**.
+   the reset steps; park the pointer on **Refresh deployment** through completion
+   and the delayed overview reread. Clicking during the reread immediately shows
+   busy feedback and schedules one refresh. Reset, Tab to **v7** under **Latest
+   visible deployment**, and wait for **Completed**. Focus stays visible; Enter
+   opens v7’s **Deployment**.
 
 8. In **New version queued**, check the picker’s keyboard round trip. Fold
-   **Deployment details** and Tab to **Run diagnostics for this version**. Polls
-   preserve the fold, focus and button position. Repeat expanded at both widths.
-   **Deployment activity loading** shows **Deploying version** on Configuration
-   after the reply. **Deployment activity unavailable** stays neutral.
+   **Deployment details**, Tab to **Run diagnostics for this version**, and confirm
+   polls preserve the fold, focus and button position. Repeat expanded at both widths.
+   After the reply, **Deployment activity loading** shows **Deploying version** on
+   Configuration; **Deployment activity unavailable** stays neutral.
    In **New version in progress, one status read fails**, open Deployment before
-   the failed poll. The fold stays as chosen. The selected record shows the error
-   outside it, with one alert. Terminal completion can expand the details. In
-   **Deployment activity unavailable**, fold the error and choose **Refresh
-   deployment** to show the repeated error and reopen the details.
-   In **Diagnostics focus when deployment completes**, open the preview in its
-   own tab. Fold **Deployment details**, Tab to **Run diagnostics for this
-   version**, then scroll until the focused button is fully inside the viewport’s
-   lower edge. When **Completed** arrives, details open and the button remains
-   visible and focused. Check desktop and phone. On phone, reload, repeat and
-   scroll to the top after tabbing. Opening the details should preserve this position.
-   In **Refresh deployment focus when a newer version appears**, open the preview
-   in its own tab. Fold **Deployment details** and Tab to **Refresh deployment**.
-   About five seconds after queued v7 appears, the quiet poll starts. The button
-   remains enabled. Press Enter during the next six seconds. It becomes busy
-   immediately and keeps focus as v8 loads. The simulated 503 opens the details
-   with a retry notice. **Refresh deployment** is enabled and focused. Reset and
-   repeat, pressing Shift+Tab while pending. Focus stays on **Deployment
-   details** when the retry notice appears. Enter folds and Space reopens. The real
-   Controller regression is in
+   the failed poll: the fold stays as chosen, and the selected record shows one
+   error alert outside it. Terminal completion can expand details. In **Deployment
+   activity unavailable**, fold the error and choose **Refresh deployment**: the
+   error repeats and details reopen.
+   Open **Diagnostics focus when deployment completes** in its own tab. Fold
+   **Deployment details**, Tab to **Run diagnostics for this version**, and scroll
+   the focused button fully inside the viewport’s lower edge. At **Completed**,
+   details open; the button stays visible and focused. Check desktop and phone.
+   On phone, reload, repeat, then scroll to the top after tabbing; opening details
+   preserves that position.
+   Open **Refresh deployment focus when a newer version appears** in its own tab.
+   Fold **Deployment details**, Tab to **Refresh deployment**, and wait about five
+   seconds after queued v7 appears for the quiet poll. The button stays enabled.
+   Press Enter within six seconds: it immediately becomes busy and retains focus
+   while v8 loads. The simulated 503 opens details with a retry notice;
+   **Refresh deployment** is enabled and focused. Reset and repeat; press Shift+Tab
+   while pending. Focus stays on **Deployment details** at the notice. Enter folds;
+   Space reopens. Real Controller regression:
    `tests/browser/console-agent-detail-2.test.ts`.
-   Reset with v7’s details open. Refresh during the quiet poll and hold the
-   pointer over **Refresh record**. Click without moving when v8 shows its retry
-   notice to refresh v7’s record. Repeat, clicking while v8 loads.
-   In **Fold deployment details while a newer version loads**, open v7’s details
-   and choose **Refresh deployment**. As v8 loads, details remain open. Fold
-   before the eight-second reply. **Latest visible deployment** then shows v8
-   queued. Details stay folded and v7 stays selected. Repeat without folding
-   to confirm the details stay open.
+   Reset with v7’s details open, refresh during the quiet poll, and park the pointer
+   over **Refresh record**. Click without moving at v8’s retry notice: v7’s record
+   refreshes. Repeat, clicking while v8 loads.
+   In **Fold deployment details while a newer version loads**, open v7’s details,
+   choose **Refresh deployment**, and confirm details stay open as v8 loads. Fold
+   before the eight-second reply: **Latest visible deployment** shows v8 queued,
+   details stay folded, and v7 stays selected. Repeat without folding; details
+   stay open.
    These stories simulate responses. Run
    `tests/browser/console-deployment-activity.test.ts` for real Controller
    cases covering queued → 503 → queued, queued → running,
@@ -255,16 +256,16 @@ visible until **Credentials** opens. Repeat signed in.
 These two previews require an owner build and walkthrough. Fixture permission
 answers are not IAM enforcement; saved feedback is not backend persistence proof.
 
-Open **Pages / Agent detail / Danger zone on Configuration** on desktop and phone.
-Switch from Workspace files to Configuration to see stop status and deletion controls.
-Switch back to verify the entire card disappears.
+On desktop and phone, open **Pages / Agent detail / Danger zone on Configuration**.
+Switch Workspace files → Configuration: stop status and deletion controls appear.
+Switch back: the entire card disappears.
 
-Open **Components / Deletion / Status unavailable after deletion request** on
-desktop and at 390 px. Wait for the status check to return you to **Agents** in
-the same Namespace. Check that an information notice above the list says deletion
-was requested and cleanup could not be confirmed. The row still shows **Deleting**.
-Open **Namespaces**, then return to **Agents** and check that the notice has cleared.
-Use **Reset story** to repeat the simulated status response.
+On desktop and at 390 px, open **Components / Deletion / Status unavailable after
+deletion request**. Wait for the status check to return to **Agents** in the same
+Namespace. The information notice above the list says deletion was requested but
+cleanup is unconfirmed; the row remains **Deleting**. Open **Namespaces**, return
+to **Agents**, and confirm the notice cleared. **Reset story** repeats the
+simulated status response.
 
 11. In **Components / Stop Agent / First Deployment Failed**, no version is
     selected. Newer queued work may be hidden, so **Stop Agent** stays enabled.

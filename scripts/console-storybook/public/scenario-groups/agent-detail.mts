@@ -17,6 +17,7 @@ import type { agentSaveGap } from "../../../../apps/controller/src/console/agent
 import type { StoryAction } from "../../story-action.mts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
+import { retiredDeploymentRules } from "../deployment-fixture.mts";
 import { click } from "../create-agent-form-data.mts";
 import {
   calendarPlugin,
@@ -3184,6 +3185,23 @@ export function createAgentDetailScenarios({
           "Focus Refresh record and press Enter. While Refreshing… is shown, the button keeps focus and repeated Enter or Space does not start another read. Completion leaves focus on Refresh record.",
           "Refresh again and press Tab before the response arrives. Completion leaves focus on the control you moved to.",
         ],
+      },
+      deploymentRetiredOnRefocus: {
+        group: "Pages/Agent detail",
+        name: "Completed deployment fails on return",
+        path: `${revision}&tab=deployment`,
+        deployed: true,
+        auth: "api-source",
+        scrollToTabs: false,
+        rules: retiredDeploymentRules(newerDeployment),
+        description:
+          "Maintenance retires v1 after it deployed successfully. Returning to the page reveals the failure without a new version or a manual refresh.",
+        steps: [
+          "Open the preview in its own tab. Wait for v1 · Completed in the summary and Recorded outcome: Completed in the deployment record.",
+          "Switch to another browser tab and return. As soon as Viewing version says v1 · Failed, check that Completed is gone from both places while the record loads.",
+          "When the record arrives, both show Failed. You are still viewing v1 and no version is selected for service.",
+        ],
+        gap: "The Agent, version list and delayed deployment record are simulated. The Console performs its normal foreground reads.",
       },
       deploymentRecordRefused: {
         group: "Pages/Agent detail",
