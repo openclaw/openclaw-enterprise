@@ -27,6 +27,9 @@ func Down(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
+	if err := choice.Profile.CheckControlPlane(); err != nil {
+		return err
+	}
 	switch choice.Profile.ComputeDriver {
 	case "docker":
 		if err := choice.Profile.CheckDockerCompute(); err != nil {
@@ -117,9 +120,8 @@ func Down(ctx context.Context, opts Options) error {
 		if err != nil {
 			return unusable(err)
 		}
-		// Every checkout shares the default state directory. Following it
-		// without a selection must not stop another checkout's stack.
-		if choice.Reason == downRecordedState && !sameCheckout(state.Repository, opts.Repository) {
+		// A state directory can be shared across checkouts, even when set explicitly.
+		if (choice.Reason == downRecordedState || choice.Reason == downStateDirectorySelected) && !sameCheckout(state.Repository, opts.Repository) {
 			return fmt.Errorf("development state directory %s records the Kubernetes development stack %s of checkout %s, not this checkout %s; "+
 				"occ dev down stopped nothing; run occ dev down from %s, or select OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes to stop that stack from here "+
 				"(OCC_DEVELOPMENT_COMPUTE_DRIVER=docker stops this checkout's Docker-compatible stack)",
@@ -150,24 +152,8 @@ func Down(ctx context.Context, opts Options) error {
 			}
 			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
 		}
-		// k3d can report successful cluster deletion after only warning that
-		// its image volume could not be removed. Check the recorded endpoint
-		// even when the cluster was already absent on this attempt.
-		imageVolume := "k3d-" + state.Cluster + "-images"
-		volumes, err := r.output(ctx, r.engine, "volume", "ls", "--filter", "label=k3d.cluster="+state.Cluster, "--format", "{{.Name}}")
-		if err != nil {
-			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: cannot confirm k3d image volume absence for %s: %w; "+
-				"check access to the recorded %s endpoint %s; retry occ dev down with the same Kubernetes settings and state directory",
-				directory, imageVolume, err, r.engine, state.DockerHost)
-		}
-		for _, volume := range strings.Fields(string(volumes)) {
-			if volume == imageVolume {
-				// Down does not remove the volume itself; tell the operator how to finish.
-				return fmt.Errorf("cleanup incomplete; preserving %s for recovery: k3d image volume %s remains; "+
-					"select the recorded %s endpoint %s, verify label k3d.cluster=%s and that the volume is unused before removing it there; "+
-					"retry occ dev down with the same Kubernetes settings and state directory",
-					directory, imageVolume, r.engine, state.DockerHost, state.Cluster)
-			}
+		if err := r.verifyK3dImageVolumeAbsent(ctx, state); err != nil {
+			return fmt.Errorf("cleanup incomplete; preserving %s for recovery: %w", directory, err)
 		}
 		if err := os.RemoveAll(directory); err != nil {
 			return err
@@ -177,6 +163,30 @@ func Down(ctx context.Context, opts Options) error {
 	default:
 		return choice.Profile.CheckComputeDriver()
 	}
+}
+
+// verifyK3dImageVolumeAbsent checks the recorded endpoint to confirm the
+// cluster's image volume is gone. k3d can report successful cluster deletion
+// after only warning that its image volume could not be removed, so both
+// teardown and startup rollback check even when the cluster is already absent.
+func (r *runner) verifyK3dImageVolumeAbsent(ctx context.Context, state *developmentState) error {
+	imageVolume := "k3d-" + state.Cluster + "-images"
+	volumes, err := r.output(ctx, r.engine, "volume", "ls", "--filter", "label=k3d.cluster="+state.Cluster, "--format", "{{.Name}}")
+	if err != nil {
+		return fmt.Errorf("cannot confirm k3d image volume absence for %s: %w; "+
+			"check access to the recorded %s endpoint %s; retry occ dev down with the same Kubernetes settings and state directory",
+			imageVolume, err, r.engine, state.DockerHost)
+	}
+	for _, volume := range strings.Fields(string(volumes)) {
+		if volume == imageVolume {
+			// Teardown does not remove the volume itself; tell the operator how to finish.
+			return fmt.Errorf("k3d image volume %s remains; "+
+				"select the recorded %s endpoint %s, verify label k3d.cluster=%s and that the volume is unused before removing it there; "+
+				"retry occ dev down with the same Kubernetes settings and state directory",
+				imageVolume, r.engine, state.DockerHost, state.Cluster)
+		}
+	}
+	return nil
 }
 
 // sameCheckout reports whether two checkout paths name the same directory,

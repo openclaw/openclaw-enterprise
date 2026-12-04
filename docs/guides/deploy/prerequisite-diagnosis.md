@@ -195,7 +195,8 @@ and EC2 network interfaces filtered by VPC, cluster security group and cluster d
 
 Select the exact EKS HTTPS endpoint or a tunnel at `127.0.0.1` or `[::1]`
 with an explicit port from 1 through 65535 and the EKS hostname in
-`tls-server-name`. Omit the tunnel path or use `/`. Both require the EKS CA.
+`tls-server-name`. You can copy the hostname as AWS returns it, including
+uppercase letters. Omit the tunnel path or use `/`. Both require the EKS CA.
 
 Use a kubeconfig with an explicit `https://` server URL, server verification
 and a configured credential.
