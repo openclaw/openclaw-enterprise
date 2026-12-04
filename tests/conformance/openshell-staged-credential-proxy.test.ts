@@ -18,6 +18,7 @@ import {
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
+  githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
   type GitHubRepositoryRegistry,
@@ -3609,6 +3610,111 @@ test("the shared repository re-check keeps retained Git-executable revisions and
     }),
     false,
   );
+});
+
+test("OpenShell repository narrowing and re-check keep retained Write revisions and enforce issue creation", async (t) => {
+  const { context, repository } = await repositoryDelivery(t);
+  const grants = [{ repository: "fixture/write", access: "write" }] as const;
+  const git = openShellRepositoryCredentialRequests(grants);
+  const retainedGit: DeploymentRequestMatch[] = RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
+    git.map(({ host, ports, requestPolicy }) => ({
+      binary,
+      host,
+      ports,
+      ...(requestPolicy && { requestPolicy }),
+    })),
+  );
+  const publish = githubPullRequestCreationRequest("fixture/write");
+  const issue = githubIssueCreationRequest("fixture/write", { binary: ANY_EXECUTABLE });
+  const authorize = (request: DeploymentRequestMatch) => ({
+    ...request,
+    presentation: { header: "authorization" as const },
+  });
+  const revisionWith = (requests: readonly DeploymentRequestMatch[]) => ({
+    ...context.revision,
+    sandboxPolicy: {
+      ...context.revision.sandboxPolicy!,
+      repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
+    },
+    credentialDeployment: {
+      ...context.revision.credentialDeployment!,
+      networkAccessPolicy: { allowed: [...requests] },
+      bindings: [repository],
+      injectionPolicies: [
+        {
+          bindingRef: repository.bindingRef,
+          allowedRequests: requests.map(authorize),
+        },
+      ],
+    },
+  });
+  const narrow = (revision: ReturnType<typeof revisionWith>) => {
+    const compiled = compileOpenShellCredentialPolicy(
+      revision.credentialDeployment,
+      revision.sandboxPolicy.defaults,
+    );
+    return narrowOpenShellRepositoryRoutes(revision, compiled.credentialRoutes);
+  };
+
+  // Retained pre-any-executable Write revision (15 legacy Git + 1 PR, no issue creation) still
+  // passes both route narrowing and shared re-check when issues:write is eligible now.
+  const retainedRevision = revisionWith([...retainedGit, publish]);
+  const retainedNarrowed = narrow(retainedRevision);
+  assert.equal(retainedNarrowed.length, 16);
+  assert.equal(
+    retainedNarrowed.find(({ path }) => path === publish.requestPolicy!.path)?.binary,
+    "/usr/local/bin/gh",
+  );
+  assert.equal(
+    stagedRepositoryRequestsApproved(
+      retainedRevision.credentialDeployment,
+      repository.bindingRef,
+      [...git, publish, issue].map(authorize),
+    ),
+    true,
+  );
+
+  // Current /** Git + /** Issue Creation revision (with or without PR creation) passes route
+  // narrowing and re-check when issues:write is eligible, and fails re-check if revoked.
+  for (const requests of [
+    [...git, issue],
+    [...git, publish, issue],
+  ] as const) {
+    const currentRevision = revisionWith(requests);
+    const narrowed = narrow(currentRevision);
+    assert.equal(narrowed.length, requests.length);
+    const issueRoute = narrowed.find(({ path }) => path === issue.requestPolicy!.path);
+    assert.equal(issueRoute?.binary, ANY_EXECUTABLE);
+    if (requests.includes(publish)) {
+      assert.equal(
+        narrowed.find(({ path }) => path === publish.requestPolicy!.path)?.binary,
+        "/usr/local/bin/gh",
+      );
+    }
+    assert.throws(
+      () =>
+        narrowOpenShellRepositoryRoutes(currentRevision, [
+          { ...issueRoute!, binary: "/usr/local/bin/gh" },
+        ]),
+      /repository route differs from its admitted grant/,
+    );
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        currentRevision.credentialDeployment,
+        repository.bindingRef,
+        [...git, publish, issue].map(authorize),
+      ),
+      true,
+    );
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        currentRevision.credentialDeployment,
+        repository.bindingRef,
+        [...git, publish].map(authorize),
+      ),
+      false,
+    );
+  }
 });
 
 async function repositoryDelivery(t: TestContext, retained = false) {
