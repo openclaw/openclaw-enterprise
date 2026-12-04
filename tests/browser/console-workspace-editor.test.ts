@@ -16,7 +16,7 @@ import {
   type AgentRevision,
   type Permission,
 } from "../../packages/contracts/src/index.ts";
-import { proxyErrorResponse } from "../helpers/api-error-response.ts";
+import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import {
   deploymentStatusResponse,
@@ -1367,6 +1367,55 @@ test("an unreachable Workspace gateway shows one notice whose Retry rereads the 
   await waitForWorkspaceEditors(page, ["AGENTS.md"]);
   assert.equal(await notice.textContent(), "");
   assert.equal(await hasFocus(picker), true);
+
+  // At the bottom, a new request ID that takes one fewer line used to move the editor.
+  // The original header check above uses the server's own ID. Pin the two IDs for this retry.
+  gateway.down = true;
+  const holdFailure = (requestId: string) =>
+    holdRequests(t, page, fixture.origin + filePath("AGENTS.md"), {
+      once: true,
+      method: "GET",
+      afterServer: true,
+      fulfill: {
+        ...apiErrorResponse(
+          503,
+          "DEPENDENCY_UNAVAILABLE",
+          "A required platform dependency is unavailable.",
+          { requestId },
+        ),
+        headers: { "x-request-id": requestId },
+      },
+    });
+  const wide = "req_52f40667-1b5c-4149-ae67-a5c2bdad905c";
+  const narrow = "req_72f1f1f5-745e-4565-af7c-4cce11c881d1";
+  const firstFailure = await holdFailure(wide);
+  await reload("AGENTS.md");
+  assert.equal((await firstFailure.requested)?.status(), 503);
+  firstFailure.release();
+  await files.settled({ "AGENTS.md": 7 });
+  assert.equal(await files.requestId("AGENTS.md"), ` Request ID: ${wide}`);
+  const nextFailure = await holdFailure(narrow);
+  await retry.focus();
+  const atBottom = await watchRetry(retry);
+  await page.keyboard.press("Enter");
+  assert.equal((await nextFailure.requested)?.status(), 503);
+  await page.evaluate(() =>
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }),
+  );
+  const heldPosition = await atBottom();
+  assert.ok(heldPosition.focused);
+  assert.ok(
+    await page.evaluate(
+      () =>
+        window.scrollY > 0 &&
+        Math.abs(document.documentElement.scrollHeight - window.innerHeight - window.scrollY) < 1,
+    ),
+    "The reader reached the bottom while the reply was pending",
+  );
+  nextFailure.release();
+  await files.settled({ "AGENTS.md": 8 });
+  assert.equal(await files.requestId("AGENTS.md"), ` Request ID: ${narrow}`);
+  assert.deepEqual(await atBottom(), heldPosition);
 });
 
 // Retry repeats only the reads that have nothing to lose. A file whose own Reload got no answer

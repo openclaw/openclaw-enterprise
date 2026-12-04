@@ -6860,6 +6860,11 @@ html:has(#create-agent-form) {
   background: transparent;
   border-radius: 0;
 }
+/* Keep equally long request IDs the same width without changing the alert's size or color. */
+.workspace-request-id {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
 .workspace-file-panel .configuration-editor {
   min-height: 260px;
 }
