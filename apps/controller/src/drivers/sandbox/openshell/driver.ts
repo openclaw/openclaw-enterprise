@@ -1,4 +1,5 @@
 import {
+  ANY_EXECUTABLE,
   bindingUsesHeader,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
@@ -4739,6 +4740,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       ]);
     }
     qualifyOpenShellCodexArtifactRules(defaults, names);
+    if (consumer === ANY_EXECUTABLE) {
+      return defaults;
+    }
     for (const name of names) {
       const rule = defaults[name]!;
       const binaries = rule.binaries.filter(({ path }) => path === consumer);
