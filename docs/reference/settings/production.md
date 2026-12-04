@@ -143,6 +143,11 @@ When the OpenShell exporter is enabled, the API requires at least two PostgreSQL
 pool connections. Set `OCC_DATABASE_POOL_MAX` to `2` or higher to override a
 smaller pool limit in the database URL.
 
+For [local Parquet on single-node k3d](../../testing/ci/first-agent-smoke.md#local-runtime-evidence),
+`controlPlaneAudit.localRuntimeEvidenceClaim` names an existing private PVC.
+The default is empty. The API reads it through
+`OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY`. Keep the claim while events refer to it.
+
 ### External sign-in and trusted proxies
 
 These optional variables reach only the API, never other workloads.

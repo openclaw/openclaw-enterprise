@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-04
-last_updated_session: authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0
+last_updated_session: authoring-run/f0a4f3ef-d50e-491b-b1ef-faadd92b7dcc
 ---
 
 # Audit ledger flow
@@ -67,7 +67,7 @@ graph TD
   Rows --> Decode["Decode envelope and<br/>recognized metadata"]
   Decode --> Result["Return immutable events"]
   Decode -->|invalid row or JSON| Error["Reject list"]
-  Linked["Open a linked message"] -->|Both grants| Lookup["Read the saved message"]
+  Linked["Open a linked message"] -->|Both grants and verified link| Lookup["Read the saved message"]
   Lookup -->|Recheck access| Disclose["Commit the disclosure"]
   Disclose -->|Confirmed| Text["Return permitted fields"]
   Tool["Covered tool request"] --> ToolGate{"OCC saved admission?"}
@@ -206,12 +206,43 @@ page, OCC commits `openclaw.audit.agent.read` (actor, Agent, request ID, window,
 projection version, count). Cursors are encrypted, bound to session, Agent, and
 window, and expire after 15 minutes.
 
-For both the timeline and a linked message, PostgreSQL selects eligible events
-in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
-reads the selected runtime details from those same rows by Agent scope and event ID.
-`projectAgentAuditRows` checks that each result matches the selected ID and action
-in order, including the extra row used for pagination, then projects the public fields.
-A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+```mermaid
+graph TD
+  Select["Authorize and select<br/>the page or link"] --> Bound{"Any published events?"}
+  Bound -->|No| Project["Project the selected events"]
+  Bound -->|Yes| Read["Leave the transaction and session queue<br/>Read and verify the file"]
+  Read -->|Verified| Check["Reauthorize and repeat the selection"]
+  Check -->|Same selection| Project
+  Read -->|Invalid| Deny["Withhold the result"]
+  Check -->|Changed or denied| Deny
+  Project -->|Timeline| Commit["Commit disclosure before returning data"]
+  Project -->|Linked message| Gateway["Fetch from the Gateway<br/>Recheck both grants, link and revision"]
+  Gateway -->|Still authorized| Commit
+  Gateway -->|Changed or denied| Deny
+```
+
+For both the timeline and a linked message, PostgreSQL selects eligible events,
+including the extra row used for pagination. With no publication binding,
+`packages/occ/src/state/postgres-agent-audit.ts:selectRuntimeEvidence` projects
+the SQL rows in the same transaction.
+
+On single-node k3d an operator can [publish a bounded selection](../guides/topics/local-runtime-evidence.md).
+`packages/occ/src/state/publish-runtime-evidence.ts:publishRuntimeEvidence`
+writes the allowed runtime fields for one Agent to a private Parquet segment.
+It verifies the durable file, then locks the Agent, rechecks the committed rows
+and binds all IDs and digests in one transaction. Unpublished files are invisible.
+
+If a selected row is bound, OCC leaves the transaction and the session queue.
+`packages/occ/src/state/local-runtime-evidence.ts:localRuntimeEvidenceStore`
+verifies the bytes, scope, membership and selected records. OCC enters a new
+authorized transaction and repeats the complete selection. A changed selection,
+a retired binding or unavailable evidence withholds the result. OCC never reads
+a bound payload from the retained SQL copy.
+
+For a linked message, OCC checks both direct grants, the exact link and the
+running revision before it contacts the Gateway. After the Gateway replies,
+OCC rechecks the session, grants, selection, link and revision against the
+request-local verified result. It commits the disclosure before returning text.
 
 ### 7. A Gateway reports work for one revision
 
@@ -370,6 +401,8 @@ do not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 10:51: Trace local publication, file reads outside authority locks, and reauthorization before disclosure. (authoring-run/f0a4f3ef-d50e-491b-b1ef-faadd92b7dcc - 2c6d7260f3eaba8c0f651341cee14dac1c7a0060)
 
 - 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 

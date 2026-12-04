@@ -13,6 +13,7 @@ import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
@@ -51,6 +52,7 @@ test(
         },
       },
     });
+    const directory = await temporaryDirectory(t, "runtime-evidence-");
     const fixture = await createPostgresAgentApp(t, {
       label: "agent-audit",
       authSecret,
@@ -58,7 +60,10 @@ test(
       openShellAuditHeaders,
       transportDatabaseUrl: proxy.url,
       controllerOptions: { recordOperations: true },
-      stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
+      stateOptions: {
+        localRuntimeEvidenceDirectory: directory,
+        workQueue: { controlPlaneAuditEnabled: true },
+      },
       appOptions: {
         agentAuditCursorSecret: authSecret,
         nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
@@ -480,9 +485,10 @@ test(
             resourceId,
           });
           assert.equal(response.statusCode, 201, response.body);
+          return response.json().data.id as string;
         };
         // A peer grant gives no access to this chat, even when the caller knows the event ID.
-        await bind(peerAgent.id);
+        const peerContentGrant = await bind(peerAgent.id);
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
         const peerToolRead = await inject("GET", `${peerPath}/audit-events/${tool.id}/message`);
@@ -507,7 +513,21 @@ test(
         assert.equal((await inject("GET", `${path}?messageId=other`)).statusCode, 400);
         // The peer has both grants. A current revision can open only an approved
         // reason for an independently recorded automatic decision.
-        await checkClassifierReads(child, fixture, peerPath, auditGatewayKey);
+        await checkClassifierReads(child, fixture, peerPath, auditGatewayKey, {
+          directory,
+          migrationUrl: verifiedMigrationUrl,
+          adminAccount,
+          revokeContent: async () => {
+            const response = await inject(
+              "DELETE",
+              `${iamPath}/access-bindings/${peerContentGrant}`,
+            );
+            assert.equal(response.statusCode, 204, response.body);
+          },
+          restoreContent: async () => {
+            await bind(peerAgent.id);
+          },
+        });
         const removed = await inject(
           "DELETE",
           `${iamPath}/access-bindings/${grantedAgain.json().data.id}`,

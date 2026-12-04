@@ -119,6 +119,8 @@ controlPlaneAudit:
   enabled: false
   # Optional OpenShell OCSF exporter credential, stored in the headers key.
   openShellExporterSecret: ""
+  # Optional existing ReadWriteOnce claim for the single-node local evidence store.
+  localRuntimeEvidenceClaim: ""
 
 bootstrap:
   adminEmail: ""

@@ -404,6 +404,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if $chatgpt.secretName -}}{{- include "openclaw.validateResourceName" (dict "label" "backend.chatgpt.secretName" "value" $chatgpt.secretName) -}}{{- end -}}
 {{- if $chatgpt.key -}}{{- include "openclaw.validateSecretKey" (dict "label" "backend.chatgpt.key" "value" $chatgpt.key) -}}{{- end -}}
 {{- end -}}
+{{- $claim := .Values.controlPlaneAudit.localRuntimeEvidenceClaim -}}
+{{- if not (kindIs "invalid" $claim) -}}{{- include "openclaw.requireString" (dict "label" "controlPlaneAudit.localRuntimeEvidenceClaim" "value" $claim) -}}{{- end -}}
+{{- if $claim -}}{{- include "openclaw.validateResourceName" (dict "label" "controlPlaneAudit.localRuntimeEvidenceClaim" "value" $claim) -}}{{- end -}}
 {{- if .Values.database.caSecretName -}}
 {{- if or (not .Values.database.caKey) (not .Values.database.caMountPath) -}}
 {{- fail "database CA Secret mounts require database.caKey and database.caMountPath" -}}
@@ -415,6 +418,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- include "openclaw.validateSecretKey" (dict "label" "database.caKey" "value" .Values.database.caKey) -}}
 {{- /* The CA is mounted in API, worker, migration and bootstrap. Kubernetes requires each container's mount paths to be unique. */ -}}
 {{- $reservedCaMounts := list "/etc/openclaw/installation" "/run/openclaw-worker" "/run/openclaw-bootstrap" -}}
+{{- if $claim -}}{{- $reservedCaMounts = append $reservedCaMounts "/var/lib/openclaw/runtime-evidence" -}}{{- end -}}
 {{- if .Values.executionCluster.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/execution" -}}
 {{- end -}}
