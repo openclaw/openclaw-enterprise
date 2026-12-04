@@ -1879,9 +1879,10 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preUpstreamProxyCredentialSources"],
-      [117, "preEmbeddedModelCredentialSources"],
-      [118, "preConfigurationCredentialSources"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preEmbeddedModelCredentialSources"],
+      [119, "preConfigurationCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2156,7 +2157,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["queued", "revision", "source"]) {
-      const db = await historyDatabase(context, fixture, `configuration_${owner}`, { prefix: 118 });
+      const db = await historyDatabase(context, fixture, `configuration_${owner}`, { prefix: 119 });
       const { namespaceId, revision, secretId, values, harnessAuth } =
         await seedCredentialMigration(db);
       const draft = { ...values, cron: { webhookToken: "${WEBHOOK_TOKEN}" } };
@@ -2274,7 +2275,7 @@ test(
     // Isolate each blocker. A saved draft would otherwise mask missing checks for
     // a previous revision or a provisioning request that has no Agent yet.
     for (const owner of ["draft", "revision", "queued"]) {
-      const db = await historyDatabase(context, fixture, `proxy_${owner}`, { prefix: 116 });
+      const db = await historyDatabase(context, fixture, `proxy_${owner}`, { prefix: 117 });
       const { namespaceId, agent, revision, secretId, values, harnessAuth } =
         await seedCredentialMigration(db);
       if (owner === "draft") {
@@ -3639,9 +3640,10 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preUpstreamProxyCredentialSources"],
-      [117, "preEmbeddedModelCredentialSources"],
-      [118, "preConfigurationCredentialSources"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preEmbeddedModelCredentialSources"],
+      [119, "preConfigurationCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4010,20 +4012,18 @@ test(
             await insert(current, 4);
             const { PostgresPlatformState } =
               await import("../../packages/occ/src/state/postgres-state.ts");
-            const application = new URL(db.migrationUrl);
-            application.username = "occ_app";
-            application.password = "occ-app-local";
-            const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-            try {
-              const state = new PostgresPlatformState(pool);
-              const revisions = await state.read((view) =>
-                view.revisions.listRevisions(namespaceId, original.agent_id),
-              );
-              const saved = revisions.find((revision) => revision.revision === 4);
-              assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
-            } finally {
-              await pool.end();
-            }
+            await withPool(
+              db.applicationUrl,
+              async (pool) => {
+                const state = new PostgresPlatformState(pool);
+                const revisions = await state.read((view) =>
+                  view.revisions.listRevisions(namespaceId, original.agent_id),
+                );
+                const saved = revisions.find((revision) => revision.revision === 4);
+                assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
+              },
+              { max: 1 },
+            );
             return;
           }
           if (history === "preAgentDeploymentSubjects") {
@@ -6223,9 +6223,10 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preUpstreamProxyCredentialSources"],
-      [117, "preEmbeddedModelCredentialSources"],
-      [118, "preConfigurationCredentialSources"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preEmbeddedModelCredentialSources"],
+      [119, "preConfigurationCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6387,9 +6388,10 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preUpstreamProxyCredentialSources"],
-      [117, "preEmbeddedModelCredentialSources"],
-      [118, "preConfigurationCredentialSources"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preEmbeddedModelCredentialSources"],
+      [119, "preConfigurationCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7053,9 +7055,10 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preUpstreamProxyCredentialSources"],
-      [117, "preEmbeddedModelCredentialSources"],
-      [118, "preConfigurationCredentialSources"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preEmbeddedModelCredentialSources"],
+      [119, "preConfigurationCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7088,7 +7091,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [116, "ALTER TABLE"],
+                [117, "ALTER TABLE"],
+                [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
@@ -7147,12 +7151,16 @@ test(
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
+        } else if (history === "preGitHubRepositoryReads") {
+          // Abort the second replacement after the numeric read validator is installed.
+          failAt =
+            "IF position('/pulls/**' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preGitHubIssueCreation") {
           // Abort the second replacement, after the new request validator is visible.
           failAt =
             "IF position('/issues' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preUpstreamProxyCredentialSources") {
-          // Abort after 0119 renames the Agent draft column.
+          // Abort after 0120 renames the Agent draft column.
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_attribute WHERE attrelid='occ.agents'::regclass
               AND attname='network_proxy_credential_source_id' AND NOT attisdropped

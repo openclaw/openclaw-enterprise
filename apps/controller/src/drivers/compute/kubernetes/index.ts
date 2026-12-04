@@ -393,6 +393,7 @@ import {
 import {
   githubPullRequestCreationRequest,
   isGitHubIssueCreationRequest,
+  isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
 import {
@@ -14681,8 +14682,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,
         publicationAllowed ||
-          injection?.allowedRequests.some((rule) =>
-            isGitHubIssueCreationRequest(injectionRequestMatch(rule)),
+          injection?.allowedRequests.some(
+            (rule) =>
+              isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
+              isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
       );
     } else if (

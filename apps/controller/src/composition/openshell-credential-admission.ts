@@ -27,6 +27,7 @@ import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
+  githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
@@ -214,6 +215,7 @@ export function prepareOpenShellRepositorySource(
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
     const permissions = {
+      ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
       contents: write ? "write" : "read",
@@ -271,7 +273,7 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
-/** Verify Source + grants against the Namespace registry and resolve eligible GitHub writes. */
+/** Verify Source + grants against the Namespace registry and resolve eligible GitHub requests. */
 export function resolveStagedRepositoryEligibility(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
@@ -281,6 +283,7 @@ export function resolveStagedRepositoryEligibility(
   | {
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
+      readonly reads: readonly DeploymentRequestMatch[];
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -327,7 +330,30 @@ export function resolveStagedRepositoryEligibility(
     source.scope.repositories.every(({ repository }) =>
       operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
     );
+  const members = source.scope.repositories;
+  const readable = (resource: "issues" | "pull_requests") =>
+    (source.scope.permissions[resource] === "read" ||
+      source.scope.permissions[resource] === "write") &&
+    members.every(({ repository }) =>
+      operations.some(
+        (op) => op.repository === repository.toLowerCase() && op[resource] !== "none",
+      ),
+    );
+  const reads =
+    registry.repositoryReads &&
+    members.length === grants.length &&
+    readable("issues") &&
+    readable("pull_requests")
+      ? [
+          ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+          ...members
+            .map(({ repositoryId }) => repositoryId)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            .flatMap((repositoryId) => githubRepositoryReadRequests("repositories", repositoryId)),
+        ]
+      : [];
   return {
+    reads,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
@@ -360,6 +386,7 @@ export function admitOpenShellRepositoryCredentials(
         ...eligibility.issueRepositories.map((repository) =>
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         ),
+        ...eligibility.reads,
       ].map(githubCredentialRule),
       publicNetworkRequests,
     };
