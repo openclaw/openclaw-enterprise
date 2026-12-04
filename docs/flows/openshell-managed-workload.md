@@ -172,8 +172,11 @@ requires an OpenClaw worker build that supports node-owned execution settings.
 `deploy/runtime/openshell-bootstrap.cjs:prepareManaged` creates the private
 home at `/opt/oce/managed/private/home` and links retained workspace, generated images
 and Codex sessions from `/sandbox/oce`. The node state variable points to a real
-directory on that volume. OpenClaw checks the node state directory's ancestors
-before starting its native worker. See the
+directory on that volume. For a Dedicated OpenClaw Harness,
+`KubernetesComputeDriver.nativeWorkerEntrypoint` selects the launcher that writes
+`nodeHost.workerRuns.isolation` as `filesystem` and gives the connecting node
+`OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS=["/sandbox"]`. OpenClaw checks the
+remaining ancestors and applies filesystem confinement before running worker code. See the
 [storage requirements](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
 `KubernetesComputeDriver.prepareWorkspaceNode` supplies the
@@ -239,6 +242,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Changelog
 
 - 2026-12-04 01:21: Explain how managed activation verifies model routes after attachment. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
+
+- 2026-12-03 21:05: Trace Dedicated worker filesystem isolation on managed storage. (authoring-run/d427a11a-76f3-482e-b89c-a862ed3cf507 - ef8fd84b127e7fcc0646d0270589de443856ccb4)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 

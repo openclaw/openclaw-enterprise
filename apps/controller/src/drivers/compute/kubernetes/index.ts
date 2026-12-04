@@ -344,6 +344,7 @@ import {
   MANAGED_PLUGIN_ENVIRONMENT,
   MANAGED_CONFIGURATION_DIRECTORY,
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
+  MANAGED_OPENSHELL_NATIVE_WORKER_ENTRYPOINT,
   NATIVE_WORKER_ENTRYPOINT,
   RUNTIME_READINESS_PATH,
   RUNTIME_WRAPPER_COMMAND,
@@ -12508,6 +12509,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
     };
   }
 
+  private get nativeWorkerEntrypoint(): string {
+    return this.selectedHarness instanceof ManagedOpenShellHarnessRuntime
+      ? MANAGED_OPENSHELL_NATIVE_WORKER_ENTRYPOINT
+      : NATIVE_WORKER_ENTRYPOINT;
+  }
+
   private harnessLaunch(input: {
     readonly name: string;
     readonly ownership: Ownership;
@@ -12640,7 +12647,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                     ? codexLaunchEntrypoint(
                         input.codexLaunch ?? { providerOwned: input.provider, protected: false },
                       )
-                    : NATIVE_WORKER_ENTRYPOINT),
+                    : this.nativeWorkerEntrypoint),
               ),
             ],
       retainedDirectories: HARNESS_RETAINED_DIRECTORIES,
@@ -13486,7 +13493,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                   : "/home/node/workspace",
               )) +
             (input.native
-              ? NATIVE_WORKER_ENTRYPOINT
+              ? this.nativeWorkerEntrypoint
               : codexLaunchEntrypoint({
                   ...(input.codexLaunch ?? { providerOwned: input.provider, protected: false }),
                   withNode: true,

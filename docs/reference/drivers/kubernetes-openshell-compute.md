@@ -55,10 +55,12 @@ Set `server.workspaceStorageClass` in the OpenShell Helm values to select the
 StorageClass for Sandbox workspace volumes. When the workspace StorageClass is
 unset, Kubernetes uses the cluster default.
 
-In a fresh Dedicated OpenClaw Sandbox, run `stat -c '%a %n' /sandbox` after
-Kubernetes applies `fsGroup`. Mode `2777` fails the
-[worker's storage permissions check](#lifecycle-and-retained-files) because it lacks
-the sticky bit.
+Dedicated OpenClaw requires Linux Landlock ABI 3 or later and a runtime image
+with the native filesystem launcher. Restrict each Sandbox volume to its
+Agent. Only trusted administrators and node processes may write outside the
+worker's assigned directories. Exclude other writers, including processes
+that share the node's UID, for the full lifetime of the volume. Stop existing
+workers before activating the new launcher.
 
 For an OpenShell-managed namespace, allow its supervisor Pods to reach both
 the OpenShell gateway (TCP 8080) and the Envoy HTTPS listener (default target
@@ -143,10 +145,13 @@ state for atomic writes. The bootstrap refuses symlink ancestors, conflicting
 links and private homes left on the volume by earlier builds.
 
 Dedicated OpenClaw uses the bootstrap to prepare its storage and can keep
-`kubernetes.userNamespaces` enabled. Every real ancestor of its node state
-directory must pass the worker's permissions check. Group- or world-writable
-ancestors require sticky protection. Before restart, OCE restores any missing
-startup exposure, checks its port and bearer-passthrough authorization, and
+`kubernetes.userNamespaces` enabled. The node trusts the exact
+`/sandbox` mount even when Kubernetes applies mode `2777` through `fsGroup`.
+Other ancestors keep OpenClaw's normal checks. The node confines each worker
+and its descendants to writes in its assigned workspace, model home and scratch
+directory. A confinement failure prevents the worker from starting.
+
+Before restart, OCE restores any missing startup exposure, checks its port and bearer-passthrough authorization, and
 withdraws it after enrollment. Codex keeps its app-server exposure.
 
 OCE delivers initial workspace files from an Agent-owned setup Secret over
