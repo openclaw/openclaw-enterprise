@@ -9,6 +9,7 @@ import type { Restriction } from "../../packages/contracts/src/index.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { responseTo } from "./console-action-helpers.ts";
 import {
   AGENT_READ,
   apiRequests,
@@ -633,8 +634,9 @@ for (const c of readRefusals) {
           ),
     );
     await c.save(page);
-    assert.equal((await response).status(), 403);
-    const requestId = (await (await response).json()).meta.requestId;
+    const refusal = await response;
+    assert.equal(refusal.status(), 403);
+    const requestId = (await refusal.json()).meta.requestId;
     await page.getByText(SAVE_READ_REFUSED, { exact: true }).waitFor();
     assert.ok(requestId);
     await page.getByText(`Request ID: ${requestId}`, { exact: true }).waitFor();
@@ -692,10 +694,10 @@ for (const c of readRefusals) {
     await absent();
     assert.deepEqual(nonAuthWriteRequests(requests), []);
     liftRestriction(fixture.policy, restriction);
+    const restored = responseTo(page, "GET", refusal.url());
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    assert.equal((await restored).status(), 200);
     if (c.tab === "configuration") {
-      await page.getByRole("heading", { name: "Configuration unavailable", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Retry", exact: true }).click();
       // Restoring access reads saved values, never the draft captured before revocation.
       await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
       await openAdvancedSettings(page);
