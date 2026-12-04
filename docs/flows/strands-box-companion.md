@@ -188,13 +188,13 @@ token expiry); Pod projection can lag Secret writes.
 `StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`. On
 `CredentialDeploymentFailedError` during first activation, recovery or maintenance, the
 [Worker](../../apps/controller/src/worker.ts) fails and queues retirement in one transaction.
-Exhausted first activation blocked by a pending staged withdrawal fails `CREDENTIAL_WITHDRAWN` and
-queues retirement across normal retries, convergence deadline and PostgreSQL stale-lease recovery.
+So does a first activation stopped by a pending staged withdrawal (`CREDENTIAL_WITHDRAWN`), when
+retries end or at the convergence deadline. After a second lost lease the withdrawal stays pending
+until Stop or the next deployment.
 
-After Compute confirms shutdown and credential removal, retirement and explicit Stop re-scan under
-Namespace and Agent locks with Read Committed isolation, settling late withdrawals
-(`WITHDRAWAL_REVISION_RETIRED`) before clearing the matching active pointer. Newer deployments
-supersede Stop.
+After Compute confirms shutdown and credential removal, retirement and Stop settle late
+withdrawals (`WITHDRAWAL_REVISION_RETIRED`) under the Namespace and Agent locks before clearing
+the active pointer. Newer deployments supersede Stop.
 
 ## Kubernetes startup convergence
 
@@ -270,6 +270,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
-- 2026-12-04: Document Driver-owned Box retirement, 5-second retained status read, stale-lease recovery, and atomic late-withdrawal settlement
+- 2026-12-04: Document Driver-owned Box retirement, the 5-second status read and late-withdrawal settlement
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

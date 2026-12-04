@@ -150,10 +150,15 @@ hardcoded implementation name—for staged retirement semantics:
     late result, including a late `failed` status. Claim loss supersedes the outcome and ends the
     pass.
 - **Automatic runtime retirement.** When `requiresRuntimeRetirementForWithdrawal: true`, a terminal
-  `CredentialDeploymentFailedError` during first activation, recovery, or maintenance—or exhausted
-  first activation blocked by a pending staged withdrawal across normal retries, convergence
-  deadline, or PostgreSQL stale-lease recovery—records failure (`CREDENTIAL_WITHDRAWN` for
-  withdrawal-blocked exhaustion) and queues terminal-runtime retirement in the same transaction.
+  `CredentialDeploymentFailedError` during first activation, recovery, or maintenance—or a first
+  activation that a pending staged withdrawal stops, when its retries end or at the convergence
+  deadline—records failure (`CREDENTIAL_WITHDRAWN` for the stopped activation) and queues
+  terminal-runtime retirement in the same transaction. The deadline reads the withdrawals in that
+  transaction, under the Namespace and Agent locks.
+  - Stale-lease recovery adds no rule. A published deployment that loses its final lease gets its
+    one recovery pass through Worker, which applies the rule above.
+  - Limit: after a second lost lease, the revision stays active with its withdrawal pending until
+    Stop or the next deployment, as for a withdrawal filed after activation.
 - **Atomic late-withdrawal settlement.** After Compute confirms Pod and credential removal, both
   retirement cleanup and explicit Agent Stop re-scan pending staged withdrawals under the Namespace
   and Agent locks using a Read Committed snapshot and record `revoked`
@@ -236,4 +241,4 @@ Kubernetes bootstrap hardening and any future proxy Pod.
 - 2026-11-18 — Propose a generic held-start observation and release boundary for RFC-20261118-strands-box.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
 - 2026-11-30 — Align with `#7641` staged activation across multi-Source revisions, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
-- 2026-12-04 — Define `CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal`, the 5-second bounded `ComputeDriver.observeCredentialDeployment` read, automatic retirement on failed credentials or withdrawal-blocked activation (including stale-lease recovery), and atomic Read Committed late-withdrawal settlement.
+- 2026-12-04 — Define `CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal`, the 5-second bounded `ComputeDriver.observeCredentialDeployment` read, automatic retirement on failed credentials or withdrawal-blocked activation, and atomic Read Committed late-withdrawal settlement.

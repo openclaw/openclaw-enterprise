@@ -29,7 +29,7 @@ and causes the next refresh check to refuse delivery for every Source on that
 revision, even while the Worker is offline. The Worker cannot remove a single
 binding from the running Pod: for a healthy, activated revision, stop the Agent
 and confirm retirement to complete withdrawal. Failed credential maintenance or
-exhausted first activation blocked by a pending withdrawal retires the revision
+a first activation that a pending withdrawal stops retires the revision
 automatically and clears the selected revision without a Stop request; see
 [credential failure and retirement](../../flows/strands-box-companion.md#credential-failure-and-retirement).
 
