@@ -12,6 +12,8 @@ In Create Agent, **Model credential** lists ready static model Sources with a ma
 
 ### OpenAI API key
 
+For [stock Strands Box](../drivers/strands-box.md#use-a-managed-model-source), approve the model Source for the whole Agent. The executable and transport rules below apply to OpenShell.
+
 On first deploy, a Dedicated Agent with no saved grant for the destination uses
 the preset’s exact requests if the Installation ceiling permits its stock executable.
 OpenClaw uses `/usr/local/bin/node`. Codex requires exactly one qualified Codex binary.

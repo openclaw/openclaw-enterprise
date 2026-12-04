@@ -67,7 +67,7 @@ export function registerHarnessRendering(): void {
 
   test("compute pins the credential source endpoint in dedicated Codex configuration", () => {
     const baseUrl = "https://models.example.test/api/v1";
-    const runtime = required(pluginRuntimeSpecForRevision(revision(), undefined, baseUrl));
+    const runtime = required(pluginRuntimeSpecForRevision(revision(), undefined, { baseUrl }));
     const data = pluginRuntimeConfigMapData(runtime);
 
     // Provider and approval policy stay at the TOML root; neither belongs to a feature table.

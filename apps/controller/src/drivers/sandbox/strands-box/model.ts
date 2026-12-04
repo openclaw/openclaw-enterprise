@@ -666,7 +666,7 @@ function requirePreparedRuntime(
   const runtime = pluginRuntimeSpecForRevision(
     revision,
     undefined,
-    savedModelProvider(revision.harness.configuration)?.baseUrl,
+    savedModelProvider(revision.harness.configuration),
   );
   if (runtime?.kind !== "codex" || Object.keys(runtime.selections).length) {
     refuse();

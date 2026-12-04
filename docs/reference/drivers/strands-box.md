@@ -229,7 +229,7 @@ Before changing controller or companion versions, [retire running revisions with
 
 Use an OCE-managed Namespace and the `occ` TokenService. Pin the matching companion in the Installation and admission policy. Choose the model Source and list its host on port 443 in `policy.network.endpoints`:
 
-- [Static OpenAI API key](../credential-sources/managed-static.md#register-a-source) or compatible static Template. Approve the configured Responses endpoint.
+- [Static OpenAI API key](../credential-sources/managed-static.md#register-a-source) or compatible static Template. Approve the configured Responses endpoint. With the built-in OpenAI preset, enabling standalone search also permits `POST /v1/alpha/search` on `api.openai.com`.
 - Codex OAuth. Approve `chatgpt.com`. Under `/backend-api/`, Codex can send `POST codex/responses`, `GET wham/accounts/check` and `GET wham/config/bundle` over HTTPS. Imported PATs are unsupported.
 
 Save a stopped dedicated Codex Agent. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`. Grant the deployer and Agent `credential_source:operate` on each Source. Set `kubernetes.stockLauncher.agentGrants` only if **every process in that Agent** may use those requests with the credential:

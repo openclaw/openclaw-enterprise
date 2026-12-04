@@ -3989,7 +3989,15 @@ test(
           200,
           box.app,
         );
-        const deployed = await request("POST", `${directAgentPath}/deploy`, {}, 202, box.app);
+        // Exercise a multi-route model alongside the direct Sources. Compute and Box
+        // must agree on the Codex settings for the admitted search request.
+        const deployed = await request(
+          "POST",
+          `${directAgentPath}/deploy`,
+          { harnessOverrides: { modelProvider } },
+          202,
+          box.app,
+        );
         const revision = await box.controller.transact((unit) =>
           unit.revisions.findRevision(namespaceId, directBoxAgent.id, deployed.id),
         );
@@ -4026,6 +4034,11 @@ test(
             const boxToml = config?.data?.["box.toml"] ?? "";
             const policyDw = config?.data?.["policy.dw"] ?? "";
             assert.ok(boxToml.includes("[experimental-features]\nsecret-sources = true\n"));
+            assert.match(
+              config?.data?.["file-config.toml"] ?? "",
+              /^supports_standalone_web_search = true$/m,
+            );
+            assert.ok(boxToml.includes("api.openai.com:443/v1/alpha/search"));
             assert.ok(boxToml.includes("[egress.api_0]"));
             assert.ok(boxToml.includes('secret.ref = "credsd://api_0"'));
             assert.ok(boxToml.includes('secret.type = "token"'));
