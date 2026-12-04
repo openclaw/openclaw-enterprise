@@ -289,10 +289,10 @@ Configuration, Agent drafts, selected revisions, or pending work. The `409` resp
 `readSecret` show up to 50 references, ordered by kind and ID. OCC names references the
 caller can read and counts the rest.
 
-The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID and
-current resource version. OCC removes the PostgreSQL record after the Driver confirms
-absence. A finalizer returns `503` and keeps the record. Retry after it clears. An object
-with different ownership also leaves the record in place.
+The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID
+and current resource version. OCC removes its record when Kubernetes accepts the
+request or reports the object missing. A finalizer can keep the object in
+Kubernetes after OCC removes its record.
 
 Gateway replacement leaves the Namespace Secret in storage. To revoke its use immediately,
 stop the workloads or revoke the credential at its issuer.
@@ -341,7 +341,6 @@ stop the workloads or revoke the credential at its issuer.
 
 - 2026-12-02 19:57: Trace OpenShell Source resolution and the revision copy. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-30 11:04: Clarify first-Agent authentication failure. (authoring-run/eecdf67e-f323-49aa-970b-30933b04d342 - 66bd721e1c291dc60b1a38e21c2cec70773a28d9)
-- 2026-11-26 17:37: Confirm Kubernetes Secret absence before removing its OCC record. (authoring-run/f45ede94-8b6c-4c71-86c4-3cf15cd0540c - 972a23356848ff30bc40eaa375536eb1424eddca)
 - 2026-11-26 10:21: Describe Slack Source delivery separately from remaining Namespace Secret bindings. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - 3733308f3a1a47555563c351f97f5113c8993091)
 - 2026-11-21 16:05: Allow simple formatting in assistant nonce proof. (authoring-run/1065fff4-04fa-4b9e-b140-4ed9dbdde80f - ff770f5bef21b30cc12018e776add31a606d6f0d)
 
