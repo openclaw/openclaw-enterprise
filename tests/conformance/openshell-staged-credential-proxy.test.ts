@@ -5866,6 +5866,38 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     },
   };
   assert.deepEqual(routesOf(policyWith([model]), defaults), [modelRoute]);
+  // The render strips only an exact host's listed port. A default it would leave on the model
+  // host and port is refused by name, so OpenShell never rejects the policy after retries.
+  const defaultWith = (endpoint: Readonly<Record<string, unknown>>) => ({
+    ...defaults,
+    wild: { name: "wild", binaries: [{ path: "/usr/bin/python3" }], endpoints: [endpoint] },
+  });
+  const wildcard = `*${host.slice(host.indexOf("."))}`;
+  for (const endpoint of [
+    { host: wildcard, ports: [443] },
+    { host: wildcard, port: 443 },
+    { host, port: 443 },
+    { host },
+  ]) {
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policyWith([model]), defaultWith(endpoint)),
+      {
+        message:
+          "An Installation default network rule covers the model credential host. Make the rule's host exact or remove it.",
+      },
+      JSON.stringify(endpoint),
+    );
+  }
+  for (const endpoint of [
+    { host: host.toUpperCase(), ports: [443, 8443] },
+    { host: wildcard, ports: [8443] },
+  ]) {
+    assert.deepEqual(
+      routesOf(policyWith([model]), defaultWith(endpoint)),
+      [modelRoute],
+      JSON.stringify(endpoint),
+    );
+  }
 
   // A direct binding on the model host keeps disjoint paths. Each path is bound to its own
   // Provider, so the model key never reaches the direct path and the direct key never

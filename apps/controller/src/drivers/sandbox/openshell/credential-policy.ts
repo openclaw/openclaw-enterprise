@@ -100,10 +100,11 @@ export function openShellCredentialProviderName(binding: DeploymentCredentialBin
   );
 }
 
+export const OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY =
+  "The staged native credential policy is unsupported.";
+
 export function credentialPolicyFailure(): never {
-  throw new OpenShellSandboxConfigurationFailure(
-    "The staged native credential policy is unsupported.",
-  );
+  throw new OpenShellSandboxConfigurationFailure(OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY);
 }
 
 /** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
@@ -507,18 +508,45 @@ export function compileOpenShellCredentialPolicy(
   const modelRoutes = credentialRoutes.filter(
     ({ binding }) => binding.consumer.kind === "model" && binding.bindingRef === "model",
   );
-  // Model staging already narrows its admitted destination. A new route cannot remove
-  // installed network access at another destination.
-  if (
-    defaultNetworks !== undefined &&
-    stagedRoutes.some(
-      (route) =>
-        !modelRoutes.some(
-          (model) =>
-            model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
-        ) && openShellNetworkRouteMayOverlap(defaultNetworks, route),
-    )
-  ) {
+  // A new route cannot remove installed network access at another destination. On a model
+  // route's host and port the render strips only an exact default host's listed port, so
+  // any other default that may still reach it is refused by name.
+  for (const route of defaultNetworks === undefined ? [] : stagedRoutes) {
+    const onModel = modelRoutes.some(
+      (model) => model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
+    );
+    const remaining = !onModel
+      ? defaultNetworks
+      : Object.fromEntries(
+          Object.entries(defaultNetworks!).map(([name, value]) => {
+            const endpoints = asRecord(value)?.endpoints;
+            return [
+              name,
+              Array.isArray(endpoints)
+                ? {
+                    ...asRecord(value),
+                    endpoints: endpoints.filter((entry) => {
+                      const endpoint = asRecord(entry);
+                      return !(
+                        typeof endpoint?.host === "string" &&
+                        endpoint.host.toLowerCase() === route.host.toLowerCase() &&
+                        Array.isArray(endpoint.ports) &&
+                        endpoint.ports.includes(route.port)
+                      );
+                    }),
+                  }
+                : value,
+            ];
+          }),
+        );
+    if (!openShellNetworkRouteMayOverlap(remaining, route)) {
+      continue;
+    }
+    if (onModel) {
+      throw new OpenShellSandboxConfigurationFailure(
+        "An Installation default network rule covers the model credential host. Make the rule's host exact or remove it.",
+      );
+    }
     credentialPolicyFailure();
   }
   for (const grant of policy.networkAccessPolicy.allowed) {
