@@ -697,11 +697,18 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     return Array.isArray(value) ? value : value === undefined ? [] : [value];
   }
 
-  function commit(path: Path, value: unknown) {
+  // Puts a value in the document and tells the host, without drawing the rows again. A text
+  // control calls it as the reader types, so the host's unsaved-work guard has the value before
+  // the control loses focus, and the control being typed in stays.
+  function track(path: Path, value: unknown) {
     const next = structuredClone(current);
     setAt(next, path, value, holds);
     current = next;
     options.onChange?.(next);
+  }
+
+  function commit(path: Path, value: unknown) {
+    track(path, value);
     renderDue = true;
     if (!pointerDown) {
       setTimeout(renderIfDue);
@@ -1170,12 +1177,18 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         const input = textInput(id, value, placeholder(field), "number");
         // No range or whole-number check here: the API validates the value on save.
         input.step = "any";
+        const typed = () => (input.value.trim() === "" ? undefined : Number(input.value));
+        input.addEventListener("input", () => {
+          if (!input.validity.badInput) {
+            track(path, typed());
+          }
+        });
         input.addEventListener("change", () => {
           if (input.validity.badInput) {
             setFieldError(input, "Enter a number.");
             return;
           }
-          commit(path, input.value.trim() === "" ? undefined : Number(input.value));
+          commit(path, typed());
         });
         return input;
       }
@@ -1188,13 +1201,12 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
           placeholder(field),
           kind === "secret" || hintOf(field)?.sensitive ? "password" : "text",
         );
-        input.addEventListener("change", () => {
+        const typed = () => {
           const raw = input.value;
-          commit(
-            path,
-            raw === "" ? undefined : kind === "text" ? coerceText(node, raw.trim()) : raw,
-          );
-        });
+          return raw === "" ? undefined : kind === "text" ? coerceText(node, raw.trim()) : raw;
+        };
+        input.addEventListener("input", () => track(path, typed()));
+        input.addEventListener("change", () => commit(path, typed()));
         return input;
       }
       default: {

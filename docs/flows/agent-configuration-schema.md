@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-03"
-last_updated_session: "authoring-run/1ca058da-246c-4c25-90cc-158877e41e0f"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/3dafe873-111e-4e44-b3a0-73ee2e06473d"
 ---
 
 # How OCC serves the Agent configuration schema
@@ -145,9 +145,12 @@ JSON** button and the form does not write it. The hints supply
 only for an `https` URL.
 
 The saved draft and a deployed version show a read-only form. In the open
-editor, each edit calls `onChange` with a copy of the document, which
-[step 7](#7-show-the-views-over-a-json-editor) writes to the JSON editor. The
-checks, the unsaved-edit guard, and the save are thus those of a JSON edit. `unknownKeys` lists the document keys that the schema does not
+editor, each edit calls `onChange` with a copy of the document. A text or
+number control also calls it as the reader types, without a redraw, so the
+unsaved-work guard of the page has the text before the control loses focus.
+[Step 7](#7-show-the-views-over-a-json-editor) writes the copy to the JSON
+editor. The checks, the unsaved-edit guard, and the save are thus those of a
+JSON edit. `unknownKeys` lists the document keys that the schema does not
 have. The form shows no row for them, names them above the picker, and does not
 remove them. The form does not compare a value with the schema.
 
@@ -212,6 +215,7 @@ JSON view.
 
 ## Changelog
 
+- 2026-12-04 07:27: Text typed in a setting reaches the JSON editor as it is typed (authoring-run/3dafe873-111e-4e44-b3a0-73ee2e06473d - f308892a2a45edab3651557a24e3b201a7f687c5)
 - 2026-12-03 19:53: Record the commit only; compare the file with the runtime image in CI (authoring-run/1ca058da-246c-4c25-90cc-158877e41e0f - bb1c79d5bc50f74be5ce80e73f980b47d6479d8a)
 - 2026-12-03 16:22: Move the schema read to the Settings module and add the views on Create Agent (authoring-run/6c2894f0-967f-4b21-b69f-86f8c2886e18 - b6f05aa71a5d16fd12c3f14fb99c95dd40e474c8)
 - 2026-11-20 16:23: Add the Console's schema read and the generated Settings view (authoring-run/64076689-4466-41c5-ace1-d4fca27ac058 - 3e88211d689e866a808ce92c43ae3636a4ff9d57)

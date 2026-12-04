@@ -6,6 +6,7 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
+  asksBeforeUnload,
   detailUrl,
   fileBrowser,
   login,
@@ -289,6 +290,40 @@ test("Edit current Configuration opens the draft in the Settings view a reader c
   assert.equal(await jsonEditor(page).isVisible(), false);
 });
 
+test("text typed in a setting is unsaved work before the setting loses focus", async (t) => {
+  const { page, values } = await openDraft(t, "Settings typing");
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await viewButton(page, "Settings").click();
+  const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.fill("ack reaction emoji");
+  await search.press("Enter");
+  const reaction = settingRow(page, "messages.ackReaction").getByRole("textbox");
+  await reaction.waitFor();
+  // The open, unchanged editor is no unsaved work: a reload does not ask.
+  assert.equal(await asksBeforeUnload(page), false);
+
+  // The reader types and stays in the box. The draft that a reload would lose is the
+  // Configuration JSON, so the typed text is in it at once and a reload asks first.
+  const typing = await reaction.elementHandle();
+  await reaction.pressSequentially("eyes");
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
+    ...values,
+    messages: { ackReaction: "eyes" },
+  });
+  assert.equal(await asksBeforeUnload(page), true);
+  // The box being typed in is the same one, with the caret where the reader left it.
+  assert.equal(
+    await page.evaluate((box) => box === globalThis.document.activeElement, typing),
+    true,
+  );
+  await reaction.pressSequentially("!");
+  assert.equal(await reaction.inputValue(), "eyes!");
+
+  // Emptying the box takes the setting out of the document again.
+  await reaction.fill("");
+  assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
+});
+
 test("Settings keeps what a reader typed when the next click changes the same list", async (t) => {
   const { page, values } = await openDraft(t, "Settings typed", {
     diagnostics: { flags: ["alpha"] },
@@ -410,6 +445,8 @@ test("Create Agent saves a setting from Settings, and Enter in a setting does no
   await search.press("Enter");
   const reaction = settingRow(page, "messages.ackReaction").getByRole("textbox");
   await reaction.fill("eyes");
+  // Text typed in a setting is an edit of the form before the setting loses focus.
+  assert.equal(await asksBeforeUnload(page), true);
   // The form is complete, so an Enter that submitted it would create the Agent. Enter changes
   // the setting, as on the Agent page.
   await reaction.press("Enter");
