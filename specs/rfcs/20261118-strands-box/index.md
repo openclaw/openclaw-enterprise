@@ -167,12 +167,12 @@ checks both before admitting a new revision. Editing the URL alone grants nothin
   fixed or renewable delivery, even when the model is the only binding. Keep refresh
   grants and signing keys in TokenService. Preserve expiry, authorization on renewal,
   withdrawal and retirement checks.
-- **Codex accounts.** Propose lifting the pilot's PAT exclusion for an explicitly
-  granted Codex PAT Source and supporting a Codex device OAuth Source. Every process
-  in the Agent could use the preset's inference and account requests. Require that
-  scope to be acceptable. Keep login, verified account metadata and HTTPS transport
-  in the Harness. Continue to refuse interactive login inside Box and WebSocket
-  credential delivery.
+- **Codex device OAuth.** Require a new explicit grant for the named Agent and
+  Source. Any process in that Agent can use the token through the proxy on exactly
+  three HTTPS routes at `chatgpt.com:443` under `/backend-api/` — `POST codex/responses`,
+  `GET wham/accounts/check` and `GET wham/config/bundle`. Keep verified account
+  metadata and HTTPS transport in the Harness. Continue to refuse Codex PATs,
+  interactive login inside Box and WebSocket credential delivery.
 
 **Launcher boundary.** Today's default ARM64 `--receive-container` launcher passes
 a key into Codex. It lacks the [proposed verified handoff](strands-box-held-launch.md#receiver-profile-for-the-split-pod).
@@ -228,7 +228,7 @@ credentials.
 - **AC-4a (Model delivery).** Deploy through the Worker. Change the approved endpoint and verify
   the new destination receives the intended value. Deny injection on the old route, on
   an anonymous route and without the grant. Check that Codex and its tools cannot read
-  the value. Verify a PAT login and a model-only OAuth turn through the proxy. Repeat
+  the value. Reject PATs. Verify a model-only OAuth turn through the proxy. Repeat
   after renewal on the same revision. Deny an expired token and a stale release.
 
 <a id="ac-5"></a>
