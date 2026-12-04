@@ -4,6 +4,8 @@ import test, { type TestContext } from "node:test";
 import pg, { type Pool } from "pg";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+import { auditContentCipher } from "../../packages/audit/src/index.ts";
 import { NamespaceListResponse } from "../../packages/contracts/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
@@ -750,5 +752,174 @@ test(
         holder.release();
       }
     });
+  },
+);
+
+test(
+  "protected writes reserve capacity once across lost replies, competing writers and concurrent expiry",
+  postgresRequestAudit,
+  async (t) => {
+    const migrationUrl = apiRequestAuditMigrationUrl();
+    assert.ok(databaseUrl);
+    const { PostgresPlatformState } = await import("../../packages/occ/src/index.ts");
+    const { pool, state, principal, deployAgent, inject } = await createPostgresAgentApp(t, {
+      label: "audit-content-race",
+      authSecret,
+    });
+    const { agent, namespace } = await deployAgent("Protected content race");
+    const installation = await state.loadInstallation();
+    assert.ok(installation);
+    const scope = { installationId: installation.id, namespaceId: namespace.id, agentId: agent.id };
+    const version = randomUUID();
+    const cipher = auditContentCipher(authSecret);
+    const itemBytes = 128;
+    const encryptedBytes = itemBytes + 28;
+    const policy = {
+      version,
+      enabled: true,
+      contentRetentionDays: 1,
+      maxItemBytes: itemBytes,
+      capacityBytes: 2 * encryptedBytes,
+    };
+    await pool.query(
+      `INSERT INTO occ.installation_audit_capture_policy
+       (installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,content_retention_days,max_item_bytes,capacity_bytes,updated_by)
+       VALUES($1,$2,true,false,false,1,$3,$4,$5)`,
+      [installation.id, version, itemBytes, policy.capacityBytes, principal.id],
+    );
+    const proxy = await commitAckProxy(databaseUrl);
+    const faulted = new PostgresPlatformState(
+      new pg.Pool({ connectionString: proxy.url, max: 1 }),
+      { auditDelivery: { retryDelayMs: 5 } },
+    );
+    const second = new PostgresPlatformState(
+      new pg.Pool({ connectionString: databaseUrl, max: 1 }),
+    );
+    const writers = [faulted, second];
+    const send = (writer: typeof faulted) => {
+      const eventId = `aud_${randomUUID()}`;
+      const item = cipher.protect(
+        { ...scope, eventId },
+        "message_input",
+        "x".repeat(itemBytes),
+        policy,
+      );
+      assert.ok(item.payload);
+      writer.observeProtectedAudit(
+        {
+          id: eventId,
+          installationId: installation.id,
+          namespaceId: namespace.id,
+          actorId: principal.id,
+          action: "agent.message.received",
+          kind: "runtime_activity",
+          occurredAt: new Date().toISOString(),
+          resource: { kind: "agent", namespaceId: namespace.id, id: agent.id },
+          outcome: "success",
+          content: [item.descriptor],
+        },
+        [item.payload],
+      );
+      return eventId;
+    };
+    const settle = () =>
+      waitUntil("both protected writers idle", () =>
+        writers.every((writer) => writer.auditDelivery.health().queuedEvents === 0),
+      );
+    const used = async () =>
+      (
+        await pool.query(
+          "SELECT used_bytes::int FROM occ.audit_content_usage WHERE installation_id=$1",
+          [installation.id],
+        )
+      ).rows[0]?.used_bytes;
+    try {
+      // First reserve half the budget. PostgreSQL commits but the writer misses the reply.
+      proxy.arm();
+      const replayed = send(faulted);
+      await settle();
+      assert.equal(proxy.observedCommit, true);
+      assert.ok(proxy.commits >= 2, "the writer retried the acknowledged-by-server transaction");
+      assert.equal(await used(), encryptedBytes);
+      assert.equal(faulted.auditDelivery.health().lostContentItems, 0);
+
+      await withPool(migrationUrl, async (migrator: Pool) => {
+        // Bring both inserts to the same quota update before releasing either.
+        const lock = await migrator.connect();
+        const ids = [replayed];
+        try {
+          await lock.query("BEGIN");
+          await lock.query("LOCK TABLE occ.audit_content_usage IN SHARE MODE");
+          const pid = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+          ids.push(send(faulted), send(second));
+          await waitForLockWaiter(pool, pid, "both protected writers at capacity reservation", {
+            count: 2,
+            queryLike: "INSERT INTO occ.audit_content_payloads%",
+          });
+          assert.equal(
+            (await within(inject("GET", "/installation"), "read during quota contention"))
+              .statusCode,
+            200,
+          );
+        } finally {
+          try {
+            await lock.query("ROLLBACK");
+          } finally {
+            lock.release();
+          }
+        }
+        await settle();
+        const records = await pool.query(
+          `SELECT e.id, d.original_status, p.stored_bytes
+            FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id
+            LEFT JOIN occ.audit_content_payloads p USING (ref) WHERE e.id=ANY($1::text[])`,
+          [ids],
+        );
+        assert.equal(records.rows.length, 3);
+        assert.equal(records.rows.find(({ id }) => id === replayed)?.original_status, "captured");
+        assert.deepEqual(records.rows.map(({ original_status }) => original_status).sort(), [
+          "captured",
+          "captured",
+          "unavailable",
+        ]);
+        assert.equal(await used(), policy.capacityBytes);
+        assert.equal(
+          records.rows.reduce((sum, row) => sum + (row.stored_bytes ?? 0), 0),
+          policy.capacityBytes,
+        );
+        const outcomes = writers.map((writer) => writer.auditDelivery.health());
+        assert.equal(
+          outcomes.reduce((sum, h) => sum + h.lostContentItems, 0),
+          1,
+        );
+        assert.ok(outcomes.every((h) => h.lostEvents === 0 && h.unconfirmedEvents === 0));
+        // Move only these fixture items beyond their expiry boundary.
+        await migrator.query(
+          `UPDATE occ.audit_content_descriptors SET expires_at=now()-interval '1 second'
+          WHERE event_id=ANY($1::text[]) AND ref IS NOT NULL`,
+          [ids],
+        );
+        const expire = async () =>
+          (await pool.query("SELECT occ.expire_audit_content(1) AS n")).rows[0]?.n;
+        assert.deepEqual(await Promise.all([expire(), expire()]), [1, 1]);
+        assert.equal(await expire(), 0);
+        assert.equal(await used(), 0);
+        const retained = await pool.query(
+          `SELECT d.removal_reason FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id
+           WHERE e.id=ANY($1::text[]) AND d.removed_at IS NOT NULL`,
+          [ids],
+        );
+        assert.deepEqual(retained.rows, [
+          { removal_reason: "expired" },
+          { removal_reason: "expired" },
+        ]);
+      });
+    } finally {
+      try {
+        await Promise.all(writers.map((writer) => writer.close()));
+      } finally {
+        await proxy.close();
+      }
+    }
   },
 );
