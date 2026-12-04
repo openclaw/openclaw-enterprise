@@ -329,12 +329,15 @@ async function smoke() {
     await smokeStep("chat-after-start", async () => {
       await settleAll([
         async () => {
-          await checkHttpTurnAudit(
-            stack,
-            embedded.agent,
-            embeddedRevision,
-            embeddedReader,
-            "embedded-openclaw",
+          await embeddedReader.withCapture(() =>
+            checkHttpTurnAudit(
+              stack,
+              embedded.agent,
+              embeddedRevision,
+              embeddedReader,
+              "embedded-openclaw",
+              { capture: true },
+            ),
           );
           await proveEmbeddedFileToolAudit(
             stack,

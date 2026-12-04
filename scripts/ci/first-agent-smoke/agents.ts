@@ -1068,19 +1068,31 @@ export async function allowAgentAuditRead(
   const base = `/namespaces/${stack.namespaceId}`;
   const api = await signInConsole(stack, reader);
   const path = `${base}/agents/${agent.id}/audit-events`;
-  const readAudit = async (signal?: AbortSignal, cursor?: string): Promise<AgentAuditPage> => {
+  const readAudit = async (
+    signal?: AbortSignal,
+    cursor?: string,
+    projectionVersion?: 6,
+  ): Promise<AgentAuditPage> => {
+    const projection = projectionVersion ? "&projectionVersion=6" : "";
     if (cursor !== undefined) {
-      return (await api("GET", `${path}?cursor=${encodeURIComponent(cursor)}`, undefined, {
-        signal,
-      })) as AgentAuditPage;
+      return (await api(
+        "GET",
+        `${path}?cursor=${encodeURIComponent(cursor)}${projection}`,
+        undefined,
+        {
+          signal,
+        },
+      )) as AgentAuditPage;
     }
-    const first = (await api("GET", `${path}?limit=100`, undefined, { signal })) as AgentAuditPage;
+    const first = (await api("GET", `${path}?limit=100${projection}`, undefined, {
+      signal,
+    })) as AgentAuditPage;
     const events = [...first.events];
     let nextCursor = first.nextCursor;
     for (let pageIndex = 1; nextCursor && pageIndex < 5; pageIndex += 1) {
       const next = (await api(
         "GET",
-        `${path}?cursor=${encodeURIComponent(nextCursor)}`,
+        `${path}?cursor=${encodeURIComponent(nextCursor)}${projection}`,
         undefined,
         { signal },
       )) as AgentAuditPage;
@@ -1109,7 +1121,31 @@ export async function allowAgentAuditRead(
     });
   }
   await grant("read_audit");
-  return { readAudit, readMessage, grantContent: () => grant("read_audit_content") };
+  return {
+    readAudit,
+    readMessage,
+    grantContent: () => grant("read_audit_content"),
+    readContent: (id: string, ref: string) => api("GET", `${path}/${id}/content/${ref}`),
+    // Only the disposable CI installation opts in, after proving the default behavior.
+    async withCapture(run: () => Promise<void>) {
+      const policyPath = "/installation/audit-capture-policy";
+      const previous = wireField(await administrator("GET", policyPath), "policy");
+      assert.equal(wireField(previous, "enabled"), false);
+      try {
+        await administrator("PUT", policyPath, {
+          enabled: true,
+          allowNamespaceOverride: false,
+          allowAuditDeletion: false,
+          contentRetentionDays: 1,
+          maxItemBytes: 65536,
+          capacityBytes: 64 * 1024 * 1024,
+        });
+        await run();
+      } finally {
+        await administrator("PUT", policyPath, previous);
+      }
+    },
+  };
 }
 
 type AuditReader = Awaited<ReturnType<typeof allowAgentAuditRead>>;
@@ -1157,6 +1193,42 @@ async function assertHttpChatAudit(
     "HTTP result lost its completion hash",
   );
   assert.equal(events.completed.turnId, input.turnId, "HTTP result linked the wrong turn");
+  return { admitted: events.admitted.id, completed: events.completed.id };
+}
+
+async function assertRetainedChat(
+  reader: AuditReader,
+  ids: Awaited<ReturnType<typeof assertHttpChatAudit>>,
+  inputs: string[],
+  reply: string,
+) {
+  const page = await reader.readAudit(undefined, undefined, 6);
+  assert.equal(page.projectionVersion, 6);
+  assert.ok(!JSON.stringify(page.events).includes(reply), "HTTP audit metadata exposed chat text");
+  async function content(id: string, kind: "message_output" | "http_message_list") {
+    const event = page.events.find((entry) => entry.id === id);
+    assert.ok(event && "content" in event, `missing saved HTTP event for ${kind}`);
+    assert.equal(wireField(event, "provenance"), "occ_http_relay");
+    assert.ok(event.content);
+    const descriptors = event.content.filter((item) => item.kind === kind);
+    assert.equal(descriptors.length, 1, `missing or duplicate ${kind}`);
+    const descriptor = descriptors[0];
+    assert.ok(descriptor?.status === "captured", `did not capture ${kind}`);
+    const saved = await reader.readContent(id, descriptor.ref);
+    const body = wireField(saved, "content");
+    assert.ok(typeof body === "string", `missing protected ${kind}`);
+    return body;
+  }
+  const messages: unknown = JSON.parse(await content(ids.admitted, "http_message_list"));
+  assert.ok(
+    Array.isArray(messages) && messages.length === inputs.length,
+    "wrong saved message count",
+  );
+  for (const [i, input] of inputs.entries()) {
+    assert.equal(wireField(messages[i], "role"), "user");
+    assert.ok(wireField(messages[i], "content") === input, "saved HTTP prompt differs");
+  }
+  assert.ok((await content(ids.completed, "message_output")) === reply, "saved HTTP reply differs");
 }
 
 export async function assertAgentTurnAudit(
@@ -1687,7 +1759,9 @@ function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: 
     assertAssistantReply(reply, nonce, agent.label);
     const turnId = wireField(result, "id");
     assert.ok(typeof turnId === "string" && turnId.length > 0);
-    return { turnId, requestId, nonce, text };
+    const output = wireField(reply, "content");
+    assert.ok(typeof output === "string");
+    return { turnId, requestId, nonce, text, output };
   }
   async function respondStream(prefixInputs: readonly string[] = []) {
     const { nonce, text } = nextPrompt();
@@ -1743,6 +1817,7 @@ export async function checkHttpTurnAudit(
   revisionId: string,
   reader: AuditReader,
   runtime: SmokeRuntime,
+  options: { capture?: boolean } = {},
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
   const chat = openHttpChat(stack, agent);
@@ -1773,25 +1848,29 @@ export async function checkHttpTurnAudit(
   const ids = await httpMessageIds(stack, gateway, sessionId);
   await assertAgentAuditMessage(reader, first, { messageId: ids.first, text: firstTurn.text });
   await assertAgentAuditMessage(reader, second, { messageId: ids.second, text: secondTurn.text });
-  await assertHttpChatAudit(reader, { ...secondTurn, revisionId, messageCount: 1 });
+  const saved = await assertHttpChatAudit(reader, { ...secondTurn, revisionId, messageCount: 1 });
   log(`${agent.label}: OCC HTTP turn events matched the saved user messages`);
 
+  const prefix = runtime === "codex" ? [] : ["An earlier user message."];
+  const streamed = await chat.respondStream(prefix);
   if (runtime === "codex") {
-    const streamed = await chat.respondStream();
     const turn = await readTurn(streamed.nonce, streamed.turnId);
     assert.equal(turn.details.sessionId, sessionId);
-    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 1 });
   } else {
     // An HTTP turn can have a reply even when it has no single original user message.
-    const streamed = await chat.respondStream(["An earlier user message."]);
     const combined = await readTurn(streamed.nonce, streamed.turnId);
     assert.equal(combined.details.messageId, undefined);
     assert.equal(combined.details.messageLink, "unknown");
     await assert.rejects(reader.readMessage(combined.id), /HTTP 404$/);
-    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 2 });
   }
 
-  // The audit row remains, but a deleted chat can no longer return its text.
+  const savedStream = await assertHttpChatAudit(reader, {
+    ...streamed,
+    revisionId,
+    messageCount: prefix.length + 1,
+  });
+
+  // The old message route follows the live session. Saved audit content has independent retention.
   const session = await gatewayRpc(stack, gateway, "sessions.resolve", { sessionId });
   const key = wireField(session, "key");
   assert.ok(typeof key === "string" && key.length > 0);
@@ -1799,6 +1878,11 @@ export async function checkHttpTurnAudit(
   await assert.rejects(reader.readMessage(second.id), (error: unknown) =>
     error instanceof Error ? wireField(error, "reason") === "message_unavailable" : false,
   );
+  if (options.capture) {
+    await assertRetainedChat(reader, saved, [secondTurn.text], secondTurn.output);
+    await assertRetainedChat(reader, savedStream, [...prefix, streamed.text], streamed.nonce);
+    log(`${agent.label}: saved HTTP prompts and replies survived live session deletion`);
+  }
 }
 
 export async function checkLinkedChat(
