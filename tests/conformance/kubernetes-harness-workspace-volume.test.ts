@@ -165,9 +165,9 @@ test("saved scratch admissions preserve legacy launch selection and reject misor
   const revision = scratchRevision(driver);
   const prefix = "scratch:v1:";
   assert.ok(revision.compute.admission);
-  assert.match(revision.compute.admission, /^http-chat:v1:scratch:v1:/);
+  assert.match(revision.compute.admission, /^http-chat:v1:tool-delivery:v1:off:scratch:v1:/);
   const admission: unknown = JSON.parse(
-    revision.compute.admission.slice("http-chat:v1:".length + prefix.length),
+    revision.compute.admission.slice("http-chat:v1:tool-delivery:v1:off:".length + prefix.length),
   );
   const { runtime, binding } = resourceRecord(admission, "saved scratch admission");
   assert.ok(typeof runtime === "string");

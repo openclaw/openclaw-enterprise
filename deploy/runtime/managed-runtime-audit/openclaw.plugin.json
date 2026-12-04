@@ -6,6 +6,6 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": { "requireToolDeliverySupport": { "const": true } }
   }
 }

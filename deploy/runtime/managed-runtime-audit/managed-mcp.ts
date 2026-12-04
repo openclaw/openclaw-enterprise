@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { ToolDelivery } from "./tool-delivery.ts";
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import type { RuntimeToolRow, ToolAuditAction, ToolAuditSink } from "./tool-audit-types.ts";
 
@@ -62,6 +63,7 @@ export function registerManagedMcpAudit(
   sink: Pick<ToolAuditSink, "emit" | "requireRecord">,
   resolveSession: ResolveSession,
   getRequestScope: () => RequestScope | undefined,
+  delivery: Exclude<ToolDelivery, "none"> = "require_ack",
 ) {
   function begin(toolName: string, context: ManagedToolContext | undefined) {
     const request = getRequestScope();
@@ -84,6 +86,11 @@ export function registerManagedMcpAudit(
       ...details,
     });
     const save = async (row: RuntimeToolRow) => {
+      if (delivery === "async") {
+        sink.emit(row);
+        request?.signal?.throwIfAborted();
+        return;
+      }
       try {
         await sink.requireRecord(row, request?.signal);
         request?.signal?.throwIfAborted();
@@ -111,6 +118,7 @@ export function registerManagedMcpAudit(
         await save(event("approval.requested", { approvalId, reviewerType: "human" }));
         let result: Result | undefined;
         try {
+          request?.signal?.throwIfAborted();
           result = await openReview();
         } finally {
           const decision = result?.decision;
@@ -131,12 +139,16 @@ export function registerManagedMcpAudit(
       },
       async dispatch<Result extends InvokeResult>(invoke: () => Promise<Result>) {
         const attemptId = randomUUID();
-        await save(
-          event("tool_attempt.admitted", { attemptId, ...(approvalId && { approvalId }) }),
-        );
+        if (delivery === "require_ack") {
+          await save(
+            event("tool_attempt.admitted", { attemptId, ...(approvalId && { approvalId }) }),
+          );
+        }
+        request?.signal?.throwIfAborted();
         let outcome = "unknown";
         sink.emit(event("tool_attempt.started", { attemptId }));
         try {
+          request?.signal?.throwIfAborted();
           const result = await invoke();
           outcome = mcpOutcome(result);
           return result;

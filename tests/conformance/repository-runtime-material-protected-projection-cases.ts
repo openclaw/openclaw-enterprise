@@ -88,10 +88,13 @@ test("a historical protected credential-free Source projects no inference tools 
   });
   // The API fixture stores the protected plan. Apply the production Compute admission
   // to that revision and check the release gate and projection with the saved tag.
-  const launchTag = "http-chat:v1:openshell-codex-launch:v1:";
+  const launchTag = "http-chat:v1:tool-delivery:v1:off:openshell-codex-launch:v1:";
   assert.equal(driver.admitRevision(r), launchTag);
-  assert.equal(ordinary.admitRevision(r), "http-chat:v1:");
-  assert.equal(driver.admitRevision({ ...r, sandboxDriverId: "foreign-sandbox" }), "http-chat:v1:");
+  assert.equal(ordinary.admitRevision(r), "http-chat:v1:tool-delivery:v1:off:");
+  assert.equal(
+    driver.admitRevision({ ...r, sandboxDriverId: "foreign-sandbox" }),
+    "http-chat:v1:tool-delivery:v1:off:",
+  );
   const tagged = {
     ...r,
     egressPlan: r.egressPlan,

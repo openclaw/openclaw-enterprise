@@ -38,7 +38,7 @@ export async function publicReaderAdmission() {
   assert.ok(admission);
   assert.match(
     admission,
-    /^http-chat:v1:model-provider:v1:[a-f0-9]{64}:public-github-read:v1:[a-f0-9]{64}$/,
+    /^http-chat:v1:tool-delivery:v1:off:model-provider:v1:[a-f0-9]{64}:public-github-read:v1:[a-f0-9]{64}$/,
   );
   return { f, revision, driver, admission };
 }

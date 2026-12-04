@@ -1956,6 +1956,13 @@ async function composeInstallationConfiguration(
           }),
     },
   );
+  const auditEnabled = controlPlaneAuditEnabled(
+    options.mode,
+    environment.OCC_CONTROL_PLANE_AUDIT_ENABLED,
+  );
+  const chartAudit = auditEnabled
+    ? chartRuntimeAudit(environment.OCC_CHART_RUNTIME_AUDIT)
+    : undefined;
   let computeDriver: ComputeDriver;
   let privateGatewayRuntimeAudit = false;
   if (computePackage !== undefined) {
@@ -1971,19 +1978,14 @@ async function composeInstallationConfiguration(
     );
   } else {
     const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
-    const auditEnabled = controlPlaneAuditEnabled(
-      options.mode,
-      environment.OCC_CONTROL_PLANE_AUDIT_ENABLED,
-    );
-    const chartAudit = auditEnabled
-      ? chartRuntimeAudit(environment.OCC_CHART_RUNTIME_AUDIT)
-      : undefined;
     privateGatewayRuntimeAudit = chartAudit !== undefined && kubernetes.runtime !== undefined;
     const selection: NonNullable<ConstructorParameters<typeof KubernetesComputeDriver>[1]> = {
       id: compute.id,
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
       channelDrivers,
+      // API admission saves the mode. Only the worker needs the CA and grant writer.
+      gatewayAuditMode: chartAudit === undefined ? "off" : (chartAudit.toolDelivery ?? "default"),
       ...(options.gatewayRuntimeAudit === undefined
         ? {}
         : { gatewayRuntimeAudit: options.gatewayRuntimeAudit }),
@@ -2023,6 +2025,9 @@ async function composeInstallationConfiguration(
       readNodeCa: () => readHarnessNodeCa(environment),
     };
     computeDriver = new KubernetesComputeDriver(kubernetes, selection);
+  }
+  if (chartAudit?.toolDelivery !== undefined && !privateGatewayRuntimeAudit) {
+    throw new Error("controlPlaneAudit.toolDelivery requires managed Gateway runtime audit.");
   }
   const sandboxOwner: InstalledDriver | SandboxDriver | undefined =
     credentialDeliveryRegistration ?? protectedDriver ?? sandboxDriver;

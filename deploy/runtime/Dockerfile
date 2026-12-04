@@ -507,6 +507,7 @@ COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
 COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
+COPY deploy/runtime/managed-runtime-audit/tool-delivery.ts /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
 COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/openshell-bootstrap.cjs
@@ -585,7 +586,7 @@ RUN cd /usr/local/lib/oce && test ! -w . \
     && test -x openshell-direct-credentials.cjs && test ! -w openshell-direct-credentials.cjs \
     && test -r skills/direct-credentials/SKILL.md && test ! -w skills/direct-credentials/SKILL.md \
     && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
-    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
+    && for file in openclaw.plugin.json package.json index.mjs tool-delivery.ts; do test -r "$file" && test ! -w "$file" || exit 1; done \
     && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
     && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
 

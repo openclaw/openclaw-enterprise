@@ -721,6 +721,14 @@ interface GatewayRuntimeAuditEnrollment {
   exists(grant: GatewayRuntimeAuditGrant): Promise<boolean>;
 }
 
+type ToolDelivery = "none" | "async" | "require_ack";
+// "default" uses the original strict plugin and mount format. "off" has no collection.
+type GatewayAuditMode = "off" | "default" | ToolDelivery;
+
+function explicitToolDelivery(mode: GatewayAuditMode | undefined): ToolDelivery | undefined {
+  return mode === "off" || mode === "default" ? undefined : mode;
+}
+
 interface GatewayRuntimeAuditTarget {
   readonly endpoint: string;
   readonly caBundle: string;
@@ -728,6 +736,7 @@ interface GatewayRuntimeAuditTarget {
 }
 
 interface GatewayConfigurationSnapshot {
+  readonly auditMode: GatewayAuditMode | undefined;
   readonly name: string;
   readonly revision: number;
   readonly revisionId: string;
@@ -1557,6 +1566,37 @@ const TRUSTED_PROXY_HEADER = "x-occ-identity";
 // operator.admin included (finding 2183).
 const TRUSTED_PROXY_SCOPES_HEADER = "x-openclaw-scopes";
 const HTTP_CHAT_ADMISSION = "http-chat:v1:";
+
+// Keep HTTP chat outermost. An unmarked legacy revision follows the available
+// target because its admission did not record whether collection was enabled.
+function runtimeAuditAdmission(revision: Readonly<AgentRevision>): {
+  mode: GatewayAuditMode | undefined;
+  runtime: string | undefined;
+} {
+  const saved = revision.compute.admission;
+  if (saved?.startsWith("http-chat:") && !saved.startsWith(HTTP_CHAT_ADMISSION)) {
+    throw new ConfigurationFailure("AgentRevision HTTP chat admission is unsupported.");
+  }
+  const value = saved?.startsWith(HTTP_CHAT_ADMISSION)
+    ? saved.slice(HTTP_CHAT_ADMISSION.length) || undefined
+    : saved;
+  if (!value?.startsWith("tool-delivery:")) {
+    return { mode: undefined, runtime: value };
+  }
+  const [, version, mode, ...rest] = value.split(":");
+  if (
+    version !== "v1" ||
+    (mode !== "off" &&
+      mode !== "default" &&
+      mode !== "none" &&
+      mode !== "async" &&
+      mode !== "require_ack") ||
+    rest.length === 0
+  ) {
+    throw new ConfigurationFailure("AgentRevision tool delivery admission is invalid.");
+  }
+  return { mode, runtime: rest.join(":") || undefined };
+}
 // Request headers every Gateway HTTPRoute removes before the Gateway sees a request.
 const ROUTE_REMOVED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
@@ -3550,6 +3590,7 @@ function gatewayRuntimeAuditNames(agentId: string, revisionId: string) {
 
 function gatewayAuditPluginDocument(
   config: OpenClawConfigurationDocument,
+  toolDelivery: ToolDelivery | undefined,
 ): OpenClawConfigurationDocument {
   const id = RUNTIME_AUDIT_PLUGIN;
   const plugins = asRecord(config.plugins) ?? {};
@@ -3575,7 +3616,17 @@ function gatewayAuditPluginDocument(
       ...plugins,
       ...(Array.isArray(allow) && allow.length > 0 ? { allow: [...new Set([...allow, id])] } : {}),
       load: { ...load, paths: [...new Set([...paths, "/app/oce-plugins/" + id])] },
-      entries: { ...entries, [id]: { ...plugin, enabled: true } },
+      entries: {
+        ...entries,
+        [id]: {
+          ...plugin,
+          enabled: true,
+          // Older images reject this key instead of silently using their strict-only plugin.
+          ...(toolDelivery !== undefined && {
+            config: { ...asRecord(plugin?.config), requireToolDeliverySupport: true },
+          }),
+        },
+      },
     } as Record<string, OpenClawConfigurationValue>,
   };
 }
@@ -3623,7 +3674,12 @@ function gatewayConfigurationDocument(
     }
     document = copy;
   }
-  return runtimeAudit ? gatewayAuditPluginDocument(document) : document;
+  return runtimeAudit
+    ? gatewayAuditPluginDocument(
+        document,
+        explicitToolDelivery(runtimeAuditAdmission(revision).mode),
+      )
+    : document;
 }
 
 // Until finding 996, Compute rendered an omitted or auto gateway.bind as submitted. A revision
@@ -3912,6 +3968,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   });
   private readonly options: KubernetesComputeDriverOptions;
   private readonly gatewayRuntimeAudit: GatewayRuntimeAuditEnrollment | undefined;
+  private readonly gatewayAuditMode: GatewayAuditMode;
   private readonly gatewayRuntimeAuditTarget: GatewayRuntimeAuditTarget | undefined;
   private readonly sandboxDriver: SandboxDriver | undefined;
   private readonly nativeHarness: KubernetesHarnessRuntime<ManagedKubernetesObject>;
@@ -4531,6 +4588,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly implementation?: string;
       readonly lifecycleDrivers?: readonly Driver[];
       readonly gatewayRuntimeAudit?: GatewayRuntimeAuditEnrollment;
+      readonly gatewayAuditMode?: GatewayAuditMode;
       readonly gatewayRuntimeAuditTarget?: GatewayRuntimeAuditTarget;
       readonly channelDrivers?: readonly ChannelProviderDriver[];
       readonly sandboxDriver?: SandboxDriver;
@@ -4552,6 +4610,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     // Keep the Driver-owned configuration isolated from its constructor caller.
     this.options = structuredClone(options);
     this.gatewayRuntimeAudit = selection.gatewayRuntimeAudit;
+    this.gatewayAuditMode =
+      selection.gatewayAuditMode ?? (selection.gatewayRuntimeAuditTarget ? "default" : "off");
     if (selection.gatewayRuntimeAuditTarget !== undefined) {
       const target = structuredClone(selection.gatewayRuntimeAuditTarget);
       this.gatewayRuntimeAuditTarget = { ...target, caBundle: publicCaBundle(target.caBundle) };
@@ -7372,6 +7432,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return result;
     }
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
+      this.runtimeAuditTargetInNamespace(gatewayNamespace, runtimeAuditAdmission(revision).mode);
       // The published Box must already be serving. Do not run ordinary
       // reconciliation, which can recreate inputs, pin a Pod or issue a release.
       const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
@@ -7609,8 +7670,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       pluginRuntime !== undefined &&
       Object.values(pluginRuntime.runtime.selections).some((selection) => selection.enabled);
     const runtimeAuditEnabled =
-      this.options.runtime !== undefined &&
-      this.runtimeAuditTargetInNamespace(gatewayNamespace) !== undefined;
+      this.runtimeAuditTargetInNamespace(gatewayNamespace, configuration.auditMode) !== undefined;
     const nativeDocument = gatewayConfigurationDocument(
       admittedRevision,
       nativeRuntime,
@@ -7624,11 +7684,15 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
       : undefined;
     const earlierDocuments: string[] = [];
-    if (withRestSkill !== undefined) {
+    if (
+      withRestSkill !== undefined &&
+      explicitToolDelivery(configuration.auditMode) === undefined
+    ) {
       const rendering = gatewayConfigurationDocument(
         withRestSkill,
         nativeRuntime,
         pluginRuntime?.runtime,
+        configuration.auditMode === "default",
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
@@ -11388,11 +11452,23 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return randomBytes(32).toString("base64url");
   }
 
-  private runtimeAuditTargetInNamespace(namespace: KubernetesNamespaceAddress) {
+  private runtimeAuditTargetInNamespace(
+    namespace: KubernetesNamespaceAddress,
+    mode: GatewayAuditMode | undefined,
+  ) {
+    if (mode === "off") {
+      return undefined;
+    }
     // The chart publishes the listener only on the control cluster.
-    return this.options.executionCluster !== undefined && namespace.plane !== "control"
-      ? undefined
-      : this.gatewayRuntimeAuditTarget;
+    const target =
+      this.options.runtime === undefined ||
+      (this.options.executionCluster !== undefined && namespace.plane !== "control")
+        ? undefined
+        : this.gatewayRuntimeAuditTarget;
+    if (target === undefined && mode !== undefined) {
+      throw new ConfigurationFailure("Restore managed Gateway runtime audit for this revision.");
+    }
+    return target;
   }
 
   private gatewayRuntimeAuditContext(revision: AgentRevision): {
@@ -11427,12 +11503,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
     managed: GatewayRuntimeAuditTarget,
   ): Promise<void> {
     const { names, ownership, scope } = this.gatewayRuntimeAuditContext(revision);
+    const toolDelivery = explicitToolDelivery(runtimeAuditAdmission(revision).mode);
     await this.reconcile(
       {
         ...this.manifest("v1", "ConfigMap", names.config, ownership, namespace),
         immutable: true,
         data: {
           [RUNTIME_AUDIT_CA_FILE]: managed.caBundle,
+          ...(toolDelivery !== undefined && {
+            "tool-delivery.json": JSON.stringify({
+              toolDelivery,
+              source: scope.runtimeSource,
+              revisionId: revision.id,
+            }),
+          }),
           "destination.json": JSON.stringify({
             url: managed.endpoint,
             source: scope.runtimeSource,
@@ -11526,8 +11610,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
   ): Promise<string | undefined> {
-    const target = this.runtimeAuditTargetInNamespace(namespace);
-    if (target === undefined || this.options.runtime === undefined) {
+    const target = this.runtimeAuditTargetInNamespace(
+      namespace,
+      runtimeAuditAdmission(revision).mode,
+    );
+    if (target === undefined) {
       return undefined;
     }
     const enrollment = this.gatewayRuntimeAudit;
@@ -15023,6 +15110,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       name: `gateway-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`,
       revision: revision.revision,
       revisionId: revision.id,
+      auditMode: runtimeAuditAdmission(revision).mode,
       gatewayManagedMode: revision.gatewayManagedMode,
       ...(revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
         this.sandboxDriver?.implementation !== "strands-box" && {
@@ -15816,7 +15904,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const path = this.gatewayRoutePath(revision);
     if (access === "operator") {
       const rules = [this.gatewayRewriteRouteRule(serviceName, { access, path })];
-      if (publishUserRoutes && this.runtimeAuditTargetInNamespace(namespace)) {
+      if (
+        publishUserRoutes &&
+        this.runtimeAuditTargetInNamespace(namespace, runtimeAuditAdmission(revision).mode)
+      ) {
         rules.push(
           this.gatewayRewriteRouteRule(serviceName, {
             access: "audit-message",
@@ -16441,13 +16532,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     readonly binding?: KubernetesScratchVolume;
     readonly runtime: string | undefined;
   } {
-    const saved = revision.compute.admission;
-    if (saved?.startsWith("http-chat:") && !saved.startsWith(HTTP_CHAT_ADMISSION)) {
-      throw new ConfigurationFailure("AgentRevision HTTP chat admission is unsupported.");
-    }
-    const admission = saved?.startsWith(HTTP_CHAT_ADMISSION)
-      ? saved.slice(HTTP_CHAT_ADMISSION.length) || undefined
-      : saved;
+    const admission = runtimeAuditAdmission(revision).runtime;
     // An admission without a scratch selection never inherits later operator configuration.
     if (!admission?.startsWith("scratch:")) {
       return { runtime: admission };
@@ -16633,6 +16718,21 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   }
 
   admitRevision(revision: Readonly<AgentRevision>): string | undefined {
+    const managed =
+      this.options.runtime !== undefined &&
+      (this.options.executionCluster === undefined || revision.harness.mode !== "embedded");
+    if (!managed && explicitToolDelivery(this.gatewayAuditMode) !== undefined) {
+      throw new ConfigurationFailure(
+        "Tool delivery requires managed Gateway runtime audit on the control cluster.",
+      );
+    }
+    return this.revisionAdmission(revision, managed ? this.gatewayAuditMode : undefined);
+  }
+
+  private revisionAdmission(
+    revision: Readonly<AgentRevision>,
+    auditMode: GatewayAuditMode | undefined,
+  ): string | undefined {
     this.validateGatewayManagedMode(revision);
     let runtime: string | undefined;
     if (this.protectedCodexInference(revision)) {
@@ -16664,11 +16764,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.runtime !== undefined && this.options.executionCluster === undefined
         ? HTTP_CHAT_ADMISSION
         : "";
+    const prefix = chat + (auditMode === undefined ? "" : `tool-delivery:v1:${auditMode}:`);
     if (binding === undefined) {
-      return chat + (admission ?? "") || undefined;
+      return prefix + (admission ?? "") || undefined;
     }
     this.requireScratchHarness(revision);
-    const selected = `${chat}scratch:v1:${JSON.stringify({ binding: scratchVolume(binding), runtime: admission ?? null })}`;
+    const selected = `${prefix}scratch:v1:${JSON.stringify({ binding: scratchVolume(binding), runtime: admission ?? null })}`;
     if (selected.length > 1024) {
       throw new ConfigurationFailure(
         "Scratch volume selection exceeds the Compute admission size limit.",
@@ -16730,7 +16831,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       (!stagedRepository && !protectedRepository) ||
       !revision.sandboxPolicy?.repositoryNetworkPolicy?.grants.length ||
       revision.compute.admission === undefined ||
-      revision.compute.admission !== this.admitRevision(revision)
+      revision.compute.admission !==
+        this.revisionAdmission(revision, runtimeAuditAdmission(revision).mode)
     ) {
       throw new ConfigurationFailure(
         revision.executionAdmission.mode === "standalone"
@@ -18920,7 +19022,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const auditRevisionId = configuration?.revisionId;
     const auditTarget =
       runtime !== undefined && role === "gateway" && auditRevisionId !== undefined
-        ? this.runtimeAuditTargetInNamespace(namespace)
+        ? this.runtimeAuditTargetInNamespace(namespace, configuration?.auditMode)
         : undefined;
     if (auditTarget !== undefined && runtimeAuditCredentialId === undefined) {
       throw new ConfigurationFailure("Gateway runtime audit credential identity is missing.");
@@ -19393,6 +19495,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             items: [
               { key: RUNTIME_AUDIT_CA_FILE, path: RUNTIME_AUDIT_CA_FILE },
               { key: "destination.json", path: "destination.json" },
+              ...(explicitToolDelivery(configuration?.auditMode) !== undefined
+                ? [{ key: "tool-delivery.json", path: "tool-delivery.json" }]
+                : []),
             ],
             optional: false,
           },

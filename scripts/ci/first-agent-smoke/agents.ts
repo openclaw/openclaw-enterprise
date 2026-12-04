@@ -30,7 +30,7 @@ import {
   podList,
   signInConsole,
   wireField,
-  withRefusedToolAdmission,
+  withRefusedToolWrite,
   type KubernetesAccess,
   type LocalSetup,
   type SmokeStack,
@@ -1290,7 +1290,7 @@ export async function assertAgentToolAudit(
     runtimeSource: "openclaw" | "codex";
     toolName: string;
     previousIds: ReadonlySet<string>;
-    expected: "admitted-success" | "admitted-failure" | "admission-refused";
+    expected: "admitted-success" | "admitted-failure" | "admission-refused" | "async-success";
     requireArgumentLink?: boolean;
   },
 ) {
@@ -1359,7 +1359,34 @@ export async function assertAgentToolAudit(
             )
           );
         }
-        if (admitted?.action !== "openclaw.runtime.tool_attempt.admitted") {
+        const observed = events.filter(
+          (event) =>
+            (event.action === "openclaw.runtime.tool_attempt.started" ||
+              event.action === "openclaw.runtime.tool_attempt.completed") &&
+            event.details.observedBy === "runtime" &&
+            event.details.sessionId === sessionId &&
+            event.details.turnId === turnId &&
+            event.details.toolCallId === toolCallId &&
+            event.details.toolName === toolName,
+        );
+        const starts = observed.filter(
+          (event) => event.action === "openclaw.runtime.tool_attempt.started",
+        );
+        const completions = observed.filter(
+          (event) => event.action === "openclaw.runtime.tool_attempt.completed",
+        );
+        if (expected === "async-success") {
+          assert.equal(admitted, undefined, "async tool delivery must not claim central admission");
+          assert.ok(
+            starts.length <= 1 && completions.length <= 1,
+            "expected one observed native attempt and its completion",
+          );
+        }
+        const attempt = expected === "async-success" ? starts[0] : admitted;
+        if (
+          attempt?.action !== "openclaw.runtime.tool_attempt.admitted" &&
+          attempt?.action !== "openclaw.runtime.tool_attempt.started"
+        ) {
           return false;
         }
         // Transcript notification and execution completion are independent.
@@ -1378,15 +1405,9 @@ export async function assertAgentToolAudit(
         ) {
           return false;
         }
-        return events.some(
+        return completions.some(
           (event) =>
-            event.action === "openclaw.runtime.tool_attempt.completed" &&
-            event.details.observedBy === "runtime" &&
-            event.details.sessionId === sessionId &&
-            event.details.turnId === turnId &&
-            event.details.toolCallId === toolCallId &&
-            event.details.toolName === toolName &&
-            event.details.attemptId === admitted.details.attemptId &&
+            event.details.attemptId === attempt.details.attemptId &&
             event.details.outcome === (expected === "admitted-failure" ? "failed" : "succeeded"),
         );
       });
@@ -1470,11 +1491,9 @@ export async function proveEmbeddedFileToolAudit(
   agent: SmokeAgent,
   revisionId: string,
   { readAudit, readMessage }: AuditReader,
-  scenarios: readonly ("admitted-success" | "admitted-failure" | "admission-refused")[] = [
-    "admitted-success",
-    "admitted-failure",
-    "admission-refused",
-  ],
+  scenarios: readonly (
+    "admitted-success" | "admitted-failure" | "admission-refused" | "async-success"
+  )[] = ["admitted-success", "admitted-failure", "admission-refused"],
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
   // OpenClaw refuses to start another turn when an initialized workspace
@@ -1501,16 +1520,21 @@ export async function proveEmbeddedFileToolAudit(
         await fixture(false);
       }
       const send = () => gatewayChat(stack, gateway, `Read the workspace test file for ${nonce}`);
-      const reply =
-        scenario === "admission-refused"
-          ? await withRefusedToolAdmission(stack, revisionId, send)
-          : await send();
+      let reply;
+      if (scenario === "admission-refused") {
+        reply = await withRefusedToolWrite(stack, revisionId, "tool_attempt.admitted", send);
+      } else if (scenario === "async-success") {
+        reply = await withRefusedToolWrite(stack, revisionId, "tool_call.requested", send);
+      } else {
+        reply = await send();
+      }
       assert.ok(
         wireField(reply, "content") !== "AUDIT_READ_TOOL_MISSING",
         "embedded: model did not receive the read tool on this revision",
       );
       const expectedReply = {
         "admitted-success": marker,
+        "async-success": marker,
         "admitted-failure": "AUDIT_READ_FILE_MISSING",
         "admission-refused": "AUDIT_READ_BLOCKED",
       };
@@ -1559,9 +1583,7 @@ export async function proveEmbeddedFileToolAudit(
       }
     }
   }
-  log(
-    `${agent.label}: the audit distinguished a successful read, a missing file and a refused attempt`,
-  );
+  log(`${agent.label}: verified file tool audit for ${scenarios.join(", ")}`);
 }
 
 export async function assertAgentAuditMessage(
