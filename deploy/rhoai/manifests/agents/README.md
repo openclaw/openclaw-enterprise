@@ -107,6 +107,10 @@ jq --arg name "$AGENT_NAME" \
 export CONFIGURATION_ID="$(deploy/rhoai/bin/occ configuration create \
   --file "$OCC_INPUT_DIRECTORY/named-configuration.json" -o json | jq -r .id)"
 
+To change a saved Configuration, send `occ configuration update ID --file`
+with the values only: `update` refuses the `kind` and `name` fields that
+`create` requires.
+
 jq -n --arg name "$AGENT_NAME" --arg configuration "$CONFIGURATION_ID" \
   --arg source "$SOURCE_ID" \
   '{name: $name, configurationId: $configuration,

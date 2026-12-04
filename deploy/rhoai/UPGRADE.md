@@ -81,7 +81,24 @@ plan, then stop the fleet only for `apply`:
   follow
   [change the Installation](../../docs/guides/deploy/production-installation-changes.md)
   (validate, recompute the checksum, patch the Installation Secret, and
-  restart the API and worker). Keep the saved `installation.yaml` this
+  restart the API and worker). Patch the Secret with `--type merge` from a
+  `jq`-wrapped document, never with `oc apply`: apply strips the
+  `openclaw.dev/installation-id` annotation, and the next upgrade refuses
+  the Secret:
+
+  ```bash
+  OCC_INSTALLATION_CHECKSUM="$(sha256sum "$OCC_INPUT_DIRECTORY/installation.yaml" | cut -d ' ' -f 1)"
+  yq -i ".controlPlane.installationChecksum = strenv(OCC_INSTALLATION_CHECKSUM)" \
+    "$OCC_INPUT_DIRECTORY/values.yaml"
+  jq -n --arg key "installation.yaml" --rawfile document "$OCC_INPUT_DIRECTORY/installation.yaml" \
+    '{data: {($key): ($document | @base64)}}' |
+    oc -n openclaw-system patch secret occ-installation-startup \
+      --type merge --patch-file /dev/stdin
+  oc -n openclaw-system rollout restart \
+    deployment/openclaw-enterprise-api deployment/openclaw-enterprise-worker
+  ```
+
+  Keep the saved `installation.yaml` this
   profile renders from in sync with the live Installation, or `apply`
   refuses the candidate as a protected change. If the Installation Secret
   is immutable, the in-place patch cannot apply: stage a successor Secret

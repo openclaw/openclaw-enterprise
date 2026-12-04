@@ -560,7 +560,9 @@ oc kustomize deploy/rhoai/manifests/widgets
 ```
 
 The advisory `Check RHOAI deployment assets` workflow runs these checks when
-this directory changes.
+this directory changes. Rendering the pinned gateway chart offline with
+`helm template` additionally needs `--api-versions agents.x-k8s.io/v1beta1`,
+or the chart's agent-sandbox preflight fails on the missing CRD.
 
 ## Limits
 
@@ -581,7 +583,9 @@ this directory changes.
   approved API clients, the trusted-proxy preset, or admin-launcher settings;
   it also fills an empty `agentNativeAdmin.domain`. Then apply the updated values,
   `$OCC_INPUT_DIRECTORY/control-plane-kube-api-egress.yaml`, and the
-  Installation Secret.
+  Installation Secret. A stale router snapshot surfaces as API 403 responses
+  with `Production admission requires a direct request or forwarded headers
+  from a configured trusted proxy`; run the refresh and reapply the values.
 - The widget preview certificate is a wildcard for the whole apps domain; trust
   its private CA only on clients that use previews.
 - The cert-manager and PostgreSQL operator subscriptions approve channel
