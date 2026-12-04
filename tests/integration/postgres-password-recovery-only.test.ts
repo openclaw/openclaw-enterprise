@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import {
   assertConsoleSignIn,
@@ -184,6 +185,7 @@ test(
       }
       // No answer distinguishes an existing account, or a right password, from anything else.
       assert.equal(new Set(bodies.map((body) => JSON.stringify(body))).size, 1);
+      await waitUntil("password refusals", async () => (await denials()) >= before + 4);
       assert.equal((await denials()) - before, 4, "each refusal is audited as a denied login");
     });
 
@@ -198,6 +200,7 @@ test(
       }
       const limited = await passwordSignIn(activeApp(), origin, operator, address());
       assert.equal(limited.statusCode, 429, limited.body);
+      await waitUntil("password refusals", async () => (await denials()) >= before + 10);
       assert.equal(
         (await denials()) - before,
         10,
@@ -388,6 +391,7 @@ test(
             assertApiError(refused, 400, "INVALID_REQUEST");
             assert.equal(refused.headers["set-cookie"], undefined);
           }
+          await waitUntil("password refusals", async () => (await denials()) >= before + 2);
           assert.equal(await denials(), before + 2);
           await activeApp().close();
           app = undefined;

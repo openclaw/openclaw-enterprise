@@ -27,7 +27,7 @@ import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mj
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, within } from "../helpers/wait-for.ts";
 
 const adminEmail = "postgres-admin@openclaw.local";
 const adminPassword = "postgres-development-password";
@@ -301,7 +301,7 @@ test(
 );
 
 test(
-  "PostgreSQL auth account audit failure rolls back IAM and Better Auth account state",
+  "PostgreSQL account creation commits once despite a conflicting audit ID",
   requiresPostgres,
   async (context) => {
     const auditId = `aud_${randomUUID()}`;
@@ -327,7 +327,7 @@ test(
       password: adminPassword,
       authSecret: config.authSecret,
       authBaseURL: config.authBaseURL,
-      installationName: "PostgreSQL account audit rollback",
+      installationName: "PostgreSQL account audit conflict",
     });
     const app = await composePostgresDevelopment(config, {
       auditEventFactory: new AuditEventFactory({ idGenerator: () => auditId }),
@@ -363,32 +363,44 @@ test(
       [auditId, actor.id, installation.id],
     );
 
-    const email = `postgres-audit-rollback-${randomUUID()}@example.com`;
+    const originalAudit = await observerPool.query(
+      "SELECT action FROM occ.audit_events WHERE id = $1",
+      [auditId],
+    );
+    const email = `postgres-audit-conflict-${randomUUID()}@example.com`;
     const password = `generated-password-${randomUUID()}`;
     const response = await injectJson(app, "POST", "/api/auth/accounts", {
       session,
-      body: { email, password, name: "Postgres Audit Rollback", roleId: role.id },
+      body: { email, password, name: "Postgres Audit Conflict", roleId: role.id },
     });
-    assertApiError(response, 503, "DEPENDENCY_UNAVAILABLE");
-
-    await assert.rejects(signIn(app, { email, password }), /HTTP 401/);
+    assert.equal(response.statusCode, 201);
+    const created = recordData(response.json());
+    const provisioned = await signIn(app, { email, password });
+    assert.equal(
+      (await injectJson(app, "GET", "/installation", { session: provisioned })).statusCode,
+      200,
+    );
     const iamAfter = await state.loadNativeIAMState(installation.id);
-    assert.equal(iamAfter.identities.length, iamBefore.identities.length);
-    assert.equal(iamAfter.bindings.length, iamBefore.bindings.length);
-    assert.deepEqual(
-      iamAfter.identities.map(({ id }) => id).sort(),
-      iamBefore.identities.map(({ id }) => id).sort(),
+    assert.equal(iamAfter.identities.length, iamBefore.identities.length + 1);
+    assert.equal(iamAfter.bindings.length, iamBefore.bindings.length + 1);
+    assert.ok(
+      iamAfter.bindings.some(
+        (binding) => binding.subjectId === created.principalId && binding.roleId === role.id,
+      ),
     );
     const persistedUser = await observerPool.query<Record<string, unknown>>(
       `SELECT id FROM occ."user" WHERE email = $1`,
       [email],
     );
-    assert.deepEqual(persistedUser.rows, []);
+    assert.deepEqual(persistedUser.rows, [{ id: created.id }]);
+    await app.close();
+    delete resources.app;
     const duplicateAuditRows = await observerPool.query<Record<string, unknown>>(
-      `SELECT id FROM occ.audit_events WHERE id = $1`,
+      `SELECT action FROM occ.audit_events WHERE id = $1`,
       [auditId],
     );
     assert.equal(duplicateAuditRows.rowCount, 1);
+    assert.deepEqual(duplicateAuditRows.rows, originalAudit.rows);
   },
 );
 
@@ -525,7 +537,7 @@ test(
         bindings: first(committed).bindings,
         audits: first(committed).audits,
       },
-      { passwords: 1, principals: 1, bindings: 1, audits: 1 },
+      { passwords: 1, principals: 1, bindings: 1, audits: 0 },
     );
     const provisionedSession = await signIn(ordinary, { email, password });
     const authorized = await injectJson(ordinary, "GET", "/installation", {
@@ -548,7 +560,7 @@ test(
 );
 
 test(
-  "password-only login and logout commit with their audit events",
+  "password-only login and logout complete while the audit writer is blocked",
   {
     skip: databaseUrl && migrationUrl ? false : "Prepare the dedicated postgres-auth file fixture.",
   },
@@ -628,16 +640,9 @@ test(
       };
     };
 
-    // The ledger lock must prevent a valid login from committing any session, even
-    // before the timeout response. A later compensating delete cannot pass this check.
-    const countBefore = await sessionCount();
-    const releaseLoginLedger = await lockLedger();
-    const pendingLogin = injectJson(app, "POST", "/api/auth/sign-in/email", {
-      body: credentials,
-      headers: { origin: authBaseURL },
-    });
-    try {
-      await waitFor("the actual login audit insert to wait on the ledger", async () => {
+    // Hold only the audit table. The session writes must finish before that lock is released.
+    const blockedWriter = () =>
+      waitFor("audit insert waiting on ledger", async () => {
         const { rows } = await observer.query<{ pid: number }>(
           `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
            AND usename = current_user AND state = 'active' AND wait_event_type = 'Lock'
@@ -645,47 +650,51 @@ test(
         );
         return rows[0]?.pid;
       });
-      assert.equal(await sessionCount(), countBefore, "an unaudited session became visible");
-      const refused = await pendingLogin;
-      assertApiError(refused, 503, "DEPENDENCY_UNAVAILABLE");
-      assert.equal(refused.headers["set-cookie"], undefined);
-      assert.equal(await sessionCount(), countBefore);
-      assert.deepEqual(await auditFor("authentication.login", requestId(refused.json())), []);
+    const delivered = (action: string, id: string) =>
+      waitFor("matching session audit", async () => {
+        const events = await auditFor(action, id);
+        return events.length ? events : undefined;
+      });
+    const actor = { actor_id: principal.id, resource_id: installation.id, outcome: "success" };
+    const countBefore = await sessionCount();
+    const releaseLoginLedger = await lockLedger();
+    const pendingLogin = signIn(app, credentials);
+    let session: Awaited<ReturnType<typeof signIn>>;
+    let loginId: string;
+    try {
+      session = await within(pendingLogin, "login behind blocked writer");
+      loginId = requestId(await session.response.json());
+      await blockedWriter();
+      assert.equal(await sessionCount(), countBefore + 1);
+      assert.deepEqual(await auditFor("authentication.login", loginId), []);
+      assert.equal((await injectJson(app, "GET", "/installation", { session })).statusCode, 200);
     } finally {
       await releaseLoginLedger();
       await Promise.allSettled([pendingLogin]);
     }
+    assert.deepEqual(await delivered("authentication.login", loginId), [actor]);
 
-    const session = await signIn(app, credentials);
-    const actor = { actor_id: principal.id, resource_id: installation.id, outcome: "success" };
-    assert.deepEqual(
-      await auditFor("authentication.login", requestId(await session.response.json())),
-      [actor],
-    );
-    assert.equal(await sessionCount(), countBefore + 1);
-
-    // A failed audit write must roll back deletion and retain the valid browser session.
     const releaseLogoutLedger = await lockLedger();
+    const pendingLogout = injectJson(app, "POST", "/api/auth/sign-out", { session });
+    let logoutId: string;
     try {
-      const refused = await injectJson(app, "POST", "/api/auth/sign-out", { session });
-      assertApiError(refused, 503, "DEPENDENCY_UNAVAILABLE");
-      assert.equal(refused.headers["set-cookie"], undefined);
-      assert.equal(await sessionCount(), countBefore + 1);
-      assert.equal((await injectJson(app, "GET", "/installation", { session })).statusCode, 200);
+      const signedOut = await within(pendingLogout, "logout behind blocked writer");
+      assert.equal(signedOut.statusCode, 200);
+      assert.ok(signedOut.headers["set-cookie"]);
+      logoutId = requestId(signedOut.json());
+      await blockedWriter();
+      assert.equal(await sessionCount(), countBefore);
+      assert.deepEqual(await auditFor("authentication.logout", logoutId), []);
+      assertApiError(
+        await injectJson(app, "GET", "/installation", { session }),
+        401,
+        "UNAUTHENTICATED",
+      );
     } finally {
       await releaseLogoutLedger();
+      await Promise.allSettled([pendingLogout]);
     }
-
-    const signedOut = await injectJson(app, "POST", "/api/auth/sign-out", { session });
-    assert.equal(signedOut.statusCode, 200);
-    assert.ok(signedOut.headers["set-cookie"]);
-    assertApiError(
-      await injectJson(app, "GET", "/installation", { session }),
-      401,
-      "UNAUTHENTICATED",
-    );
-    assert.equal(await sessionCount(), countBefore);
-    assert.deepEqual(await auditFor("authentication.logout", requestId(signedOut.json())), [actor]);
+    assert.deepEqual(await delivered("authentication.logout", logoutId), [actor]);
   },
 );
 
