@@ -15,7 +15,7 @@ import { resolveApprovedHarness } from "../../apps/controller/src/composition/pr
 import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { kubernetesRequest } from "../../apps/controller/src/drivers/kubernetes/request.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import {
   explicitK3dSelection,
@@ -476,6 +476,7 @@ test(
         issuer,
         displayName: "Private real API client",
         clientId: randomUUID(),
+        allowedTokenUrls: [issuer + "/token"],
         tokenEndpointAuthMethod: "client_secret_basic" as const,
         clientSecret: "invented-noncredential-" + randomUUID(),
       };

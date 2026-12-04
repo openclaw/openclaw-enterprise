@@ -1,25 +1,31 @@
-import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
+import { openAdvancedSettings, openCreateTab } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import type { Page, Response } from "playwright";
-import { OpenClawController } from "../../packages/occ/src/index.ts";
+import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import type { Restriction } from "../../packages/contracts/src/index.ts";
 
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { installDeviceCredentialService } from "../helpers/device-credential-service.ts";
+import { createProviderSandboxDriver } from "../helpers/runtime-logs.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { responseTo } from "./console-action-helpers.ts";
 import {
   apiRequests,
   detailUrl,
   fileBrowser,
+  inViewport,
   login,
   nativeValues,
   newPage,
+  settlePageRequests,
   writeRequests,
 } from "./console-agents-browser-helpers.ts";
 import { CODEX_PLACEMENT_REFUSAL } from "../helpers/refusal-text.mjs";
-import { liftRestriction } from "../helpers/iam-grants.ts";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { callbackGate } from "../helpers/wait-for.ts";
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
@@ -142,9 +148,9 @@ async function filledCreateForm(
   const requests = apiRequests(page, fixture.origin);
   const writes = () => writeRequests(requests).map(({ method, path }) => `${method} ${path}`);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption({ label: text(preset.name) });
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: text(preset.name) });
   await page.getByLabel("Name", { exact: true }).fill(name.toLowerCase().replaceAll(" ", "-"));
-  await page.getByLabel("Model", { exact: true }).fill("gpt-4.1");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
   await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-model-key");
   await page.getByRole("button", { name: "Use Preset" }).click();
   await openAdvancedSettings(page);
@@ -152,6 +158,7 @@ async function filledCreateForm(
   const parsed = record(JSON.parse(await configuration.inputValue()));
   const values = { ...parsed, agents: { ...record(parsed.agents), ...entries } };
   await configuration.fill(JSON.stringify(values, null, 2));
+  await openCreateTab(page, "plugins");
   await page.locator("summary", { hasText: "Plugin selections JSON" }).first().click();
   const pluginJson = page.getByLabel("Plugin selections JSON");
   await pluginJson.fill(selected);
@@ -252,6 +259,261 @@ const inPlaceFix = new RegExp(
   `This form cannot edit saved Configuration cfg_[0-9a-f-]+\\. Deselect plugin ${pluginId} under Plugins and select Create Agent again;`,
 );
 
+test("Create Agent retires denied plugin choices until an explicit reload", async (t) => {
+  const original = { "occ-plugin:slack@1.0.0": { enabled: false } };
+  const draft = JSON.stringify(original, null, 2) + "\n";
+  const { page, fixture, namespace, pluginJson, agentsUrl, writes } = await filledCreateForm(
+    t,
+    "Catalog refresh",
+    {},
+    {
+      width: 390,
+      selected: draft,
+      options: { sandboxDriver: createProviderSandboxDriver().driver },
+    },
+  );
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const open = page.getByRole("button", { name: "Configure plugins", exact: true });
+  const load = button("Load plugins");
+  const search = dialog.getByLabel("Search plugins");
+  const row = button("Google Workspace");
+  const catalog = () => responseTo(page, "POST", `${agentsUrl}/plugins`);
+  // Execution mode is on Basics; the plugin controls are on Plugins.
+  await openCreateTab(page, "basics");
+  await page.locator(".launch-runtime:not([open]) > summary").click();
+  await page.getByLabel("Execution mode", { exact: true }).selectOption("dedicated");
+  await openCreateTab(page, "plugins");
+  await open.press("Enter");
+  await row.waitFor();
+  const searched = catalog();
+  await search.fill("Google");
+  assert.equal((await searched).status(), 200);
+  await row.press("Enter");
+  assert.equal(await button("Add Google Workspace").isEnabled(), true);
+  await button("Back to plugins").press("Enter");
+
+  // Only Agent create permission changes. The same search used to leave the old row actionable.
+  const denied = restrict(fixture.policy, "create", "agent", { namespaceId: namespace.id });
+  const refused = catalog();
+  await load.press("Enter");
+  const response = await refused;
+  assert.equal(response.status(), 403);
+  const requestId = text(record(record(await response.json()).meta).requestId);
+  await dialog.getByRole("button", { name: "Load plugins", disabled: false }).waitFor();
+  assert.equal(await row.count(), 0, "the denied catalog must not offer the previous row");
+  const notice = dialog.getByRole("status").filter({ hasText: requestId });
+  assert.equal(await notice.isVisible(), true);
+  assert.equal(await inViewport(notice), true);
+  assert.equal(await search.inputValue(), "Google");
+  assert.equal(await pluginJson.inputValue(), draft);
+
+  // Returning to the picker after access is restored still needs a deliberate retry.
+  liftRestriction(fixture.policy, denied);
+  const mark = writes().length;
+  await button("Configured plugins").press("Enter");
+  assert.equal(await notice.isVisible(), true);
+  await button("Done").press("Enter");
+  await open.press("Enter");
+  await button("Available plugins").press("Enter");
+  assert.equal(await row.count(), 0);
+  assert.equal(await search.inputValue(), "Google");
+  assert.deepEqual(writes().slice(mark), []);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await load.evaluate((node) => node === document.activeElement), true);
+  const recovered = catalog();
+  await page.keyboard.press("Enter");
+  const fresh = await recovered;
+  assert.equal(fresh.status(), 200);
+  assert.deepEqual(fresh.request().postDataJSON(), { harnessId: "openclaw", q: "Google" });
+  await row.press("Enter");
+  assert.equal(await pluginJson.inputValue(), draft);
+  await button("Add Google Workspace").press("Enter");
+  assert.deepEqual(JSON.parse(await pluginJson.inputValue()), {
+    ...original,
+    "occ-plugin:google@1.0.0": { enabled: true },
+  });
+});
+
+test("Create Agent ignores account consent across a denied catalog refresh", async (t) => {
+  const slack = "occ-plugin:slack@1.0.0";
+  const draft = JSON.stringify({ [slack]: { enabled: true } }, null, 2);
+  const secretDriver = createTestSecretDriver();
+  let state: PlatformStateStore | undefined;
+  const { page, fixture, namespace, pluginJson, agentsUrl, writes } = await filledCreateForm(
+    t,
+    "Catalog account",
+    {},
+    {
+      selected: draft,
+      options: {
+        sandboxDriver: createProviderSandboxDriver().driver,
+        secretDriver,
+        wrapState(current: PlatformStateStore) {
+          state = current;
+          return current;
+        },
+      },
+    },
+  );
+  // Real Source enrollment and catalog eligibility. Stub the consent chooser and provider tab below.
+  assert.ok(state);
+  await installDeviceCredentialService(controller(fixture), state, secretDriver);
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Slack bearer",
+      mode: "static",
+      destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+    },
+  });
+  assert.equal(template.status, 201);
+  const base = `/namespaces/${namespace.id}`;
+  async function enroll(name: string) {
+    const source = await fixture.request("POST", `${base}/credential-sources`, {
+      body: {
+        name,
+        type: "static",
+        connectionTemplateId: entity(template.data).id,
+        secret: crypto.randomUUID(),
+      },
+    });
+    assert.equal(source.status, 201);
+    return entity(source.data).id;
+  }
+  const sourceId = await enroll("Eligible account");
+  const catalog = () => responseTo(page, "POST", `${agentsUrl}/plugins`);
+  const dialog = page.getByRole("dialog", { name: "Configure plugins" });
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const account = dialog.getByRole("combobox", { name: "Slack user account" });
+  // Execution mode is on Basics; the plugin controls are on Plugins.
+  await openCreateTab(page, "basics");
+  await page.locator(".launch-runtime:not([open]) > summary").click();
+  const initial = catalog();
+  await page.getByLabel("Execution mode", { exact: true }).selectOption("dedicated");
+  await openCreateTab(page, "plugins");
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const response = await initial;
+  assert.equal(response.status(), 200);
+  const slots = responseData(await response.json()).credentialSlots;
+  assert.ok(Array.isArray(slots));
+  const slot = slots.map(record).find((s) => s.pluginId === slack && s.id === "account");
+  assert.ok(slot && Array.isArray(slot.issuers));
+  // Use the same recipient and issuer the catalog supplied. No provider receives a request.
+  const recipient = record(slot.recipient);
+  const tokenUrl = "https://login.example.test/token";
+  const provider = `${fixture.origin}/controlled-consent?state=held`;
+  const consentTemplate = {
+    id: `ctp_${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    displayName: "Slack consent",
+    current: {
+      mode: "mcp_discovery",
+      issuer: text(slot.issuers[0]),
+      configured: true,
+      useSharedCallback: true,
+      redirectUri: `${fixture.origin}/oauth/callback`,
+      observed: {
+        authorizationResponseIssParameterSupported: true,
+        tokenEndpointAuthMethods: ["none"],
+      },
+      tokenUrl,
+      mcp: { serverUrl: recipient.serverUrl, resource: recipient.resource },
+      scopes: [],
+    },
+  };
+  const client = {
+    kind: "oauth2",
+    id: `ccr_${crypto.randomUUID()}`,
+    displayName: "Controlled client",
+    allowedTokenUrls: [tokenUrl],
+    tokenEndpointAuthMethod: "none",
+  };
+  await page.route(`**${base}/connection-templates`, (route) =>
+    route.fulfill({ json: { data: [consentTemplate], meta: {} } }),
+  );
+  await page.route(`**${base}/connections/oauth-clients?*`, (route) =>
+    route.fulfill({ json: { data: [client], meta: {} } }),
+  );
+  await page.route(`**${base}/connections`, (route) => {
+    const data = {
+      authorizationUrl: provider,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    return route.fulfill({ json: { data, meta: {} } });
+  });
+  await page
+    .context()
+    .route(provider, (route) => route.fulfill({ contentType: "text/html", body: "Sign in" }));
+  async function beginConsent() {
+    await button("Slack").click();
+    await account.locator(`option[value="${sourceId}"]`).waitFor({ state: "attached" });
+    await button("Connect account").click();
+    const opened = page.waitForEvent("popup");
+    await page
+      .getByRole("dialog", { name: "Connect an account" })
+      .getByRole("button", { name: "Connect account" })
+      .click();
+    const popup = await opened;
+    await popup.waitForURL(provider);
+    return async (savedId: string) => {
+      const closed = popup.waitForEvent("close");
+      await popup.evaluate((id) => {
+        const channel = new BroadcastChannel(sessionStorage.getItem("oce.pluginAccountConsent")!);
+        channel.postMessage({ outcome: "saved", sourceId: id });
+        channel.close();
+      }, savedId);
+      await closed;
+    };
+  }
+  const deny = () => restrict(fixture.policy, "create", "agent", { namespaceId: namespace.id });
+  async function refresh(status: number) {
+    const reply = catalog();
+    await button("Load plugins").click();
+    assert.equal((await reply).status(), status);
+    await dialog.getByRole("button", { name: "Load plugins", disabled: false }).waitFor();
+  }
+
+  // A popup started before the refusal must not retry or stage even after a successful manual load.
+  const late = await beginConsent();
+  const denied = deny();
+  await refresh(403);
+  await button("Configured plugins").click();
+  await dialog.getByRole("button", { name: /slack/i }).click();
+  assert.equal(await account.isDisabled(), true);
+  assert.equal(await account.locator(`option[value="${sourceId}"]`).count(), 0);
+  assert.equal(await dialog.getByRole("button", { name: /Connect account|Try again/ }).count(), 0);
+  liftRestriction(fixture.policy, denied);
+  await button("Available plugins").click();
+  await refresh(200);
+  await button("Slack").waitFor();
+  const mark = writes().length;
+  await late(sourceId);
+  await settlePageRequests(page);
+  assert.deepEqual(writes().slice(mark), []);
+  assert.equal(await pluginJson.inputValue(), draft);
+
+  // A saved account in the old catalog is not evidence when consent's own refresh returns 403.
+  const finish = await beginConsent();
+  const refusedRefresh = deny();
+  const refused = catalog();
+  await finish(sourceId);
+  assert.equal((await refused).status(), 403);
+  await dialog.getByRole("button", { name: "Load plugins", disabled: false }).waitFor();
+  assert.equal(await pluginJson.inputValue(), draft);
+  liftRestriction(fixture.policy, refusedRefresh);
+  await refresh(200);
+  // A new consent can still stage an account first listed in its own accepted response.
+  const fresh = await beginConsent();
+  const newId = await enroll("Newly connected account");
+  const accepted = catalog();
+  await fresh(newId);
+  assert.equal((await accepted).status(), 200);
+  await dialog.getByText(/Account connected/).waitFor();
+  const selection = record(record(JSON.parse(await pluginJson.inputValue()))[slack]);
+  assert.deepEqual(record(selection.driverPolicy).credentials, { account: newId });
+});
+
 test("Create Agent keeps the form ready to retry when the configuration check times out", async (t) => {
   const form = await filledCreateForm(t, "Configuration check timeout", {}, { selected: "{}" });
   const { page, agentsUrl, configuration } = form;
@@ -312,6 +574,7 @@ test("Create Agent refuses a plugin pair before saving anything and keeps the fo
   // initial workspace files need too.
   delete values.agents.ownership;
   values.agents.entries = { main: {} };
+  await openAdvancedSettings(page);
   await configuration.fill(JSON.stringify(values, null, 2));
   const created = page.waitForResponse(isAgentPost);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
@@ -356,6 +619,7 @@ test("Create Agent refuses a Dedicated Agent the Installation cannot place befor
   await assertNothingSaved(form);
   // Nothing is saved, so the form can still follow that advice.
   assert.equal(await configuration.isDisabled(), false);
+  await openCreateTab(page, "basics");
   assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), false);
 });
 
@@ -385,6 +649,7 @@ test("Create Agent refuses a roster that initial workspace files cannot reach be
   assert.equal(await configuration.isDisabled(), false);
   delete values.agents.ownership;
   values.agents.entries = { main: {} };
+  await openAdvancedSettings(page);
   await configuration.fill(JSON.stringify(values, null, 2));
   const created = page.waitForResponse(isAgentPost);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
@@ -441,12 +706,13 @@ test("Create Agent adds no plugin guidance to a refusal that names no selected p
   const namespace = entity(await fixture.createNamespace("Plain refusal create", { ready: true }));
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption({ label: "Standard OpenClaw" });
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: "Standard OpenClaw" });
   await page.getByLabel("Name", { exact: true }).fill("plain-refusal");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-4.1");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
   await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-model-key");
   await page.getByRole("button", { name: "Use Preset" }).click();
   await openAdvancedSettings(page);
+  await openCreateTab(page, "plugins");
   await page.locator("summary", { hasText: "Plugin selections JSON" }).first().click();
   await page.getByLabel("Plugin selections JSON").fill(selections);
   const agentsUrl = `${fixture.origin}/namespaces/${namespace.id}/agents`;

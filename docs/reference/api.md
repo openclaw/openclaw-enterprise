@@ -42,9 +42,12 @@ A NUL character or an unpaired UTF-16 surrogate in any request body string,
 object key or path parameter is refused with `400 INVALID_REQUEST`.
 Agent HTTP chat bodies bypass this persisted-text validation because OCC
 does not store their content; path parameters still use it.
-A JSON body with a value more than 24 levels below its root is refused
-with `400 INVALID_REQUEST` and a `TOO_DEEP` detail before it is parsed,
-so that answer comes before any other body error.
+The depth limit is 24 levels below the JSON body root.
+Within its 448 KiB body limit, Agent create preflight skips the `configuration`
+wrapper when counting depth under `/configuration/values`, so those values
+can reach the same depth as in a Configuration write.
+A value beyond its depth limit is refused with `400 INVALID_REQUEST` and a
+`TOO_DEEP` detail before JSON parsing.
 Operations that take a request body list `413` and `415`. Any request whose
 declared body size exceeds the route's limit is refused with
 `413 PAYLOAD_TOO_LARGE`, and any POST, PUT, PATCH or DELETE request with a
@@ -65,13 +68,13 @@ the paths.
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `error` | `object` | Yes | — |
-| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "CREDENTIAL_GATEWAY_NOT_CONFIGURED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
+| `error.code` | `"INVALID_REQUEST" or "UNAUTHENTICATED" or "FORBIDDEN" or "NOT_FOUND" or "METHOD_NOT_ALLOWED" or "INSTALLATION_EXISTS" or "RESOURCE_CONFLICT" or "AGENT_DELETING" or "NAMESPACE_NOT_READY" or "NAMESPACE_NOT_EMPTY" or "PAYLOAD_TOO_LARGE" or "UNSUPPORTED_MEDIA_TYPE" or "RATE_LIMITED" or "UNKNOWN_OUTCOME" or "NOT_IMPLEMENTED" or "INTERNAL_ERROR" or "DEPENDENCY_UNAVAILABLE" or "CREDENTIAL_GATEWAY_NOT_CONFIGURED" or "CREDENTIAL_WITHDRAWAL_IN_PROGRESS" or "CREDENTIAL_TOKEN_UNSETTLED" or "SANDBOX_POLICY_PROTECTED_EXECUTION" or "REPOSITORY_GIT_SENDER_UNQUALIFIED" or "REPOSITORY_GIT_PROFILE_UNSUPPORTED" or "SERVICE_ACCOUNT_DRIVER_NOT_CONFIGURED" or "REPOSITORY_OPTIONS_UNAVAILABLE" or "MODEL_DISCOVERY_CREDENTIALS_REJECTED" or "MODEL_DISCOVERY_RATE_LIMITED" or "MODEL_DISCOVERY_UNAVAILABLE" or "MODEL_DISCOVERY_INVALID_RESPONSE" or "PLUGIN_DISCOVERY_CREDENTIALS_REJECTED" or "PLUGIN_DISCOVERY_RATE_LIMITED" or "PLUGIN_DISCOVERY_UNAVAILABLE" or "PLUGIN_DISCOVERY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_CREDENTIALS_REJECTED" or "CHANNEL_DIRECTORY_MISSING_SCOPE" or "CHANNEL_DIRECTORY_RATE_LIMITED" or "CHANNEL_DIRECTORY_INVALID_RESPONSE" or "CHANNEL_DIRECTORY_UNAVAILABLE" or "CHANNEL_CREDENTIAL_ROLE_MISMATCH" or "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED" or "CHANNEL_CREDENTIAL_UNAVAILABLE" or "CHANNEL_CREDENTIAL_BINDING_REQUIRED" or "RUNTIME_LOGS_CURSOR_INVALID" or "RUNTIME_LOGS_POD_INVALID" or "RUNTIME_LOGS_SOURCE_UNAVAILABLE" or "NATIVE_ADMIN_RETURN_RATE_LIMITED" or "RUNTIME_LOGS_RATE_LIMITED" or "RUNTIME_LOGS_CLUSTER_RBAC" or "RUNTIME_LOGS_SANDBOX_NOT_FOUND" or "RUNTIME_LOGS_UNAVAILABLE" or "RUNTIME_LOGS_AUDIT_UNAVAILABLE" or "RUNTIME_LOGS_TIMEOUT" or "RUNTIME_CREDENTIALS_CLUSTER_RBAC"` | Yes | — |
 | `error.details` | `array<object>` | No | max items: 32 |
 | `error.details[].code` | `"REQUIRED" or "UNKNOWN_FIELD" or "INVALID_TYPE" or "INVALID_FORMAT" or "INVALID_VALUE" or "TOO_LONG" or "TOO_DEEP" or "INVALID_RANGE" or "OUTSIDE_CEILING"` | Yes | — |
 | `error.details[].message` | `string` | No | max length: 512 |
 | `error.details[].path` | `string` | Yes | max length: 512; pattern: `^(?:/(?:[^~/]\|~0\|~1)*)*$` |
 | `error.message` | `string` | Yes | min length: 1; max length: 256 |
-| `error.reason` | `"credential_registration_pending"` | No | On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes. |
+| `error.reason` | `"credential_registration_pending" or "revision_unavailable" or "message_unavailable"` | No | `credential_registration_pending` (503 on credential source DELETE): registration may still be completing; retry after `Retry-After`. `revision_unavailable` or `message_unavailable` (404 on audit message lookup): the event's Agent revision cannot serve the lookup, or chat history cannot return the linked message. |
 | `error.remainingResources` | `array<object>` | No | max items: 7; Present for NAMESPACE_NOT_EMPTY. Each remaining resource kind reports its total count and up to 20 IDs, only of resources the caller can read. Pending Agent provisioning has no resource IDs. Remove the listed resources and retry to discover any others. |
 | `error.remainingResources[].count` | `integer` | Yes | minimum: 0 |
 | `error.remainingResources[].ids` | `array<string>` | Yes | max items: 20 |
@@ -87,10 +90,10 @@ the paths.
 | --- | --- |
 | [Authentication](#authentication) | 23 operations |
 | [Backends](#backends) | 1 operation |
-| [Connections](#connections) | 14 operations |
+| [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 10 operations |
-| [Namespaces](#namespaces) | 7 operations |
-| [Agents](#agents) | 61 operations |
+| [Namespaces](#namespaces) | 9 operations |
+| [Agents](#agents) | 62 operations |
 | [Agent deployments](#agent-deployments) | 4 operations |
 | [Agent revisions](#agent-revisions) | 2 operations |
 | [Configurations](#configurations) | 4 operations |
@@ -1526,12 +1529,18 @@ Example response
 | [`PATCH /connection-templates/{connectionTemplateId}`](#patch-connectiontemplatesconnectiontemplateid) | Rename a connection template or create a version with updated settings |
 | [`GET /credential-clients`](#get-credentialclients) | List registered credential clients |
 | [`POST /credential-clients`](#post-credentialclients) | Register an OAuth or GitHub App credential client |
+| [`POST /credential-clients/github-app/preview`](#post-credentialclientsgithubapppreview) | Verify a GitHub App and list installations before storing its key |
 | [`DELETE /credential-clients/{credentialClientId}`](#delete-credentialclientscredentialclientid) | Delete an unused credential client |
+| [`GET /credential-clients/{credentialClientId}/github-app/installations`](#get-credentialclientscredentialclientidgithubappinstallations) | Review GitHub installations for a registered App |
+| [`PUT /credential-clients/{credentialClientId}/github-app/installations`](#put-credentialclientscredentialclientidgithubappinstallations) | Replace approved installations for a GitHub App Client |
+| [`GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Review available repositories and saved access for a GitHub installation |
+| [`PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`](#put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories) | Edit Namespace grants for a Client or separately restrict repositories across Clients |
 | [`POST /credential-clients/{credentialClientId}/rotate`](#post-credentialclientscredentialclientidrotate) | Rotate credential client private material |
 | [`GET /namespaces/{namespaceId}/connection-templates`](#get-namespacesnamespaceidconnectiontemplates) | List connection templates available in this Namespace |
 | [`POST /namespaces/{namespaceId}/connections`](#post-namespacesnamespaceidconnections) | Start consent for a reusable account in this Namespace |
 | [`GET /namespaces/{namespaceId}/connections/oauth-clients`](#get-namespacesnamespaceidconnectionsoauthclients) | List OAuth clients eligible for a connection template in this Namespace |
 | [`GET /oauth/callback`](#get-oauthcallback) | Complete a browser connection for the signed-in person who started it |
+| [`GET /oauth/callback/{callbackId}`](#get-oauthcallbackcallbackid) | Complete a browser connection for the signed-in person who started it |
 
 #### `GET /connection-templates`
 
@@ -1569,19 +1578,20 @@ List all Installation-wide and Namespace-scoped connection templates
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data[].current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
+| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuers` | `array<string>` | Yes | — |
@@ -1594,10 +1604,12 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
 | `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
@@ -1606,14 +1618,13 @@ List all Installation-wide and Namespace-scoped connection templates
 | `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static_bearer"` | Yes | — |
+| `data[].current.mode` | `"static"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data[].id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources
@@ -1635,6 +1646,7 @@ Example response
       "current": {
         "authorizationParameters": {},
         "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "destinations": [
           {
@@ -1644,17 +1656,14 @@ Example response
           }
         ],
         "issuer": "https://accounts.example.com",
-        "issuerVerification": {
-          "tokenEndpointAuthMethods": [
-            "client_secret_basic"
-          ]
-        },
         "mode": "manual",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
         "scopes": [
           "profile.read"
         ],
         "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
         "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false,
         "version": 2
       },
       "displayName": "Example account",
@@ -1688,7 +1697,7 @@ Create an Installation-wide or Namespace-scoped connection template
 
 **Content type:** `application/json`
 
-**`mode: "static_bearer"`**
+**`mode: "static"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -1698,7 +1707,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
-| `mode` | `"static_bearer"` | Yes | — |
+| `mode` | `"static"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 **`mode: "manual"`**
@@ -1709,6 +1718,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -1716,8 +1726,9 @@ Create an Installation-wide or Namespace-scoped connection template
 | `mode` | `"manual"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
 **`mode: "mcp_discovery"`**
 
@@ -1728,7 +1739,7 @@ Create an Installation-wide or Namespace-scoped connection template
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
 Example request
@@ -1778,19 +1789,20 @@ Example request
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data.current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
+| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuers` | `array<string>` | Yes | — |
@@ -1803,10 +1815,12 @@ Example request
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
 | `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -1815,14 +1829,13 @@ Example request
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static_bearer"` | Yes | — |
+| `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -1833,6 +1846,7 @@ Example response
     "current": {
       "authorizationParameters": {},
       "authorizationUrl": "https://accounts.example.com/authorize",
+      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -1842,17 +1856,14 @@ Example response
         }
       ],
       "issuer": "https://accounts.example.com",
-      "issuerVerification": {
-        "tokenEndpointAuthMethods": [
-          "client_secret_basic"
-        ]
-      },
       "mode": "manual",
+      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
       "scopes": [
         "profile.read"
       ],
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
       "tokenUrl": "https://accounts.example.com/token",
+      "useSharedCallback": false,
       "version": 1
     },
     "displayName": "Example account",
@@ -1917,6 +1928,7 @@ Example request
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.issuers` | `array<string>` | Yes | — |
@@ -1930,7 +1942,6 @@ Example request
 | `data.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -2036,19 +2047,20 @@ Get one connection template
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data.current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
+| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuers` | `array<string>` | Yes | — |
@@ -2061,10 +2073,12 @@ Get one connection template
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
 | `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -2073,14 +2087,13 @@ Get one connection template
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static_bearer"` | Yes | — |
+| `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -2091,6 +2104,7 @@ Example response
     "current": {
       "authorizationParameters": {},
       "authorizationUrl": "https://accounts.example.com/authorize",
+      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -2100,17 +2114,14 @@ Example response
         }
       ],
       "issuer": "https://accounts.example.com",
-      "issuerVerification": {
-        "tokenEndpointAuthMethods": [
-          "client_secret_basic"
-        ]
-      },
       "mode": "manual",
+      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
       "scopes": [
         "profile.read"
       ],
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
       "tokenUrl": "https://accounts.example.com/token",
+      "useSharedCallback": false,
       "version": 2
     },
     "displayName": "Example account",
@@ -2155,7 +2166,7 @@ Rename a connection template or create a version with updated settings
 | --- | --- | --- | --- |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
 
-**`mode: "static_bearer"`**
+**`mode: "static"`**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -2165,7 +2176,7 @@ Rename a connection template or create a version with updated settings
 | `destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
-| `mode` | `"static_bearer"` | Yes | — |
+| `mode` | `"static"` | Yes | — |
 
 **`mode: "manual"`**
 
@@ -2175,14 +2186,16 @@ Rename a connection template or create a version with updated settings
 | `authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `destinations` | `array<object>` | Yes | min items: 1 |
 | `destinations[].host` | `string` | Yes | min length: 1; max length: 253 |
+| `destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `destinations[].path` | `string` | No | min length: 1; max length: 512; pattern: `^/` |
 | `destinations[].port` | `integer` | No | minimum: 1; maximum: 65535 |
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"manual"` | Yes | — |
 | `revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `useSharedCallback` | `boolean` | No | default: false; Use /oauth/callback. Every authorization response, including errors, must then include an iss parameter that exactly matches the issuer. By default OCC derives the callback from the issuer, authorization URL and token URL. |
 
 **`mode: "mcp_discovery"`**
 
@@ -2192,7 +2205,7 @@ Rename a connection template or create a version with updated settings
 | `displayName` | `string` | No | min length: 1; max length: 200 |
 | `issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `mode` | `"mcp_discovery"` | Yes | — |
-| `scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 
 Example request
@@ -2227,19 +2240,20 @@ Example request
 | **`data.current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data.current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data.current.createdAt` | `string` | Yes | — |
 | `data.current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data.current.destinations[].host` | `string` | Yes | — |
+| `data.current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data.current.destinations[].path` | `string` | Yes | — |
 | `data.current.destinations[].port` | `integer` | Yes | — |
 | `data.current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data.current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data.current.mcp` | `object` | No | — |
 | `data.current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data.current.observed` | `object` | No | — |
+| `data.current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data.current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data.current.observed.issuers` | `array<string>` | Yes | — |
@@ -2252,10 +2266,12 @@ Example request
 | `data.current.observed.supportedScopes` | `array<string>` | No | — |
 | `data.current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data.current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
 | `data.current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data.current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `data.current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | **`data.current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data.current.createdAt` | `string` | Yes | — |
@@ -2264,14 +2280,13 @@ Example request
 | `data.current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data.current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data.current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data.current.mode` | `"static_bearer"` | Yes | — |
+| `data.current.mode` | `"static"` | Yes | — |
 | `data.current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.current.version` | `integer` | Yes | minimum: 1 |
 | `data.displayName` | `string` | Yes | min length: 1; max length: 200 |
 | `data.id` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
@@ -2282,6 +2297,7 @@ Example response
     "current": {
       "authorizationParameters": {},
       "authorizationUrl": "https://accounts.example.com/authorize",
+      "configured": true,
       "createdAt": "2026-10-01T12:00:00.000Z",
       "destinations": [
         {
@@ -2291,17 +2307,14 @@ Example response
         }
       ],
       "issuer": "https://accounts.example.com",
-      "issuerVerification": {
-        "tokenEndpointAuthMethods": [
-          "client_secret_basic"
-        ]
-      },
       "mode": "manual",
+      "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
       "scopes": [
         "profile.read"
       ],
       "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
       "tokenUrl": "https://accounts.example.com/token",
+      "useSharedCallback": false,
       "version": 2
     },
     "displayName": "Engineering account",
@@ -2346,7 +2359,13 @@ List registered credential clients
 | --- | --- | --- | --- |
 | `data` | `array<object or object>` | Yes | — |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
+| `meta.githubAppRegistration` | `object` | No | — |
+| `meta.githubAppRegistration.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `meta.githubAppRegistration.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `meta.githubAppScopes` | `array<"namespace" or "installation">` | No | — |
+| `meta.githubDiscovery` | `object` | No | — |
+| `meta.githubDiscovery.fixedTokenUrlLimit` | `integer` | No | minimum: 1; When present, registration fixes up to this many installation token URLs. A new URL requires a separate Client. |
+| `meta.githubDiscovery.requiresSecretReveal` | `boolean` | Yes | Checking GitHub with the saved key requires Gateway-wide Secret reveal. This does not indicate whether the operator has enabled it. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 No readable resources
@@ -2364,6 +2383,9 @@ Example response
 {
   "data": [
     {
+      "allowedTokenUrls": [
+        "https://accounts.example.com/token"
+      ],
       "clientId": "example-client",
       "createdAt": "2026-10-01T12:00:00.000Z",
       "displayName": "Example provider client",
@@ -2404,6 +2426,7 @@ Register an OAuth or GitHub App credential client
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `allowedTokenUrls` | `array<string>` | Yes | min items: 1; unique items: true; Exact HTTPS token URLs this Client can use for code exchange and renewal. OCC matches the path and any query. Rotating the Client secret preserves this list. |
 | `clientId` | `string` | Yes | min length: 1; max length: 256 |
 | `clientSecret` | `string` | No | min length: 1; max length: 4096 |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2412,19 +2435,42 @@ Register an OAuth or GitHub App credential client
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `tokenEndpointAuthMethod` | `"none" or "client_secret_basic" or "client_secret_post"` | Yes | — |
 
-**`kind: "github-app"`**
+**Register the GitHub App configured in the registry file (required fields: `kind`, `displayName`, `appId`, `privateKey`)**
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `expectedTokenUrl` | `string (uri)` | No | Reject registration if the configured installation token URL differs from the one reviewed by the caller. |
 | `kind` | `"github-app"` | Yes | — |
 | `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
 
+**Register a GitHub App with installations selected in the Console (required fields: `kind`, `displayName`, `appId`, `privateKey`, `registrationId`, `installations`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `displayName` | `string` | Yes | min length: 1; max length: 200 |
+| `installations` | `array<object>` | Yes | min items: 1; Choose at least one installation from the preview. OCC verifies each choice and derives its token URL before storing the key. |
+| `installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].permissions` | `object<string, string>` | Yes | — |
+| `installations[].suspended` | `boolean` | Yes | — |
+| `installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `kind` | `"github-app"` | Yes | — |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
+| `registrationId` | `string (uuid)` | Yes | Generate this ID once per registration. If the reply is lost, look for it in the Client list before retrying. |
+
 Example request
 ```json
 {
+  "allowedTokenUrls": [
+    "https://accounts.example.com/token"
+  ],
   "clientId": "example-client",
   "clientSecret": "example-client-secret",
   "displayName": "Example provider client",
@@ -2456,13 +2502,15 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
 ```json
 {
   "data": {
+    "allowedTokenUrls": [
+      "https://accounts.example.com/token"
+    ],
     "clientId": "example-client",
     "createdAt": "2026-10-01T12:00:00.000Z",
     "displayName": "Example provider client",
@@ -2471,6 +2519,100 @@ Example response
     "kind": "oauth2",
     "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
     "tokenEndpointAuthMethod": "client_secret_basic"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /credential-clients/github-app/preview`
+
+<span id="post-credentialclientsgithubapppreview"></span>
+
+Verify a GitHub App and list installations before storing its key
+
+**Operation ID:** `previewGitHubApp`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `namespaceId` | `string` | No | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `privateKey` | `string` | Yes | min length: 1; max length: 20000 |
+
+Example request
+```json
+{
+  "appId": "789",
+  "privateKey": "example-app-private-key"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.appName` | `string` | Yes | — |
+| `data.installations` | `array<object>` | Yes | — |
+| `data.installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `data.installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].permissions` | `object<string, string>` | Yes | — |
+| `data.installations[].suspended` | `boolean` | Yes | — |
+| `data.installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "appId": "789",
+    "appName": "Example App",
+    "installations": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ]
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -2510,6 +2652,437 @@ Delete an unused credential client
 | `409` | The requested operation conflicts with the current resource state. |
 | `500` | The platform request could not be completed. |
 | `503` | A required dependency is unavailable. |
+
+#### `GET /credential-clients/{credentialClientId}/github-app/installations`
+
+<span id="get-credentialclientscredentialclientidgithubappinstallations"></span>
+
+Review GitHub installations for a registered App
+
+**Operation ID:** `listGitHubAppInstallations`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `savedOnly` | query | `"true"` | No | — | "true" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.appId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.appName` | `string` | No | — |
+| `data.approved` | `array<object>` | Yes | — |
+| `data.approved[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.approved[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.approved[].accountType` | `"User" or "Organization"` | Yes | — |
+| `data.approved[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.approved[].permissions` | `object<string, string>` | Yes | — |
+| `data.approved[].suspended` | `boolean` | Yes | — |
+| `data.approved[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.installations` | `array<object>` | No | GitHub installations found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits installations and appName. If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants. |
+| `data.installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `data.installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installations[].permissions` | `object<string, string>` | Yes | — |
+| `data.installations[].suspended` | `boolean` | Yes | — |
+| `data.installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "appId": "789",
+    "appName": "Example App",
+    "approved": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ],
+    "installations": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ],
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /credential-clients/{credentialClientId}/github-app/installations`
+
+<span id="put-credentialclientscredentialclientidgithubappinstallations"></span>
+
+Replace approved installations for a GitHub App Client
+
+**Operation ID:** `updateGitHubAppInstallations`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `installations` | `array<object>` | Yes | — |
+| `installations[].accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `installations[].accountType` | `"User" or "Organization"` | Yes | — |
+| `installations[].installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `installations[].permissions` | `object<string, string>` | Yes | — |
+| `installations[].suspended` | `boolean` | Yes | — |
+| `installations[].tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+
+Example request
+```json
+{
+  "installations": [
+    {
+      "accountId": "456",
+      "accountLogin": "example",
+      "accountType": "Organization",
+      "installationId": "123",
+      "permissions": {
+        "contents": "read",
+        "metadata": "read"
+      },
+      "suspended": false,
+      "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+    }
+  ],
+  "version": "123e4567-e89b-42d3-a456-426614174000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "allowedTokenUrls": [
+      "https://api.github.com/app/installations/123/access_tokens"
+    ],
+    "appId": "789",
+    "createdAt": "2026-10-01T12:00:00.000Z",
+    "displayName": "Example App",
+    "id": "ccr_423e4567-e89b-42d3-a456-426614174000",
+    "installations": [
+      {
+        "accountId": "456",
+        "accountLogin": "example",
+        "accountType": "Organization",
+        "installationId": "123",
+        "permissions": {
+          "contents": "read",
+          "metadata": "read"
+        },
+        "suspended": false,
+        "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+      }
+    ],
+    "kind": "github-app",
+    "registrationId": "523e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`
+
+<span id="get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories"></span>
+
+Review available repositories and saved access for a GitHub installation
+
+**Operation ID:** `listGitHubAppRepositories`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `savedOnly` | query | `"true"` | No | — | "true" |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
+| `installationId` | path | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` | "123" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.installation` | `object` | Yes | — |
+| `data.installation.accountId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installation.accountLogin` | `string` | Yes | min length: 1; max length: 100 |
+| `data.installation.accountType` | `"User" or "Organization"` | Yes | — |
+| `data.installation.installationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.installation.permissions` | `object<string, string>` | Yes | — |
+| `data.installation.suspended` | `boolean` | Yes | — |
+| `data.installation.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data.limits` | `array<object>` | Yes | Saved Namespace grants through this Client and GitHub installation. A repository can have an OCE Installation maximum even with no Namespace grants. An absent maximum adds no restriction. An explicit none blocks all grants. |
+| `data.limits[].installationLimit` | `"none" or "read" or "write"` | No | — |
+| `data.limits[].namespaces` | `array<object>` | Yes | max items: 128 |
+| `data.limits[].namespaces[].access` | `"read" or "write"` | Yes | — |
+| `data.limits[].namespaces[].apiLimits` | `object` | No | — |
+| `data.limits[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data.limits[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.limits[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `data.limits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.repositories` | `array<object>` | No | Repositories found on refresh. An empty list means none were found. With savedOnly=true, OCC skips GitHub and omits repositories. If GitHub confirms lost access, OCC withdraws access for affected queued or running revisions. An outage alone does not remove grants. |
+| `data.repositories[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `data.repositories[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "installation": {
+      "accountId": "456",
+      "accountLogin": "example",
+      "accountType": "Organization",
+      "installationId": "123",
+      "permissions": {
+        "contents": "read",
+        "metadata": "read"
+      },
+      "suspended": false,
+      "tokenUrl": "https://api.github.com/app/installations/123/access_tokens"
+    },
+    "limits": [
+      {
+        "namespaces": [
+          {
+            "access": "read",
+            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+          }
+        ],
+        "repository": "example/site",
+        "repositoryId": "234"
+      }
+    ],
+    "repositories": [
+      {
+        "repository": "example/site",
+        "repositoryId": "234"
+      }
+    ],
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `PUT /credential-clients/{credentialClientId}/github-app/installations/{installationId}/repositories`
+
+<span id="put-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories"></span>
+
+Edit Namespace grants for a Client or separately restrict repositories across Clients
+
+**Operation ID:** `updateGitHubAppRepositories`
+
+**Permissions:** Requires administer permission on the requested Installation.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `administer` | `installation` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `credentialClientId` | path | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
+| `installationId` | path | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` | "123" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+**Edit Namespace grants through this Client (required fields: `version`, `changes`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `changes` | `array<object>` | Yes | min items: 1; max items: 1000; Replace only these repositories’ Namespace grants through this Client and GitHub installation. An empty namespaces list removes those grants. This never edits an Installation maximum. |
+| `changes[].namespaces` | `array<object>` | Yes | max items: 128 |
+| `changes[].namespaces[].access` | `"read" or "write"` | Yes | — |
+| `changes[].namespaces[].apiLimits` | `object` | No | — |
+| `changes[].namespaces[].apiLimits.pull_requests` | `"write"` | Yes | — |
+| `changes[].namespaces[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `changes[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `changes[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+
+**Set or clear Installation limits across Clients (required fields: `version`, `installationLimits`)**
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `installationLimits` | `array<object>` | Yes | min items: 1; max items: 1000; Separately restrict these repository IDs across all Clients. Use none to deny access or null to clear the maximum. A reduction can withdraw deployed access. Raising or clearing the maximum never grants or restores access. |
+| `installationLimits[].access` | `"none" or "read" or "write" or null` | Yes | — |
+| `installationLimits[].repository` | `string` | Yes | min length: 3; max length: 140 |
+| `installationLimits[].repositoryId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
+| `version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+
+Example request
+```json
+{
+  "changes": [
+    {
+      "namespaces": [
+        {
+          "access": "read",
+          "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+        }
+      ],
+      "repository": "example/site",
+      "repositoryId": "234"
+    }
+  ],
+  "version": "123e4567-e89b-42d3-a456-426614174000"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `500` | The platform request could not be completed. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.version` | `string (uuid)` | Yes | Administrators send this policy version when saving approvals. Reload after a conflict. Agent editors use the separate review value for each repository. |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "version": "123e4567-e89b-42d3-a456-426614174000"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
 
 #### `POST /credential-clients/{credentialClientId}/rotate`
 
@@ -2580,13 +3153,15 @@ Example request
 | --- | --- | --- | --- |
 | `data` | `object or object` | Yes | — |
 | `meta` | `object` | Yes | — |
-| `meta.redirectUri` | `string` | No | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
 Example response
 ```json
 {
   "data": {
+    "allowedTokenUrls": [
+      "https://accounts.example.com/token"
+    ],
     "clientId": "example-client",
     "createdAt": "2026-10-01T12:00:00.000Z",
     "displayName": "Example provider client",
@@ -2644,19 +3219,20 @@ List connection templates available in this Namespace
 | **`data[].current`: OAuth connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.authorizationParameters` | `object<string, string>` | Yes | max properties: 32 |
 | `data[].current.authorizationUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.configured` | `boolean` | Yes | Whether this version has a callback policy. If false, an administrator must save the Template settings before anyone can start consent. |
 | `data[].current.createdAt` | `string` | Yes | — |
 | `data[].current.destinations` | `array<object>` | Yes | min items: 1 |
 | `data[].current.destinations[].host` | `string` | Yes | — |
+| `data[].current.destinations[].methods` | `array<"GET" or "POST" or "PUT" or "PATCH" or "DELETE" or "HEAD">` | No | min items: 1; max items: 6; unique items: true; Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates. |
 | `data[].current.destinations[].path` | `string` | Yes | — |
 | `data[].current.destinations[].port` | `integer` | Yes | — |
 | `data[].current.issuer` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.issuerVerification` | `object` | No | Present only after issuer metadata verifies this version's OAuth endpoints. |
-| `data[].current.issuerVerification.tokenEndpointAuthMethods` | `array<"none" or "client_secret_basic" or "client_secret_post">` | Yes | — |
 | `data[].current.mcp` | `object` | No | — |
 | `data[].current.mcp.resource` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mcp.serverUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.mode` | `"manual" or "mcp_discovery"` | Yes | — |
 | `data[].current.observed` | `object` | No | — |
+| `data[].current.observed.authorizationResponseIssParameterSupported` | `boolean` | No | — |
 | `data[].current.observed.authorizationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuer` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
 | `data[].current.observed.issuers` | `array<string>` | Yes | — |
@@ -2669,10 +3245,12 @@ List connection templates available in this Namespace
 | `data[].current.observed.supportedScopes` | `array<string>` | No | — |
 | `data[].current.observed.tokenEndpointAuthMethods` | `array<string>` | No | — |
 | `data[].current.observed.tokenUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.redirectUri` | `string` | No | Register this exact callback URI with the authorization server. OCC supplies it for configured Templates when it has a public origin. |
 | `data[].current.revocationUrl` | `string` | No | max length: 2048; pattern: `^https://[^\s/]` |
-| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Scopes approved by the administrator. An empty list leaves scope selection to the account owner and provider. |
+| `data[].current.scopes` | `array<string>` | Yes | unique items: true; Manual Templates request all listed scopes. MCP Templates limit scope selection to this list. An empty list sets no Template limit. The account owner must include any scopes required by the resource. |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.tokenUrl` | `string` | Yes | max length: 2048; pattern: `^https://[^\s/]` |
+| `data[].current.useSharedCallback` | `boolean` | Yes | Whether this version uses /oauth/callback and requires a matching iss parameter on every response, including errors. Manual Templates use the saved choice. For configured MCP Templates, discovery determines whether the issuer supports iss. |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | **`data[].current`: Static-key connection template version** | — | — | Fields below apply to this variant. |
 | `data[].current.createdAt` | `string` | Yes | — |
@@ -2681,7 +3259,7 @@ List connection templates available in this Namespace
 | `data[].current.destinations[].method` | `string` | Yes | min length: 1; max length: 16; pattern: ``^[!#$%&'*+.^_`\|~0-9A-Z-]{1,16}$`` |
 | `data[].current.destinations[].path` | `string` | Yes | min length: 1; max length: 512; pattern: `^/` |
 | `data[].current.destinations[].port` | `integer` | Yes | minimum: 1; maximum: 65535 |
-| `data[].current.mode` | `"static_bearer"` | Yes | — |
+| `data[].current.mode` | `"static"` | Yes | — |
 | `data[].current.templateId` | `string` | Yes | pattern: `^ctp_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].current.version` | `integer` | Yes | minimum: 1 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2709,6 +3287,7 @@ Example response
       "current": {
         "authorizationParameters": {},
         "authorizationUrl": "https://accounts.example.com/authorize",
+        "configured": true,
         "createdAt": "2026-10-01T12:00:00.000Z",
         "destinations": [
           {
@@ -2718,17 +3297,14 @@ Example response
           }
         ],
         "issuer": "https://accounts.example.com",
-        "issuerVerification": {
-          "tokenEndpointAuthMethods": [
-            "client_secret_basic"
-          ]
-        },
         "mode": "manual",
+        "redirectUri": "https://console.example.com/oauth/callback/pna_exsFLTf_QoGvUipvvQ",
         "scopes": [
           "profile.read"
         ],
         "templateId": "ctp_123e4567-e89b-42d3-a456-426614174000",
         "tokenUrl": "https://accounts.example.com/token",
+        "useSharedCallback": false,
         "version": 2
       },
       "displayName": "Example account",
@@ -2859,6 +3435,7 @@ List OAuth clients eligible for a connection template in this Namespace
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `array<object>` | Yes | — |
+| `data[].allowedTokenUrls` | `array<string>` | Yes | unique items: true; Exact token URLs for this Client. An empty list prevents code exchange and renewal. |
 | `data[].clientId` | `string` | Yes | min length: 1; max length: 256 |
 | `data[].createdAt` | `string` | Yes | — |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200 |
@@ -2885,6 +3462,9 @@ Example response
 {
   "data": [
     {
+      "allowedTokenUrls": [
+        "https://accounts.example.com/token"
+      ],
       "clientId": "example-client",
       "createdAt": "2026-10-01T12:00:00.000Z",
       "displayName": "Example provider client",
@@ -2909,7 +3489,7 @@ Complete a browser connection for the signed-in person who started it
 
 **Operation ID:** `completeNamespaceConnection`
 
-**Permissions:** Requires the signed-in human session that started the connection, permission to create a credential source in the starting Namespace, and a template available there. The provider redirects here with `state` and `code`, or with `error`. Browser success returns a small HTML page that confirms the saved Source to the initiating Console tab; other requests redirect to the console without the provider query.
+**Permissions:** Requires the browser session that started consent, access to the Template and permission to create a Source in the Namespace. The provider returns `state` with either `code` or `error`. On success, the page confirms the saved Source to the initiating Console tab. Redirects to the Console omit the provider query. Every response, including an error, must include `iss` matching the saved issuer exactly.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -2919,10 +3499,51 @@ Complete a browser connection for the signed-in person who started it
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
-| `state` | query | `string` | No | max length: 512 | "example-browser-bound-state" |
+| `state` | query | `string` | Yes | max length: 512 | "example-browser-bound-state" |
+| `code` | query | `string` | No | max length: 4096 | "example-provider-code" |
+| `error` | query | `string` | No | max length: 256 | "access_denied" |
+| `iss` | query | `string` | Yes | max length: 2048 | "https://accounts.example.com" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | Browser consent completion page |
+| `303` | Redirect to the console with the connection outcome |
+| `429` | Too many requests; wait for Retry-After |
+
+**`200` response body:** `text/html`
+
+Schema: `string`.
+
+Browser consent completion page
+```json
+"<!doctype html><html>Account connected</html>"
+```
+
+#### `GET /oauth/callback/{callbackId}`
+
+<span id="get-oauthcallbackcallbackid"></span>
+
+Complete a browser connection for the signed-in person who started it
+
+**Operation ID:** `completeNamespaceConnectionAtCallback`
+
+**Permissions:** Requires the browser session that started consent, access to the Template and permission to create a Source in the Namespace. The provider returns `state` with either `code` or `error`. On success, the page confirms the saved Source to the initiating Console tab. Redirects to the Console omit the provider query. If a response includes `iss`, it must match the saved issuer exactly.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `create` | `credential_source` | `namespace` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `state` | query | `string` | Yes | max length: 512 | "example-browser-bound-state" |
 | `code` | query | `string` | No | max length: 4096 | "example-provider-code" |
 | `error` | query | `string` | No | max length: 256 | "access_denied" |
 | `iss` | query | `string` | No | max length: 2048 | "https://accounts.example.com" |
+| `callbackId` | path | `string` | Yes | pattern: `^[A-Za-z0-9_-]{22}$` | "pna_exsFLTf_QoGvUipvvQ" |
 
 ##### Responses
 
@@ -3892,6 +4513,8 @@ Example response
 | [`GET /namespaces/{namespaceId}/agent-capabilities`](#get-namespacesnamespaceidagentcapabilities) | Report the Installation capabilities that Agent creation in this Namespace needs, for a caller who may create Agents there |
 | [`GET /namespaces/{namespaceId}/permissions`](#get-namespacesnamespaceidpermissions) | Report advisory primary IAM permissions on a readable Namespace, not authorization for a later operation |
 | [`GET /namespaces/{namespaceId}/permissions/secrets`](#get-namespacesnamespaceidpermissionssecrets) | Report the readable Secrets that the caller may not bind to a new Agent, not authorization for a later operation |
+| [`POST /namespaces/{namespaceId}/plugin-releases`](#post-namespacesnamespaceidpluginreleases) | Publish a reviewed plugin release in this Namespace |
+| [`POST /namespaces/{namespaceId}/plugin-releases/preview`](#post-namespacesnamespaceidpluginreleasespreview) | Inspect the components of a plugin package or marketplace entry |
 
 #### `GET /namespaces`
 
@@ -4332,6 +4955,7 @@ Report advisory primary IAM permissions on a readable Namespace, not authorizati
 | `data.delete` | `boolean` | Yes | Whether the selected IAM Driver allows deletion of this exact Namespace now. Advisory only: remaining resources, required Preset deletion permissions, or a later authorization decision can still prevent deletion. |
 | `data.installation` | `object` | Yes | — |
 | `data.installation.administer` | `boolean` | Yes | Whether the selected IAM Driver allows Installation administer now, which Installation-wide operations such as listing Backends need. The check targets the Installation, not this Namespace. Advisory only: a later authorization decision can still prevent the operation. |
+| `data.publishPlugins` | `boolean` | Yes | Whether the caller may publish plugin releases in this Namespace. |
 | `data.secrets` | `object` | Yes | — |
 | `data.secrets.create` | `boolean` | Yes | Whether the selected IAM Driver allows Secret creation in this Namespace now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `meta` | `object` | Yes | — |
@@ -4348,6 +4972,7 @@ Example response
     "installation": {
       "administer": true
     },
+    "publishPlugins": true,
     "secrets": {
       "create": true
     }
@@ -4411,6 +5036,207 @@ Example response
 }
 ```
 
+#### `POST /namespaces/{namespaceId}/plugin-releases`
+
+<span id="post-namespacesnamespaceidpluginreleases"></span>
+
+Publish a reviewed plugin release in this Namespace
+
+**Operation ID:** `publishPluginRelease`
+
+**Permissions:** Requires publish_plugins permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `publish_plugins` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `archiveBase64` | `string` | Yes | min length: 4; max length: 22369624; A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed. |
+| `archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `marketplaceEntry` | `string` | No | min length: 1; max length: 128 |
+
+Example request
+```json
+{
+  "archiveBase64": "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA==",
+  "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+  "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a"
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `409` | The requested operation conflicts with the current resource state. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.description` | `string` | No | — |
+| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.format` | `"agent-plugins" or "claude"` | Yes | — |
+| `data.mcpServers` | `array<object>` | Yes | — |
+| `data.mcpServers[].bearerEnv` | `string` | No | — |
+| `data.mcpServers[].name` | `string` | Yes | — |
+| `data.mcpServers[].url` | `string` | Yes | — |
+| `data.name` | `string` | Yes | — |
+| `data.skills` | `array<string>` | Yes | — |
+| `data.unsupported` | `array<object>` | Yes | — |
+| `data.unsupported[].component` | `string` | Yes | — |
+| `data.unsupported[].reason` | `string` | Yes | — |
+| `data.version` | `string` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+    "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+    "format": "agent-plugins",
+    "mcpServers": [],
+    "name": "reporting",
+    "skills": [
+      "report"
+    ],
+    "unsupported": [],
+    "version": "1.0.0"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `POST /namespaces/{namespaceId}/plugin-releases/preview`
+
+<span id="post-namespacesnamespaceidpluginreleasespreview"></span>
+
+Inspect the components of a plugin package or marketplace entry
+
+**Operation ID:** `previewPluginRelease`
+
+**Permissions:** Requires publish_plugins permission on the requested Namespace.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `publish_plugins` | `namespace` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+
+##### Request body
+
+**Required:** Yes
+
+**Content type:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `archiveBase64` | `string` | Yes | min length: 4; max length: 22369624; A base64-encoded plugin or marketplace tar archive, optionally gzip-compressed. |
+| `marketplaceEntry` | `string` | No | min length: 1; max length: 128 |
+
+Example request
+```json
+{
+  "archiveBase64": "H4sIAAAAAAACA+3UzU7EIBQFYNZ9ioa4tPzEjpPwBsbZzROQGdKihRKgLjS+u0wxYzJ7GxPPt6G5t7QL7iFMy2A9e0mzJ79FFI99v67F7Srkbnd9XutSyIc9aQXZwJKyjuX35H/6oHfpNBqnqaJjziEpzvVgfO7COhmJzXHg9ZXEJRNM8NphtbiODr2nXjtTvhFNmGO2fiilNxOTLU1F1330k8Bfk17tNCVej40fn58OB+bOG+df9jf5l/tyJSD/G+i6rrlEV7V1BJqzSadoQy7BVe1xcU5H+25a/d1nzWXHTz2P5tpBmgAAAAAAAAAAAAAAAAAAAAC29wVtDqOTACgAAA=="
+}
+```
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `413` | The request body exceeds the permitted size. |
+| `415` | The request content type is not supported. |
+| `422` | The uploaded plugin package cannot be inspected. |
+| `429` | Too many requests. Wait for Retry-After and try again. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.archiveSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.description` | `string` | No | — |
+| `data.digest` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.format` | `"agent-plugins" or "claude"` | Yes | — |
+| `data.mcpServers` | `array<object>` | Yes | — |
+| `data.mcpServers[].bearerEnv` | `string` | No | — |
+| `data.mcpServers[].name` | `string` | Yes | — |
+| `data.mcpServers[].url` | `string` | Yes | — |
+| `data.name` | `string` | Yes | — |
+| `data.skills` | `array<string>` | Yes | — |
+| `data.unsupported` | `array<object>` | Yes | — |
+| `data.unsupported[].component` | `string` | Yes | — |
+| `data.unsupported[].reason` | `string` | Yes | — |
+| `data.version` | `string` | No | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "archiveSha256": "f84641cc425249d58538a46747a9a6a1cc5aff8bc0dacd946e55afdfa748de8d",
+    "digest": "62ca5087c5dde09b9ef0613b508ba0a46e6838da65d12d43ebe2e822095e4f3a",
+    "format": "agent-plugins",
+    "mcpServers": [],
+    "name": "reporting",
+    "skills": [
+      "report"
+    ],
+    "unsupported": [],
+    "version": "1.0.0"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
 <span id="agents"></span>
 
 ### Agents
@@ -4435,6 +5261,7 @@ Example response
 | [`GET /namespaces/{namespaceId}/agents/{agentId}`](#get-namespacesnamespaceidagentsagentid) | Get an exact Namespace-owned Agent |
 | [`PATCH /namespaces/{namespaceId}/agents/{agentId}`](#patch-namespacesnamespaceidagentsagentid) | Replace an exact Namespace-owned Agent's editable draft |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/audit-events`](#get-namespacesnamespaceidagentsagentidauditevents) | List audit metadata for one Agent |
+| [`GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message`](#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage) | Read the message or tool details linked to an Agent audit event |
 | [`GET /namespaces/{namespaceId}/agents/{agentId}/automations`](#get-namespacesnamespaceidagentsagentidautomations) | List an Agent's native cron automations |
 | [`POST /namespaces/{namespaceId}/agents/{agentId}/automations`](#post-namespacesnamespaceidagentsagentidautomations) | Create a native cron automation for an Agent |
 | [`DELETE /namespaces/{namespaceId}/agents/{agentId}/automations/{automationId}`](#delete-namespacesnamespaceidagentsagentidautomationsautomationid) | Delete a native cron automation |
@@ -4669,7 +5496,7 @@ Create a Namespace-owned Agent
 
 **Operation ID:** `createAgent`
 
-**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation when selecting or changing the Agent's GitHub App Client. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource listed in credentialSources, named by a credential-source harnessAuth, or selected at a Plugin connection.
+**Permissions:** Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource listed in credentialSources, named by a credential-source harnessAuth, or selected at a Plugin connection.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -4697,7 +5524,8 @@ Create a Namespace-owned Agent
 | --- | --- | --- | --- |
 | `backendId` | `string or null` | No | — |
 | `configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `expectedConfigurationGeneration` | `integer` | No | minimum: 1; maximum: 9007199254740991 |
@@ -4718,13 +5546,16 @@ Create a Namespace-owned Agent
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `repositoryNetworkPolicy` | `array<object>` | No | max items: 32; Save the initial GitHub grants on this draft atomically. Requires permission to enable editing, save and read the Agent networking policy. Omit for ordinary profile access. |
 | `repositoryNetworkPolicy[].access` | `"read" or "write"` | Yes | — |
 | `repositoryNetworkPolicy[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
@@ -4764,7 +5595,8 @@ Example request
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -4784,13 +5616,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -5213,6 +6048,7 @@ Example request
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.credentialSlots[].serverUrl` | `string` | No | — |
 | `data.credentialSlots[].sources` | `array<object>` | Yes | — |
 | `data.credentialSlots[].sources[].id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
@@ -5224,6 +6060,7 @@ Example request
 | `data.plugins[].id` | `string` | Yes | — |
 | `data.plugins[].logoUrl` | `string` | No | — |
 | `data.plugins[].name` | `string` | Yes | — |
+| `data.plugins[].policyScope` | `"enablement_only"` | No | — |
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
@@ -5332,6 +6169,7 @@ Example request
 | `data.id` | `string` | Yes | — |
 | `data.logoUrl` | `string` | No | — |
 | `data.name` | `string` | Yes | — |
+| `data.policyScope` | `"enablement_only"` | No | — |
 | `data.privacyPolicyUrl` | `string` | No | — |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
@@ -5415,13 +6253,16 @@ Create a new Agent and queue first-time provisioning
 | `pluginApprovers[].channel` | `string` | Yes | min length: 1; max length: 64; pattern: `^[a-z][a-z0-9_-]*$` |
 | `pluginApprovers[].id` | `string` | Yes | min length: 1; max length: 200; pattern: `^[^\u0000-\u0020\u007f]+$` |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `workspaceDefaultsId` | `string` | No | pattern: `^[a-f0-9]{64}$` |
 
@@ -5762,6 +6603,8 @@ List approved repository choices for Agent creation in one Namespace
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
+| `githubInstallationId` | query | `string` | No | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 
 ##### Responses
@@ -5775,7 +6618,7 @@ List approved repository choices for Agent creation in one Namespace
 | `404` | The requested platform resource was not found. |
 | `409` | The requested operation conflicts with the current resource state. |
 | `500` | The platform request could not be completed. |
-| `503` | Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. Successful discovery returns a data array, including an empty array when no repositories are approved. |
+| `503` | Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. |
 
 **`200` response body:** `application/json`
 
@@ -5785,37 +6628,69 @@ List approved repository choices for Agent creation in one Namespace
 | `data[].allowedProfiles` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true |
 | `data[].description` | `string` | No | min length: 1; max length: 512 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data[].githubAccess` | `object` | No | Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
+| `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubSelection.apiLimits` | `object` | No | — |
+| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
+| `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `meta` | `object` | Yes | — |
+| `meta.githubInstallations` | `array<object>` | No | For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository. |
+| `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200 |
+| `meta.githubInstallations[].githubAppClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `meta.githubInstallations[].githubInstallationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
-No readable resources
+Omit both IDs to see the available GitHub accounts
 ```json
 {
   "data": [],
   "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
   }
 }
 ```
 
-Example response
+Send both IDs from one pair to see its repositories
 ```json
 {
   "data": [
     {
       "allowedProfiles": [
-        "read"
+        "github-repository"
       ],
-      "displayName": "Documentation",
-      "repositoryRef": "documentation"
+      "displayName": "example/site",
+      "githubSelection": {
+        "access": "read",
+        "repository": "example/site",
+        "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "repositoryRef": "234"
     }
   ],
   "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
   }
 }
@@ -6019,7 +6894,8 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -6039,13 +6915,16 @@ Begin or retry deletion of the requested Agent and its Agent revisions
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -6161,7 +7040,7 @@ Replace an exact Namespace-owned Agent's editable draft
 
 **Operation ID:** `updateAgent`
 
-**Permissions:** Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation when selecting or changing the Agent's GitHub App Client. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists or names in harnessAuth, before and after the update. Submitting Plugin selections also checks current and submitted Plugin Sources; submitting credentialSources checks the selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.
+**Permissions:** Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists or names in harnessAuth, before and after the update. Submitting Plugin selections also checks current and submitted Plugin Sources; submitting credentialSources checks the selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6191,7 +7070,8 @@ Replace an exact Namespace-owned Agent's editable draft
 | --- | --- | --- | --- |
 | `backendId` | `string or null` | No | — |
 | `configurationId` | `string` | No | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
@@ -6200,13 +7080,16 @@ Replace an exact Namespace-owned Agent's editable draft
 | `networkProxy` | `object or null` | No | — |
 | `pluginApprovers` | `PluginApprovers or null` | No | — |
 | `plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `repositoryStandingApproval` | `object or object` | No | — |
 
 Example request
@@ -6249,7 +7132,8 @@ Example request
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -6269,13 +7153,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -6320,7 +7207,7 @@ List audit metadata for one Agent
 
 **Operation ID:** `listAgentAuditEvents`
 
-**Permissions:** Requires a human session with a direct read_audit grant on the requested Agent. Returns selected audit metadata from the preceding 24 hours.
+**Permissions:** Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6332,6 +7219,7 @@ List audit metadata for one Agent
 | --- | --- | --- | --- | --- | --- |
 | `limit` | query | `string` | No | pattern: `^(?:[1-9][0-9]?\|100)$` | "20" |
 | `cursor` | query | `string` | No | min length: 1; max length: 1024; pattern: `^[A-Za-z0-9_-]+$` | "YXVkaXQtbmV4dC1wYWdl" |
+| `end` | query | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` | "2026-10-01T12:00:00.000Z" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
 
@@ -6353,19 +7241,9 @@ List audit metadata for one Agent
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
-| `data.events` | `array<object>` | Yes | max items: 100 |
-| `data.events[].actorId` | `string` | No | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
-| `data.events[].attemptId` | `string` | No | pattern: `^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.events[].event` | `"api_request" or "work_queued" or "work_claimed" or "work_deferred" or "work_completed" or "work_result"` | Yes | — |
-| `data.events[].id` | `string` | Yes | pattern: `^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.events[].occurredAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$` |
-| `data.events[].operationId` | `"getAgent"` | No | — |
-| `data.events[].outcome` | `"success" or "denied" or "failure"` | Yes | — |
-| `data.events[].requestId` | `string` | No | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
-| `data.events[].workId` | `string` | No | pattern: `^work_[0-9a-f]{64}$` |
-| `data.events[].workState` | `"queued" or "claimed" or "succeeded" or "failed_permanent" or "superseded"` | No | — |
+| `data.events` | `array<object or object or object or object>` | Yes | max items: 100 |
 | `data.nextCursor` | `string or null` | Yes | — |
-| `data.projectionVersion` | `1` | Yes | — |
+| `data.projectionVersion` | `5` | Yes | — |
 | `data.window` | `object` | Yes | — |
 | `data.window.end` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.window.start` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
@@ -6378,6 +7256,34 @@ Example response
   "data": {
     "events": [
       {
+        "action": "openclaw.agents.chat.completed",
+        "actorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+        "agentRevisionId": "rev_123e4567-e89b-42d3-a456-426614174000",
+        "event": "http_chat",
+        "id": "aud_123e4567-e89b-42d3-a456-426614174002",
+        "messageCount": 3,
+        "occurredAt": "2026-10-01T11:31:01.000000Z",
+        "outcome": "success",
+        "requestId": "req_123e4567-e89b-42d3-a456-426614174000",
+        "turnId": "0f8a6dad-40e1-4121-8521-676796fdcf83"
+      },
+      {
+        "action": "openclaw.runtime.turn.completed",
+        "details": {
+          "agentRevisionId": "rev_123e4567-e89b-42d3-a456-426614174000",
+          "messageId": "7501adc8-16ab-45d7-8ed8-a63bf342629f",
+          "messageLink": "linked",
+          "outcome": "succeeded",
+          "runtimeSource": "openclaw",
+          "sessionId": "123e4567-e89b-42d3-a456-426614174000",
+          "turnId": "0f8a6dad-40e1-4121-8521-676796fdcf83"
+        },
+        "event": "runtime_activity",
+        "id": "aud_019e8451-865d-4daf-a30d-b2be921186ce",
+        "occurredAt": "2026-10-01T11:31:00.000000Z",
+        "outcome": "success"
+      },
+      {
         "actorId": "prn_123e4567-e89b-42d3-a456-426614174000",
         "event": "api_request",
         "id": "aud_123e4567-e89b-42d3-a456-426614174000",
@@ -6385,13 +7291,107 @@ Example response
         "operationId": "getAgent",
         "outcome": "success",
         "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+      },
+      {
+        "action": "openclaw.agents.deploy",
+        "actorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+        "agentRevisionId": "rev_123e4567-e89b-42d3-a456-426614174000",
+        "event": "agent_lifecycle",
+        "id": "aud_123e4567-e89b-42d3-a456-426614174001",
+        "occurredAt": "2026-10-01T11:00:00.000000Z",
+        "outcome": "success"
       }
     ],
     "nextCursor": null,
-    "projectionVersion": 1,
+    "projectionVersion": 5,
     "window": {
       "end": "2026-10-01T12:00:00.000Z",
       "start": "2026-09-30T12:00:00.000Z"
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+#### `GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message`
+
+<span id="get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage"></span>
+
+Read the message or tool details linked to an Agent audit event
+
+**Operation ID:** `getAgentAuditEventMessage`
+
+**Permissions:** Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.
+
+| Action | Resource | Scope |
+| --- | --- | --- |
+| `read_audit` | `agent` | `requested` |
+| `read_audit_content` | `agent` | `requested` |
+
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
+| `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
+| `auditEventId` | path | `string` | Yes | pattern: `^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "aud_019e8451-865d-4daf-a30d-b2be921186ce" |
+
+##### Responses
+
+| Status | Meaning |
+| --- | --- |
+| `200` | OK |
+| `400` | The request does not match the operation contract. |
+| `401` | The caller did not provide valid credentials. |
+| `403` | The caller is not allowed to perform this operation. |
+| `404` | The requested platform resource was not found. |
+| `500` | The platform request could not be completed. |
+| `501` | The selected Driver does not support this operation. |
+| `503` | A required dependency is unavailable. |
+
+**`200` response body:** `application/json`
+
+| Field | Type | Required | Constraints |
+| --- | --- | --- | --- |
+| `data` | `object` | Yes | — |
+| `data.event` | `object` | Yes | — |
+| `data.event.action` | `"openclaw.runtime.turn.started" or "openclaw.runtime.turn.completed" or "openclaw.runtime.tool_content.linked"` | Yes | — |
+| `data.event.actorId` | `string` | No | pattern: `^(prn\|spn)_[a-f0-9-]{36}$` |
+| `data.event.details` | `object or object or object or object` | Yes | — |
+| `data.event.event` | `"runtime_activity"` | Yes | — |
+| `data.event.id` | `string` | Yes | pattern: `^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.event.occurredAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$` |
+| `data.event.outcome` | `"success" or "denied" or "failure"` | Yes | — |
+| `data.event.requestId` | `string` | No | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.message` | `object or object or object` | Yes | — |
+| `meta` | `object` | Yes | — |
+| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+
+Example response
+```json
+{
+  "data": {
+    "event": {
+      "action": "openclaw.runtime.turn.completed",
+      "details": {
+        "agentRevisionId": "rev_123e4567-e89b-42d3-a456-426614174000",
+        "messageId": "7501adc8-16ab-45d7-8ed8-a63bf342629f",
+        "messageLink": "linked",
+        "outcome": "succeeded",
+        "runtimeSource": "openclaw",
+        "sessionId": "123e4567-e89b-42d3-a456-426614174000",
+        "turnId": "0f8a6dad-40e1-4121-8521-676796fdcf83"
+      },
+      "event": "runtime_activity",
+      "id": "aud_019e8451-865d-4daf-a30d-b2be921186ce",
+      "occurredAt": "2026-10-01T11:31:00.000000Z",
+      "outcome": "success"
+    },
+    "message": {
+      "role": "user",
+      "text": "Summarize the release notes."
     }
   },
   "meta": {
@@ -7097,7 +8097,8 @@ Example request
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.configurationKind` | `"agent"` | Yes | — |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.gatewayManagedMode` | `boolean` | Yes | Gateway managed mode requested for this Agent version. It does not report Gateway runtime state. |
 | `data.harness` | `object` | Yes | — |
@@ -7129,6 +8130,9 @@ Example request
 | `data.repositoryCredentials.driver` | `object` | Yes | — |
 | `data.repositoryCredentials.driver.id` | `string` | Yes | min length: 1 |
 | `data.repositoryCredentials.driver.implementation` | `string` | Yes | min length: 1 |
+| `data.repositoryCredentials.grants` | `array<object>` | No | Git repository names and access frozen for this Source-backed revision. |
+| `data.repositoryCredentials.grants[].access` | `"read" or "write"` | Yes | — |
+| `data.repositoryCredentials.grants[].repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.revision` | `integer` | Yes | minimum: 1 |
 | `data.sandboxDriverId` | `string` | No | min length: 1; The Sandbox Driver that provisions this version. Absent when the version runs without a Sandbox, so it has no Sandbox log source and records no policy denials. |
 | `data.secretBindings` | `object<string, object>` | No | max properties: 64; Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: "env"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth. |
@@ -8206,6 +9210,7 @@ Example request
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.credentialSlots[].serverUrl` | `string` | No | — |
 | `data.credentialSlots[].sources` | `array<object>` | Yes | — |
 | `data.credentialSlots[].sources[].id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
@@ -8217,6 +9222,7 @@ Example request
 | `data.plugins[].id` | `string` | Yes | — |
 | `data.plugins[].logoUrl` | `string` | No | — |
 | `data.plugins[].name` | `string` | Yes | — |
+| `data.plugins[].policyScope` | `"enablement_only"` | No | — |
 | `data.plugins[].privacyPolicyUrl` | `string` | No | — |
 | `data.plugins[].remoteId` | `string` | No | — |
 | `data.plugins[].selectableWithoutTools` | `boolean` | No | — |
@@ -8309,6 +9315,7 @@ Read selected Plugin Driver policy capabilities for an active Agent with caller 
 | `data.credentialSlots[].pluginId` | `string` | Yes | — |
 | `data.credentialSlots[].recipient` | `object or object` | No | — |
 | `data.credentialSlots[].releaseSha256` | `string` | Yes | pattern: `^[a-f0-9]{64}$` |
+| `data.credentialSlots[].serverUrl` | `string` | No | — |
 | `data.credentialSlots[].sources` | `array<object>` | Yes | — |
 | `data.credentialSlots[].sources[].id` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.credentialSlots[].sources[].name` | `string` | Yes | — |
@@ -8433,6 +9440,7 @@ Example request
 | `data.id` | `string` | Yes | — |
 | `data.logoUrl` | `string` | No | — |
 | `data.name` | `string` | Yes | — |
+| `data.policyScope` | `"enablement_only"` | No | — |
 | `data.privacyPolicyUrl` | `string` | No | — |
 | `data.remoteId` | `string` | No | — |
 | `data.selectableWithoutTools` | `boolean` | No | — |
@@ -8649,6 +9657,8 @@ List approved repository choices for updating one Agent
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `githubAppClientId` | query | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ccr_423e4567-e89b-42d3-a456-426614174000" |
+| `githubInstallationId` | query | `string` | No | pattern: `^[1-9][0-9]{0,15}$` | "123" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
 
@@ -8673,37 +9683,69 @@ List approved repository choices for updating one Agent
 | `data[].allowedProfiles` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true |
 | `data[].description` | `string` | No | min length: 1; max length: 512 |
 | `data[].displayName` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `data[].githubAccess` | `object` | No | Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
+| `data[].githubAccess` | `object` | No | Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy. |
 | `data[].githubAccess.access` | `"read" or "write"` | Yes | — |
 | `data[].githubAccess.repository` | `string` | Yes | pattern: `^(?!.*\.git$)(?:[a-z0-9][a-z0-9-]{0,38}/)?[a-z0-9][a-z0-9._-]{0,99}$` |
+| `data[].githubSelection` | `object` | No | For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again. |
+| `data[].githubSelection.access` | `"read" or "write"` | Yes | — |
+| `data[].githubSelection.apiLimits` | `object` | No | — |
+| `data[].githubSelection.apiLimits.pull_requests` | `"write"` | Yes | — |
+| `data[].githubSelection.repository` | `string` | Yes | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
+| `data[].githubSelection.review` | `string` | Yes | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `meta` | `object` | Yes | — |
+| `meta.githubInstallations` | `array<object>` | No | For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository. |
+| `meta.githubInstallations[].accountLogin` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
+| `meta.githubInstallations[].clientName` | `string` | Yes | min length: 1; max length: 200 |
+| `meta.githubInstallations[].githubAppClientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `meta.githubInstallations[].githubInstallationId` | `string` | Yes | pattern: `^[1-9][0-9]{0,15}$` |
 | `meta.notConfigured` | `true` | No | Present when the Installation has no repository settings, so no repository credential Driver is selected. `data` is then empty, and Agent save refuses repository bindings with 409 RESOURCE_CONFLICT. |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 
-No readable resources
+Omit both IDs to see the available GitHub accounts
 ```json
 {
   "data": [],
   "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
   }
 }
 ```
 
-Example response
+Send both IDs from one pair to see its repositories
 ```json
 {
   "data": [
     {
       "allowedProfiles": [
-        "read"
+        "github-repository"
       ],
-      "displayName": "Documentation",
-      "repositoryRef": "documentation"
+      "displayName": "example/site",
+      "githubSelection": {
+        "access": "read",
+        "repository": "example/site",
+        "review": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "repositoryRef": "234"
     }
   ],
   "meta": {
+    "githubInstallations": [
+      {
+        "accountLogin": "example",
+        "clientName": "Example App",
+        "githubAppClientId": "ccr_423e4567-e89b-42d3-a456-426614174000",
+        "githubInstallationId": "123"
+      }
+    ],
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
   }
 }
@@ -9438,7 +10480,8 @@ Example request
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -9458,13 +10501,16 @@ Example request
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -9623,7 +10669,8 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.backendId` | `string or null` | Yes | — |
 | `data.configurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source IDs selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
+| `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.desiredRuntimeState` | `"running" or "stopped"` | Yes | — |
 | `data.executionMode` | `"embedded" or "dedicated"` | Yes | — |
@@ -9643,13 +10690,16 @@ Stop one Agent and keep its saved Agent revision and persistent state
 | `data.pluginDriver.id` | `string` | Yes | min length: 1 |
 | `data.pluginDriver.implementation` | `string` | Yes | min length: 1 |
 | `data.plugins` | `PluginDesiredState` | No | Agent plugin selection map. Keys must be 1-253 characters matching ^[A-Za-z0-9._~:@-]{1,253}$. |
-| `data.repositoryAccess` | `object` | No | Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source. |
+| `data.repositoryAccess` | `object` | No | An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository. |
 | `data.repositoryAccess.defaultProfile` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
 | `data.repositoryAccess.githubAppClientId` | `string` | No | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.repositoryAccess.githubInstallationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$` |
 | `data.repositoryAccess.repositories` | `array<object>` | Yes | max items: 16 |
 | `data.repositoryAccess.repositories[].access` | `"read" or "write"` | No | — |
 | `data.repositoryAccess.repositories[].profile` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].repository` | `string` | No | pattern: `^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$`; Canonical lowercase GitHub owner/name without a .git suffix. |
 | `data.repositoryAccess.repositories[].repositoryRef` | `string` | Yes | min length: 1; max length: 128; pattern: `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` |
+| `data.repositoryAccess.repositories[].review` | `string` | No | pattern: `^[a-f0-9]{64}$`; Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change. |
 | `data.sandboxPolicyEditing` | `boolean` | No | — |
 | `data.servicePrincipalId` | `string` | Yes | min length: 1; max length: 200 |
 | `data.status` | `"active" or "deleting"` | Yes | — |
@@ -9856,6 +10906,7 @@ Example request
 ```json
 {
   "kind": "channels",
+  "provider": "slack",
   "query": "engineering",
   "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
 }
@@ -11405,7 +12456,7 @@ Register a credential source
 
 **RegisterCredentialServiceSourceBody (required fields: `name`, `type`, `secret`)**
 
-Register a managed static Source. Optionally supply connectionTemplateId. OCC validates the approved static Template before CredentialService takes custody.
+Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before CredentialService takes custody.
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
@@ -11417,13 +12468,14 @@ Register a managed static Source. Optionally supply connectionTemplateId. OCC va
 
 **RegisterGitHubAppCredentialServiceSourceBody (required fields: `name`, `type`, `clientId`, `repositoryRefs`)**
 
-Register a GitHub App installation Source. Select a registered App client. The Installation's GitHub registry verifies the App and supplies the installation and permissions for the selected repositories. Agent access requires a separate grant.
+Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; OCC registration ID of the GitHub App client. |
+| `clientId` | `string` | Yes | pattern: `^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`; Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt. |
+| `installationId` | `string` | No | pattern: `^[1-9][0-9]{0,15}$`; For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source. |
 | `name` | `string` | Yes | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
-| `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; Repository references approved for this Namespace in the GitHub registry. |
+| `repositoryRefs` | `array<string>` | Yes | min items: 1; max items: 16; unique items: true; For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references. |
 | `type` | `"github-app-installation"` | Yes | — |
 
 Example request
@@ -12102,7 +13154,7 @@ List exact Namespace IAM Roles
 | `data[].name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data[].namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data[].permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit"` | Yes | — |
+| `data[].permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
 | `data[].permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "secret" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -12170,7 +13222,7 @@ Create an immutable Namespace IAM Role
 | --- | --- | --- | --- |
 | `name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit"` | Yes | — |
+| `permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
 | `permissions[].resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "secret" or "service_account"` | Yes | — |
 
 Example request
@@ -12210,7 +13262,7 @@ Example request
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
 | `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "secret" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -12313,7 +13365,7 @@ Get an exact Namespace IAM Role
 | `data.name` | `string` | No | min length: 1; max length: 200; pattern: `^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$` |
 | `data.namespaceId` | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `data.permissions` | `array<object>` | Yes | min items: 1; max items: 64 |
-| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit"` | Yes | — |
+| `data.permissions[].action` | `"create" or "read" or "update" or "delete" or "deploy" or "operate" or "administer" or "read_logs" or "manage_policy" or "read_audit" or "publish_plugins" or "read_audit_content"` | Yes | — |
 | `data.permissions[].resourceKind` | `"installation" or "namespace" or "configuration" or "preset" or "service_account" or "secret" or "agent" or "agent_revision" or "credential_source" or "sandbox_policy"` | Yes | — |
 | `meta` | `object` | Yes | — |
 | `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
@@ -12651,6 +13703,7 @@ Create a reusable Namespace-owned Agent Preset
 | `template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `template.agent` | `object` | No | — |
 | `template.agent.backendId` | `SafeJsonValue` | No | — |
+| `template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -12777,6 +13830,7 @@ Example request
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -12965,6 +14019,7 @@ Read one exact Namespace-owned Preset
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13107,6 +14162,7 @@ Update a Preset without changing existing Agents
 | `template` | `object` | No | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `template.agent` | `object` | No | — |
 | `template.agent.backendId` | `SafeJsonValue` | No | — |
+| `template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `template.agent.initialWorkspaceFiles` | `object` | No | — |
@@ -13233,6 +14289,7 @@ Example request
 | `data.template` | `object` | Yes | Reusable partial Agent launch settings. Scalar values may use {{ vars.name }}. Admission validates template syntax and credential boundaries. Ordinary creation APIs validate concrete launch settings. |
 | `data.template.agent` | `object` | No | — |
 | `data.template.agent.backendId` | `SafeJsonValue` | No | — |
+| `data.template.agent.credentialSources` | `SafeJsonValue` | No | — |
 | `data.template.agent.executionMode` | `SafeJsonValue` | No | — |
 | `data.template.agent.harnessAuth` | `SafeJsonValue` | No | — |
 | `data.template.agent.initialWorkspaceFiles` | `object` | No | — |

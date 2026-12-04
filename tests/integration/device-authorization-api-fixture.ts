@@ -8,8 +8,8 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { OccLogger } from "../../apps/controller/src/logging.ts";
@@ -67,8 +67,6 @@ export async function createFixture(
   let runtime: Awaited<ReturnType<typeof loadInstallationFile>> = undefined;
   if (native) {
     const configuration = buildSandboxInstallation();
-    Reflect.deleteProperty(configuration.drivers, "credential_gateway");
-    Reflect.deleteProperty(configuration.backend[0]?.drivers ?? {}, "credential_gateway");
     Object.assign(configuration.drivers, { credential_service: { id: "occ", configuration: {} } });
     if (ceiling !== undefined) {
       Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");

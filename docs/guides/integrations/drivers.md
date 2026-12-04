@@ -15,8 +15,11 @@ to find the required settings.
 
 ## Configure managed credential delivery
 
-Use bundled Kubernetes Compute and add OCC CredentialService under `drivers` in the
-trusted Installation configuration.
+Use bundled Kubernetes Compute. For OpenShell custody, follow the
+[Gateway and Backend setup](../../reference/credential-sources/openshell.md#configure-the-installation).
+
+For OCC custody, add this selection under `drivers` in the trusted Installation
+configuration.
 
 ```yaml
 credential_service:
@@ -24,8 +27,8 @@ credential_service:
   configuration: {}
 ```
 
-Set `drivers.sandbox` to the bundled OpenShell Sandbox and bind it to the
-[OpenShell Backend](../../reference/backends.md#openshell-gateway). The Sandbox
+For either choice, set `drivers.sandbox` to the bundled OpenShell Sandbox and
+bind it to the [OpenShell Backend](../../reference/backends.md#openshell-gateway). The Sandbox
 registration supplies native Credential Proxy delivery. Leave the separate
 legacy `credential_proxy` selection unset for this workflow.
 
@@ -49,6 +52,9 @@ protected metadata and repository exchanges; do not select it for new workflows.
 | [Docker/Podman Compute](../../reference/drivers/docker-compute.md)            | Run the local Compose control plane for development.                                                         | Current Agent authentication cannot deploy new Agents with this Driver. Use Kubernetes for local Agent deployment.                                      |
 | [OpenShell Sandbox](../../reference/drivers/openshell-sandbox.md)             | Run a dedicated Harness in a Sandbox.                                                                        | Development integration; verify the required gateway and supervisor capabilities for the selected delivery path.                                        |
 | [OCC CredentialService](../../reference/credential-sources/managed-static.md) | Hold managed Sources and their credentials.                                                                  | Check [current Source support](../../reference/credential-sources.md#implementation-status) before selecting this Driver.                               |
+| [OpenShell CredentialService][openshell-custody]                              | Store managed credentials in Workspace Providers and Secrets.                                                | Requires a fixed authenticated HTTPS Gateway and exclusive Workspace ownership. Check the paired Sandbox's production isolation limits.                 |
+
+[openshell-custody]: ../../reference/credential-sources/openshell.md
 
 The [Compute comparison](../../reference/drivers/compute-matrix.md) distinguishes
 individual implementation capabilities from an Agent deployment that can

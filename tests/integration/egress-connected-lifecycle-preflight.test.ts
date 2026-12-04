@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { connect, Socket } from "node:net";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { openShellExchangeCapabilities as capabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
+import { openShellExchangeCapabilities as capabilities } from "../../apps/controller/src/backends/openshell/supervisor-middleware/exchange-capabilities.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/state/postgres-state.ts";
 import { record } from "../helpers/egress-observation-values.ts";
 import { safeConnectedFailure } from "../helpers/egress-connected-failure.ts";

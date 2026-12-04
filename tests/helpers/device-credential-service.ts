@@ -5,7 +5,7 @@ import type { PlatformStateStore, OpenClawController } from "../../packages/occ/
 import type { SecretDriver } from "../../packages/contracts/src/index.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/credential-service/oauth-connection.ts";
 import { refreshCodexOAuthGrant } from "../../apps/controller/src/drivers/credential-service/codex-device-authorization.ts";
-import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 
 export const DEVICE_ACCOUNT_ID = "workspace-fixture";
 

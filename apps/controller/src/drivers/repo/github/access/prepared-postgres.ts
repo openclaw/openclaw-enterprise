@@ -13,7 +13,6 @@ import type {
 import {
   preparedGitHubLive as live,
   preparedGitHubRejectedMaterialMatch,
-  readPreparedGitHubMetadata,
 } from "@openclaw-enterprise/occ";
 import type {
   PostgresClient,
@@ -325,12 +324,6 @@ export class PreparedGitHubPostgres {
         [key],
       );
       return admission;
-    });
-  }
-
-  async metadata(source: Source): ReturnType<typeof readPreparedGitHubMetadata> {
-    return this.transaction(async (c) => {
-      return readPreparedGitHubMetadata(c, source, this.issuerAuthority);
     });
   }
 

@@ -2,6 +2,8 @@ import {
   enterManualModel,
   openAdvancedSettings,
   waitForLiveControls,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -39,6 +41,35 @@ const feedbackClass = (page: Page) =>
     .evaluate((node) =>
       node.className === "status" ? node.getAttribute("data-tone") : node.className,
     );
+
+function jsonErrorVisibility(node: HTMLTextAreaElement, actionsSelector?: string) {
+  let visibleBottom = window.innerHeight;
+  if (actionsSelector) {
+    const actions = document.querySelector(actionsSelector);
+    if (!actions) {
+      throw new Error(`Missing sticky actions: ${actionsSelector}`);
+    }
+    visibleBottom = Math.min(visibleBottom, actions.getBoundingClientRect().top);
+  }
+  const { paddingTop, lineHeight } = getComputedStyle(node);
+  const clientTop = node.getBoundingClientRect().top + node.clientTop;
+  const firstLineTop = clientTop + Number.parseFloat(paddingTop) - node.scrollTop;
+  const firstLineBottom = firstLineTop + Number.parseFloat(lineHeight);
+  const diagnostic = document.getElementById("configuration-json-error")!.getBoundingClientRect();
+  return {
+    selection: [node.selectionStart, node.selectionEnd],
+    firstLineVisible:
+      node.scrollTop === 0 &&
+      firstLineTop >= Math.max(0, clientTop) &&
+      firstLineBottom <= Math.min(visibleBottom, clientTop + node.clientHeight),
+    diagnosticVisible:
+      diagnostic.height > 0 &&
+      diagnostic.top >= 0 &&
+      diagnostic.bottom <= visibleBottom &&
+      diagnostic.left >= 0 &&
+      diagnostic.right <= document.documentElement.clientWidth,
+  };
+}
 
 async function openEditor(
   page: Page,
@@ -99,6 +130,43 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
   assert.equal(await json.inputValue(), draft);
   assert.equal(patches, 0);
 
+  // A curly quote deep in a pasted list gives a longer repair instruction in a narrow window.
+  await page.setViewportSize({ width: 320, height: 480 });
+  const labels = Array.from({ length: 48 }, (_, index) => `"intake-queue-${index + 1}"`);
+  const listDraft = corrected.replace(
+    '"marker": "corrected"',
+    `"marker": "corrected", "routingLabels": [${labels.join(", ")}, "manual-review"]`,
+  );
+  const pasted = listDraft.replace('"manual-review"', '“manual-review"');
+  const quote = pasted.indexOf("“");
+  assert.ok(quote >= 0);
+  await json.fill(pasted);
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Tab");
+  assert.equal(await save.evaluate((node) => node === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await error.getByText(/curly quote “.*straight quote/u).waitFor();
+  await nextFrames(page);
+  assert.equal(patches, 0);
+  assert.equal(await json.inputValue(), pasted);
+  assert.equal(await focusedId(page), "configuration-json");
+  assert.deepEqual(
+    await json.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
+    [quote, quote],
+  );
+  // Measure the rendered lines before typing can scroll the field.
+  const instructionVisible = await error.evaluate((node) => {
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    const bounds = text.getBoundingClientRect();
+    return bounds.height > 0 && bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+  });
+  assert.ok(instructionVisible, "the full repair instruction is visible before typing");
+  await page.keyboard.press("Delete");
+  await page.keyboard.type('"');
+  assert.equal(await json.inputValue(), listDraft);
+  assert.equal(await error.isHidden(), true);
+
   // Save from the end of the draft so focus alone cannot leave the first line in view.
   for (const viewport of [
     { width: 1440, height: 900 },
@@ -115,38 +183,31 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
     await page.keyboard.press("Tab");
     assert.equal(await save.evaluate((node) => node === document.activeElement), true);
     await page.keyboard.press("Enter");
-    await error.getByText("Invalid JSON at line 1, column 2. Enter a valid JSON object.").waitFor();
+    const syntaxMessage = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
+    await error.getByText(syntaxMessage).waitFor();
     assert.equal(await focusedId(page), "configuration-json");
     assert.equal(await json.inputValue(), syntaxDraft);
     assert.equal(patches, 0);
 
-    const visible = await json.evaluate((node: HTMLTextAreaElement) => {
-      const { paddingTop, lineHeight } = getComputedStyle(node);
-      const clientTop = node.getBoundingClientRect().top + node.clientTop;
-      const firstLineTop = clientTop + Number.parseFloat(paddingTop) - node.scrollTop;
-      const firstLineBottom = firstLineTop + Number.parseFloat(lineHeight);
-      const diagnostic = document
-        .getElementById("configuration-json-error")!
-        .getBoundingClientRect();
-      return {
-        selection: [node.selectionStart, node.selectionEnd],
-        firstLineVisible:
-          node.scrollTop === 0 &&
-          firstLineTop >= Math.max(0, clientTop) &&
-          firstLineBottom <= Math.min(window.innerHeight, clientTop + node.clientHeight),
-        diagnosticVisible:
-          diagnostic.height > 0 &&
-          diagnostic.top >= 0 &&
-          diagnostic.bottom <= window.innerHeight &&
-          diagnostic.left >= 0 &&
-          diagnostic.right <= document.documentElement.clientWidth,
-      };
-    });
+    const visible = await json.evaluate(jsonErrorVisibility);
     assert.deepEqual(
       visible,
       { selection: [1, 1], firstLineVisible: true, diagnosticVisible: true },
       `the first line and the full diagnostic are visible together at ${viewport.width}×${viewport.height}`,
     );
+
+    if (viewport.width === 1440) {
+      await page.setViewportSize({ width: 761, height: 513 });
+      await nextFrames(page);
+      assert.equal(await focusedId(page), "configuration-json");
+      assert.equal(await json.inputValue(), syntaxDraft);
+      assert.equal(await error.textContent(), syntaxMessage);
+      assert.equal(patches, 0);
+      const resized = await json.evaluate(jsonErrorVisibility);
+      assert.deepEqual(resized.selection, visible.selection);
+      assert.equal(resized.firstLineVisible, true, "Configuration keeps the caret line visible");
+      assert.equal(resized.diagnosticVisible, true, "Configuration keeps the error visible");
+    }
 
     // Repair from the caret, without moving focus or scrolling to the diagnostic.
     await page.keyboard.press("Delete");
@@ -262,7 +323,7 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await enterManualModel(page, "unused-json-feedback-key", "gpt-4.1");
   await page.getByLabel("Agent name").fill("JSON feedback Agent");
   await openAdvancedSettings(page);
@@ -272,13 +333,16 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   const model = page.getByLabel("Model ID", { exact: true });
 
   // Establish normal Tab focus on this form before comparing syntax and shape failures.
+  await openCreateTab(page, "basics");
   await model.fill("gpt-5.4");
   await model.press("Tab");
   await nextFrames(page);
   const normalFocus = await page.evaluateHandle(() => document.activeElement);
   assert.notEqual(await focusedId(page), "configuration-json");
   for (const draft of ["{ invalid", "[]"]) {
+    await openCreateTab(page, "configuration");
     await json.fill(draft);
+    await openCreateTab(page, "basics");
     await model.fill("gpt-4.1");
     await model.press("Tab");
     await nextFrames(page);
@@ -298,7 +362,44 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   // Valid JSON syntax can still contain a number that serialization would replace with null.
   const overflow = template.replace(/^\s*\{/, '{"metadata":{"thresholds":[1,-1e400,3]},');
   assert.notEqual(overflow, template);
+  const originalViewport = page.viewportSize();
+  assert.ok(originalViewport);
+  await openCreateTab(page, "configuration");
+  // Enlarge the editor using Chromium's native resize grip before shortening the window.
+  await json.scrollIntoViewIfNeeded();
+  const beforeResize = await json.boundingBox();
+  assert.ok(beforeResize);
+  const gripX = beforeResize.x + beforeResize.width - 4;
+  const gripY = beforeResize.y + beforeResize.height - 4;
+  await page.mouse.move(gripX, gripY);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(gripX, gripY + 24, { steps: 4 });
+  } finally {
+    await page.mouse.up();
+  }
+  const resizedHeight = await json.evaluate((node) => node.getBoundingClientRect().height);
+  assert.ok(resizedHeight > beforeResize.height, "the native resize grip enlarges the editor");
+
+  // Just above the compact navigation breakpoint, the sidebar makes the error wrap.
+  const splitViewport = { width: 761, height: 513 };
+  await page.setViewportSize(splitViewport);
   await json.fill(overflow);
+  // A number-range error has no caret location. Keep the user's selection on the first line.
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Shift+ArrowRight");
+  const editorView = (node: HTMLTextAreaElement) => ({
+    scrollTop: node.scrollTop,
+    height: node.clientHeight,
+  });
+  const beforeError = await json.evaluate(editorView);
+  const firstLineSelection = [0, 1];
+  assert.deepEqual(
+    await json.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
+    firstLineSelection,
+  );
+  // Model ID is on Basics; the editor keeps its selection while its tab is hidden.
+  await openCreateTab(page, "basics");
   await model.fill("gpt-4.1");
   await model.press("Tab");
   await jsonError
@@ -308,12 +409,32 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
     .waitFor();
   assert.equal(await focusedId(page), "configuration-json");
   assert.equal(await json.inputValue(), overflow);
+  const { selection, diagnosticVisible } = await json.evaluate(
+    jsonErrorVisibility,
+    "#create-agent-form ~ .form-actions",
+  );
+  const editor = await json.boundingBox();
+  assert.deepEqual(await json.evaluate(editorView), beforeError);
+  assert.deepEqual(
+    { selection, editorTopVisible: editor !== null && editor.y >= 0, diagnosticVisible },
+    { selection: firstLineSelection, editorTopVisible: true, diagnosticVisible: true },
+    `Create Agent keeps the selection and shows the editor and number error above its actions at ${splitViewport.width}×${splitViewport.height}`,
+  );
+  await page.setViewportSize(originalViewport);
+  assert.equal(
+    await json.evaluate((node) => node.getBoundingClientRect().height),
+    resizedHeight,
+    "the editor returns to the user's chosen height when the window has room",
+  );
   for (const name of ["Choose a model from the list", "Enter model ID manually"]) {
+    // The JSON message selected the Configuration tab; the model buttons are on Basics.
+    await openCreateTab(page, "basics");
     await page.getByRole("button", { name, exact: true }).click();
     assert.equal(await focusedId(page), "configuration-json");
     assert.equal(await json.inputValue(), overflow);
   }
   await json.fill(overflow.replace("-1e400", "-1.5e2"));
+  await openCreateTab(page, "basics");
   await model.fill("gpt-5.4");
   await model.press("Tab");
   await nextFrames(page);
@@ -321,11 +442,14 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   assert.partialDeepStrictEqual(corrected, { metadata: { thresholds: [1, -150, 3] } });
   assert.equal(await jsonError.isHidden(), true);
   assert.equal(await normalFocus.evaluate((node) => node === document.activeElement), true);
+  await openCreateTab(page, "configuration");
   await json.fill(template);
+  await openCreateTab(page, "basics");
   await model.fill("gpt-4.1");
   await model.press("Tab");
 
   // A stray closing brace after the object is located (finding 1939).
+  await openCreateTab(page, "configuration");
   await json.fill(`${template}}`);
   await page.getByRole("button", { name: "Create Agent" }).click();
   const lines = template.split("\n");
@@ -342,6 +466,78 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   assert.deepEqual(JSON.parse(await json.inputValue()), JSON.parse(template));
   assert.equal(await jsonError.isHidden(), true);
   assert.equal(await json.getAttribute("aria-invalid"), null);
+
+  // Submit from the end of the draft. The very next key should repair the earlier typo.
+  const misplacedComma = template.replace(/^\s*\{/, "$&,");
+  assert.notEqual(misplacedComma, template);
+  const commaOffset = misplacedComma.indexOf(",");
+  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  const shortViewport = { width: 1024, height: 360 };
+  const actions = "#create-agent-form ~ .form-actions";
+  const repairVisible = {
+    selection: [commaOffset, commaOffset],
+    firstLineVisible: true,
+    diagnosticVisible: true,
+  };
+  for (const [viewport, shrink] of [
+    [originalViewport, false],
+    [shortViewport, false],
+    [originalViewport, true],
+  ] as const) {
+    await page.setViewportSize(viewport);
+    await json.fill(misplacedComma);
+    await json.press("Control+End");
+    await create.press("Enter");
+    await jsonError
+      .getByText("Invalid JSON at line 1, column 2. Enter a valid JSON object.", { exact: true })
+      .waitFor();
+    assert.equal(await focusedId(page), "configuration-json");
+    assert.equal(await json.inputValue(), misplacedComma);
+    assert.deepEqual(
+      await json.evaluate(jsonErrorVisibility, actions),
+      repairVisible,
+      `Create Agent shows the caret line and full diagnostic above its actions at ${viewport.width}×${viewport.height}`,
+    );
+    if (shrink) {
+      // Resizing without touching the editor must leave the same repair visible and focused.
+      await page.setViewportSize(shortViewport);
+      await nextFrames(page);
+      assert.equal(await focusedId(page), "configuration-json");
+      assert.deepEqual(
+        await json.evaluate(jsonErrorVisibility, actions),
+        repairVisible,
+        "Create Agent keeps the caret line and full diagnostic visible when the window shrinks",
+      );
+    }
+    await page.keyboard.press("Delete");
+    assert.equal(await json.inputValue(), template, "one Delete repairs the misplaced comma");
+    assert.equal(await jsonError.isHidden(), true);
+    assert.equal(await page.getByLabel("Agent name").inputValue(), "JSON feedback Agent");
+  }
+  await page.setViewportSize(originalViewport);
+
+  // A range error preserves the user's selection, even on the last line of a long draft.
+  const longDraft = overflow.trimEnd();
+  await json.fill(longDraft);
+  await json.press("Control+End");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await create.press("Enter");
+  for (const viewport of [originalViewport, shortViewport, { width: 320, height: 480 }]) {
+    await page.setViewportSize(viewport);
+    await nextFrames(page);
+    assert.equal(await focusedId(page), "configuration-json");
+    assert.equal((await json.evaluate(jsonErrorVisibility, actions)).diagnosticVisible, true);
+    const end = await json.evaluate((node: HTMLTextAreaElement) => ({
+      selection: [node.selectionStart, node.selectionEnd, node.selectionDirection],
+      extent: node.scrollHeight - node.clientHeight,
+      remaining: node.scrollHeight - node.scrollTop - node.clientHeight,
+      lineHeight: Number.parseFloat(getComputedStyle(node).lineHeight),
+    }));
+    assert.deepEqual(end.selection, [longDraft.length - 1, longDraft.length, "backward"]);
+    assert.ok(end.extent > 0, "the draft scrolls inside the editor");
+    assert.ok(end.remaining < end.lineHeight, "the selected last line stays inside the editor");
+  }
+  await page.setViewportSize(originalViewport);
 
   // The selected model under the OpenAI prefix, which Codex does not run: the primary-model
   // mismatch, the most common one (finding 1951).

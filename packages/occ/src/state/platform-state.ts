@@ -1,3 +1,5 @@
+import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
+import { connectionCallbackPath, matchesOAuthTemplate } from "../oauth-template.ts";
 import type { SelectedPluginBinding } from "../plugin-credential-bindings.ts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -30,7 +32,11 @@ import type {
   CredentialSourceRepository,
 } from "../ports/credential-sources.ts";
 import type { InstallationRepository } from "../ports/installations.ts";
-import type { PersistedNamespace, NamespaceRepository } from "../ports/namespaces.ts";
+import {
+  publicNamespaceShape,
+  type NamespaceRepository,
+  type PersistedNamespace,
+} from "../ports/namespaces.ts";
 import type { PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformStateStore } from "../ports/platform-state-store.ts";
 import type { OAuthTokenCustody, OAuthCredentialRepository } from "../ports/oauth-credentials.ts";
@@ -44,15 +50,20 @@ import type { ServiceAccountRepository } from "../ports/service-accounts.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type { PresetReadRepository, PresetRepository } from "../ports/presets.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import { cancelledDeviceAuthorization } from "../device-authorization.ts";
 import { repositoryRemovalWorkKey } from "../repository-withdrawal.ts";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   isCanonicalRepositoryGrantList,
+  isDirectCredentialSourceRequest,
   assertExecutionAdmission,
   validateConnectionTemplateDestinations,
   MAX_AGENT_CREDENTIAL_SOURCES,
   normalizeAgentNetworkProxy,
+  validRequestPath,
 } from "@openclaw-enterprise/contracts";
 import { memoryEgressSendReceipts } from "./egress-send-receipts.ts";
 import type { StoredSendReceipt } from "../egress-send-receipts.ts";
@@ -107,6 +118,7 @@ import type {
   PluginDriverIdentity,
   PluginApprovers,
   Preset,
+  InspectedPluginPackage,
   Secret,
   SecretBindings,
   ServiceAccount,
@@ -117,6 +129,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   normalizeInitialWorkspaceFiles,
+  namespaceRoleMayGrant,
   normalizeWorkspaceDefaultsId,
   normalizePluginDesiredState,
   normalizePluginApprovers,
@@ -391,7 +404,7 @@ export async function assertRevisionAuthAvailable(
       readonly connectionTemplateId?: string;
     }[]
   >,
-): Promise<void> {
+): Promise<CredentialSourceSnapshot["connectionTemplate"]> {
   const snapshots: CredentialSourceSnapshot[] = [...(revision.credentialSources ?? [])];
   if (revision.harnessAuth?.method === "credential_source") {
     snapshots.push(revision.harnessAuth);
@@ -452,6 +465,19 @@ export async function assertRevisionAuthAvailable(
       );
     }
   }
+  if (revision.harnessAuth?.method !== "credential_source") {
+    return;
+  }
+  const { sourceId } = revision.harnessAuth;
+  const modelTemplate = revision.credentialSources?.find(
+    (snapshot) => snapshot.sourceId === sourceId,
+  )?.connectionTemplate;
+  if (sources.get(sourceId)?.connectionTemplateId !== undefined && !modelTemplate) {
+    throw new ScopeViolationError(
+      "The AgentRevision is missing the model Connection Template snapshot.",
+    );
+  }
+  return modelTemplate;
 }
 
 /** In-memory mirror of `agents_harness_credential_source_listed`. */
@@ -496,6 +522,34 @@ export function credentialSourcesMatch(
   const explicit = (owner.credentialSources ?? []).map(({ sourceId }) => sourceId);
   const frozen = (revision.credentialSources ?? []).map(({ sourceId }) => sourceId);
   if (!explicit.every((sourceId, index) => frozen[index] === sourceId)) {
+    return false;
+  }
+  const modelSourceId =
+    owner.harnessAuth?.method === "credential_source" ? owner.harnessAuth.sourceId : undefined;
+  const expectedDirect = new Map<string, string>();
+  for (const entry of owner.credentialSources ?? []) {
+    if (entry.environment === undefined) {
+      continue;
+    }
+    if (entry.sourceId === modelSourceId || expectedDirect.has(entry.sourceId)) {
+      return false;
+    }
+    expectedDirect.set(entry.sourceId, entry.environment);
+  }
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind !== "credential_source") {
+      continue;
+    }
+    if (
+      binding.sourceRef.namespaceId !== owner.namespaceId ||
+      binding.consumer.sourceId !== binding.sourceRef.id ||
+      expectedDirect.get(binding.consumer.sourceId) !== binding.projection.environment ||
+      !expectedDirect.delete(binding.consumer.sourceId)
+    ) {
+      return false;
+    }
+  }
+  if (expectedDirect.size !== 0) {
     return false;
   }
   const bindings = (revision.credentialDeployment?.bindings ?? []).filter(
@@ -567,7 +621,7 @@ function matchesGitHubRepositoryGrants(
     source?.ownerCapability !== "credential_service" ||
     source.type !== "github-app-installation" ||
     source.state !== "ready" ||
-    source.clientId !== access.githubAppClientId ||
+    source.credentialClientId !== access.githubAppClientId ||
     revision.harnessAuth.method !== "credential_source" ||
     source.credentialServiceInstanceId !== revision.harnessAuth.credentialServiceInstanceId
   ) {
@@ -698,6 +752,7 @@ export function validStandaloneCredentialDeployment(
   let modelBindings = 0;
   let repositoryBinding = false;
   const pluginConsumers = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const binding of policy.bindings) {
     const snapshot = snapshots.find(({ sourceId }) => sourceId === binding.sourceRef.id);
     if (
@@ -740,6 +795,31 @@ export function validStandaloneCredentialDeployment(
         return false;
       }
       pluginConsumers.add(key);
+    } else if (binding.consumer.kind === "credential_source") {
+      const injection = policy.injectionPolicies.find(
+        ({ bindingRef }) => bindingRef === binding.bindingRef,
+      );
+      if (
+        (snapshot.sourceType !== "static" && snapshot.sourceType !== "oauth2-refresh-token") ||
+        !snapshot.connectionTemplate ||
+        binding.consumer.sourceId !== snapshot.sourceId ||
+        (auth.method === "credential_source" && snapshot.sourceId === auth.sourceId) ||
+        // Shape only: the reserved-name lists follow the OpenClaw pin, so a stored revision
+        // must stay readable after a later pin reserves its name. Admission applies the rule.
+        binding.projection.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(binding.projection.environment) ||
+        credentialSourceConsumers.has(binding.consumer.sourceId) ||
+        !injection ||
+        injection.allowedRequests.length === 0 ||
+        injection.allowedRequests.some(
+          (request) =>
+            !isDirectCredentialSourceRequest(request) ||
+            !validRequestPath(request.requestPolicy?.path ?? "", true),
+        )
+      ) {
+        return false;
+      }
+      credentialSourceConsumers.add(binding.consumer.sourceId);
     } else if (binding.consumer.kind === "repository") {
       repositoryBinding = true;
     } else {
@@ -860,6 +940,19 @@ interface IAMSubjectSource {
   readonly resolve: ((identityId: string) => Identity | undefined) | undefined;
 }
 
+type ClientRegistration = Readonly<StoredCredentialClient> & {
+  readonly registrationState: "reserved" | "failed" | "published" | "teardown";
+  readonly cleanupAfter?: string;
+};
+
+function storedClient({
+  cleanupAfter: _cleanup,
+  registrationState: _state,
+  ...client
+}: ClientRegistration) {
+  return immutableCopy(client);
+}
+
 interface PlatformSnapshot {
   readonly egressSendReceipts: Map<string, StoredSendReceipt>;
   installation: Readonly<Installation> | undefined;
@@ -867,15 +960,17 @@ interface PlatformSnapshot {
   readonly namespaces: Map<string, Readonly<PersistedNamespace>>;
   readonly configurations: Map<string, Readonly<ConfigurationOwnership>>;
   readonly connectionTemplates: Map<string, Readonly<ConnectionTemplate>>;
-  readonly clientRegistrations: Map<
-    string,
-    Readonly<StoredCredentialClient> & { cleanupAfter?: string }
-  >;
+  readonly clientRegistrations: Map<string, ClientRegistration>;
   readonly connectionTemplateVersions: Map<string, Readonly<ConnectionTemplateVersion>>;
   readonly connectionTokenCustody: Map<string, Readonly<OAuthTokenCustody>>;
   readonly presets: Map<string, Readonly<Preset>>;
+  readonly pluginReleases: Map<
+    string,
+    { namespaceId: string; actorId: string; release: Readonly<InspectedPluginPackage> }
+  >;
   readonly authenticationStates: Map<string, AuthenticationState>;
   readonly secrets: Map<string, Readonly<Secret>>;
+  readonly gitCleanup: Map<string, number>;
   readonly credentialSources: Map<string, Readonly<CredentialSource>>;
   readonly credentialPolicyReductions: Map<string, CredentialPolicyReductionState>;
   readonly credentialWithdrawals: Map<string, Readonly<StoredCredentialWithdrawal>>;
@@ -1037,6 +1132,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     connectionTemplateVersions: new Map(snapshot.connectionTemplateVersions),
     connectionTokenCustody: new Map(snapshot.connectionTokenCustody),
     presets: copyStoredMap(snapshot.presets),
+    pluginReleases: new Map(snapshot.pluginReleases),
     authenticationStates: new Map(snapshot.authenticationStates),
     secrets: copyStoredMap(snapshot.secrets),
     egressRejected: new Set(snapshot.egressRejected),
@@ -1045,6 +1141,7 @@ function cloneSnapshot(snapshot: PlatformSnapshot): PlatformSnapshot {
     egressInstallations: copyStoredMap(snapshot.egressInstallations),
     credentialPolicyReductions: new Map(snapshot.credentialPolicyReductions),
     credentialWithdrawals: copyStoredMap(snapshot.credentialWithdrawals),
+    gitCleanup: new Map(snapshot.gitCleanup),
     credentialSources: copyStoredMap(snapshot.credentialSources),
     serviceAccounts: copyStoredMap(snapshot.serviceAccounts),
     agents: copyStoredMap(snapshot.agents),
@@ -1079,14 +1176,10 @@ function iamPolicyKey(namespaceId: string, id: string): string {
 }
 
 /**
- * Namespace IAM Roles may grant only `read` on the `namespace` kind. Any other
- * action would let a Namespace-targeted binding authorize Namespace lifecycle
- * operations such as deletion.
+ * Keep Namespace creation and deletion outside delegated Namespace Roles.
  */
-export function namespaceRoleGrantsBeyondRead(role: Pick<Role, "permissions">): boolean {
-  return role.permissions.some(
-    (permission) => permission.resourceKind === "namespace" && permission.action !== "read",
-  );
+export function namespaceRoleGrantsLifecycleAccess(role: Pick<Role, "permissions">): boolean {
+  return role.permissions.some((permission) => !namespaceRoleMayGrant(permission));
 }
 
 /**
@@ -1451,13 +1544,13 @@ function assertCredentialSource(source: CredentialSource): void {
     : (source.type === "static" ||
         source.type === "oauth2-refresh-token" ||
         (source.type === "github-app-installation" &&
-          typeof source.clientId === "string" &&
+          typeof source.credentialClientId === "string" &&
           /^ccr_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-            source.clientId,
+            source.credentialClientId,
           ) &&
           validGitHubAppSourceScope(source.scope))) &&
       typeof source.credentialServiceInstanceId === "string" &&
-      (source.state === "ready" || source.state === "deleting");
+      (source.type !== "static" || source.state === "ready" || source.state === "deleting");
   if (
     !credentialSourceIdentifier.test(source.id) ||
     !namespaceIdentifier.test(source.namespaceId) ||
@@ -1511,27 +1604,9 @@ function updateOAuthConsent(
     Pick<OAuthSourceConsent, "grantedScopes" | "revocationRequestedBy" | "revokedAt">
   >,
 ): OAuthCredentialSource {
-  const common = {
-    id: source.id,
-    namespaceId: source.namespaceId,
-    name: source.name,
-    type: source.type,
-    ownerCapability: source.ownerCapability,
-    credentialServiceInstanceId: source.credentialServiceInstanceId,
-    state: source.state,
-    createdAt: source.createdAt,
-  };
-  if (source.consent.kind === "connection_template") {
-    if (source.connectionTemplateId === undefined) {
-      throw new ResourceStateConflictError("The OAuth Source requires its approved Template.");
-    }
-    return {
-      ...common,
-      connectionTemplateId: source.connectionTemplateId,
-      consent: { ...source.consent, ...update },
-    };
-  }
-  return { ...common, consent: { ...source.consent, ...update } };
+  const updated = { ...source };
+  updated.consent = { ...source.consent, ...update };
+  return updated;
 }
 
 function namespaceResourceExists(
@@ -1620,19 +1695,32 @@ function repositories(
     holdIAMConfiguration: async () => undefined,
   };
 
+  // The public read projection omits persistence-only facts the stored row carries, matching the
+  // column list of the PostgreSQL public reads.
+  function publicNamespace(namespace: Readonly<PersistedNamespace>) {
+    return publicNamespaceShape(namespace);
+  }
+
   const namespaces: NamespaceRepository = {
     findNamespace: async (namespaceId) => {
       const namespace = snapshot.namespaces.get(namespaceId);
       return namespace !== undefined && namespace.deletedAt === undefined
-        ? immutableCopy(namespace)
+        ? publicNamespace(namespace)
         : undefined;
     },
     listNamespaces: async () =>
       Object.freeze(
         Array.from(snapshot.namespaces.values())
           .filter((namespace) => namespace.deletedAt === undefined)
-          .map((namespace) => immutableCopy(namespace)),
+          .map((namespace) => publicNamespace(namespace)),
       ),
+    findNamespaceRecord: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      return namespace !== undefined && namespace.deletedAt === undefined
+        ? // Mirror the column default: a row that never recorded participant effects reads false.
+          immutableCopy({ participantsRan: false, ...namespace })
+        : undefined;
+    },
     createNamespace: async (namespace) => {
       assertInitialized(snapshot);
       const key = namespace.id;
@@ -1678,7 +1766,8 @@ function repositories(
       ) {
         return undefined;
       }
-      return immutableCopy(namespace);
+      // Mirror the column default so the one-shot delete decision sees the same record shape.
+      return immutableCopy({ participantsRan: false, ...namespace });
     },
     hasAgents: async (namespaceId) =>
       namespaceResourceExists(snapshot.agents.values(), namespaceId),
@@ -1721,9 +1810,20 @@ function repositories(
       if (!allowed) {
         throw new ScopeViolationError("The Namespace lifecycle transition is invalid.");
       }
-      const saved = immutableCopy({ ...namespace, status: next });
+      const saved = immutableCopy({
+        ...namespace,
+        status: next,
+      });
       snapshot.namespaces.set(key, saved);
       return saved;
+    },
+    noteParticipantsRan: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      if (namespace === undefined || namespace.deletedAt !== undefined) {
+        return;
+      }
+      // Idempotent: recording the fact never clears it.
+      snapshot.namespaces.set(namespaceId, immutableCopy({ ...namespace, participantsRan: true }));
     },
     markNamespaceDeleted: async (namespaceId, deletedAt) => {
       const key = namespaceId;
@@ -1781,6 +1881,43 @@ function repositories(
     const preset = snapshot.presets.get(agentKey(namespaceId, presetId));
     return preset === undefined ? undefined : immutableCopy(preset);
   };
+  const pluginReleases: PluginReleaseRepository = {
+    find: async (namespaceId, digest) =>
+      snapshot.pluginReleases.get(agentKey(namespaceId, digest))?.release,
+    list: async (namespaceId) =>
+      Array.from(snapshot.pluginReleases.values())
+        .filter((item) => item.namespaceId === namespaceId)
+        .map(({ release: { name, digest, description, version, mcpServers } }) => ({
+          mcpServers,
+          name,
+          digest,
+          ...(description === undefined ? {} : { description }),
+          ...(version === undefined ? {} : { version }),
+        })),
+    publish: async (namespaceId, actorId, release) => {
+      const key = agentKey(namespaceId, release.digest);
+      if (!snapshot.pluginReleases.has(key)) {
+        snapshot.pluginReleases.set(key, { namespaceId, actorId, release: immutableCopy(release) });
+      }
+    },
+    purgeNamespace: async (namespaceId) => {
+      const namespace = snapshot.namespaces.get(namespaceId);
+      if (
+        namespace?.status !== "deleting" ||
+        Array.from(snapshot.agents.values()).some((agent) => agent.namespaceId === namespaceId)
+      ) {
+        throw new ScopeViolationError(
+          "Plugin releases can be purged only when deleting an empty Namespace.",
+        );
+      }
+      for (const [key, stored] of snapshot.pluginReleases) {
+        if (stored.namespaceId === namespaceId) {
+          snapshot.pluginReleases.delete(key);
+        }
+      }
+    },
+  };
+
   const versionKey = (templateId: string, version: number) => `${templateId}\u0000${version}`;
   const findConnectionTemplate: ConnectionTemplateReadRepository["findConnectionTemplate"] = async (
     templateId,
@@ -1793,21 +1930,56 @@ function repositories(
     version: ConnectionTemplateVersion,
   ) => {
     validateConnectionTemplateDestinations(version);
+    if (version.mode !== "static" && version.configured && !version.useSharedCallback) {
+      const path = connectionCallbackPath(version);
+      for (const existing of snapshot.connectionTemplateVersions.values()) {
+        if (
+          existing.mode !== "static" &&
+          existing.configured &&
+          connectionCallbackPath(existing) === path &&
+          (existing.issuer !== version.issuer ||
+            existing.authorizationUrl !== version.authorizationUrl ||
+            existing.tokenUrl !== version.tokenUrl)
+        ) {
+          throw new ResourceStateConflictError(
+            "This callback belongs to different OAuth endpoints.",
+          );
+        }
+      }
+    }
     if (
       version.templateId !== template.id ||
-      (version.mode === "static_bearer") !== (template.current.mode === "static_bearer")
+      (version.mode === "static") !== (template.current.mode === "static")
     ) {
       throw new ResourceStateConflictError(
         "The version must match the template identity and authentication method.",
       );
     }
   };
+  const referencesClient = (registrationId: string) =>
+    (snapshot.clientRegistrations.get(registrationId)?.kind === "github-app" &&
+      [...snapshot.agents.values()].some(
+        (agent) => agent.repositoryAccess?.githubAppClientId === registrationId,
+      )) ||
+    [...snapshot.credentialSources.values()].some(
+      (source) =>
+        source.ownerCapability === "credential_service" &&
+        source.credentialClientId === registrationId,
+    ) ||
+    [...snapshot.authenticationStates.values()].some(
+      (state) =>
+        state.kind === "oauth_connection" &&
+        "oauthClientId" in state &&
+        state.oauthClientId === registrationId,
+    );
+  const due = (row: ClientRegistration) =>
+    row.cleanupAfter !== undefined && Date.parse(row.cleanupAfter) <= Date.now();
   const credentialClients: CredentialClientRepository = {
     list: async () =>
       Object.freeze(
         Array.from(snapshot.clientRegistrations.values())
           .filter((row) => row.cleanupAfter === undefined)
-          .map(({ cleanupAfter: _cleanup, ...client }) => immutableCopy(client))
+          .map(storedClient)
           .sort((a, b) => a.id.localeCompare(b.id)),
       ),
     countNamespace: async (namespaceId) =>
@@ -1819,37 +1991,97 @@ function repositories(
       if (!row || row.cleanupAfter !== undefined) {
         return undefined;
       }
-      const { cleanupAfter: _cleanup, ...client } = row;
-      return immutableCopy(client);
+      return storedClient(row);
     },
     lock: async (id) => credentialClients.find(id),
     listCleanups: async (limit) =>
       [...snapshot.clientRegistrations.values()]
-        .filter((row) => row.cleanupAfter && Date.parse(row.cleanupAfter) <= Date.now())
+        .filter((row) => row.registrationState !== "teardown" && due(row))
         .sort((a, b) => a.cleanupAfter!.localeCompare(b.cleanupAfter!))
         .slice(0, limit)
         .map((row) => row.id),
-    lockForCleanup: async (id, dueOnly) => {
+    lockReservation: async (id) => {
       const row = snapshot.clientRegistrations.get(id);
-      if (!row?.cleanupAfter || (dueOnly && Date.parse(row.cleanupAfter) > Date.now())) {
+      return row?.registrationState === "reserved" && !due(row) ? storedClient(row) : undefined;
+    },
+    publish: async (id, backendRef) => {
+      const row = snapshot.clientRegistrations.get(id);
+      if (row?.registrationState !== "reserved" || !!row.registrationRef !== !!backendRef) {
+        throw new ResourceConflictError("The Client has no matching reservation.");
+      }
+      snapshot.clientRegistrations.set(
+        id,
+        immutableCopy({
+          ...storedClient(row),
+          registrationState: "published" as const,
+          ...(backendRef && { backendRef }),
+        }),
+      );
+    },
+    failRegistration: async (id, outcome) => {
+      const row = snapshot.clientRegistrations.get(id);
+      if (row?.registrationState === "reserved") {
+        if (outcome === "no_write") {
+          snapshot.clientRegistrations.delete(id);
+          return;
+        }
+        snapshot.clientRegistrations.set(id, { ...row, registrationState: "failed" });
+      }
+    },
+    recordOrphan: async (id, backendRef) => {
+      const row = snapshot.clientRegistrations.get(id);
+      if (!row?.registrationRef || row.registrationState === "published" || row.backendRef) {
+        throw new ResourceConflictError("The Client has no matching reservation.");
+      }
+      snapshot.clientRegistrations.set(
+        id,
+        immutableCopy({
+          ...row,
+          backendRef,
+          registrationState:
+            row.registrationState === "teardown" ? ("teardown" as const) : ("failed" as const),
+        }),
+      );
+    },
+    lockForCleanup: async (id) => {
+      const row = snapshot.clientRegistrations.get(id);
+      if (!row || !due(row) || row.registrationState === "teardown") {
         return undefined;
       }
-      const { cleanupAfter: _cleanup, ...client } = row;
-      return immutableCopy(client);
+      return { client: storedClient(row), published: row.registrationState === "published" };
     },
-    setCleanup: async (id, cleanupAfter) => {
+    deferCleanup: async (id, cleanupAfter) => {
       const row = snapshot.clientRegistrations.get(id);
-      if (row) {
-        if (cleanupAfter !== null && row.credentialServiceInstanceId === undefined) {
-          throw new ResourceConflictError("Only confidential clients require private cleanup.");
-        }
-        const { cleanupAfter: _old, ...client } = row;
-        snapshot.clientRegistrations.set(
-          id,
-          immutableCopy({ ...client, ...(cleanupAfter && { cleanupAfter }) }),
-        );
+      if (row?.cleanupAfter && row.registrationState !== "teardown") {
+        const registrationState = row.registrationState === "published" ? "published" : "failed";
+        snapshot.clientRegistrations.set(id, { ...row, registrationState, cleanupAfter });
       }
     },
+    claimNamespaceCleanups: async (namespaceId) => {
+      let claimed = 0;
+      for (const row of snapshot.clientRegistrations.values()) {
+        if (
+          row.namespaceId === namespaceId &&
+          row.registrationRef &&
+          (row.registrationState === "failed" ||
+            (row.registrationState === "reserved" && due(row))) &&
+          !referencesClient(row.id)
+        ) {
+          snapshot.clientRegistrations.set(row.id, { ...row, registrationState: "teardown" });
+          claimed++;
+        }
+      }
+      return claimed;
+    },
+    lockNamespaceCleanups: async (namespaceId) =>
+      [...snapshot.clientRegistrations.values()]
+        .filter((row) => row.namespaceId === namespaceId)
+        .map((row) => {
+          if (row.registrationState !== "teardown") {
+            throw new ResourceStateConflictError("A Client still blocks Namespace deletion.");
+          }
+          return storedClient(row);
+        }),
     create: async (registration, cleanupAfter) => {
       assertInitialized(snapshot);
       const confidential =
@@ -1893,38 +2125,26 @@ function repositories(
       const saved = immutableCopy(registration);
       snapshot.clientRegistrations.set(
         saved.id,
-        immutableCopy({ ...registration, ...(cleanupAfter && { cleanupAfter }) }),
+        immutableCopy({
+          ...registration,
+          ...(cleanupAfter
+            ? { cleanupAfter, registrationState: "reserved" as const }
+            : { registrationState: "published" as const }),
+        }),
       );
       return saved;
     },
     delete: async (registrationId, retainForCleanup) => {
-      if (
-        (snapshot.clientRegistrations.get(registrationId)?.kind === "github-app" &&
-          [...snapshot.agents.values()].some(
-            (agent) => agent.repositoryAccess?.githubAppClientId === registrationId,
-          )) ||
-        [...snapshot.credentialSources.values()].some(
-          (source) =>
-            (source.type === "oauth2-refresh-token" &&
-              source.ownerCapability === "credential_service" &&
-              source.consent.kind === "connection_template" &&
-              source.consent.oauthClientId === registrationId) ||
-            (source.ownerCapability === "credential_service" &&
-              source.type === "github-app-installation" &&
-              source.clientId === registrationId),
-        ) ||
-        [...snapshot.authenticationStates.values()].some(
-          (state) =>
-            state.kind === "oauth_connection" &&
-            "oauthClientId" in state &&
-            state.oauthClientId === registrationId,
-        )
-      ) {
+      if (referencesClient(registrationId)) {
         return false;
       }
-      if (retainForCleanup) {
-        await credentialClients.setCleanup(registrationId, new Date().toISOString());
-        return snapshot.clientRegistrations.has(registrationId);
+      const row = snapshot.clientRegistrations.get(registrationId);
+      if (retainForCleanup && row?.credentialServiceInstanceId) {
+        snapshot.clientRegistrations.set(registrationId, {
+          ...row,
+          cleanupAfter: new Date().toISOString(),
+        });
+        return true;
       }
       return snapshot.clientRegistrations.delete(registrationId);
     },
@@ -1935,42 +2155,6 @@ function repositories(
       Array.from(snapshot.connectionTemplates.values()).filter(
         (template) => template.namespaceId === namespaceId,
       ).length,
-    hasOtherConnectionIssuer: async (issuer) => {
-      const available = [...snapshot.clientRegistrations.values()].filter(
-        (client) => client.kind === "oauth2" && client.cleanupAfter === undefined,
-      );
-      const reachableCurrent = [...snapshot.connectionTemplates.values()].some((template) => {
-        const version = template.current;
-        if (version.mode === "static_bearer" || version.issuer === issuer) {
-          return false;
-        }
-        return available.some(
-          (client) =>
-            client.kind === "oauth2" &&
-            (template.namespaceId === undefined ||
-              client.namespaceId === undefined ||
-              client.namespaceId === template.namespaceId) &&
-            client.issuer === version.issuer &&
-            version.issuerVerification?.tokenEndpointAuthMethods.includes(
-              client.tokenEndpointAuthMethod,
-            ) === true,
-        );
-      });
-      return (
-        reachableCurrent ||
-        [...snapshot.authenticationStates.values()].some((state) => {
-          if (state.kind !== "oauth_connection" || Date.parse(state.expiresAt) <= Date.now()) {
-            return false;
-          }
-          const version = snapshot.connectionTemplateVersions.get(
-            versionKey(state.connectionTemplateId, state.connectionTemplateVersion),
-          );
-          return (
-            version !== undefined && version.mode !== "static_bearer" && version.issuer !== issuer
-          );
-        })
-      );
-    },
     listConnectionTemplates: async () =>
       Object.freeze(
         Array.from(snapshot.connectionTemplates.values())
@@ -1979,9 +2163,7 @@ function repositories(
       ),
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const found = snapshot.connectionTemplateVersions.get(versionKey(templateId, version));
-      return found === undefined || found.mode === "static_bearer"
-        ? undefined
-        : immutableCopy(found);
+      return found === undefined || found.mode === "static" ? undefined : immutableCopy(found);
     },
     lockConnectionTemplate: findConnectionTemplate,
     createConnectionTemplate: async (template) => {
@@ -2061,15 +2243,12 @@ function repositories(
       !template ||
       (template.namespaceId !== undefined && template.namespaceId !== record.namespaceId) ||
       !version ||
-      version.mode === "static_bearer" ||
+      version.mode === "static" ||
       !client ||
       client.cleanupAfter !== undefined ||
       client.kind !== "oauth2" ||
       (client.namespaceId !== undefined && client.namespaceId !== record.namespaceId) ||
-      client.issuer !== version.issuer ||
-      version.issuerVerification?.tokenEndpointAuthMethods.includes(
-        client.tokenEndpointAuthMethod,
-      ) !== true
+      !matchesOAuthTemplate(client, version)
     ) {
       throw new ResourceStateConflictError(
         "The OAuth consent must use a Template and client in its scope.",
@@ -2094,6 +2273,17 @@ function repositories(
         throw new ResourceConflictError("OAuth custody already exists.");
       }
       snapshot.connectionTokenCustody.set(key, storedCopy(custody));
+    },
+    bringForwardTokenRefresh: async (namespaceId, sourceId, observedVersion, nextRefreshAt) => {
+      const key = agentKey(namespaceId, sourceId);
+      const custody = snapshot.connectionTokenCustody.get(key);
+      if (!custody?.nextRefreshAt || custody.scheduledVersion === observedVersion) {
+        return;
+      }
+      const scheduled = Date.parse(custody.nextRefreshAt);
+      if (scheduled > Date.now() && scheduled > Date.parse(nextRefreshAt)) {
+        snapshot.connectionTokenCustody.set(key, storedCopy({ ...custody, nextRefreshAt }));
+      }
     },
     recordTokenSchedule: async (namespaceId, sourceId, schedule) => {
       const key = agentKey(namespaceId, sourceId);
@@ -2914,7 +3104,42 @@ function repositories(
           .map(({ namespaceId, id }) => ({ namespaceId, id })),
       ),
     lockCredentialSource: findCredentialSource,
-    createCredentialSource: async (source) => {
+    listDueGitSources: async (instanceId, now, limit) =>
+      [...snapshot.credentialSources.values()]
+        .flatMap((source) => {
+          const { id, namespaceId } = source;
+          if (
+            source.ownerCapability !== "credential_service" ||
+            source.type !== "github-app-installation" ||
+            source.credentialServiceInstanceId !== instanceId ||
+            snapshot.namespaces.get(namespaceId)?.status !== "ready"
+          ) {
+            return [];
+          }
+          const due =
+            snapshot.gitCleanup.get(agentKey(namespaceId, id)) ??
+            (source.state === "registering"
+              ? Date.parse(source.createdAt) + GIT_SOURCE_GRACE_MS
+              : Infinity);
+          return due <= Date.parse(now) ? [{ id, namespaceId, due }] : [];
+        })
+        .sort((a, b) => a.due - b.due || a.id.localeCompare(b.id))
+        .slice(0, limit),
+    deferGitSourceCleanup: async (namespaceId, id, next, dueBy) => {
+      const key = agentKey(namespaceId, id);
+      const current = snapshot.credentialSources.get(key);
+      const due =
+        snapshot.gitCleanup.get(key) ??
+        (current?.type === "github-app-installation" && current.state === "registering"
+          ? Date.parse(current.createdAt) + GIT_SOURCE_GRACE_MS
+          : undefined);
+      if (due === undefined || (dueBy && due > Date.parse(dueBy))) {
+        return false;
+      }
+      snapshot.gitCleanup.set(key, Date.parse(next));
+      return true;
+    },
+    createCredentialSource: async (source, deployment = false) => {
       assertInitialized(snapshot);
       assertCredentialSource(source);
       if (
@@ -2952,14 +3177,16 @@ function repositories(
           source.consent.kind !== "connection_template" ||
           source.connectionTemplateId === undefined
         ) {
-          throw new ResourceStateConflictError("The OAuth Source requires its approved Template.");
+          throw new ResourceStateConflictError(
+            "The OAuth Source requires its configured Template version.",
+          );
         }
       }
       if (
         source.ownerCapability === "credential_service" &&
         source.type === "github-app-installation"
       ) {
-        const client = snapshot.clientRegistrations.get(source.clientId);
+        const client = snapshot.clientRegistrations.get(source.credentialClientId);
         if (
           client?.kind !== "github-app" ||
           client.cleanupAfter !== undefined ||
@@ -2981,7 +3208,7 @@ function repositories(
           (template.namespaceId !== undefined && template.namespaceId !== source.namespaceId) ||
           (source.type === "static" &&
             Object.hasOwn(source.config, SOURCE_PROVIDER_PRESET_CONFIG_KEY)) ||
-          (source.type === "static") !== (template.current.mode === "static_bearer")
+          (source.type === "static") !== (template.current.mode === "static")
         ) {
           throw new ResourceStateConflictError(
             "The Source Template is unavailable or incompatible.",
@@ -2996,18 +3223,15 @@ function repositories(
           const version = snapshot.connectionTemplateVersions.get(
             versionKey(source.connectionTemplateId, source.consent.version),
           );
-          const client = snapshot.clientRegistrations.get(source.consent.oauthClientId);
+          const client = snapshot.clientRegistrations.get(source.credentialClientId);
           if (
             !version ||
-            version.mode === "static_bearer" ||
+            version.mode === "static" ||
             !client ||
             client.kind !== "oauth2" ||
             client.cleanupAfter !== undefined ||
             (client.namespaceId !== undefined && client.namespaceId !== source.namespaceId) ||
-            client.issuer !== version.issuer ||
-            version.issuerVerification?.tokenEndpointAuthMethods.includes(
-              client.tokenEndpointAuthMethod,
-            ) !== true ||
+            !matchesOAuthTemplate(client, version) ||
             (client.tokenEndpointAuthMethod !== "none" &&
               client.credentialServiceInstanceId !== source.credentialServiceInstanceId)
           ) {
@@ -3060,6 +3284,9 @@ function repositories(
         throw new ResourceStateConflictError(CREDENTIAL_SOURCE_NAME_CONFLICT);
       }
       const saved = immutableCopy(source);
+      if (deployment) {
+        snapshot.gitCleanup.set(key, Date.now() + GIT_SOURCE_GRACE_MS);
+      }
       snapshot.credentialSources.set(key, saved);
       return saved;
     },
@@ -3252,6 +3479,7 @@ function repositories(
         );
       }
       const key = agentKey(namespaceId, credentialSourceId);
+      snapshot.gitCleanup.delete(key);
       snapshot.credentialSources.delete(key);
       snapshot.connectionTokenCustody.delete(key);
       deleteResourceAccessBindings("credential_source", credentialSourceId);
@@ -4263,8 +4491,10 @@ function repositories(
       if (role.namespaceId !== namespace.id || role.permissions.length === 0) {
         throw new ScopeViolationError("The IAM Role must be Namespace-scoped and nonempty.");
       }
-      if (namespaceRoleGrantsBeyondRead(role)) {
-        throw new ScopeViolationError("Namespace IAM Roles support only Namespace read.");
+      if (namespaceRoleGrantsLifecycleAccess(role)) {
+        throw new ScopeViolationError(
+          "Namespace IAM Roles can read the Namespace or publish plugins in it.",
+        );
       }
       const saved = immutableCopy(role);
       snapshot.roles.set(key, saved);
@@ -4315,10 +4545,10 @@ function repositories(
           "The IAM AccessBinding Role does not exist in this Namespace.",
         );
       }
-      if (binding.resourceKind === "namespace" && namespaceRoleGrantsBeyondRead(role)) {
+      if (binding.resourceKind === "namespace" && namespaceRoleGrantsLifecycleAccess(role)) {
         throw new IAMPolicyValidationError(
           "/roleId",
-          "Namespace IAM Roles support only Namespace read.",
+          "Namespace IAM Roles can read the Namespace or publish plugins in it.",
         );
       }
       assertBindingSubjectNotEmail(binding.subjectId);
@@ -4519,6 +4749,7 @@ function repositories(
     oauthCredentials,
     authenticationStates,
     presets,
+    pluginReleases,
     secrets,
     credentialSources,
     serviceAccounts,
@@ -4850,8 +5081,10 @@ export class InMemoryPlatformState implements PlatformStateStore {
     connectionTemplateVersions: new Map(),
     connectionTokenCustody: new Map(),
     presets: new Map(),
+    pluginReleases: new Map(),
     authenticationStates: new Map(),
     secrets: new Map(),
+    gitCleanup: new Map(),
     credentialSources: new Map(),
     credentialPolicyReductions: new Map(),
     credentialWithdrawals: new Map(),

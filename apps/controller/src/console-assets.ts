@@ -81,6 +81,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/slack-directory.mts",
       "agents/slack-approvers.mts",
       "agents/plugin-fields.mts",
+      "plugin-import.mts",
       "agents/plugins.mts",
       "agents/repositories.mts",
       "agents/repository-profiles.mts",
@@ -100,6 +101,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/secret-picker.mts",
       "agents/network-proxy.mts",
       "agents/credentials.mts",
+      "agents/direct-credential-sources.mts",
       "channels/slack.mts",
       "channels/shared-ui.mts",
       "channels.mts",
@@ -129,6 +131,20 @@ const CONSOLE_ASSETS = new Map([
     "/console/preset-variables.mjs",
     {
       path: new URL("../../../packages/contracts/src/preset-variables.mts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/secret-bindings.mjs",
+    {
+      path: new URL("../../../packages/contracts/src/secret-bindings.ts", import.meta.url),
+      contentType: "text/javascript; charset=utf-8",
+    },
+  ],
+  [
+    "/console/openclaw-host-env-policy.mjs",
+    {
+      path: new URL("../../../packages/contracts/src/openclaw-host-env-policy.ts", import.meta.url),
       contentType: "text/javascript; charset=utf-8",
     },
   ],

@@ -1,19 +1,26 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   ConnectionTemplateValidationError,
+  validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
-  type CredentialClientSecretInstance,
+  type GitHubAppRegistration,
   type OAuthClient,
-  type OAuthClientSecretInstance,
   type CredentialServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
+import { createCredentialClientCleanup } from "./credential-client-cleanup.ts";
+import {
+  clientInstance,
+  clientRegistration,
+  oauthClientInstance,
+} from "./credential-client-instance.ts";
 import { driverOperation } from "./driver-operation.ts";
 import {
+  ClientRegistrationRefusedError,
   DependencyUnavailableError,
   ResourceStateConflictError,
   ScopeViolationError,
@@ -24,17 +31,29 @@ import { lockNamespace } from "./resource-scope.ts";
 
 export type CreateCredentialClientInput = Pick<CredentialClient, "displayName" | "namespaceId"> &
   (
-    | (Pick<OAuthClient, "kind" | "clientId" | "tokenEndpointAuthMethod" | "issuer"> & {
+    | (Pick<
+        OAuthClient,
+        "kind" | "clientId" | "tokenEndpointAuthMethod" | "issuer" | "allowedTokenUrls"
+      > & {
         readonly clientSecret?: string;
       })
-    | { readonly kind: "github-app"; readonly appId: string; readonly privateKey: string }
+    | {
+        readonly kind: "github-app";
+        readonly appId: string;
+        readonly expectedTokenUrl?: string;
+        readonly privateKey: string;
+      }
   );
 export type RotateCredentialClientInput =
   | { readonly kind: "oauth2"; readonly clientSecret: string }
   | { readonly kind: "github-app"; readonly privateKey: string };
 
-function clientMetadata({
+export function clientMetadata(client: StoredCredentialClient & OAuthClient): OAuthClient;
+export function clientMetadata(client: StoredCredentialClient): CredentialClient;
+export function clientMetadata({
   credentialServiceInstanceId: _owner,
+  registrationRef: _registrationRef,
+  backendRef: _backendRef,
   ...metadata
 }: StoredCredentialClient): CredentialClient {
   return immutableCopy(metadata);
@@ -47,6 +66,7 @@ interface CredentialClientAdministrationDependencies {
     "read" | "transact" | "requireIndependentMutation"
   >;
   readonly authority: Pick<ControllerAuthority, "authorize">;
+  readonly githubAppRegistration: () => GitHubAppRegistration | undefined;
   readonly credentialServiceDriver: (expectedInstanceId?: string) => CredentialServiceDriver;
   readonly credentialServiceInstanceId: () => string;
   readonly credentialServiceTimeoutMs: number;
@@ -58,6 +78,7 @@ export function createCredentialClientAdministration({
   installationId,
   transactions,
   authority,
+  githubAppRegistration,
   credentialServiceDriver,
   credentialServiceInstanceId,
   credentialServiceTimeoutMs,
@@ -90,36 +111,8 @@ export function createCredentialClientAdministration({
     return driver;
   }
 
-  function clientInstance(client: StoredCredentialClient): CredentialClientSecretInstance {
-    const credentialServiceInstanceId = client.credentialServiceInstanceId;
-    if (!credentialServiceInstanceId) {
-      throw new ResourceStateConflictError("This client has no private material.");
-    }
-    const owner = {
-      id: client.id,
-      credentialServiceInstanceId,
-      ...(client.namespaceId !== undefined && { namespaceId: client.namespaceId }),
-    };
-    return client.kind === "github-app"
-      ? { ...owner, kind: client.kind, appId: client.appId }
-      : { ...owner, kind: client.kind, issuer: client.issuer };
-  }
-
   function signal() {
     return AbortSignal.timeout(credentialServiceTimeoutMs);
-  }
-
-  function checkedOAuthIssuer(value: string) {
-    if (
-      !/^https:\/\/[^/?#@\s\\]+(?:[/?][^#\s\\]*)?$/.test(value) ||
-      !URL.canParse(value) ||
-      value.includes("?")
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "issuer",
-        "issuer must be an approved HTTPS URL.",
-      );
-    }
   }
 
   async function createCredentialClient(
@@ -144,6 +137,7 @@ export function createCredentialClientAdministration({
       createdAt: timestamp(),
       ...(input.namespaceId !== undefined && { namespaceId: input.namespaceId }),
     };
+    const selected = selectedClientOwner(input.kind, input.namespaceId);
     let client: CredentialClient;
     let material: string | undefined;
     if (input.kind === "github-app") {
@@ -153,15 +147,43 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
+      const registration = githubAppRegistration();
+      if (!registration) {
+        throw new ResourceStateConflictError(
+          "Configure the GitHub repository registry before registering an App.",
+        );
+      }
+      if (
+        input.appId !== registration.appId ||
+        (input.expectedTokenUrl !== undefined && input.expectedTokenUrl !== registration.tokenUrl)
+      ) {
+        throw new ResourceStateConflictError(
+          "The GitHub App or installation does not match the repository registry. Reload the Client list and review the configuration.",
+        );
+      }
       client = {
         ...common,
         kind: "github-app",
-        appId: input.appId,
+        appId: registration.appId,
+        allowedTokenUrls: [registration.tokenUrl],
       };
       material = input.privateKey;
     } else {
       const oauth = input;
-      checkedOAuthIssuer(oauth.issuer);
+      validateOAuthUrl("issuer", oauth.issuer);
+      if (
+        !Array.isArray(oauth.allowedTokenUrls) ||
+        !oauth.allowedTokenUrls.length ||
+        new Set(oauth.allowedTokenUrls).size !== oauth.allowedTokenUrls.length
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "allowedTokenUrls",
+          "Supply one or more distinct HTTPS token URLs.",
+        );
+      }
+      for (const url of oauth.allowedTokenUrls) {
+        validateOAuthUrl("tokenUrl", url);
+      }
       if (
         !/^[!-~]{1,256}$/.test(oauth.clientId) ||
         !["none", "client_secret_basic", "client_secret_post"].includes(
@@ -188,52 +210,97 @@ export function createCredentialClientAdministration({
         kind: "oauth2",
         clientId: oauth.clientId,
         issuer: oauth.issuer,
+        allowedTokenUrls: [...oauth.allowedTokenUrls],
         tokenEndpointAuthMethod: oauth.tokenEndpointAuthMethod,
       };
       material = oauth.clientSecret;
     }
-    selectedClientOwner(client.kind, client.namespaceId);
+    const secret = material;
     const registration: StoredCredentialClient =
-      material === undefined
+      secret === undefined
         ? client
         : { ...client, credentialServiceInstanceId: credentialServiceInstanceId() };
-    await transact(async (state) => {
+    let outcome: "no_write" | "unknown" | undefined;
+    const reserve = async (state: PlatformUnitOfWork) => {
       await authorizeAdministration(principalId);
       await holdSession?.(state);
-      if (
-        client.namespaceId !== undefined &&
-        (await lockNamespace(state, client.namespaceId)).status === "deleting"
-      ) {
+      const namespace =
+        client.namespaceId === undefined
+          ? undefined
+          : await lockNamespace(state, client.namespaceId);
+      if (namespace?.status === "deleting") {
         throw new ResourceStateConflictError("The Namespace is being deleted.");
       }
-      const cleanupAfter =
-        material === undefined ? undefined : new Date(now().getTime() + 5 * 60_000).toISOString();
-      await state.credentialClients.create(registration, cleanupAfter);
-      if (material === undefined && audit) {
-        await state.audit.append(audit(id));
-      }
-    });
-    if (material !== undefined) {
-      await transact(async (state) => {
-        await authorizeAdministration(principalId);
-        await holdSession?.(state);
-        const reserved = await state.credentialClients.lockForCleanup(id, false);
-        if (!reserved) {
-          throw new ResourceStateConflictError(
-            "The client reservation expired. Register the client again.",
-          );
-        }
-        const instance = clientInstance(reserved);
-        const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
-        await driverOperation(
-          () => owner.registerClientSecret(instance, material!, signal()),
-          "CredentialService",
-        );
-        await state.credentialClients.setCleanup(id, null);
+      if (secret === undefined) {
+        await state.credentialClients.create(registration);
         if (audit) {
           await state.audit.append(audit(id));
         }
-      });
+        return;
+      }
+      const prepare = selected.prepareClientSecret?.bind(selected);
+      const registrationRef = prepare
+        ? await driverOperation(
+            () => prepare(clientRegistration(registration), secret, signal(), namespace),
+            "CredentialService",
+          )
+        : undefined;
+      if (prepare && !registrationRef) {
+        throw new DependencyUnavailableError(
+          "The CredentialService did not identify the Client store.",
+        );
+      }
+      const cleanupAfter = new Date(now().getTime() + 5 * 60_000).toISOString();
+      await state.credentialClients.create(
+        registrationRef ? { ...registration, registrationRef } : registration,
+        cleanupAfter,
+      );
+      // The insert succeeded. Even if its COMMIT response is lost, this request
+      // knows it has not yet asked the Driver to write anything.
+      outcome = "no_write";
+    };
+    try {
+      await transact(reserve);
+      if (secret !== undefined) {
+        await transact(async (state) => {
+          await authorizeAdministration(principalId);
+          await holdSession?.(state);
+          const reserved = await state.credentialClients.lockReservation(id);
+          if (!reserved) {
+            throw new ResourceStateConflictError(
+              "The client reservation expired. Register the client again.",
+            );
+          }
+          const instance = clientRegistration(reserved);
+          const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
+          outcome = "unknown";
+          const receipt = await driverOperation(
+            () => owner.registerClientSecret(instance, secret, signal()),
+            "CredentialService",
+          ).catch((error: unknown) => {
+            // Only the registration call can establish that no write occurred.
+            // A later publication or audit failure cannot make that guarantee.
+            if (error instanceof ClientRegistrationRefusedError) {
+              outcome = "no_write";
+            }
+            throw error;
+          });
+          await state.credentialClients.publish(id, receipt ?? undefined);
+          if (audit) {
+            await state.audit.append(audit(id));
+          }
+        });
+      }
+    } catch (error) {
+      // A lost publication COMMIT response can reach here too. The conditional
+      // update only touches a reservation and leaves a published Client intact.
+      const failure = outcome;
+      if (failure !== undefined) {
+        await transact(({ credentialClients }) =>
+          credentialClients.failRegistration(id, failure),
+        ).catch(() => undefined);
+      }
+      throw error;
     }
     return client;
   }
@@ -323,56 +390,31 @@ export function createCredentialClientAdministration({
     });
   }
 
-  async function cleanupCredentialClients(): Promise<void> {
-    const ids = await read((view) => view.credentialClients.listCleanups(32));
-    for (const id of ids) {
-      await transact(async (state) => {
-        const client = await state.credentialClients.lockForCleanup(id, true);
-        if (!client) {
-          return;
-        }
-        try {
-          const instance = clientInstance(client);
-          const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
-          await driverOperation(
-            () => owner.removeClientSecret(instance, signal()),
-            "CredentialService",
-          );
-        } catch {
-          await state.credentialClients.setCleanup(
-            id,
-            new Date(now().getTime() + 60_000).toISOString(),
-          );
-          return;
-        }
-        if (!(await state.credentialClients.delete(id))) {
-          throw new ResourceStateConflictError("The client is still referenced.");
-        }
-      });
-    }
-  }
-
   async function withOAuthClientSecret<T>(
     client: Readonly<OAuthClient>,
     use: (secret: string | undefined) => Promise<T>,
   ): Promise<T> {
-    const current = await read((view) => view.credentialClients.find(client.id));
-    if (
-      !current ||
-      current.kind !== "oauth2" ||
-      !isDeepStrictEqual(clientMetadata(current), client)
-    ) {
-      throw new ResourceStateConflictError("The approved OAuth client is unavailable.");
-    }
-    if (current.tokenEndpointAuthMethod === "none") {
-      return use(undefined);
-    }
-    const instance = clientInstance(current) as OAuthClientSecretInstance;
-    const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
-    const secret = await driverOperation(
-      () => owner.resolveClientSecret(instance, signal()),
-      "CredentialService",
-    );
+    // Hold the same row lock as rotation and retirement until the read finishes.
+    // The caller sends the issuer request outside this transaction.
+    const secret = await transact(async (state) => {
+      const current = await state.credentialClients.lock(client.id);
+      if (
+        !current ||
+        current.kind !== "oauth2" ||
+        !isDeepStrictEqual(clientMetadata(current), client)
+      ) {
+        throw new ResourceStateConflictError("The selected OAuth Client is unavailable.");
+      }
+      if (current.tokenEndpointAuthMethod === "none") {
+        return undefined;
+      }
+      const instance = oauthClientInstance(current);
+      const owner = credentialServiceDriver(instance.credentialServiceInstanceId);
+      return driverOperation(
+        () => owner.resolveClientSecret(instance, signal()),
+        "CredentialService",
+      );
+    });
     return use(secret);
   }
 
@@ -381,7 +423,16 @@ export function createCredentialClientAdministration({
     createCredentialClient,
     rotateCredentialClient,
     deleteCredentialClient,
-    cleanupCredentialClients,
+    ...createCredentialClientCleanup(
+      transactions,
+      credentialServiceDriver,
+      credentialServiceTimeoutMs,
+      {
+        installationId,
+        now,
+        timestamp,
+      },
+    ),
     withOAuthClientSecret,
   };
 }

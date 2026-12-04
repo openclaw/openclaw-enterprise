@@ -121,7 +121,7 @@ interface ProvisioningRequestDependencies {
   readonly selectedIAM: () => IAMDriver;
   readonly channels: Pick<
     ReturnType<typeof createDeploymentChannelChecks>,
-    "validateChannelCredentials"
+    "validateChannelCredentials" | "assertEnabledChannelsInstalled"
   >;
   readonly modelPolicyAgent: (mode: HarnessExecutionMode) => ModelPolicyAgent;
   readonly harness: Pick<
@@ -312,6 +312,9 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       // credential reference form these rules name (an unbound name, `$NAME`, a fallback, other
       // text) with its generic binding refusal (finding 2506). Admission repeats them below.
       await validateContent(configurationInput);
+      // The worker that later deploys this Agent has no Channel Drivers; refuse here, in the API,
+      // an enabled channel without an installed Driver, as deployment admission does.
+      dependencies.channels.assertEnabledChannelsInstalled(configurationInput.values);
       if (harnessAuth.method === "credential_source") {
         await transactions.transact(async (state) => {
           const namespace = await lockNamespace(state, input.namespaceId);
@@ -401,14 +404,17 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         id: namespace.id,
         namespaceId: namespace.id,
       });
-      const driver = await pluginValidation.validateAgentPlugins(
+      const { driver, releases } = await pluginValidation.validateAgentPlugins(
+        state,
+        namespace.id,
+        principalId,
         plugins,
         pluginApprovers,
         () => configurationInput.values,
       );
       // Provisioning creates the Agent before it has tool sources. Bind the account
       // on the saved Agent after the initial install.
-      await validatePluginCredentialSources(driver, plugins, []);
+      await validatePluginCredentialSources(driver, plugins, [], undefined, undefined, releases);
       await authorizeProvisioningSources(
         state,
         principalId,
@@ -916,7 +922,10 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // the stored work, so an Installation Plugin Driver switch does not turn it into a 400.
     if (!statusRead) {
       const plugins = normalizeAgentPlugins(record.plan.plugins as PluginDesiredState | undefined);
-      const driver = await pluginValidation.validateAgentPlugins(
+      const { driver } = await pluginValidation.validateAgentPlugins(
+        state,
+        namespaceId,
+        principalId,
         plugins,
         normalizeAgentPluginApprovers(record.plan.pluginApprovers as PluginApprovers | undefined),
         () => effectiveConfiguration,

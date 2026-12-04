@@ -10,18 +10,18 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { createConsoleAppFixture } from "./console-app.mjs";
-import { createDevelopmentComputeDriver } from "./development.mjs";
-import { createTestKubernetesComputeDriver } from "./kubernetes-compute.mjs";
+import { createDevelopmentComputeDriver } from "./development.ts";
+import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import { OpenShellEgressIdentity } from "../../apps/controller/src/drivers/egress-proxy/openshell-identity.ts";
+import { OpenShellEgressIdentity } from "../../apps/controller/src/backends/openshell/supervisor-middleware/identity.ts";
 import {
   createOpenShellEgressAuthority,
   bindOpenShellEgressAuthority,
-} from "../../apps/controller/src/drivers/egress-proxy/openshell-authority.ts";
+} from "../../apps/controller/src/backends/openshell/supervisor-middleware/authority.ts";
 import { selfSigned } from "./certificates.ts";
 import { listen } from "./listen.ts";
 import {
@@ -40,14 +40,12 @@ export { syntheticDispatchFixture } from "./static-egress-dispatch.ts";
 const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
 const grpc = require("@grpc/grpc-js");
 const loader = require("@grpc/proto-loader");
-import { openShellExchangeCapabilities as capabilities } from "../../apps/controller/src/drivers/egress-proxy/openshell-exchange-capabilities.ts";
+import { openShellExchangeCapabilities as capabilities } from "../../apps/controller/src/backends/openshell/supervisor-middleware/exchange-capabilities.ts";
 
 export const loadGatewayDefinition = (options) =>
   loader.loadSync(
-    new URL(
-      "../../apps/controller/src/drivers/sandbox/proto/openshell-gateway.proto",
-      import.meta.url,
-    ).pathname,
+    new URL("../../apps/controller/src/backends/openshell/proto/gateway.proto", import.meta.url)
+      .pathname,
     { keepCase: true, enums: String, longs: String, ...options },
   );
 

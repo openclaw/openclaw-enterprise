@@ -1,5 +1,4 @@
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
-import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { closeResources } from "./close-resources.ts";
 import { installEgressAuthority } from "./egress-authority.ts";
 import {
@@ -8,6 +7,7 @@ import {
 } from "./installation-config.ts";
 import {
   installCredentialServiceDriver,
+  oauthIssuerForCredentialService,
   scheduleCredentialServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./credential-service.ts";
@@ -16,6 +16,7 @@ import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
   controlPlaneAuditDatabaseOptions,
   postgresAgentAuditState,
+  validateOpenShellAuditPool,
 } from "./control-plane-audit.ts";
 import type { AuditEventFactory } from "@openclaw-enterprise/audit";
 import type { ComputeDriver, ConfigurationDriver } from "@openclaw-enterprise/contracts";
@@ -35,7 +36,7 @@ import { createDockerDevelopmentComputeDriverFromEnv } from "../drivers/compute/
 import { createFilesystemDevelopmentConfigurationDriverFromEnv } from "../drivers/configuration/filesystem/index.ts";
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
-import { SlackChannelDriver } from "../drivers/channel/slack.ts";
+import { createChannelProviders } from "../drivers/channel/index.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,
@@ -80,6 +81,8 @@ export interface PostgresDevelopmentConfig {
   readonly trustedDevelopmentForwarderCidr?: string;
   readonly workspaceFilesAccess?: ControllerWorkspaceFilesAccess;
   readonly gatewayApiKeyPath?: string;
+  readonly privateGatewayRuntimeAudit?: boolean;
+  readonly openShellAuditHeaders?: string;
   readonly nativeAdmin?: NativeAdminAccessConfig;
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
@@ -121,6 +124,8 @@ export async function composePostgresDevelopment(
   }
 
   const auditEnabled = config.controlPlaneAuditEnabled !== false;
+  const openShellAuditHeaders =
+    auditEnabled && config.privateGatewayRuntimeAudit ? config.openShellAuditHeaders : undefined;
   const pool = await createPostgresPool(config.databaseUrl, {
     ...(config.poolMax === undefined ? {} : { max: config.poolMax }),
     ...(auditEnabled ? controlPlaneAuditDatabaseOptions : {}),
@@ -128,9 +133,17 @@ export async function composePostgresDevelopment(
 
   let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(exchange, drivers?.protectedDriver, database);
+    closeResources(
+      exchange,
+      drivers?.protectedDriver ?? drivers?.credentialDeliveryRegistration,
+      database,
+    );
   try {
+    if (openShellAuditHeaders !== undefined) {
+      validateOpenShellAuditPool(pool);
+    }
     const state = new PostgresPlatformState(pool, {
+      auditReceiptAuthorizations: auditEnabled,
       preparedTokenProof: drivers?.credentialService?.postgresCurrentProof,
       ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
     });
@@ -186,13 +199,10 @@ export async function composePostgresDevelopment(
     });
 
     const loggingLevel = config.logging?.level ?? drivers?.installation.logging.level;
-    const channelDriver =
-      drivers?.channelDrivers?.find(({ provider }) => provider === "slack")?.driver ??
-      new SlackChannelDriver(globalThis.fetch, undefined, { expectProxy: true });
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerOperations,
+        oauthIssuer: oauthIssuerForCredentialService(drivers),
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
@@ -214,9 +224,12 @@ export async function composePostgresDevelopment(
     controller.selectDriver("iam", driverId);
     controller.registerDriver(computeDriver);
     controller.selectDriver("compute", computeDriver.id);
-    controller.registerDriver(channelDriver);
-    controller.selectDriver("channel", channelDriver.id);
-    installSelectedSandboxDrivers(controller, drivers ?? { sandboxDriver, protectedDriver });
+    controller.installChannelDrivers(
+      drivers?.channelDrivers ?? createChannelProviders(undefined, { expectProxy: true }),
+    );
+    if (drivers) {
+      installSelectedSandboxDrivers(controller, drivers);
+    }
     if (configurationDriver !== undefined) {
       controller.registerDriver(configurationDriver);
       controller.selectDriver("configuration", configurationDriver.id);
@@ -225,7 +238,12 @@ export async function composePostgresDevelopment(
       controller.registerDriver(drivers.secretDriver);
       controller.selectDriver("secret", drivers.secretDriver.id);
     }
-    const credentialService = await installCredentialServiceDriver(controller, drivers, state);
+    const credentialService = await installCredentialServiceDriver(
+      controller,
+      drivers,
+      state,
+      config.logger === undefined ? undefined : { logger: config.logger },
+    );
     controller.installPluginDrivers(drivers?.pluginDrivers ?? []);
     if (drivers?.repositoryPolicy !== undefined) {
       const driver = drivers.repositoryPolicy;
@@ -329,7 +347,14 @@ export async function composePostgresDevelopment(
       resolveHarness: resolveApprovedHarness,
       auditSink: state.auditSink,
       ...(auditEnabled
-        ? { durableRequestAuditSink: state.auditSink, agentAuditCursorSecret: config.authSecret }
+        ? {
+            durableRequestAuditSink: state.auditSink,
+            agentAuditCursorSecret: config.authSecret,
+            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+            ...(openShellAuditHeaders === undefined
+              ? {}
+              : { openShellRuntimeAudit: { writer: state, headers: openShellAuditHeaders } }),
+          }
         : {}),
       ...(drivers === undefined
         ? {}
@@ -365,7 +390,7 @@ export async function composePostgresDevelopment(
       return { status: "ready" };
     });
     const stopTokenMaintenance = credentialService
-      ? scheduleCredentialServiceMaintenance(app, credentialService, config.logger)
+      ? scheduleCredentialServiceMaintenance(app, credentialService, controller, config.logger)
       : undefined;
     app.addHook("onClose", async () => {
       await stopTokenMaintenance?.();

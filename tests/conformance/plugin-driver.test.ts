@@ -123,7 +123,14 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     },
     connections: { account: { default: source } },
   });
-  const ids = new Set(description.credentials.account?.default?.networkRequirementIds);
+  const ids = new Set(
+    description.credentials.account?.default?.requests.map(
+      ({ networkRequirementId, presentation }) => {
+        assert.deepEqual(presentation, { header: "authorization" });
+        return networkRequirementId;
+      },
+    ),
+  );
   const rules = description.networkRequirements.filter(({ id }) => ids.has(id));
   const gmail = rules.filter(({ match }) => match.host === "gmail.googleapis.com");
   assert.ok(
@@ -136,7 +143,7 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     ),
   );
 
-  // A broad approved Template must not turn an unreviewed Gmail route into an injection rule.
+  // A broadly configured Template must not turn an unreviewed Gmail route into an injection rule.
   assert.ok(
     gmail.some(
       ({ match }) =>
@@ -195,16 +202,15 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     kind: "connection_template",
     ownerPrincipalId: "pr_user",
     version: 1,
-    oauthClientId: id("ccr"),
     requestedScopes: [],
     grantedScopes: [],
   } as const;
-  const slackConsent = { ...consent, oauthClientId: id("ccr") };
   const google: CredentialSource = {
     ...oauth,
     id: id("cs"),
     name: "Google account",
     connectionTemplateId: googleTemplateId,
+    credentialClientId: id("ccr"),
     consent,
   };
   const slack: CredentialSource = {
@@ -212,7 +218,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     id: id("cs"),
     name: "Slack account",
     connectionTemplateId: slackTemplateId,
-    consent: slackConsent,
+    credentialClientId: id("ccr"),
+    consent,
   };
   const staticSlack: CredentialSource = {
     ownerCapability: "credential_service",
@@ -227,6 +234,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     config: {},
   };
   const common = {
+    configured: true,
+    useSharedCallback: false,
     version: 1,
     createdAt,
     scopes: [],
@@ -259,7 +268,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     templateId: staticTemplateId,
     version: 1,
     createdAt,
-    mode: "static_bearer",
+    mode: "static",
     destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
   };
   templates.set(staticSlack.id, staticTemplate);
@@ -272,6 +281,82 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     { id: staticSlack.id, name: staticSlack.name },
   ]);
   assert.ok(googleSlot && slackSlot);
+  // Imported endpoints use the same Templates configured for the Namespace, with no manifest credential.
+  const release = {
+    name: "Shared tools",
+    digest: "a".repeat(64),
+    mcpServers: [{ name: "reports", url: "https://mcp.slack.com/mcp" }],
+  };
+  const importedId = `occ-import:${release.digest}`;
+  const imported = driver.credentials
+    .choices([google, slack, staticSlack], templates, [release])
+    .find(({ pluginId }) => pluginId === importedId);
+  assert.deepEqual(
+    imported?.sources.map(({ id }) => id),
+    [slack.id, staticSlack.id],
+  );
+  assert.deepEqual(
+    driver.credentials.mcpToolDiscovery?.(importedId, "reports", slack, slackTemplate, release),
+    { endpoint: "https://mcp.slack.com/mcp" },
+  );
+  assert.equal(
+    driver.credentials.mcpToolDiscovery?.(importedId, "missing", slack, slackTemplate, release),
+    undefined,
+  );
+  assert.equal(
+    driver.credentials.mcpToolDiscovery?.(importedId, "reports", slack, slackTemplate, {
+      ...release,
+      digest: "b".repeat(64),
+    }),
+    undefined,
+  );
+  // Discovery permits a parent OAuth resource to protect a nested transport path.
+  // Keep credentials bound to the exact reviewed server even when its resource is broader.
+  const nestedServer = "https://mcp.slack.com/sdk/mcp";
+  const nestedRelease = {
+    ...release,
+    digest: "f".repeat(64),
+    mcpServers: [{ name: "reports", url: nestedServer }],
+  };
+  const nestedId = `occ-import:${nestedRelease.digest}`;
+  const nestedTemplate: ConnectionTemplateVersion = {
+    ...slackTemplate,
+    destinations: [{ host: "mcp.slack.com", port: 443, path: "/sdk/mcp" }],
+    mcp: { serverUrl: nestedServer, resource: "https://mcp.slack.com/sdk/" },
+  };
+  const discoverNested = (template: ConnectionTemplateVersion) =>
+    driver.credentials.mcpToolDiscovery?.(nestedId, "reports", slack, template, nestedRelease);
+  assert.deepEqual(discoverNested(nestedTemplate), { endpoint: nestedServer });
+  for (const resource of ["https://mcp.slack.com/other/", "https://untrusted.example/sdk/"]) {
+    assert.equal(
+      discoverNested({ ...nestedTemplate, mcp: { serverUrl: nestedServer, resource } }),
+      undefined,
+    );
+  }
+  assert.equal(
+    discoverNested({
+      ...nestedTemplate,
+      mcp: {
+        serverUrl: "https://mcp.slack.com/sdk/neighbor",
+        resource: "https://mcp.slack.com/sdk/",
+      },
+    }),
+    undefined,
+  );
+  const importedSelection = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: release.digest,
+      servers: { reports: { sourceId: slack.id, toolNames: ["read"] } },
+    },
+  };
+  await driver.credentials.validate(
+    { [importedId]: importedSelection },
+    [slack],
+    undefined,
+    templates,
+    { [importedId]: release },
+  );
   const selections = {
     [googleId]: {
       enabled: true,
@@ -330,6 +415,19 @@ test("released Google and Slack slots accept authorized typed Template Sources w
       .filter(({ pluginId }) => [googleId, slackId].includes(pluginId))
       .map(({ sources }) => sources),
     [[], []],
+  );
+  assert.deepEqual(
+    driver.credentials
+      .choices([google, slack, staticSlack], wrong, [release])
+      .find(({ pluginId }) => pluginId === importedId)?.sources,
+    [],
+  );
+  await assert.rejects(
+    async () =>
+      driver.credentials.validate({ [importedId]: importedSelection }, [slack], undefined, wrong, {
+        [importedId]: release,
+      }),
+    /Select a ready reports account/,
   );
   await assert.rejects(
     async () => driver.credentials.validate(selections, [google, slack], undefined, wrong),
@@ -409,5 +507,129 @@ test("managed Plugin placement requires staged credential delivery for every bou
         gateway: "openshell",
       }),
     /Bound Plugin credentials require CredentialService Sources and staged credential delivery/,
+  );
+});
+
+test("a multi-server import segregates exact endpoint tools, credentials and approved calls", async () => {
+  const driver = new OCCPluginDriver();
+  const release = {
+    format: "claude" as const,
+    name: "reports",
+    digest: "b".repeat(64),
+    archiveSha256: "a".repeat(64),
+    skills: [],
+    unsupported: [],
+    mcpServers: [
+      { name: "local", url: "https://tools.example/mcp", bearerEnv: "PACKAGED_TOKEN" },
+      { name: "remote", url: "https://remote.example/portal" },
+    ],
+  };
+  const id = `occ-import:${release.digest}`;
+  const plugin = { catalog: "driver" as const, pluginId: id };
+  const source = (id: string) => ({
+    kind: "credential_source" as const,
+    namespaceId: "ns_one",
+    id,
+  });
+  const connections = {
+    local: { default: source("cs_first") },
+    remote: { default: source("cs_second") },
+  };
+  const servers = {
+    local: {
+      sourceId: "cs_first",
+      toolNames: ["read"],
+      tools: { read: { approval: "all_actions" } },
+    },
+    remote: { sourceId: "cs_second", toolNames: ["read", "update"] },
+  };
+  const selection = { enabled: true, driverPolicy: { releaseSha256: release.digest, servers } };
+  const releases = { [id]: release };
+  driver.validatePolicies({ [id]: selection }, undefined, releases);
+  const deployment = await driver.describeDeployment({ plugin, release, selection, connections });
+  const [first, second] = ["local", "remote"].map((name) => deployment.credentials[name]?.default);
+  assert.ok(first && second);
+  assert.equal(first.sourceRef.id, "cs_first");
+  assert.equal(second.sourceRef.id, "cs_second");
+  assert.notEqual(first.projection.environment, second.projection.environment);
+  assert.notEqual(first.projection.environment, "PACKAGED_TOKEN");
+  const rules = new Map(deployment.networkRequirements.map((rule) => [rule.id, rule]));
+  assert.equal(rules.size, deployment.networkRequirements.length);
+  for (const [account, host, names] of [
+    [first, "tools.example", ["read"]],
+    [second, "remote.example", ["read", "update"]],
+  ] as const) {
+    const requests = account.requests.map(({ networkRequirementId, presentation }) => {
+      assert.deepEqual(presentation, { header: "authorization" });
+      return rules.get(networkRequirementId)!;
+    });
+    assert.ok(requests.every(({ match }) => match.host === host));
+    assert.deepEqual(
+      requests.flatMap(({ match }) =>
+        match.requestPolicy?.type === "mcp" && match.requestPolicy.method === "tools/call"
+          ? [match.requestPolicy.toolName]
+          : [],
+      ),
+      names,
+    );
+  }
+  assert.ok(
+    deployment.tools.every(
+      (tool) =>
+        tool.kind === "installation" &&
+        tool.installation.kind === "hosted-mcp" &&
+        tool.installation.configuration.kind === "inline",
+    ),
+  );
+  // An Agent owner must not redirect a slot to another server, or add an approval override for an unselected tool.
+  await assert.rejects(
+    driver.describeDeployment({
+      plugin,
+      release,
+      selection,
+      connections: { ...connections, local: connections.remote },
+    }),
+    /credential slot/,
+  );
+  assert.throws(
+    () =>
+      driver.validatePolicies(
+        {
+          [id]: {
+            ...selection,
+            driverPolicy: {
+              ...selection.driverPolicy,
+              servers: {
+                local: { ...servers.local, tools: { update: { approval: "all_actions" } } },
+              },
+            },
+          },
+        },
+        undefined,
+        releases,
+      ),
+    /enabled local tool/,
+  );
+  assert.throws(
+    () =>
+      driver.validatePolicies({ [id]: selection }, undefined, {
+        [id]: {
+          ...release,
+          mcpServers: [
+            release.mcpServers[0]!,
+            { name: "remote", url: "https://tools.example/portal" },
+          ],
+        },
+      }),
+    /same credentialed host and port/,
+  );
+  await assert.rejects(
+    driver.describeDeployment({
+      plugin,
+      release: { ...release, digest: "c".repeat(64) },
+      selection,
+      connections,
+    }),
+    /exact published release/,
   );
 });

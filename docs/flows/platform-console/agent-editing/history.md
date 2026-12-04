@@ -8,6 +8,12 @@ This record preserves the dated changes to the Console Agent editing flow. See t
 
 ## Changelog
 
+- 2026-12-03 12:59: Guard direct grants. (authoring-run/490234e1-0459-40a1-a651-2a7bb20e748b - 02eab1431fb911bed892db6b636d98df20497915)
+- 2026-12-03 09:57: Keep focus on the saved plugin checkbox when its name loads. (authoring-run/2843eebf-3600-483e-b02d-b052743946d5 - 15ce5c6f7227f1926d85cb358372ef2f9fd0e706)
+- 2026-12-03 08:19: Preserve pending plugin load. (authoring-run/61e3aebc-6430-4e52-853a-60647b5d584f - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
+- 2026-11-30 14:02: Protect proxy drafts. (authoring-run/0ffb8917-a4a3-4954-a4dc-804964e58b67 - e49236002a17ef0283e34cef99c6c966cd7a58b1)
+- 2026-11-29 19:35: Selection freshness and cleanup polls. (authoring-run/4d4edc1f-7036-4717-b1fd-1dc18806010a - f2fd88d2be10fad32a68b461af4e4e144b431f8c)
+- 2026-11-25 03:23: Version notices. (authoring-run/d934978e-9431-406a-9237-dbffc2d7d88b - 6850c03bd0f10b154eed337d8598417d53b62499)
 - 2026-11-24 15:51: Trace draft Channels access confirmation. (authoring-run/0e68027f-b229-42d4-8639-87267b4b6363 - fccad45bda2c0004ecf6ee4cdd93a3cefbfd089e)
 - 2026-11-24 06:58: Guard Settings during pending saves. (authoring-run/261aa429-df62-4285-b574-5417ff787bdc - 4d4681144427368743596e0379b28dbadfef8c58)
 

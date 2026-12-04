@@ -23,7 +23,7 @@ and [threat model](../reference/security/credential-proxy.md).
 - The supervisor opens
   `HttpInstallationExchange.Exchange`, for credential resolution, send
   authorization and response release
-  (`apps/controller/src/drivers/egress-proxy/openshell-authority.ts:createOpenShellEgressAuthority`).
+  (`apps/controller/src/backends/openshell/supervisor-middleware/authority.ts:createOpenShellEgressAuthority`).
 
 ## Flow
 
@@ -149,7 +149,7 @@ for acceptance, closure or a 30-second deadline. The owner rechecks the bearer,
 gateway-signed `exchange_key` and supervisor Ed25519 signature over
 `openshell-exchange-v1`, zero byte, challenge and binary opening. Request JSON
 cannot supply a key; bearer-only calls refuse. Online authorization
-(`apps/controller/src/drivers/egress-proxy/openshell-online-authority.ts:createAuthority`)
+(`apps/controller/src/backends/openshell/supervisor-middleware/online-authority.ts:createOpenShellOnlineHttpAuthority`)
 has the same capacity limits.
 
 Before awaiting work, the adapter copies the request and binds a private capability

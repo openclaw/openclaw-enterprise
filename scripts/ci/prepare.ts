@@ -27,7 +27,10 @@ import {
 } from "./runtime-artifact.ts";
 import { cleanupResourceIds, type RequireJournal } from "./cleanup.ts";
 import { withStateLock } from "./state-lock.ts";
-import { createPostgresPreparation } from "./prepare-postgres.ts";
+import {
+  createPostgresPreparation,
+  type PostgresPreparationFailureReason,
+} from "./prepare-postgres.ts";
 import { createK3dFixtureStorage } from "./k3d-fixture-storage.ts";
 import { createK3dNodeImages } from "./k3d-node-images.ts";
 import {
@@ -148,6 +151,7 @@ type CiState = Omit<PreparationState, "resources"> & {
   ciRun?: { id: string; attempt: string };
   cleanupOwner?: string;
   selectedFile?: string | undefined;
+  containerEndpoint?: string;
   env?: Record<string, string>;
   defaults?: Record<string, string>;
 };
@@ -295,6 +299,11 @@ function baseState(lane: string, statePath: string): CiState {
     createdAt: new Date().toISOString(),
     resources: [],
   };
+  // The local k3d launcher exports the selected container endpoint so state
+  // reuse and cleanup can refuse a journal created against another service.
+  if (process.env.OCC_K3D_CONTAINER_ENDPOINT) {
+    state.containerEndpoint = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+  }
   if (
     lane === "images-packaging" &&
     (process.env.GITHUB_RUN_ID || process.env.GITHUB_RUN_ATTEMPT)
@@ -366,6 +375,9 @@ async function readState(path: string) {
     }
     if (state.selectedFile !== undefined && typeof state.selectedFile !== "string") {
       throw new Error("CI state selected file must be a string.");
+    }
+    if (state.containerEndpoint !== undefined && typeof state.containerEndpoint !== "string") {
+      throw new Error("CI state container endpoint must be a string.");
     }
     const env = stringMap(state.env, "env");
     const defaults = stringMap(state.defaults, "defaults");
@@ -1536,14 +1548,25 @@ async function prepareLane({
     case "postgres-application":
     case "postgres-auth":
     case "openshell-credential-service":
+    case "openshell-credential-service-renewable":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
-      await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", [
-        "pnpm",
-        "exec",
-        "node",
-        "--version",
-      ]);
+      try {
+        await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", [
+          "pnpm",
+          "exec",
+          "node",
+          "--version",
+        ]);
+      } catch (error) {
+        if (error instanceof Error) {
+          Object.assign(error, {
+            prepareFailureReason:
+              "workspace-node-check-failed" satisfies PostgresPreparationFailureReason,
+          });
+        }
+        throw error;
+      }
       await ensurePostgresServer(resolvedStatePath, state);
       break;
     case "keycloak-oidc": // Browser sign-in composes the production API on PostgreSQL.
@@ -2397,20 +2420,6 @@ async function prepareFileWithState({
     });
     resourceIds.push(database.resourceId);
     env.OCC_TEST_DATABASE_URL = database.appUrl;
-    if (
-      [
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-        "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-        "tests/integration/openshell-plugin-install-real.test.ts",
-        "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-        "tests/integration/openshell-refresh-real.test.ts",
-        "tests/integration/openshell-upstream-real.test.ts",
-        "tests/integration/openshell-credentials-real.test.ts",
-        "tests/integration/openshell-withdrawal-real.test.ts",
-      ].includes(relativeFile)
-    ) {
-      env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL = database.migrationUrl;
-    }
     if (name === "postgres-application" && relativeFile === nativeIAMBarrierFile) {
       env.OCC_TEST_NATIVE_IAM_BARRIER_CI = "1";
       env.OCC_TEST_NATIVE_IAM_BARRIER_DATABASE = database.name;
@@ -2425,11 +2434,20 @@ async function prepareFileWithState({
     if (relativeFile === "tests/integration/postgres-api-request-audit.test.ts") {
       env.OCC_TEST_API_REQUEST_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
+    if (relativeFile === "tests/integration/postgres-auth-accounts.test.ts") {
+      env.OCC_TEST_AUTH_ACCOUNTS_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-service-api-keys.test.ts") {
+      env.OCC_TEST_SERVICE_API_KEYS_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
     if (relativeFile === "tests/integration/postgres-static-credential-service-lifecycle.test.ts") {
       env.OCC_TEST_STATIC_CREDENTIAL_SERVICE_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-agent-audit-read.test.ts") {
       env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-prepared-repository-git-broker.test.ts") {
+      env.OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-worker-audit.test.ts") {
       env.OCC_TEST_WORKER_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;

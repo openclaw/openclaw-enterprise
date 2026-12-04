@@ -47,6 +47,7 @@ type PodRole = "agent" | "gateway";
 type PodStatus = {
   phase?: string;
   podIP?: string;
+  podIPs?: { ip: string }[];
   conditions?: { type: string; status: string }[];
   containerStatuses: { name: PodRole; containerID: string; ready?: boolean }[];
 };
@@ -97,11 +98,155 @@ function privateRuntimePodList(items: ReturnType<typeof privateRuntimePod>[]) {
   return { apiVersion: "v1", kind: "PodList", items };
 }
 
+type Endpoint = InstanceType<KubernetesSdk["V1Endpoint"]>;
+type EndpointSlice = InstanceType<KubernetesSdk["V1EndpointSlice"]>;
+type EndpointList = InstanceType<KubernetesSdk["V1EndpointSliceList"]>;
+type EndpointCase = {
+  name: string;
+  state: "running" | "unknown";
+  extraPort?: { name: string; protocol: "TCP" | "UDP"; port: number; targetPort: number };
+  change?(list: EndpointList, slice: EndpointSlice, endpoint: Endpoint): void;
+};
+
+function withPeer(
+  conditions: NonNullable<Endpoint["conditions"]>,
+): NonNullable<EndpointCase["change"]> {
+  return (_list, slice, current) => {
+    const peer: Endpoint = {
+      ...current,
+      conditions,
+      addresses: ["10.42.0.11"],
+      targetRef: { ...current.targetRef, uid: "old-gateway-uid" },
+    };
+    slice.endpoints = [current, peer];
+  };
+}
+
+const endpointCases: EndpointCase[] = [
+  {
+    name: "the numeric Gateway port also names a UDP port",
+    state: "unknown",
+    extraPort: { name: "other", protocol: "UDP", port: 8080, targetPort: 19090 },
+  },
+  {
+    name: "the sandbox has its own port",
+    state: "running",
+    extraPort: { name: "sandbox", protocol: "TCP", port: 8081, targetPort: 8081 },
+  },
+  {
+    name: "stale Gateway endpoint",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      assert.ok(endpoint.targetRef);
+      endpoint.targetRef.uid = "old-gateway-uid";
+    },
+  },
+  {
+    name: "stale Gateway endpoint beside the current Pod",
+    state: "unknown",
+    change: withPeer({ ready: true }),
+  },
+  {
+    name: "no ready Gateway endpoint",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      endpoint.conditions = { ready: false, serving: false };
+    },
+  },
+  {
+    name: "the same Pod is ready on both address families",
+    state: "running",
+    change(list, slice, endpoint) {
+      list.items.push({
+        ...slice,
+        metadata: { ...slice.metadata, name: "gateway-v6" },
+        addressType: "IPv6",
+        endpoints: [{ ...endpoint, addresses: ["2001:db8::10"] }],
+      });
+    },
+  },
+  {
+    name: "the same endpoint appears in two slices during an update",
+    state: "running",
+    change(list, slice) {
+      list.items.push({ ...slice, metadata: { ...slice.metadata, name: "gateway-copy" } });
+    },
+  },
+  {
+    name: "a second slice points to a stale Pod",
+    state: "unknown",
+    change(list, slice, endpoint) {
+      list.items.push({
+        ...slice,
+        metadata: { ...slice.metadata, name: "gateway-stale" },
+        endpoints: [{ ...endpoint, targetRef: { ...endpoint.targetRef, uid: "old-gateway-uid" } }],
+      });
+    },
+  },
+  {
+    name: "an unready peer no longer serves",
+    state: "running",
+    change: withPeer({ ready: false, serving: false, terminating: true }),
+  },
+  {
+    name: "a draining peer can still serve",
+    state: "unknown",
+    change: withPeer({ ready: false, serving: true, terminating: true }),
+  },
+  {
+    name: "a draining peer omits serving",
+    state: "unknown",
+    change: withPeer({ ready: false, terminating: true }),
+  },
+  {
+    name: "a peer omits readiness",
+    state: "unknown",
+    change: withPeer({}),
+  },
+  {
+    name: "Gateway address belongs to another Pod",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      endpoint.addresses = ["10.42.0.11"];
+    },
+  },
+  {
+    name: "Gateway port differs from the Service",
+    state: "unknown",
+    change(_list, slice) {
+      slice.ports = [{ name: "http", port: 8081, protocol: "TCP" }];
+    },
+  },
+  {
+    name: "Gateway endpoint list is incomplete",
+    state: "unknown",
+    change(list) {
+      list.metadata = { _continue: "next-page" };
+    },
+  },
+  {
+    name: "Gateway endpoint has no target",
+    state: "unknown",
+    change(_list, _slice, endpoint) {
+      delete endpoint.targetRef;
+    },
+  },
+  {
+    name: "Gateway slice belongs to another Service",
+    state: "unknown",
+    change(_list, slice) {
+      assert.ok(slice.metadata);
+      slice.metadata.ownerReferences = [];
+    },
+  },
+];
+
 export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
   const namespace = kubernetesNamespaceName(tenant.id);
   const address = { name: namespace, plane: "execution" } as const;
   const device = "a".repeat(64);
-  for (const fault of [
+  for (const scenario of [
+    ...endpointCases,
     "none",
     "initially unready",
     "disconnected node",
@@ -113,7 +258,9 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
     "newly unready",
     "foreign status",
   ] as const) {
-    await context.test(fault, async (t) => {
+    const endpointCase = typeof scenario === "string" ? undefined : scenario;
+    const fault = typeof scenario === "string" ? scenario : "none";
+    await context.test(endpointCase?.name ?? fault, async (t) => {
       let connectionChecked = false;
       let gatewayReplaced = false;
       let podLists = 0;
@@ -185,7 +332,11 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
           uid: `${role}-uid`,
           status: {
             phase: "Running",
-            podIP: "10.42.0.10",
+            podIP: role === "gateway" ? "10.42.0.10" : "10.42.0.20",
+            podIPs:
+              role === "gateway"
+                ? [{ ip: "10.42.0.10" }, { ip: "2001:db8::10" }]
+                : [{ ip: "10.42.0.20" }],
             conditions: [{ type: "Ready", status: ready ? "True" : "False" }],
             containerStatuses: [
               { name: role, containerID: `${role}-container-${generation}`, ready },
@@ -207,7 +358,11 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
         },
         async readNamespacedService({ name }: { name: string }) {
           assert.equal(name, gateway);
-          const service = driver["manifest"]("v1", "Service", name, owner, address);
+          const service = driver["service"](name, owner, address, pod("gateway").metadata.labels);
+          if (endpointCase?.extraPort) {
+            assert.ok(Array.isArray(service.spec?.ports));
+            service.spec.ports.unshift(endpointCase.extraPort);
+          }
           return { ...service, metadata: { ...service.metadata, uid: `${name}-uid` } };
         },
         async readNamespacedSecret({ name }: { name: string }) {
@@ -297,11 +452,47 @@ export async function checkPreparedNativeRuntimeReadback(context: TestContext) {
           },
           discovery: {
             async listNamespacedEndpointSlice() {
-              return readyServiceEndpointSliceList(gateway);
+              const [owned] = readyServiceEndpointSliceList(gateway).items;
+              assert.ok(owned);
+              const { metadata } = pod("gateway");
+              const endpoint: Endpoint = {
+                addresses: ["10.42.0.10"],
+                conditions: { ready: true },
+                targetRef: { kind: "Pod", namespace, name: metadata.name, uid: metadata.uid },
+              };
+              const slice: EndpointSlice = {
+                ...owned,
+                metadata: {
+                  ...owned.metadata,
+                  name: "gateway-v4",
+                  namespace,
+                  ownerReferences: owned.metadata.ownerReferences.map((owner) => ({
+                    ...owner,
+                    apiVersion: "v1",
+                  })),
+                },
+                addressType: "IPv4",
+                ports: [{ name: "http", port: 8080, protocol: "TCP" }],
+                endpoints: [endpoint],
+              };
+              const list: EndpointList = { items: [slice] };
+              if (endpointCase?.extraPort) {
+                const { name, protocol, targetPort } = endpointCase.extraPort;
+                assert.ok(slice.ports);
+                slice.ports.unshift({ name, protocol, port: targetPort });
+              }
+              endpointCase?.change?.(list, slice, endpoint);
+              return list;
             },
           },
         }),
       });
+      if (endpointCase) {
+        assert.deepEqual(await driver.observeRevision(revision, t.signal), {
+          state: endpointCase.state,
+        });
+        return;
+      }
       if (fault === "foreign status") {
         await assert.rejects(
           driver.observeRevision(revision, t.signal),
@@ -1493,7 +1684,7 @@ export async function checkPreparationGatewayFailure() {
   // OpenShell's admission limit names itself too. Its message exceeds the worker's 256-character
   // bound, so the diagnostic leaves it out rather than have the worker drop the whole line.
   const { OpenShellAdmissionLimitError } =
-    await import("../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts");
+    await import("../../apps/controller/src/backends/openshell/gateway-errors.ts");
   assert.deepEqual(
     workspaceSetupFixture(false).driver.describePrepareRevisionFailure(
       new OpenShellAdmissionLimitError("CreateSandbox", Object.assign(new Error("8"), { code: 8 })),

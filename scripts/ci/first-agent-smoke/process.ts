@@ -151,8 +151,12 @@ const channelProxyDeployments = [
   ["channel-proxy-tls-control-deploy-a", "channel-proxy-tls-control-deploy"],
 ] as const;
 const channelProxyDeploymentStages = ["submit", "wait", "verify"] as const;
-type ChannelProxyDeployment = (typeof channelProxyDeployments)[number][0];
+export type ChannelProxyDeployment = (typeof channelProxyDeployments)[number][0];
 type ChannelProxyDeploymentStage = (typeof channelProxyDeploymentStages)[number];
+
+export function isChannelProxyDeployment(value: unknown): value is ChannelProxyDeployment {
+  return channelProxyDeployments.some(([context]) => value === context);
+}
 
 type Phase =
   | "local-setup"
@@ -163,6 +167,7 @@ type Phase =
   | "admit-codex"
   | "admit-reader-control"
   | "codex-chat"
+  | "embedded-audit"
   | "public-read"
   | "reader-retirement"
   | "agent-logs"
@@ -221,18 +226,19 @@ export function createStepRecorder(now = () => performance.now()) {
   const timings: TimingRow[] = [];
   const phases = new Map<Phase, string>([
     ["local-setup", "Local Setup (occ dev up)"],
-    ["install-reader", "install public reader and select its peer"],
+    ["install-reader", "install public reader and enable auditing"],
     ["route-model", "route api.openai.com to the stand-in provider"],
     ["initial-admissions", "initial Agent admissions"],
     ["admit-embedded", "embedded OpenClaw Agent via scripts/first-agent.ts"],
     ["admit-codex", "dedicated Codex Agent via the API"],
     ["admit-reader-control", "selected reader control via the API"],
     ["codex-chat", "dedicated Codex chat turn"],
+    ["embedded-audit", "embedded OpenClaw audit"],
     ["public-read", "selected Agent managed-skill public read"],
     ["reader-retirement", "reader retirement and unselected successor"],
     ["agent-logs", "occ agent logs"],
-    ["stop-agents", "stop both Agents"],
-    ["start-agents", "start both Agents"],
+    ["stop-agents", "stop audited Agents"],
+    ["start-agents", "start audited Agents"],
     ["chat-after-start", "chat turns after start"],
     ["controlled-channel-proxy", "controlled two-Agent channel proxy workflow"],
     ["channel-proxy-helm-wait", "channel proxy Helm upgrade wait"],
@@ -360,17 +366,20 @@ interface Observation<T> {
   state?: unknown;
 }
 
+type PollResult<T> = Observation<T> | null | undefined;
+
 export async function waitFor<T = undefined>(
   description: string,
-  operation: Operation<Observation<T> | null | undefined>,
+  operation: (hasTime: () => boolean) => PollResult<T> | PromiseLike<PollResult<T>>,
   timeout: number | null,
   { now = Date.now, sleep = delay }: Clock = {},
 ): Promise<T | undefined> {
   validTimeout(timeout);
   const deadline = now() + timeout;
-  let last: Observation<T> | null | undefined;
-  while (now() < deadline) {
-    last = await operation();
+  const hasTime = () => now() < deadline;
+  let last: PollResult<T>;
+  while (hasTime()) {
+    last = await operation(hasTime);
     if (now() > deadline) {
       break;
     }

@@ -66,8 +66,8 @@ the provider reporting a rate limit or the check process exiting with an error
 ([causes](../../reference/agents/deployment.md#model-check-failure-cause)). Plugin warnings describe that attempt. An unavailable record has
 unknown status. While the record is `queued` or `running`, the panel rereads it
 every few seconds, through outages, until `succeeded`, `failed`, a denial, or a missing record.
-**Refresh deployment** rereads it, the selected version, and its
-deployment record without retrying work.
+**Refresh deployment** checks deployment status, the current version, and
+version history without restarting work.
 
 Pending work shows its **Last recorded result** and **Since**, when OCC first
 recorded that result; repeated identical readiness checks are not recorded again.
@@ -75,12 +75,15 @@ A running worker shows its previous result.
 Next eligibility does not promise a start time; missing evidence does not mean
 work never started.
 
-**Selected for service** is OCC's selection, not live health. Deployment may still
-be in progress; a successful historical record does not confirm a response.
-For a version not selected for service, **Deploying version** means the deployment
-is queued or running. Until the Console knows more, it shows **Read-only admitted
-snapshot**. A temporary read failure does not erase a previous deployment result.
-A version confirmed older than the selection can show **Historical version**. An unreadable selection is described as newer only after the Console confirms that order.
+**Selected for service** shows OCC's confirmed selection. If an Agent or history
+check fails, **Last known selection** appears unless a newer response, such as Stop,
+confirmed it. Readable results remain visible. Neither selection nor deployment
+proves the Agent can respond.
+
+**Deploying version** marks an unselected version whose deployment is queued or
+running. Until the Console knows more, it shows **Read-only admitted snapshot**.
+**Historical version** can mark a version known to predate the selection.
+The Console calls an unreadable selection newer only after confirming that order.
 Verify the runtime and a real response with
 [Agent troubleshooting](../topics/agent-troubleshoot.md).
 
@@ -99,10 +102,10 @@ Configuration generation. Browsing does not deploy or activate a version.
 
 Open **Deployment** for the latest visible deployment activity, the viewed
 version's own record, and diagnostics. Pending work, startup warnings, and
-incomplete cleanup also show a message above the tabs. A failed refresh of the
-current version or history keeps a notice there with a link to Deployment.
-Failed deployments keep
-their recovery message above the summary. These records do not prove live health.
+incomplete cleanup appear above the tabs. If the summary warns that version
+information may be out of date, choose **Refresh deployment**. From other tabs,
+choose **View deployment** first. Failed deployments keep their recovery message
+above the summary. These records do not prove live health.
 
 **Run diagnostics for this version** requests fresh, on-demand observations of
 the viewed version. A failed version that is not current has no runtime to check,
@@ -120,10 +123,11 @@ confirm or clear it. Diagnostics do not change deployment history, activate a
 version, repeat the startup model probe, or prove message delivery. You need Agent `read` and `operate` plus
 read access to that Agent revision.
 
-**Logs** on a deployed version shows its Pods, restarts, recent warning Events
-and redacted container output. It can follow new lines, filter the loaded
-lines by level or text, and download the last 1000 lines. Status needs the same
-grants as diagnostics; log text needs Agent `read_logs` or `administer` instead of `operate`.
+**Logs** shows this version's Pods, restarts, warning Events and redacted container
+output. Without Pods, Logs links only to a confirmed selection.
+Follow or filter lines by level or text, or download the last 1000. Status requires
+diagnostics grants. Log text requires Agent `read` and either `read_logs` or
+`administer`. The `operate` grant alone is insufficient.
 When a Pod is Ready and its containers have not restarted, its warning Events
 appear in muted text as earlier warnings, such as readiness probes that failed
 while it started. See [Agent logs](../topics/agent-logs.md).
@@ -135,9 +139,8 @@ Select **Open draft** to open the current saved settings. If you can read the Co
 select **Draft credentials** or **Draft repositories** in the snapshot to open that tab.
 Edit and save Configuration, plugin selections, channel settings, or credentials.
 **Prepare this version**, above the tabs, checks off saved settings and
-credentials and holds **Deploy new version** with its status. A model credential
-the last deployment rejected keeps the credentials step open: deploying again
-does not fix it.
+credentials and holds **Deploy new version** with its status. If the latest visible deployment
+failed to authenticate and the draft still uses its authentication source, the credentials step stays open.
 **Deploy new version** submits those saved settings for a new version; it does
 not redeploy a version you were viewing. It
 checks freshness and required model and channel credentials; missing prerequisites
@@ -213,12 +216,12 @@ The console has no chat panel. To give an Agent a task:
 
 ## Open the Agent UI
 
-When browser access is available, choose **Open chat** or **Open Agent UI** in
-the header to open the Agent interface in a new tab. The link description refers
-to the version selected for service, even while you view a draft or historical
-version. **Refresh access** checks availability again. If the button is disabled,
-read the availability message for the next step. The controls are hidden when
-the Installation disables browser access or your account lacks access.
+Use **Open chat** or **Open Agent UI** to open the serving version in a new tab,
+even while viewing a draft or older version. **Refresh access** checks availability.
+A disabled button explains the next step.
+
+If the controls disappeared and you regained access, click **Refresh** in the
+page header. If the link stays hidden, try later, open a new tab, or sign in again.
 
 Gateway managed mode restricts administrative changes by default. OCE deployments
 can overwrite changes made while managed mode is off. Use OCE for durable configuration. See [native admin access](../../reference/agent-native-admin.md)

@@ -7,11 +7,12 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
 import {
   InMemoryPlatformState,
   OpenClawController,
+  CredentialServiceSourceInputError,
   type ControllerOptions,
 } from "../../packages/occ/src/index.ts";
 import {
@@ -54,10 +55,10 @@ import {
   signInToControllerApp,
 } from "../helpers/auth-session.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole as grantIAMRole, restrict } from "../helpers/iam-grants.ts";
 import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
 
@@ -1637,4 +1638,138 @@ test("credential source writes commit one value-free audit row each", async (t) 
   const audit = JSON.stringify(fixture.auditSink.events);
   assert.equal(audit.includes(value), false);
   assert.equal(audit.includes(rotated), false);
+});
+
+test("HTTP static source POST and PATCH surface CredentialService CR/LF refusals while redacting driver text and preserving OCC multiline support", async () => {
+  const lineBreakMessage =
+    "Static credentials for this CredentialService must not contain carriage returns (CR) or line feeds (LF).";
+  const defaultInputMessage =
+    "Static sources accept an approved provider_preset configuration. Supply one nonempty UTF-8 credential without NUL; its encoded value must fit the Secret storage limit.";
+  const leakedDriverDetail = `internal-driver-detail-${randomUUID()}`;
+
+  const singleLineFixture = await createFixture();
+  const singleLineNamespace = await bootstrapNamespace(singleLineFixture);
+  const singleLineController = singleLineFixture.controller();
+  const singleLineInstanceId = await singleLineController.activateCredentialServiceInstance(
+    "single-line-owner",
+    randomUUID(),
+  );
+  const baseOwner = new OCCCredentialServiceDriver(
+    "single-line-owner",
+    singleLineController.installation.id,
+    singleLineFixture.secretDriver.privateSecrets,
+    singleLineInstanceId,
+    singleLineFixture.platformState,
+  );
+  const singleLineOwner = Object.assign(Object.create(baseOwner), {
+    async createSource(
+      input: Parameters<OCCCredentialServiceDriver["createSource"]>[0],
+      signal: AbortSignal,
+    ) {
+      if (input.type === "static" && /[\r\n]/.test(input.secret)) {
+        throw new CredentialServiceSourceInputError(
+          `${leakedDriverDetail}:${input.secret}`,
+          "line_break_not_allowed",
+        );
+      }
+      if (input.type === "static" && input.secret === "oversized-sentinel") {
+        throw new CredentialServiceSourceInputError(`${leakedDriverDetail}:${input.secret}`);
+      }
+      return baseOwner.createSource(input, signal);
+    },
+    async updateSource(
+      instance: Parameters<OCCCredentialServiceDriver["updateSource"]>[0],
+      update: Parameters<OCCCredentialServiceDriver["updateSource"]>[1],
+      signal: AbortSignal,
+    ) {
+      if (update.secret !== undefined && /[\r\n]/.test(update.secret)) {
+        throw new CredentialServiceSourceInputError(
+          `${leakedDriverDetail}:${update.secret}`,
+          "line_break_not_allowed",
+        );
+      }
+      if (update.secret === "oversized-sentinel") {
+        throw new CredentialServiceSourceInputError(`${leakedDriverDetail}:${update.secret}`);
+      }
+      return baseOwner.updateSource(instance, update, signal);
+    },
+  });
+  singleLineController.registerDriver(singleLineOwner);
+  singleLineController.selectDriver("credential_service", singleLineOwner.id);
+
+  const singleLineSources = `/namespaces/${singleLineNamespace.id}/credential-sources`;
+  for (const rejectedSecret of ["synthetic-token\n", "synthetic-token\r", "line1\r\nline2"]) {
+    const rejectedCreate = await request(singleLineFixture.app, "POST", singleLineSources, {
+      body: { name: "rejected-create", type: "static", secret: rejectedSecret },
+    });
+    assertApiError(rejectedCreate, 400, "INVALID_REQUEST");
+    assert.equal(responseError(rejectedCreate).message, lineBreakMessage);
+    assert.equal(JSON.stringify(rejectedCreate.body).includes(leakedDriverDetail), false);
+    assert.equal(JSON.stringify(rejectedCreate.body).includes(rejectedSecret), false);
+  }
+
+  const created = await request(singleLineFixture.app, "POST", singleLineSources, {
+    schema: CredentialSourceResponse,
+    body: { name: "single-line-source", type: "static", secret: "synthetic-valid-token" },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+
+  for (const [rejectedSecret, expectedMessage] of [
+    ["short-replacement-token\n", lineBreakMessage],
+    ["short-replacement-token\r", lineBreakMessage],
+    ["oversized-sentinel", defaultInputMessage],
+  ] as const) {
+    const rejectedUpdate = await request(
+      singleLineFixture.app,
+      "PATCH",
+      `${singleLineSources}/${created.data.id}`,
+      { body: { secret: rejectedSecret } },
+    );
+    assertApiError(rejectedUpdate, 400, "INVALID_REQUEST");
+    assert.equal(responseError(rejectedUpdate).message, expectedMessage);
+    assert.equal(JSON.stringify(rejectedUpdate.body).includes(leakedDriverDetail), false);
+    assert.equal(JSON.stringify(rejectedUpdate.body).includes(rejectedSecret), false);
+  }
+
+  // OCC-owned static sources keep multiline support for Gateway secretBindings (e.g. PEM keys).
+  const occFixture = await createFixture();
+  const occNamespace = await bootstrapNamespace(occFixture);
+  const occController = occFixture.controller();
+  const occInstanceId = await occController.activateCredentialServiceInstance(
+    "occ-multiline",
+    randomUUID(),
+  );
+  const occOwner = new OCCCredentialServiceDriver(
+    "occ-multiline",
+    occController.installation.id,
+    occFixture.secretDriver.privateSecrets,
+    occInstanceId,
+    occFixture.platformState,
+  );
+  occController.registerDriver(occOwner);
+  occController.selectDriver("credential_service", occOwner.id);
+  const occSources = `/namespaces/${occNamespace.id}/credential-sources`;
+  const multilineInitial = "-----BEGIN TEST KEY-----\nline-1\r\n-----END TEST KEY-----\n";
+  const multilineRotated = "-----BEGIN TEST KEY-----\nline-2\n-----END TEST KEY-----\n";
+  const occCreated = await request(occFixture.app, "POST", occSources, {
+    schema: CredentialSourceResponse,
+    body: { name: "multiline-source", type: "static", secret: multilineInitial },
+  });
+  assert.equal(occCreated.status, 201, JSON.stringify(occCreated.body));
+  const occSourceInstance = {
+    sourceRef: occCreated.data.ref,
+    credentialServiceInstanceId: occInstanceId,
+  };
+  assert.equal(
+    (await occOwner.resolveCredential(occSourceInstance, AbortSignal.timeout(5_000))).credential,
+    multilineInitial,
+  );
+  const occUpdated = await request(occFixture.app, "PATCH", `${occSources}/${occCreated.data.id}`, {
+    body: { secret: multilineRotated },
+  });
+  assert.equal(occUpdated.status, 200, JSON.stringify(occUpdated.body));
+  assert.equal(
+    (await occOwner.resolveCredential(occSourceInstance, AbortSignal.timeout(5_000))).credential,
+    multilineRotated,
+  );
 });

@@ -47,6 +47,7 @@ import {
   type RevisionHarnessDescriptor,
   type ResourceRef,
   type SandboxDriver,
+  type SandboxNetworkPolicyScope,
   type SandboxFacet,
   type SandboxNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -153,10 +154,11 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     if (activeRevision !== undefined) {
       return !unprotectedPolicyRevision(activeRevision);
     }
-    const stagedModel =
-      agent.harnessAuth?.method === "credential_source" &&
-      dependencies.hasCredentialProxyDelivery();
-    return dependencies.hasCredentialProxy() && !stagedModel;
+    const stagedCredential =
+      dependencies.hasCredentialProxyDelivery() &&
+      (agent.harnessAuth?.method === "credential_source" ||
+        (agent.credentialSources?.some(({ environment }) => environment !== undefined) ?? false));
+    return dependencies.hasCredentialProxy() && !stagedCredential;
   }
 
   async function authorizePolicyEdit(principalId: string, namespaceId: string, agentId: string) {
@@ -460,7 +462,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     input: unknown,
     version: number,
     defaults?: SandboxPolicySnapshot["defaults"],
-    scope?: { readonly repositoryCredentials: boolean },
+    scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot {
     const driver = sandboxDriver();
     if (driver?.networkPolicy === undefined || driver.admitNetworkPolicy === undefined) {
@@ -903,10 +905,9 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     revisionHarness: Pick<RevisionHarnessDescriptor, "id" | "mode">,
     sandbox: SandboxDriver | undefined,
     executionAdmission: ExecutionAdmission,
-    repositoryCredentials: boolean,
+    policyScope: SandboxNetworkPolicyScope,
     policyAlreadyAuthorized = false,
   ): Promise<SandboxPolicySnapshot | undefined> {
-    const policyScope = { repositoryCredentials };
     // Finding 2053: protected execution refuses Agent additions, never drops them. Only an
     // explicitly acknowledged artifact snapshot can accompany dedicated Codex repository
     // execution. The caller learns of saved additions only with SandboxPolicy read access.

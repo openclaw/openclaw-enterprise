@@ -3,7 +3,7 @@ import type {
   ChannelDirectoryResult,
 } from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure } from "../api-client.mjs";
-import { button, element, statusBlock } from "../dom.mjs";
+import { button, element, patchChildren, statusBlock } from "../dom.mjs";
 import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
 import { notIncluded } from "./access-reasons.mjs";
 import { namedRefusal, namespacePath } from "./list.mjs";
@@ -56,7 +56,7 @@ function lookup(
   return context.request(`${namespacePath(context.namespaceId)}/channel-directory/lookup`, {
     method: "POST",
     readOnly: true,
-    body,
+    body: { ...body, provider: "slack" },
     ...(signal ? { signal } : {}),
   }) as Promise<ChannelDirectoryResult>;
 }
@@ -331,14 +331,22 @@ export function createSlackDirectoryField({
     search.focus();
     commitManual();
   });
-  const previous = button("Previous page", () => {
+  function changePage(index: number) {
+    const pane = field.closest(".slack-approver-field")?.closest(".plugin-detail");
+    if (pane) {
+      // Bring the input back at the top, leaving the gap below its label for the focus ring.
+      // Do this on the press so a slow reply cannot scroll the pane after the user moves.
+      const top = pane.getBoundingClientRect().top + pane.clientTop;
+      const offset = searchLabel.getBoundingClientRect().bottom - top;
+      if (offset < 0) {
+        pane.scrollTop += offset;
+      }
+    }
     search.focus();
-    void load(pageIndex - 1);
-  });
-  const next = button("Next page", () => {
-    search.focus();
-    void load(pageIndex + 1);
-  });
+    void load(index);
+  }
+  const previous = button("Previous page", () => changePage(pageIndex - 1));
+  const next = button("Next page", () => changePage(pageIndex + 1));
   const pagination = element(
     "div",
     { className: "slack-directory-pagination", hidden: true },
@@ -354,10 +362,11 @@ export function createSlackDirectoryField({
     results,
     pagination,
   );
+  const searchLabel = element("label", { for: search.id }, label);
   const field = element(
     "div",
     { className: "slack-directory-field" },
-    element("label", { for: search.id }, label),
+    searchLabel,
     control,
     element("div", { className: "slack-directory-input" }, chips, search),
     panel,
@@ -368,6 +377,7 @@ export function createSlackDirectoryField({
   let namesActive = !lazyNames;
   let boundSourceId = getSourceId();
   let workspaceIdentity: string | null = null;
+  let renderedIds: readonly string[] = [];
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let requestController: AbortController | null = null;
@@ -398,6 +408,9 @@ export function createSlackDirectoryField({
     !panel.hidden && context.isCurrent() && active === generation && getSourceId() === sourceId;
 
   function updateWorkspace(page: Workspace) {
+    if (workspaceIdentity && workspaceIdentity !== page.workspaceId) {
+      renderedIds = [];
+    }
     workspaceIdentity = page.workspaceId;
     if (nameState.workspaceId && nameState.workspaceId !== page.workspaceId) {
       nameState = { names: new Map(), workspaceId: page.workspaceId };
@@ -424,10 +437,22 @@ export function createSlackDirectoryField({
     activeOption = -1;
     nameStatus.style.visibility = "visible";
   }
+  function renderChips(ids: readonly string[], next: HTMLSpanElement[]) {
+    // Patching keeps a focused or pressed Remove button connected. Its listener closes over
+    // the selected ID, so reuse it only when every position still removes the same selection.
+    if (ids.length === renderedIds.length && ids.every((id, i) => id === renderedIds[i])) {
+      patchChildren(chips, next);
+    } else {
+      chips.replaceChildren(...next);
+    }
+    renderedIds = ids;
+  }
   function renderValues() {
     let resolvingNames = false;
-    chips.replaceChildren(
-      ...values().map((id, index) => {
+    const ids = values();
+    renderChips(
+      ids,
+      ids.map((id, index) => {
         const target = directoryTarget(id, kind);
         const candidate =
           target && (!target.teamId || target.teamId === nameState.workspaceId)
@@ -471,7 +496,7 @@ export function createSlackDirectoryField({
     if (control.disabled) {
       close();
     }
-    const mismatched = values().some((id) => {
+    const mismatched = ids.some((id) => {
       const target = directoryTarget(id, kind);
       return target?.teamId && nameState.workspaceId && target.teamId !== nameState.workspaceId;
     });
@@ -521,6 +546,7 @@ export function createSlackDirectoryField({
   function refresh() {
     if (boundSourceId !== getSourceId()) {
       boundSourceId = getSourceId();
+      renderedIds = [];
       nameState = { names: new Map() };
       workspaceIdentity = null;
       workspace.textContent = "";
@@ -790,15 +816,23 @@ export function createSlackDirectoryField({
     }, 300);
   });
   search.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) {
+      // Leave navigation to the IME without submitting a form or dismissing its dialog.
+      if (
+        (event.key === "Enter" && search.form) ||
+        (event.key === "Escape" && search.closest("dialog"))
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (
       panel.hidden &&
       event.key === "ArrowDown" &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      event.keyCode !== 229
+      !event.shiftKey
     ) {
       event.preventDefault();
       void startSearch(true);
@@ -844,6 +878,12 @@ export function createSlackDirectoryField({
   control.addEventListener("change", refresh);
   refresh();
   return Object.assign(field, {
+    isCurrent: () => context.isCurrent() && boundSourceId === getSourceId(),
+    setLabel(value: string) {
+      searchLabel.textContent = value;
+      search.setAttribute("aria-label", value);
+      results.setAttribute("aria-label", `${value} results`);
+    },
     refreshValue: refresh,
     refreshNames() {
       namesActive = true;

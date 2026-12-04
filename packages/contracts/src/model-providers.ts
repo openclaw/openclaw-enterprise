@@ -92,7 +92,7 @@ export function modelProviderRequestApproved(
   provider: Pick<ModelProviderSettings, "baseUrl" | "protocol">,
   template: Readonly<ConnectionTemplateSettings>,
 ): boolean {
-  if (template.mode !== "static_bearer") {
+  if (template.mode !== "static") {
     return false;
   }
   const request = inferenceKeyDestination(provider.baseUrl, provider.protocol);

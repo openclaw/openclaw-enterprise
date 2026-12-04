@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ.ts";
+import { OCCCredentialServiceDriver } from "../../apps/controller/src/drivers/credential-service/occ/driver.ts";
 import type { AuditEvent, CredentialSourceReference } from "../../packages/contracts/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import type {
@@ -12,8 +12,8 @@ import type {
 } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import {
   agentPrincipalDenied,
@@ -577,6 +577,7 @@ test("a permitted Namespace member can still create a Secret and delete an empty
       secrets: { create: canCreateSecret },
       installation: { administer: false },
       delete: canDeleteNamespace,
+      publishPlugins: false,
     });
   }
   const secret = { name: "Shared model", value: "synthetic-value" };

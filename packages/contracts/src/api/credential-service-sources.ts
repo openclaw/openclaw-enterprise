@@ -2,12 +2,13 @@ import { Type } from "typebox";
 
 import {
   ConnectionTemplateId,
+  CredentialClientId,
   CredentialSourceConfig,
+  GitHubNumericId,
   Name,
   RepositoryBindingRequestSchema,
   SecretValue,
 } from "./common.ts";
-import { CredentialClientId } from "./connection-templates.ts";
 
 const material = { ...SecretValue, writeOnly: true, description: "Opaque credential value." };
 
@@ -29,7 +30,7 @@ export const RegisterCredentialServiceSourceBody = Type.Object(
     $id: "RegisterCredentialServiceSourceBody",
     additionalProperties: false,
     description:
-      "Register a managed static Source. Optionally supply connectionTemplateId. OCC validates the approved static Template before CredentialService takes custody.",
+      "Register a managed static Source. If you supply connectionTemplateId, OCC validates the static Template before CredentialService takes custody.",
   },
 );
 
@@ -39,20 +40,27 @@ export const RegisterGitHubAppCredentialServiceSourceBody = Type.Object(
     type: Type.Literal("github-app-installation"),
     clientId: {
       ...CredentialClientId,
-      description: "OCC registration ID of the GitHub App client.",
+      description:
+        "Use the GitHub App Credential Client’s id (ccr_…) returned by OCC. The separate registrationId UUID identifies a registration attempt.",
     },
+    installationId: Type.Optional({
+      ...GitHubNumericId,
+      description:
+        "For Console-managed Git, supply an approved GitHub installation ID. OCC checks the current policy before publishing the Source.",
+    }),
     repositoryRefs: Type.Array(RepositoryBindingRequestSchema.properties.repositoryRef, {
       minItems: 1,
       maxItems: 16,
       uniqueItems: true,
-      description: "Repository references approved for this Namespace in the GitHub registry.",
+      description:
+        "For Console-managed Git, supply the approved numeric repository IDs. For configured Git, supply registry references.",
     }),
   },
   {
     $id: "RegisterGitHubAppCredentialServiceSourceBody",
     additionalProperties: false,
     description:
-      "Register a GitHub App installation Source. Select a registered App client. The Installation's GitHub registry verifies the App and supplies the installation and permissions for the selected repositories. Agent access requires a separate grant.",
+      "Register a GitHub App installation Source. Select a registered App client. OCC verifies the App, installation and permissions for the selected repositories. Agent access requires a separate grant.",
   },
 );
 

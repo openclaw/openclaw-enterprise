@@ -22,6 +22,7 @@ import {
   type RepositoryNetworkPolicyCeiling,
   type ResourceRef,
   type SandboxDriver,
+  type SandboxNetworkPolicyScope,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
 import { immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -452,6 +453,7 @@ export function admitDeploymentRepositoryPolicy(
     Pick<SandboxDriver, "id" | "implementation" | "admitRepositoryNetworkPolicy"> | undefined,
   authority: () => RepositoryGrantAuthority | undefined,
   operation: "save" | "deploy" = "deploy",
+  scope?: SandboxNetworkPolicyScope,
 ) {
   if (grants === undefined) {
     return { sandboxPolicy: basePolicy(), ownerUnchanged: undefined };
@@ -477,7 +479,13 @@ export function admitDeploymentRepositoryPolicy(
       );
     }
     return {
-      sandboxPolicy: admitSandboxRepositoryNetworkPolicy(sandboxPolicy, grants, ceiling, sandbox),
+      sandboxPolicy: admitSandboxRepositoryNetworkPolicy(
+        sandboxPolicy,
+        grants,
+        ceiling,
+        sandbox,
+        scope,
+      ),
       ownerUnchanged: approved,
     };
   } catch (error) {

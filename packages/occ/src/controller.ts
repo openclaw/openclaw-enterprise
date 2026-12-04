@@ -3,20 +3,27 @@ import type {
   LegacyCredentialSourceMetadata,
 } from "./credential-source-metadata.ts";
 import { ScopeViolationError } from "./errors.ts";
-import type { RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialServiceDriver,
+  RepositoryNetworkGrant,
+} from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
   type ControllerComposition,
   type ControllerOptions,
   type ReconciliationOperation,
 } from "./controller-composition.ts";
-import { type NamespaceLifecycleEvidence } from "./namespace-lifecycle.ts";
+import {
+  type NamespaceLifecycleEvidence,
+  type NamespaceLifecycleOptions,
+} from "./namespace-lifecycle.ts";
 import type {
   AgentCredentialPushAudit,
   AgentCredentialPushResult,
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
 import { type CreateNamespaceInput } from "./namespace-operations.ts";
+import type { PluginReleasePublication } from "./plugin-releases.ts";
 import {
   type CreateConnectionTemplateInput,
   type DiscoverMcp,
@@ -26,6 +33,7 @@ import type {
   CreateCredentialClientInput,
   RotateCredentialClientInput,
 } from "./credential-client-administration.ts";
+import type { ClientCleanupWarning } from "./credential-client-cleanup.ts";
 import {
   type CompleteNamespaceConnectionInput,
   type StartNamespaceConnectionInput,
@@ -117,6 +125,7 @@ import type {
   PluginCatalogPage,
   PluginDriver,
   ChannelDirectoryResult,
+  ChannelProviderDriver,
   RepositoryOptions,
   ResourceRef,
   Role,
@@ -146,6 +155,7 @@ import { type AgentCredentialSourceInput } from "./agent-credential-withdrawal.t
 import { type HarnessResolver } from "./agent-harness-topology.ts";
 import type { RuntimeLogPage, RuntimeLogQuery } from "./runtime-logs/index.ts";
 import {
+  type ConfiguredGitHubApp,
   type CreateManagedCredentialSourceInput,
   type ManagedCredentialSources,
   type UpdateManagedCredentialSourceInput,
@@ -204,6 +214,11 @@ export class OpenClawController {
   /** Install one trusted catalog per Harness family. */
   installPluginDrivers(drivers: readonly PluginDriver[]): void {
     this.composition.drivers.installPluginDrivers(drivers);
+  }
+
+  /** Install the provider-to-Driver set that trusted composition also gives Compute. */
+  installChannelDrivers(providers: readonly ChannelProviderDriver[]): void {
+    this.composition.drivers.installChannelDrivers(providers);
   }
 
   /** Register one configured owner, then select its exact capability views. */
@@ -466,11 +481,29 @@ export class OpenClawController {
     holdSession: AuthorityFence,
     disclosure: (count: number, decision: DeployAgentAuthorization) => AuditEvent,
   ) {
-    return this.composition.readAgentAuditEvents(
+    return this.composition.agentAuditReader.listAgentAuditEvents(
       principalId,
       namespaceId,
       agentId,
       selection,
+      holdSession,
+      disclosure,
+    );
+  }
+
+  async selectAgentAuditMessage(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    holdSession: AuthorityFence,
+    disclosure?: (decision: DeployAgentAuthorization) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.selectAgentAuditMessage(
+      principalId,
+      namespaceId,
+      agentId,
+      auditEventId,
       holdSession,
       disclosure,
     );
@@ -773,12 +806,13 @@ export class OpenClawController {
       principalId,
       input,
       discover,
+      "configured",
       audit,
       holdSession,
     );
   }
 
-  /** Bootstrap can seed a starter without contacting an external issuer. */
+  /** An administrator must save the starter settings before anyone can connect an account. */
   async seedBootstrapConnectionTemplate(
     principalId: string,
     input: CreateConnectionTemplateInput,
@@ -788,9 +822,7 @@ export class OpenClawController {
       principalId,
       input,
       discover,
-      undefined,
-      undefined,
-      false,
+      "starter",
     );
   }
 
@@ -826,10 +858,18 @@ export class OpenClawController {
     );
   }
 
+  bindGitHubApp(owner: CredentialServiceDriver, app: ConfiguredGitHubApp | undefined) {
+    this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, app);
+  }
+
   async listCredentialClients(principalId: string) {
-    return this.composition.credentials.credentialClientAdministration.listCredentialClients(
-      principalId,
-    );
+    const clients =
+      await this.composition.credentials.credentialClientAdministration.listCredentialClients(
+        principalId,
+      );
+    const githubAppRegistration =
+      this.composition.credentials.managedCredentialSources.githubAppRegistration();
+    return { clients, githubAppRegistration };
   }
 
   async createCredentialClient(
@@ -876,7 +916,11 @@ export class OpenClawController {
     );
   }
 
-  async cleanupCredentialClients(): Promise<void> {
+  async cleanupDeploymentSources(): Promise<void> {
+    return this.composition.credentials.managedCredentialSources.cleanupDeploymentSources();
+  }
+
+  async cleanupCredentialClients(): Promise<readonly ClientCleanupWarning[]> {
     return this.composition.credentials.credentialClientAdministration.cleanupCredentialClients();
   }
 
@@ -1469,6 +1513,24 @@ export class OpenClawController {
     );
   }
 
+  async authorizePluginPublication(principalId: string, namespaceId: string): Promise<void> {
+    return this.composition.pluginReleases.authorizePluginPublication(principalId, namespaceId);
+  }
+
+  async importPluginRelease(
+    principalId: string,
+    namespaceId: string,
+    input: { readonly archiveBase64: string; readonly marketplaceEntry?: string },
+    publication?: PluginReleasePublication,
+  ) {
+    return this.composition.pluginReleases.importPluginRelease(
+      principalId,
+      namespaceId,
+      input,
+      publication,
+    );
+  }
+
   async lookupChannelDirectory(
     principalId: string,
     namespaceId: string,
@@ -1868,8 +1930,9 @@ export class OpenClawController {
     target: "ready" | "deleted",
     signal: AbortSignal,
     record: (evidence: NamespaceLifecycleEvidence) => void | Promise<void>,
+    options?: NamespaceLifecycleOptions,
   ): Promise<NamespaceEnsureResult | NamespaceDeleteResult> {
-    return this.composition.observeNamespaceLifecycle(namespace, target, signal, record);
+    return this.composition.observeNamespaceLifecycle(namespace, target, signal, record, options);
   }
 
   /**
@@ -1890,6 +1953,11 @@ export class OpenClawController {
     options?: Parameters<ControllerTransactions["transact"]>[1],
   ): Promise<T> {
     return this.composition.transactions.transact(work, options);
+  }
+
+  /** Share one read snapshot, and so one IAM policy load, across the IAM decisions in `work`. */
+  async readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    return this.composition.transactions.readSnapshot(work);
   }
 
   /** Compensate a Driver side effect if the owning resource transaction fails. */

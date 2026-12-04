@@ -30,7 +30,7 @@ Gateways that support the notice show where to edit the Agent's draft Configurat
 while native configuration is read-only. Save the draft and select **Deploy new version**
 to apply your changes. See [Edit Agent Configuration](../../guides/console/configuration-plugins-and-files.md#configuration-tab).
 
-The [pinned OpenClaw revision](../../../deploy/runtime/openclaw-source.json) includes all three controls.
+The [pinned OpenClaw revision](../../../deploy/runtime/openclaw-source.json) includes all three controls. Managed mode does not block native skill installs or force discovery to use the [imported skill source](../namespace-plugin-releases.md#skill-selection).
 The Compute Driver must declare support and launch a qualified runtime.
 Kubernetes requires a configured Gateway runtime. SSH does not support managed mode.
 Agent save refuses `gatewayManagedMode=true` without that support, and deployment

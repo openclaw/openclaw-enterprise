@@ -3,6 +3,7 @@ import { repositoryAccessSelections } from "../../packages/contracts/src/index.t
 
 import {
   enterManualModel,
+  openCreateTab,
   submitCreateAgent,
   createAgentThroughForm,
 } from "./console-agents-ui-test-support.ts";
@@ -67,7 +68,8 @@ test("Agent repository access labels target the right repository when references
   );
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/app").click();
   await page.getByRole("button", { name: "Access for example/app", exact: true }).click();
   const settings = page.getByRole("group", { name: "Access for example/app", exact: true });
@@ -115,7 +117,8 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
   const accessDetails = page.locator(".repository-access-details");
   const accessSummary = accessDetails.locator("summary");
@@ -154,20 +157,50 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
   await page.getByText("Read-only · Agent default", { exact: true }).waitFor();
   await page.locator("#repository-default-git-full").check();
   await page.getByText("Choose approved access", { exact: true }).waitFor();
-  assert.equal(await page.locator("#repository-inherit-documentation").isVisible(), true);
+  const inheritDocumentation = page.locator("#repository-inherit-documentation");
+  assert.equal(await inheritDocumentation.isVisible(), true);
   await page.getByText("Contributor · Custom", { exact: true }).waitFor();
   await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Repository Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await page
+  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  await waitForEnabled(create);
+  const validation = page
     .getByRole("alert")
-    .filter({ hasText: "Choose approved access for each selected repository." })
-    .waitFor();
+    .filter({ hasText: "Choose approved access for each selected repository." });
+
+  // The repository alert should appear only when the user submits the form.
+  const readOnly = defaultAccess.locator("#repository-default-git-read");
+  await openCreateTab(page, "repositories");
+  await readOnly.press("Enter");
+  assert.equal(await validation.isVisible(), false, "Enter on Read-only submitted Create Agent");
+  assert.equal(await readOnly.isChecked(), false);
+  assert.ok(await hasFocus(readOnly));
+  await defaultAccess.getByText("Customize access", { exact: true }).press("Enter");
+  const manageIssues = defaultAccess.getByLabel("Create and manage issues");
+  assert.ok(await manageIssues.isVisible());
+  await manageIssues.press("Enter");
+  assert.equal(
+    await validation.isVisible(),
+    false,
+    "Enter on the issue management checkbox submitted Create Agent",
+  );
+  assert.ok(await manageIssues.isChecked());
+  assert.ok(await hasFocus(manageIssues));
+  await inheritDocumentation.press("Enter");
+  assert.equal(
+    await validation.isVisible(),
+    false,
+    "Enter on the repository inheritance checkbox submitted Create Agent",
+  );
+  assert.ok(await inheritDocumentation.isChecked());
+  assert.ok(await hasFocus(inheritDocumentation));
+  await create.press("Enter");
+  await validation.waitFor();
   // Only the model credential Secret was created; no Configuration or Agent write started.
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
-  await page.locator("#repository-inherit-documentation").uncheck();
+  await inheritDocumentation.press("Space");
   await page.locator("#repository-override-documentation-git-read").check();
   await page.locator("#repository-default-git-read").check();
   // A checkbox round trip restores the original position and explicit access.
@@ -202,6 +235,8 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
     { repositoryRef: "application", profile: "git-full" },
     { repositoryRef: "documentation", profile: "git-read" },
   ]);
+  // Create Agent has tabs of the same names: wait for the Agent page before selecting its tab.
+  await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
   await page.getByRole("tab", { name: "Repositories", exact: true }).click();
   await page.getByText("Contributor · Custom", { exact: true }).waitFor();
   // Reversing an edit restores the saved intent, including explicit overrides.
@@ -384,8 +419,10 @@ test("Create Agent lets a draft drop retained repositories once repository acces
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Retained repository Agent");
   await enterManualModel(page, "retained-repository-model-key", "gpt-5.1");
   // The operator removes the repository settings: discovery now answers as it does without them.
@@ -403,6 +440,7 @@ test("Create Agent lets a draft drop retained repositories once repository acces
   const status = page.getByRole("status").filter({
     hasText: REPOSITORY_ACCESS_NOT_CONFIGURED,
   });
+  await openCreateTab(page, "repositories");
   await status.waitFor();
   assert.match(
     await status.innerText(),
@@ -679,15 +717,18 @@ test("Preset repository access and plugin policies remain independent during Age
   const { id: presetId }: PresetWire = preset.data;
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(presetId);
+  await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await openCreateTab(page, "repositories");
   await page.getByText("Read-only · Agent default", { exact: true }).waitFor();
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
   await dialog.getByRole("button", { name: pluginId, exact: true }).click();
   await dialog.getByLabel(`Enable ${pluginId}`, { exact: true }).check();
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await openCreateTab(page, "repositories");
   await page.locator("#repository-default-git-full").check();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), {
     [pluginId]: { enabled: true },
@@ -747,8 +788,9 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(presetId);
+  await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await openCreateTab(page, "repositories");
   await page.getByText("Read-only · Agent default", { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), initialPlugins);
 
@@ -786,6 +828,7 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
   await page.getByRole("button", { name: "Reload repository choices" }).click();
   await page.getByText(/Repository choices reloaded/).waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   await dialog.getByRole("button", { name: "Configured plugins", exact: true }).click();
@@ -796,6 +839,7 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), updatedPlugins);
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
 
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/project").click();
   await page.locator("#repository-default-git-full").check();
   const created = await createAgentThroughForm(page, fixture, namespace.id);
@@ -1072,7 +1116,8 @@ for (const includeInstallationAccess of [false, true]) {
         response.request().method() === "GET" &&
         response.url().endsWith(`/namespaces/${namespace.id}/agents/repository-options`),
     );
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
+    await openCreateTab(page, "repositories");
     const response = await discovery;
     assert.equal(response.status(), 200);
     const { data, meta }: RepositoryOptionListResponse = await response.json();
@@ -1112,7 +1157,8 @@ for (const count of [1, 5, 25, 140]) {
     );
     const { page } = await newPage(t, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
+    await openCreateTab(page, "repositories");
     await repositoryCheckbox(page, "example/repository-001").waitFor();
     await page.getByRole("heading", { name: "Approved repositories" }).waitFor();
     assert.equal(await page.getByText("Reference: repository-001", { exact: true }).count(), 0);
@@ -1166,7 +1212,8 @@ for (const count of [1, 5, 25, 140]) {
       await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
       await page.getByRole("heading", { name: "Prepare this version" }).waitFor();
       await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
+      await openCreateTab(page, "repositories");
       await page.getByText(/Recently used/).waitFor();
       assert.equal(
         await page.locator("#repository-results .repository-result-row strong").first().innerText(),
@@ -1175,7 +1222,8 @@ for (const count of [1, 5, 25, 140]) {
       await search.fill("repository-139");
       await search.press("Enter");
       await page.reload();
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
+      await openCreateTab(page, "repositories");
       await page.getByText(/Recently used/).waitFor();
       assert.equal(
         await page.locator("#repository-results .repository-result-row strong").first().innerText(),
@@ -1184,6 +1232,52 @@ for (const count of [1, 5, 25, 140]) {
     }
   });
 }
+
+test("Create Agent keeps the full focused repository name above sticky actions on a phone", async (t) => {
+  const prefix =
+    "example-developer-infrastructure/platform-observability-release-readiness-and-incident-response-handbook";
+  const suffix = (i: number) => String(i + 1).padStart(2, "0");
+  const repositoryName = (i: number) => `${prefix}-${suffix(i)}`;
+  const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId) =>
+    Array.from({ length: 12 }, (_, i) => ({
+      repositoryRef: `approved-catalog-entry-${suffix(i)}`,
+      repositoryId: String(3100 + i),
+      repository: repositoryName(i),
+      namespaces: [{ namespaceId, profiles: ["git-read"] as const }],
+    })),
+  );
+  const { page } = await newPage(t, fixture);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
+  const search = page.getByLabel("Find a repository");
+  await search.fill("platform-observability");
+  await page.getByRole("button", { name: "Browse all repositories" }).click();
+  await search.focus();
+  const results = page.locator("#repository-results");
+  const actions = page.locator("#create-agent-form ~ .form-actions");
+
+  // The checkbox can fit above the sticky buttons while the end of its name is hidden.
+  for (const [key, index] of [
+    ["ArrowDown", 0],
+    ["ArrowDown", 1],
+    ["ArrowDown", 2],
+    ["ArrowDown", 3],
+    ["ArrowUp", 2],
+  ] as const) {
+    const name = repositoryName(index);
+    await page.keyboard.press(key);
+    await nextFrames(page);
+    assert.ok(await hasFocus(repositoryCheckbox(page, name)), `Expected focus on ${name}`);
+    const label = await results.getByText(name, { exact: true }).boundingBox();
+    const footer = await actions.boundingBox();
+    assert.ok(label && footer);
+    const fullyVisible = label.height > 0 && label.y >= 0 && label.y + label.height <= footer.y;
+    assert.ok(fullyVisible, `${key} should leave the full name above sticky actions: ${name}`);
+  }
+  assert.equal(await results.getByRole("checkbox", { checked: true }).count(), 0);
+});
 
 test("Agent repository search is stable in a Turkish browser locale", async (t) => {
   const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId) =>
@@ -1209,7 +1303,8 @@ test("Agent repository search is stable in a Turkish browser locale", async (t) 
     };
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   const search = page.getByLabel("Find a repository");
   // Finding 1252: a query with the Turkish capital İ or the dotless ı finds an ASCII i.
   const names = page.locator("#repository-results .repository-identity strong");
@@ -1307,7 +1402,8 @@ test("Repository descriptions show hidden and direction-changing characters as e
     await route.fulfill({ response, json: body });
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   const text = page
     .locator(".repository-result-row")
     .filter({ hasText: "example/application" })
@@ -1336,7 +1432,8 @@ test("Repository choices distinguish names, references, and restricted access", 
   ]);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   const application = page
     .locator(".repository-result-row")
     .filter({ hasText: "example/application" });
@@ -1369,7 +1466,8 @@ test("Agent repository pagination keeps focus when every result on a page is sel
   );
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   const search = page.getByLabel("Find a repository");
   await search.fill("repository-021");
   await repositoryCheckbox(page, "example/repository-021").click();
@@ -1409,7 +1507,8 @@ test("Agent repository search prioritizes exact names before prefix matches", as
   );
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   const search = page.getByLabel("Find a repository");
   const results = page.locator("#repository-results");
   const missing = results.getByRole("status").filter({
@@ -1432,6 +1531,22 @@ test("Agent repository search prioritizes exact names before prefix matches", as
     document.addEventListener("submit", () => count.value++, true);
     return count;
   });
+  // With Create Agent enabled, Enter on a choice must stay in the picker.
+  await waitForEnabled(page.getByRole("button", { name: "Create Agent", exact: true }));
+  const firstChoice = repositoryCheckbox(page, "omega/application");
+  await search.press("ArrowDown");
+  assert.ok(await hasFocus(firstChoice));
+  await page.keyboard.press("Enter");
+  assert.equal(
+    await submissions.evaluate((count) => count.value),
+    0,
+    "Enter on a repository checkbox submitted Create Agent",
+  );
+  assert.equal(await firstChoice.isChecked(), false);
+  assert.ok(await hasFocus(firstChoice));
+  await page.keyboard.press("ArrowUp");
+  assert.ok(await hasFocus(search));
+
   // Holding Enter must add only the first match.
   await page.keyboard.down("Enter");
   await page.keyboard.down("Enter");
@@ -1467,6 +1582,24 @@ test("Agent repository search prioritizes exact names before prefix matches", as
   assert.equal(await repositoryCheckbox(page, "omega/application").isChecked(), true);
   assert.equal(await repositoryCheckbox(page, "zeta/application").isChecked(), true);
 
+  // A narrower search hides both selected rows while leaving an unchecked match.
+  await search.fill("application-api");
+  assert.equal(await firstChoice.count(), 0);
+  assert.equal(await repositoryCheckbox(page, "zeta/application").count(), 0);
+  const nextChoice = repositoryCheckbox(page, prefixMatch);
+  assert.equal(await nextChoice.isChecked(), false);
+  const searchDescription = await search.evaluate(
+    (input) =>
+      input.ariaDescribedByElements?.map((description) => description.textContent).join(" ") ?? "",
+  );
+  assert.match(
+    searchDescription,
+    /^2 selected\b/,
+    "The hint must count selections outside the search",
+  );
+  assert.ok(searchDescription.includes(`Enter selects ${prefixMatch}`));
+  await search.fill("application");
+
   // On a phone the next match can be below the fold. Keep search focused and
   // leave the results heading above the sticky form actions.
   await page.setViewportSize(consoleViewports[1]);
@@ -1482,7 +1615,6 @@ test("Agent repository search prioritizes exact names before prefix matches", as
       .evaluate((name) => name.getBoundingClientRect().top >= globalThis.innerHeight),
     "The next result must be below the viewport before Enter",
   );
-  const nextChoice = repositoryCheckbox(page, prefixMatch);
   assert.equal(await nextChoice.isChecked(), false);
   assert.ok(
     await search.evaluate(
@@ -1526,7 +1658,8 @@ for (const discoveryState of ["later page", "search filter", "dismissed results"
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start without Preset" }).click();
+    await page.locator("#create-agent-form").waitFor();
+    await openCreateTab(page, "repositories");
     const search = page.getByLabel("Find a repository");
     await search.fill("repository-025");
     await search.press("Enter");
@@ -1558,6 +1691,7 @@ for (const discoveryState of ["later page", "search filter", "dismissed results"
     await page.getByText(/Repository choices reloaded/).waitFor();
     assert.equal(await search.count(), 0);
     assert.equal(await page.locator(".repository-card").count(), 0);
+    await openCreateTab(page, "repositories");
     assert.equal(await page.locator("#repository-results").isVisible(), true);
     const add = repositoryCheckbox(page, "example/repository-001");
     assert.equal(await add.count(), 1);
@@ -1607,9 +1741,11 @@ test("selected repository collaborators never override an explicit Read-only Age
   ]);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   const modelSecret = await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Explicit repository access");
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/a").check();
   await repositoryCheckbox(page, "example/b").check();
   await page.locator("#repository-default-git-read").check();
@@ -1657,6 +1793,8 @@ test("selected repository collaborators never override an explicit Read-only Age
     repositoryAccessSelections(created.repositoryAccess),
     created.repositoryAccess.repositories,
   );
+  // Create Agent has tabs of the same names: wait for the Agent page before selecting its tab.
+  await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
   await page.getByRole("tab", { name: "Repositories", exact: true }).click();
   await page.getByRole("button", { name: "Access for example/a", exact: true }).click();
   await page.locator("#repository-inherit-a").check();
@@ -1676,12 +1814,15 @@ test("selected repository collaborators never override an explicit Read-only Age
   assert.equal(saved.data.repositoryAccess?.defaultProfile, "git-read");
 
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
+  await openCreateTab(page, "repositories");
   assert.ok(modelSecret);
+  await openCreateTab(page, "basics");
   await selectSecret(page, "API key Secret", modelSecret);
   await page.getByRole("button", { name: "Enter model ID manually" }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
   await page.getByLabel("Agent name").fill("Fresh collaborators");
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/a").check();
   await repositoryCheckbox(page, "example/b").check();
   const fresh = await createAgentThroughForm(page, fixture, namespace.id);

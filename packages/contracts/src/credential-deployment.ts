@@ -1,4 +1,3 @@
-import type { RepositoryGitDeliveryProfile } from "./drivers/credential-proxy/index.ts";
 import type {
   AgentRevision,
   BuiltinCodexOAuthAccount,
@@ -8,6 +7,7 @@ import {
   admitRepositoryNetworkPolicy,
   isCanonicalRepositoryGrantList,
 } from "./repository-network-policy.ts";
+import { credentialHeader } from "./deployment-request-match.ts";
 import type { SandboxNetworkGrant } from "./sandbox-policy.ts";
 
 export type DeploymentRequestPolicy =
@@ -25,21 +25,31 @@ export type DeploymentRequestPolicy =
       readonly toolName?: string;
     };
 
-export interface DeploymentRequestMatch extends Pick<
-  SandboxNetworkGrant,
-  "binary" | "host" | "ports"
-> {
+/** An Agent grant permits every process in the bound Sandbox execution. */
+export type DeploymentRequestMatch = Pick<SandboxNetworkGrant, "host" | "ports"> & {
   readonly requestPolicy?: DeploymentRequestPolicy;
-}
+} & (
+    | { readonly binary: string; readonly subject?: never }
+    | { readonly subject: "agent"; readonly binary?: never }
+  );
 
 export interface NetworkAccessPolicy {
   readonly allowed: readonly DeploymentRequestMatch[];
 }
 
+/** The client formats the value. The proxy restricts substitution to this HTTP header. */
+export interface CredentialPresentation {
+  readonly header: string;
+}
+
+export type CredentialInjectionRule = DeploymentRequestMatch & {
+  readonly presentation: CredentialPresentation;
+};
+
 export interface CredentialInjectionPolicy {
   readonly bindingRef: string;
   /** Only requests admitted for this binding can receive its credential. */
-  readonly allowedRequests: readonly DeploymentRequestMatch[];
+  readonly allowedRequests: readonly CredentialInjectionRule[];
 }
 
 /** Public creation-time inputs. Sandbox enforces the route and denies direct access. */
@@ -69,43 +79,40 @@ export interface CredentialDeploymentConfiguration {
 export type CredentialDeploymentReadiness =
   { readonly state: "ready" | "pending" } | { readonly state: "failed"; readonly code: string };
 
-/** The reviewed slot/profile permits substitution only in Authorization: Bearer <placeholder>. */
-export interface BearerCredentialProjection {
-  readonly environment: string;
-  readonly presentation: "bearer";
-}
-
 /** The proxy selects and records delivery for each binding inside its own implementation. */
-export type DeploymentCredentialBinding = {
+export interface DeploymentCredentialBinding {
   readonly sourceRef: CredentialSourceReference;
   readonly bindingRef: string;
-} & (
-  | {
-      readonly consumer: {
+  readonly projection: { readonly environment: string };
+  readonly consumer:
+    | {
         readonly kind: "plugin";
         readonly pluginId: string;
         readonly requirement: string;
         readonly connection: string;
-      };
-      readonly projection: BearerCredentialProjection;
-    }
-  | {
-      readonly consumer: { readonly kind: "model"; readonly providerId: string };
-      /** The admitted model profile selects the header. The proxy must support that exact placement. */
-      readonly projection: {
-        readonly environment: string;
-        readonly presentation: "bearer" | "x-api-key";
-      };
-    }
-  | {
-      /** One Source projection serves the revision's admitted repository grants. */
-      readonly consumer: { readonly kind: "repository" };
-      readonly projection: {
-        readonly environment: string;
-        readonly presentation: RepositoryGitDeliveryProfile;
-      };
-    }
-);
+      }
+    | { readonly kind: "credential_source"; readonly sourceId: string }
+    | { readonly kind: "model"; readonly providerId: string }
+    | { readonly kind: "repository" };
+}
+
+/** Every request for this binding must use the one header the runtime can enforce. */
+export function bindingUsesHeader(
+  deployment: { readonly injectionPolicies: readonly CredentialInjectionPolicy[] } | undefined,
+  bindingRef: string,
+  header: string,
+): boolean {
+  const matching = deployment?.injectionPolicies.filter(
+    (policy) => policy.bindingRef === bindingRef,
+  );
+  const rules = matching?.[0]?.allowedRequests;
+  const expected = header.toLowerCase();
+  return (
+    matching?.length === 1 &&
+    !!rules?.length &&
+    rules.every((rule) => credentialHeader(rule?.presentation) === expected)
+  );
+}
 
 /** Nonsecret issuance information. The Sandbox/runtime installs the placeholder on a fresh launch. */
 export interface CredentialProjection {
@@ -184,14 +191,10 @@ export function isNativeStagedRepositoryRevision(
     binding.sourceRef.kind !== "credential_source" ||
     binding.sourceRef.id === model.sourceRef.id ||
     binding.projection.environment !== "GITHUB_TOKEN" ||
-    binding.projection.presentation !== "github_repository" ||
     revision.harnessAuth.method !== "credential_source" ||
     revision.harnessAuth.sourceId !== model.sourceRef.id ||
     revision.harnessAuth.credentialServiceInstanceId === undefined ||
-    !deployment.injectionPolicies.some(
-      ({ bindingRef, allowedRequests }) =>
-        bindingRef === binding.bindingRef && allowedRequests.length > 0,
-    ) ||
+    !bindingUsesHeader(deployment, binding.bindingRef, "authorization") ||
     deployment.networkAccessPolicy.allowed.length === 0
   ) {
     return false;

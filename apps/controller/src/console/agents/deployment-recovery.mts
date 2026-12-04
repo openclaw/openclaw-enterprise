@@ -32,6 +32,7 @@ interface FailureToShow {
   agent: AgentRead;
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null;
   currentLabel: string;
+  selectionStale: boolean;
   servingImpact: "replacement-failed" | "selected-failed" | null;
   overviewUnavailable: boolean;
   activityPanel: HTMLElement;
@@ -197,6 +198,7 @@ export function createDeploymentRecovery(
       agent,
       permissions,
       currentLabel,
+      selectionStale,
       servingImpact,
       overviewUnavailable,
       activityPanel,
@@ -299,11 +301,14 @@ export function createDeploymentRecovery(
     const failureText = unavailable
       ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelRecoveryStep(canOpenConfiguration && configurationEditable, canOpenConfiguration && permissions?.deploy === true)}`
       : (credentialFixAsk ?? errorMessage);
+    const runtimeImpact = selectionStale
+      ? `${currentLabel} was the last known selection. Its runtime`
+      : `${currentLabel} is still selected, but its runtime`;
     let impact = failureText || generic;
     if (servingImpact === "replacement-failed") {
-      impact = `${currentLabel} is still selected, but its runtime was probably stopped for this deployment.${failureText ? ` ${failureText}` : ""}`;
+      impact = `${runtimeImpact} was probably stopped for this deployment.${failureText ? ` ${failureText}` : ""}`;
     } else if (servingImpact === "selected-failed") {
-      impact = `${currentLabel} is still selected, but its runtime replaced the previous version before deployment finished.${failureText ? ` ${failureText}` : ""}`;
+      impact = `${runtimeImpact} replaced the previous version before deployment finished.${failureText ? ` ${failureText}` : ""}`;
     }
     if ((servingImpact || (errorMessage && step === "logs")) && !logsAllowed) {
       // Runtime status alone cannot show the failed version’s log text.

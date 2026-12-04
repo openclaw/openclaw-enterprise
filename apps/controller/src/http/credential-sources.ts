@@ -7,12 +7,14 @@ import {
   type PushAgentCredentialsBody,
   type SecretReference,
 } from "@openclaw-enterprise/contracts";
-import type {
-  LegacyCredentialSourceMetadata,
-  UpdateManagedCredentialSourceInput,
+import {
+  PostgresCommitOutcomeUnknownError,
+  type LegacyCredentialSourceMetadata,
+  type UpdateManagedCredentialSourceInput,
 } from "@openclaw-enterprise/occ";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../backends/credential-service/codex-oauth-preset.ts";
 
+import { failure } from "./errors.ts";
 import { removedAccessBindingDetails, type ResourceHandlers } from "./types.ts";
 
 function phaseAudit(event: AuditEvent, phase: string | undefined): AuditEvent {
@@ -103,17 +105,28 @@ export const credentialSourceHandlers = {
       "clientId" in body &&
       "repositoryRefs" in body
     ) {
-      const created = await controller.createManagedCredentialSource(
-        context.actorId,
-        namespaceId,
-        {
-          type: "github-app-installation",
-          clientId: body.clientId as string,
-          repositoryRefs: body.repositoryRefs as readonly string[],
-          name: body.name as string,
-        },
-        (resource, phase) => phaseAudit(mutationEvent(resource), phase),
-      );
+      const created = await controller
+        .createManagedCredentialSource(
+          context.actorId,
+          namespaceId,
+          {
+            type: "github-app-installation",
+            credentialClientId: body.clientId as string,
+            repositoryRefs: body.repositoryRefs as readonly string[],
+            name: body.name as string,
+          },
+          (resource, phase) => phaseAudit(mutationEvent(resource), phase),
+        )
+        .catch((error: unknown) => {
+          if (error instanceof PostgresCommitOutcomeUnknownError) {
+            throw failure(
+              503,
+              "DEPENDENCY_UNAVAILABLE",
+              "The GitHub App Source may already exist. If it is missing from your list, ask a Namespace operator with access to read it before retrying.",
+            );
+          }
+          throw error;
+        });
       reply
         .status(201)
         .send({ data: clientCredentialSource(created), meta: { requestId: request.id } });

@@ -39,8 +39,12 @@ export interface RepositoryBindingSelection {
 export interface RepositoryAccess {
   readonly defaultProfile: string;
   readonly githubAppClientId?: string;
+  readonly githubInstallationId?: string;
   readonly repositories: readonly (RepositoryBindingRequest & {
     readonly access?: "read" | "write";
+    /** Reviewed GitHub path and policy fingerprint for a live selection. */
+    readonly repository?: string;
+    readonly review?: string;
   })[];
 }
 

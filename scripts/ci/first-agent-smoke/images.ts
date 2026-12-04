@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFile, chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createModelProviderFiles,
   writeModelProviderTrust,
-} from "../../../tests/helpers/runtime-model-provider.mjs";
+} from "../../../tests/helpers/runtime-model-provider.ts";
 import { postgresImage, registryImage, runtimeNodeBaseImage } from "../fixture-support-images.ts";
 import { ensureImage } from "../image-pull.ts";
 import {
@@ -28,8 +28,7 @@ import {
   type Step,
 } from "./process.ts";
 
-// `run` reads the selections from its environment (GitHub Actions) or from the
-// work directory (local runs).
+// The smoke reads the saved selection by default. Prepared-Git CI reads the environment.
 async function exportEnvironment(values: Record<string, unknown>) {
   await writeFile(join(workDirectory, "images.json"), `${JSON.stringify(values)}\n`);
   if (process.env.GITHUB_ENV) {
@@ -304,6 +303,17 @@ export async function writeReleaseSelection(file: string | undefined) {
 
 type BuildResult<T> = PromiseFulfilledResult<T> | { status: "rejected"; reason: unknown };
 
+// Keep the first failure, but don't report the step finished or release its
+// inputs while another command (including its digest readback) is still using them.
+async function finishTogether<const T extends readonly unknown[]>(operations: T) {
+  try {
+    return await Promise.all(operations);
+  } catch (error) {
+    await Promise.allSettled(operations);
+    throw error;
+  }
+}
+
 export async function buildImages(step: Step, { preparedGit = false } = {}) {
   const selection = runtimeArtifactSelection(process.env);
   const revision = (await run("git", ["rev-parse", "--verify", "HEAD"])).stdout.trim();
@@ -312,6 +322,59 @@ export async function buildImages(step: Step, { preparedGit = false } = {}) {
     assert.equal(selection.sourceSha, revision, "runtime artifact must match checked-out HEAD");
   }
   await mkdir(workDirectory, { recursive: true });
+  // Docker can create the container even if the client never receives its ID.
+  // Record the owner before dispatch and attach it in the create request.
+  const owner = randomUUID();
+  const label = `openclaw.dev/first-agent-smoke-image-owner=${owner}`;
+  const receipt = join(workDirectory, `registry-${owner}`);
+  await mkdir(receipt, { mode: 0o700 });
+  const cidfile = join(receipt, "container.id");
+  log(`Registry owner ${label} (Docker ID file ${cidfile})`);
+  try {
+    const registryId = await step("loopback registry", async () => {
+      const { stdout } = await run("docker", [
+        "run",
+        "--detach",
+        "--name",
+        slotNames.registryContainer,
+        "--label",
+        label,
+        "--cidfile",
+        cidfile,
+        "--publish",
+        `${registry}:5000`,
+        registryImage,
+      ]);
+      const id = stdout.trim();
+      assert.match(id, /^[a-f0-9]{64}$/);
+      assert.equal((await readFile(cidfile, "utf8")).trim(), id);
+      log(`Loopback registry ${id}`);
+      return id;
+    });
+    await buildRegistryImages(step, { preparedGit, selection, revision, registryId });
+  } catch (error) {
+    // A failed Docker client does not prove the daemon stopped its solve or push.
+    log(
+      `Check the original Docker daemon for this registry: docker ps -a --no-trunc --filter label=${label}`,
+    );
+    log(
+      "Wait for Docker operations to finish. Check the owner and ID before removing an unused registry by full ID.",
+    );
+    throw error;
+  }
+}
+
+async function buildRegistryImages(
+  step: Step,
+  inputs: {
+    preparedGit: boolean;
+    selection: ReturnType<typeof runtimeArtifactSelection>;
+    revision: string;
+    registryId: string;
+  },
+) {
+  const { preparedGit, selection, revision, registryId } = inputs;
+  // Claim the slot before replacing the certificates used by a previous handoff.
   const modelDirectory = join(workDirectory, "model");
   await step("model certificates", () =>
     createModelProviderFiles({
@@ -328,17 +391,6 @@ export async function buildImages(step: Step, { preparedGit = false } = {}) {
     await chmod(companion, 0o644); // The model fixture runs as the image's non-root user.
     await rm(join(modelDirectory, "ca-key.pem"));
   }
-  const registryContainer = await step("loopback registry", () =>
-    run("docker", [
-      "run",
-      "--detach",
-      "--name",
-      slotNames.registryContainer,
-      "--publish",
-      `${registry}:5000`,
-      registryImage,
-    ]),
-  );
   const controllerTag = `${smokeImageRepository("controller")}:${revision}`;
   const smokeRuntimeTag = `${smokeImageRepository("runtime")}:${revision}`;
   // The only difference from the checkout's runtime image: the stand-in
@@ -360,6 +412,7 @@ export async function buildImages(step: Step, { preparedGit = false } = {}) {
     settled = await Promise.allSettled([
       driver === "docker-container"
         ? bakeAndPushImages(step, {
+            registryId,
             revision,
             controllerTag,
             smokeRuntimeTag,
@@ -438,13 +491,13 @@ export async function buildImages(step: Step, { preparedGit = false } = {}) {
       ),
     );
     repository.OCC_DEVELOPMENT_REPOSITORY_IMAGE = await pushedDigest(tag);
-    repository.OCC_SKIPPER_IMAGE_REGISTRY_CONTAINER = registryContainer.stdout.trim();
+    repository.OCC_SKIPPER_IMAGE_REGISTRY_CONTAINER = registryId;
   }
   await exportEnvironment(
     smokeImageEnvironment({
       preparedGit,
       repository,
-      registryContainer: slotNames.registryContainer,
+      registryContainer: registryId,
       controller,
       runtime,
       postgres,
@@ -604,14 +657,15 @@ async function bakeAndPushImages(
     context,
     load,
     runtimeArtifact,
-  }: ImageBuild & { load: boolean },
+    registryId,
+  }: ImageBuild & { load: boolean; registryId: string },
 ): Promise<ImageReferences> {
   const address = (
     await run("docker", [
       "inspect",
       "--format",
       '{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}',
-      slotNames.registryContainer,
+      registryId,
     ])
   ).stdout.trim();
   assert.match(address, /^\d+\.\d+\.\d+\.\d+$/, "registry has no bridge address");
@@ -671,7 +725,7 @@ async function bakeAndPushImages(
     // The engine pulls the same tags back from loopback, which records their
     // digests without copying layers it already loaded.
     return step("registry digests", () =>
-      Promise.all([pulledDigest(controllerTag), pulledDigest(smokeRuntimeTag)]),
+      finishTogether([pulledDigest(controllerTag), pulledDigest(smokeRuntimeTag)]),
     );
   }
   const metadata: unknown = JSON.parse(await readFile(metadataFile, "utf8"));
@@ -681,7 +735,7 @@ async function bakeAndPushImages(
   });
   // Local Setup reads both from loopback; check here that they are there.
   await step("registry digests", () =>
-    Promise.all(
+    finishTogether(
       references.map((reference) => {
         const [name, digest] = reference.split("@") as [string, string];
         return registryManifest({ registry, path: name.slice(registry.length + 1), digest });
@@ -723,7 +777,7 @@ async function buildAndPushImages(
   const sourceArguments = openclawBuildArguments(await readOpenclawSource());
   // Both builds read the hosted caches main's warm job (ci-image-cache.yml) writes.
   await step("controller and runtime image builds", () =>
-    Promise.all([
+    finishTogether([
       run(
         "docker",
         [
@@ -792,6 +846,6 @@ async function buildAndPushImages(
     ]),
   );
   return step("registry digests", () =>
-    Promise.all([pushedDigest(controllerTag), pushedDigest(smokeRuntimeTag)]),
+    finishTogether([pushedDigest(controllerTag), pushedDigest(smokeRuntimeTag)]),
   );
 }

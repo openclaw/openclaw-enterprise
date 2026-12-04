@@ -2,13 +2,19 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Route } from "playwright";
+import { Check } from "typebox/value";
+import { AgentDeploymentStatusSchema } from "../../packages/contracts/src/api/resources.ts";
+import type { JSHandle, Locator, Page, Route } from "playwright";
 
+import { OpenClawController } from "../../packages/occ/src/index.ts";
 import {
   DEPLOYMENT_FAILURE_STEPS,
   deploymentFailureStep,
 } from "../../packages/occ/src/deployment-failure-steps.ts";
-import { AgentProvisioningStatusSchema } from "../../packages/contracts/src/api/resources.ts";
+import {
+  AgentCallerPermissionsResponse,
+  AgentProvisioningStatusSchema,
+} from "../../packages/contracts/src/api/resources.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import {
@@ -29,7 +35,9 @@ import {
   fileBrowser,
   grantSecretOperate,
   holdRequests,
+  inViewport,
   login,
+  loginThroughForm,
   nativeValues,
   newPage,
   nextFrames,
@@ -43,17 +51,19 @@ import {
 } from "./console-agents-browser-helpers.ts";
 
 import {
-  settledFetches as legacySettledFetches,
+  settledFetches,
+  startedFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import {
-  deploymentDetailsOpen as legacyDeploymentDetailsOpen,
+  deploymentActivity,
+  deploymentDetailsOpen,
   deploymentRecordUrl,
   expectDeploymentOutcome,
-  expectVersionRecord as legacyExpectVersionRecord,
-  openDeploymentActivity as legacyOpenDeploymentActivity,
+  expectVersionRecord,
+  openDeploymentActivity,
   showDeploymentTab,
 } from "./console-deployment-activity-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
@@ -71,7 +81,7 @@ import {
 } from "../helpers/refusal-text.mjs";
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
-import { restrict } from "../helpers/iam-grants.ts";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 
 type DeploymentResponseOptions = Parameters<typeof deploymentStatusResponse>[1];
@@ -80,25 +90,6 @@ const versionChooser = (scope: Page | Locator) =>
   scope.getByLabel("Viewing version", { exact: true });
 const versionOption = (scope: Page | Locator, n: number) =>
   versionChooser(scope).getByRole("option", { name: new RegExp(`^v${n}(?: ·|$)`) });
-const deploymentActivity = (page: Page) => page.locator(".deployment-status");
-async function deploymentDetailsOpen(page: Page) {
-  const open: unknown = await legacyDeploymentDetailsOpen(page);
-  assert.ok(typeof open === "boolean");
-  return open;
-}
-async function settledFetches(page: Page, path: string) {
-  const count: unknown = await legacySettledFetches(page, path);
-  assert.ok(typeof count === "number");
-  return count;
-}
-async function openDeploymentActivity(page: Page) {
-  await legacyOpenDeploymentActivity(page);
-  return deploymentActivity(page);
-}
-async function expectVersionRecord(page: Page, label: string) {
-  await legacyExpectVersionRecord(page, label);
-  return page.locator(".version-deployment-record");
-}
 
 declare global {
   var deletionChanges: string[];
@@ -1037,7 +1028,7 @@ test("A failed first version's page says nothing runs and offers one Open draft"
   assert.equal(await page.getByText(/^Historical version/).count(), 0);
   // The version's record stays; there is no runtime for diagnostics to check.
   await page.getByRole("tab", { name: "Deployment", exact: true }).click();
-  await page.getByRole("heading", { name: "This version’s deployment record" }).waitFor();
+  await page.getByRole("heading", { name: "v1 deployment record", exact: true }).waitFor();
   assert.equal(
     await page.getByRole("button", { name: "Run diagnostics for this version" }).count(),
     0,
@@ -1383,6 +1374,103 @@ test("A failed replacement on the first version list supersedes an earlier Sandb
   initial.release();
   await waitForIdleFetches(page);
   assert.equal(await serving.locator(".badge").textContent(), "Sandbox lost");
+});
+
+// A permanent maintenance failure can retire a successfully deployed version without creating
+// a new one. The foreground list and the overview must agree even when the newest ID is unchanged.
+test("Refocus retires Completed when the same version failed during maintenance", async (t) => {
+  const setup = await retirementFixture(t, "Retired on refocus", "succeeded");
+  const { fixture, namespace, agent, page, revision, agentUrl, listUrl, path, failed, summary } =
+    setup;
+  const cleanup: unknown = { status: "succeeded", nextAttemptAt: null };
+  assert.ok(Check(AgentDeploymentStatusSchema.properties.cleanup, cleanup));
+  failed.json.data.cleanup = cleanup;
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  const completed = summary.getByText("v1 · Completed", { exact: true });
+  await completed.waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(await completed.locator(".badge").getAttribute("data-tone"), "success");
+  assert.equal(await versionOption(page, 1).textContent(), "v1 · Selected for service");
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  const editor = page.locator("#configuration-json");
+  const draft = `${await editor.inputValue()}\n`;
+  await editor.fill(draft);
+  await editor.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Expected the Configuration editor");
+    }
+    node.setSelectionRange(2, 7, "forward");
+  });
+  async function assertDraft() {
+    assert.equal(await editor.inputValue(), draft);
+    const selection = await editor.evaluate((node) => {
+      if (!(node instanceof HTMLTextAreaElement)) {
+        throw new Error("Expected the Configuration editor");
+      }
+      return [document.activeElement === node, node.selectionStart, node.selectionEnd];
+    });
+    assert.deepEqual(selection, [true, 2, 7]);
+  }
+  await waitForIdleFetches(page);
+  await assertDraft();
+  const before = await startedFetches(page, path);
+  assert.ok(before > 0);
+
+  await setup.retire();
+  const held = await setup.holdRecord(failed);
+  const freshAgent = nextOverviewRead(page, agentUrl);
+  const freshList = nextOverviewRead(page, listUrl);
+  await refocusSandboxOverview(page);
+  const agentResponse = await freshAgent;
+  assert.equal(agentResponse.status(), 200);
+  const data = record(record(await agentResponse.json()).data);
+  assert.equal(data.id, agent.id);
+  assert.equal(data.desiredRuntimeState, "running");
+  assert.equal(data.activeRevisionId, undefined);
+  const listResponse = await freshList;
+  assert.equal(listResponse.status(), 200);
+  const rows = records(record(await listResponse.json()).data);
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.deploymentStatus, row.deploymentErrorCode]),
+    [[revision.id, "failed", "CREDENTIAL_SOURCE_VERSION_CHANGED"]],
+  );
+
+  // Seeing the changed picker proves the page applied the retirement, beyond merely reading it.
+  await waitForFailedV1(page);
+  await waitForReadmittedSandbox(page);
+  await waitForIdleFetches(page, { except: path });
+  const automaticReads = (await startedFetches(page, path)) - before;
+  const stillCompleted = await completed.isVisible();
+  await assertDraft();
+  t.diagnostic(
+    JSON.stringify({
+      automaticReads,
+      stillCompleted,
+      tone: stillCompleted ? await completed.locator(".badge").getAttribute("data-tone") : null,
+      recovery: await page.getByRole("region", { name: "Deployment needs attention" }).isVisible(),
+    }),
+  );
+
+  // If foreground never asked, use the ordinary button only as a positive control *after* the
+  // observation. The saved read count below still fails. Both paths must consume the same reply.
+  if (!automaticReads) {
+    const activity = await openDeploymentActivity(page);
+    await activity.getByRole("button", { name: "Refresh deployment" }).click();
+  }
+  await held.requested;
+  await held.releaseAndCheck();
+  await summary.getByText("v1 · Failed", { exact: true }).waitFor();
+  await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+  if (automaticReads) {
+    await assertDraft();
+  }
+  t.diagnostic(automaticReads ? "Foreground rendered failure" : "Manual refresh rendered failure");
+  assert.ok(
+    automaticReads > 0,
+    "refocus must reread the same deployment after its list outcome changes",
+  );
+  assert.equal(stillCompleted, false, "do not show Completed while its failed record is pending");
 });
 
 test("Refocus refreshes the same Sandbox and preserves the open draft", async (t) => {
@@ -1779,6 +1867,28 @@ test("Recovery offers Open Credentials only when an Agent update would pass its 
   await recovery.getByRole("link", { name: "Open Credentials", exact: true }).waitFor();
 });
 
+// Start listening before navigation. Read and validate the answer after the action.
+function watchAgentPermissions(
+  page: Page,
+  fixture: Fixture,
+  namespace: Identified,
+  agent: Identified,
+) {
+  const pending = nextOverviewRead(
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+  );
+  return async () => {
+    const response = await pending;
+    return fixture.fixtureResponse(
+      { status: response.status(), body: await response.json() },
+      200,
+      AgentCallerPermissionsResponse,
+      "read Agent permissions",
+    ).data;
+  };
+}
+
 // Recovery opens the Configuration draft. Saving it needs Configuration
 // update and Secret operate on each Secret the Configuration binds, not an Agent update or the
 // Harness authentication Secret it checks, so recovery follows the Configuration's own answer
@@ -1824,7 +1934,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   // Signs in the first time, then reloads, so each step reads the policy as changed.
   let signedIn = false;
   const shown = async () => {
-    const permissions = page.waitForResponse((r) => r.url().endsWith(`${path}/permissions`));
+    const permissions = watchAgentPermissions(page, fixture, namespace, agent);
     if (!signedIn) {
       signedIn = true;
       await login(
@@ -1836,7 +1946,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
     } else {
       await page.reload();
     }
-    const answer = record(record(await (await permissions).json()).data);
+    const answer = await permissions();
     await recovery
       .getByText("v1 failed its startup model check (RUNTIME_MODEL_PROBE_FAILED).", {
         exact: false,
@@ -2060,6 +2170,111 @@ test("A failed version raises no recovery while the current version is on no loa
   assert.equal(await page.getByText("v2 deployment failed").count(), 0);
 });
 
+for (const key of ["Escape", "Enter"]) {
+  test(`Load older versions leaves a highlighted choice pending until ${key}`, async (t) => {
+    const { fixture, namespace, agent, page } = await agentPage(
+      t,
+      `Pending ${key}`,
+      "Paged picker",
+    );
+    const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
+    const third = await fixture.seedActiveAgentRevision(namespace.id, agent.id, second.revision.id);
+    // Starting on v1 also exercises a viewed version outside the first page. Inserting
+    // v2 above it while the menu is open would silently change which version Down reaches.
+    const viewing = key === "Escape" ? first.revision.id : "draft";
+    const gate = Promise.withResolvers<void>();
+    if (key === "Escape") {
+      await page.clock.install();
+    }
+    await routeOneVersionPerPage(page, fixture, namespace, agent, () => gate.promise);
+    await trackSettledFetches(page);
+    const start = detailUrl(fixture, namespace.id, agent.id, viewing, "configuration");
+    await login(page, fixture, start);
+    const chooser = versionChooser(page);
+    await chooser.waitFor();
+    await waitForIdleFetches(page);
+    const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions?cursor=older-page`;
+    let order: () => Promise<string[]>;
+    let events: JSHandle<string[]>;
+    const requested = page.waitForRequest(url);
+    const loaded = responseTo(page, "GET", url);
+    const settled = Promise.allSettled([requested, loaded]);
+    try {
+      await page.getByRole("button", { name: "Load older versions", exact: true }).press("Enter");
+      await requested;
+      await page.keyboard.press("Shift+Tab");
+      // Loading also redraws the toolbar. Observe the picker that actually receives the keys.
+      const original = required(await chooser.elementHandle());
+      order = () =>
+        original.evaluate((node) =>
+          Array.from(node.querySelectorAll("option"), (option) => option.value),
+        );
+      events = await original.evaluateHandle((node) => {
+        const seen: string[] = [];
+        for (const type of ["input", "change"]) {
+          node.addEventListener(type, (event) => seen.push(event.type), { capture: true });
+        }
+        return seen;
+      });
+      // In an open native menu the arrow only highlights v3. Replacing the picker here
+      // can make the browser commit v3 before the user gets to accept or cancel it.
+      await page.keyboard.press("Alt+ArrowDown");
+      await page.keyboard.press(key === "Escape" ? "ArrowUp" : "ArrowDown");
+      assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+      assert.equal(await chooser.inputValue(), viewing);
+    } finally {
+      gate.resolve();
+      await settled;
+    }
+    assert.equal((await loaded).status(), 200);
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.deepEqual(await events.jsonValue(), [], "loading history must not commit a choice");
+    assert.equal(page.url(), start.href);
+    assert.equal(await chooser.inputValue(), viewing);
+    assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+    assert.equal(await chooser.locator(`option[value="${second.revision.id}"]`).count(), 1);
+
+    // Chromium can commit the highlighted option even on Escape. Move back to v1
+    // before dismissing the native menu to keep viewing it.
+    if (key === "Escape") {
+      assert.deepEqual(await order(), [
+        "draft",
+        third.revision.id,
+        first.revision.id,
+        second.revision.id,
+      ]);
+      await page.keyboard.press("ArrowDown");
+      // Exercise the next closed key before any animation frame can restore the order.
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+      try {
+        await page.keyboard.press("Escape");
+        assert.deepEqual(await events.jsonValue(), []);
+        assert.equal(page.url(), start.href);
+        assert.equal(await chooser.inputValue(), viewing);
+        assert.ok(await chooser.evaluate((node) => node.matches(":focus:not(:open)")));
+        await page.keyboard.press("ArrowUp");
+        assert.deepEqual(await order(), [
+          "draft",
+          third.revision.id,
+          second.revision.id,
+          first.revision.id,
+        ]);
+      } finally {
+        await page.clock.resume();
+      }
+    } else {
+      await page.keyboard.press("Enter");
+    }
+    const expected = key === "Escape" ? second.revision : third.revision;
+    await waitForChosenVersion(page, expected.revision);
+    assert.equal(await chooser.inputValue(), expected.id);
+    assert.equal(new URL(page.url()).searchParams.get("revision"), expected.id);
+    assert.deepEqual(await events.jsonValue(), ["input", "change"]);
+  });
+}
+
 // A viewed version on no loaded page shows on its own below the list. When Load older versions
 // loads the page that holds it, focus goes to the first newly listed version, not the viewed
 // one that was already shown (finding 2115).
@@ -2152,7 +2367,7 @@ test("A readable current version on an older page is still read", async (t) => {
   assert.equal(await page.getByText("You cannot read this version", { exact: true }).count(), 0);
 });
 
-test("Recovery offers no draft link without Agent update or deploy permission", async (t) => {
+test("Recovery offers no draft link without Configuration update or Agent deploy permission", async (t) => {
   const { fixture, namespace, agent, page } = await agentPage(
     t,
     "Read-only recovery",
@@ -2163,18 +2378,16 @@ test("Recovery offers no draft link without Agent update or deploy permission", 
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   await routeFailedRecord(page, fixture, namespace, agent, revision);
   // Agent permissions do not describe this reader's Configuration permissions.
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { update: false, deploy: false, operate: false, delete: false },
-          meta: { requestId: "req_test_recovery_permissions" },
-        }),
-      }),
-  );
+  // Keep the Agent grants fixed while changing only Configuration update.
+  for (const action of ["update", "deploy", "operate", "delete"] as const) {
+    restrict(fixture.policy, action, "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  }
+  const noEdit = restrict(fixture.policy, "update", "configuration", {
+    namespaceId: namespace.id,
+    resourceId: agent.configurationId,
+  });
+  await trackSettledFetches(page);
+  const permissions = watchAgentPermissions(page, fixture, namespace, agent);
 
   await login(
     page,
@@ -2182,14 +2395,35 @@ test("Recovery offers no draft link without Agent update or deploy permission", 
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
   );
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+  const denied = await permissions();
+  assert.partialDeepStrictEqual(denied, {
+    update: false,
+    deploy: false,
+    operate: false,
+    delete: false,
+    configurationRead: true,
+    configurationUpdate: false,
+    configurationSecretsOperate: false,
+    readLogs: true,
+  });
   await recovery.getByText("v2 deployment failed").waitFor();
-  // The header relabels once the permission answer arrives; the recovery follows it.
   await page.getByRole("button", { name: "Open draft" }).first().waitFor();
-  const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
-  await logs.waitFor();
-  assert.equal(await logs.getAttribute("class"), "button button--primary");
-  assert.equal(await recovery.getByRole("link", { name: "Open Configuration" }).count(), 0);
-  assert.equal(await recovery.getByRole("link").count(), 1);
+  await waitForIdleFetches(page);
+  await assertOnlyRecoveryLogs(recovery);
+
+  liftRestriction(fixture.policy, noEdit);
+  const restored = watchAgentPermissions(page, fixture, namespace, agent);
+  await page.reload();
+  assert.deepEqual(await restored(), {
+    ...denied,
+    configurationUpdate: true,
+    configurationSecretsOperate: true,
+  });
+  await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).waitFor();
+  assert.deepEqual(await recovery.getByRole("link").allTextContents(), [
+    "Open v2 Logs",
+    "Open Configuration draft",
+  ]);
 });
 
 test("Recovery stops offering a failed version's Logs once this page saw log text denied", async (t) => {
@@ -2278,14 +2512,7 @@ test("A replaced current version still says who can check the logs once Logs is 
   const { page } = await newPage(t, fixture, { browser });
   await routeFailedRecord(page, fixture, namespace, agent, revision);
   await page.route(new RegExp(`/deployments/${revision.id}/runtime/logs(\\?|$)`), (route) =>
-    route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: JSON.stringify({
-        error: { code: "FORBIDDEN", message: "Access denied." },
-        meta: { requestId: "req_test_recovery_logs" },
-      }),
-    }),
+    route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied.")),
   );
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -2351,6 +2578,14 @@ test("Recovery waits for the caller's permission answer before offering the draf
   await recovery.getByRole("link", { name: "Open Configuration draft", exact: true }).waitFor();
 });
 
+async function assertOnlyRecoveryLogs(recovery: Locator) {
+  const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
+  await logs.waitFor();
+  assert.equal(await logs.getAttribute("class"), "button button--primary");
+  assert.equal(await recovery.getByRole("link", { name: "Open Configuration" }).count(), 0);
+  assert.equal(await recovery.getByRole("link").count(), 1);
+}
+
 test("Recovery offers no draft link when the caller's permission answer fails", async (t) => {
   const { fixture, namespace, agent, page } = await agentPage(
     t,
@@ -2363,26 +2598,25 @@ test("Recovery offers no draft link when the caller's permission answer fails", 
   await routeFailedRecord(page, fixture, namespace, agent, revision);
   await page.route(
     `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    (route) =>
-      route.fulfill({
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: { code: "DEPENDENCY_UNAVAILABLE", message: "Try again later." },
-          meta: { requestId: "req_test_recovery_permissions_failed" },
-        }),
-      }),
+    (route) => route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later.")),
   );
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
   await recovery.getByText("v2 deployment failed").waitFor();
-  const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
-  await logs.waitFor();
-  assert.equal(await logs.getAttribute("class"), "button button--primary");
-  assert.equal(await recovery.getByRole("link", { name: "Open Configuration" }).count(), 0);
-  assert.equal(await recovery.getByRole("link").count(), 1);
+  await assertOnlyRecoveryLogs(recovery);
 });
+
+function deployFocusedInView() {
+  const active = globalThis.document.activeElement;
+  const box = active?.getBoundingClientRect();
+  return (
+    active?.textContent === "Deploy new version" &&
+    box !== undefined &&
+    box.top >= 0 &&
+    box.bottom <= globalThis.innerHeight
+  );
+}
 
 // The banner gave every code the same "check the failed version's logs" advice; each code's own
 // next step sat in Deployment details, below the fold at phone width (finding 1898). It now
@@ -2525,16 +2759,7 @@ for (const c of [
         // It opens the draft with its Deploy new version in view.
         await action.click();
         // The link scrolls smoothly; wait for it to settle with Deploy new version focused.
-        await page.waitForFunction(() => {
-          const active = globalThis.document.activeElement;
-          const box = active?.getBoundingClientRect();
-          return (
-            active?.textContent === "Deploy new version" &&
-            box !== undefined &&
-            box.top >= 0 &&
-            box.bottom <= globalThis.innerHeight
-          );
-        });
+        await page.waitForFunction(deployFocusedInView);
         const deploy = page.getByRole("button", { name: "Deploy new version" });
         const deployBox = await inView(deploy);
         assert.ok(
@@ -2619,6 +2844,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "CREDENTIAL_WITHDRAWN",
       "EGRESS_PROVIDER_UNAVAILABLE",
       "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
+      "GITHUB_APP_CONFIGURATION_REQUIRED",
       "HARNESS_AUTH_REQUIRED",
       "HARNESS_AUTH_SOURCE_UNAVAILABLE",
       "INVALID_ACTIVE_REVISION",
@@ -2629,6 +2855,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "INVALID_REVISION_OWNER",
       "INVALID_TARGET",
       "KUBERNETES_SECRET_WRITE_FORBIDDEN",
+      "OAUTH_RECONNECT_REQUIRED",
       "PLUGIN_DRIVER_MISMATCH",
       "REPOSITORY_BINDING_UNAVAILABLE",
       "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
@@ -2644,6 +2871,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "SANDBOX_GATEWAY_UNAUTHORIZED",
       "SANDBOX_HARNESS_UNSUPPORTED",
       "SANDBOX_POD_LABELS_NOT_PERMITTED",
+      "SANDBOX_POLICY_REJECTED",
       "SANDBOX_RECREATION_REQUIRED",
       "SANDBOX_WORKLOAD_IMMUTABLE",
       "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED",
@@ -2699,12 +2927,12 @@ test("Every failed deployment code has its own message and next step", async () 
   assert.equal(deploymentFailureStep(undefined), "logs");
 });
 
-// Codes that read "Deployment reconciliation failed." and got the generic logs advice before
-// finding 2537: the banner shows the code's own step, offers Deploy again only where deploying
-// again can help, and adds no logs advice to a failure that no runtime logged.
+// Show the recovery step for each failure. Offer Deploy again only when it can help.
 for (const c of [
   { code: "EXECUTION_ADMISSION_UNAVAILABLE", deployAgain: true },
   { code: "INVALID_REVISION_OWNER", deployAgain: false },
+  { code: "OAUTH_RECONNECT_REQUIRED", deployAgain: false },
+  { code: "GITHUB_APP_CONFIGURATION_REQUIRED", deployAgain: false },
 ]) {
   test(`A failed deployment's banner shows the ${c.code} step without logs advice`, async (t) => {
     const { fixture, namespace, agent, page } = await agentPage(t, `Step ${c.code}`, "Step Agent");
@@ -2750,19 +2978,10 @@ test("A failed deployment's banner offers no Deploy again once the Configuration
   const configurationPath = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
   await page.route(configurationPath, (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({
-          status: 403,
-          contentType: "application/json",
-          body: JSON.stringify({
-            error: { code: "FORBIDDEN", message: "Access denied." },
-            meta: { requestId: "req_test_recovery_configuration_denied" },
-          }),
-        })
+      ? route.fulfill(apiErrorResponse(403, "FORBIDDEN", "Access denied."))
       : route.fallback(),
   );
-  const denied = page.waitForResponse(
-    (response) => response.url() === configurationPath && response.request().method() === "GET",
-  );
+  const denied = responseTo(page, "GET", configurationPath);
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   assert.equal((await denied).status(), 403);
@@ -2806,16 +3025,7 @@ test("A failed deployment's Deploy again opens the draft's deploy step from anot
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
   await again.click();
   await page.waitForURL((next) => next.searchParams.get("revision") === "draft");
-  await page.waitForFunction(() => {
-    const active = globalThis.document.activeElement;
-    const box = active?.getBoundingClientRect();
-    return (
-      active?.textContent === "Deploy new version" &&
-      box !== undefined &&
-      box.top >= 0 &&
-      box.bottom <= globalThis.innerHeight
-    );
-  });
+  await page.waitForFunction(deployFocusedInView);
 });
 
 // Deploy again leads to the draft's deploy, so a caller who cannot deploy is not offered it.
@@ -2829,28 +3039,48 @@ test("A failed deployment's banner offers Deploy again only with deploy permissi
   // v1 keeps serving; the v2 redeploy failed.
   const revision = await fixture.deployAgent(namespace.id, agent.id);
   await routeFailedRecord(page, fixture, namespace, agent, revision, "DEPENDENCY_UNAVAILABLE");
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          data: { update: true, deploy: false, operate: true, delete: true },
-          meta: { requestId: "req_test_recovery_no_deploy" },
-        }),
-      }),
+  const noDeploy = restrict(fixture.policy, "deploy", "agent", {
+    namespaceId: namespace.id,
+    resourceId: agent.id,
+  });
+  const permissions = watchAgentPermissions(page, fixture, namespace, agent);
+  const configuration = nextOverviewRead(
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
   );
 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+  const denied = await permissions();
+  assert.partialDeepStrictEqual(denied, {
+    update: true,
+    deploy: false,
+    operate: true,
+    delete: true,
+    configurationRead: true,
+    configurationUpdate: true,
+    configurationSecretsOperate: true,
+    readLogs: true,
+  });
+  assert.equal((await configuration).status(), 200);
   await recovery
     .getByText(persistedDeploymentError("DEPENDENCY_UNAVAILABLE").message, { exact: false })
     .waitFor();
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  await deploy.waitFor();
+  assert.equal(await deploy.isDisabled(), true);
   const logs = recovery.getByRole("link", { name: "Open v2 Logs" });
   await logs.waitFor();
   assert.equal(await logs.getAttribute("class"), "button button--primary");
   assert.equal(await recovery.getByRole("link", { name: "Deploy again" }).count(), 0);
+
+  liftRestriction(fixture.policy, noDeploy);
+  const restored = watchAgentPermissions(page, fixture, namespace, agent);
+  await page.reload();
+  assert.deepEqual(await restored(), { ...denied, deploy: true });
+  const again = recovery.getByRole("link", { name: "Deploy again" });
+  await again.waitFor();
+  assert.equal(await again.getAttribute("class"), "button button--primary");
 });
 
 function line(second: number, raw: string) {
@@ -3251,19 +3481,17 @@ for (const c of [
       const { page } = await newPage(t, fixture, { browser, context: { viewport } });
       await routeFailedRecord(page, fixture, namespace, agent, failed);
       if (c.update === false) {
-        await page.route(
-          `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-          (route) =>
-            route.fulfill({
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({
-                data: { update: false, deploy: true, operate: true, delete: true },
-                meta: { requestId: "req_test_recovery_view" },
-              }),
-            }),
-        );
+        restrict(fixture.policy, "update", "agent", {
+          namespaceId: namespace.id,
+          resourceId: agent.id,
+        });
+        restrict(fixture.policy, "update", "configuration", {
+          namespaceId: namespace.id,
+          resourceId: agent.configurationId,
+        });
       }
+      const permissions =
+        c.update === false ? watchAgentPermissions(page, fixture, namespace, agent) : undefined;
       const url =
         c.entry === "active"
           ? detailUrl(fixture, namespace.id, agent.id, required(active).revision.id, c.tab)
@@ -3273,6 +3501,17 @@ for (const c of [
             : detailUrl(fixture, namespace.id, agent.id, "draft", c.tab);
       await login(page, fixture, url);
       const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+      if (permissions) {
+        assert.partialDeepStrictEqual(await permissions(), {
+          update: false,
+          deploy: true,
+          operate: true,
+          delete: true,
+          configurationRead: true,
+          configurationUpdate: false,
+          readLogs: true,
+        });
+      }
       const open = recovery.getByRole("link", { name: c.label, exact: true });
       await open.waitFor();
       await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
@@ -3340,16 +3579,66 @@ for (const c of [
         assert.deepEqual(before.selection, [draft.length - 1, draft.length, "backward"]);
         assert.equal(await editor.inputValue(), draft);
 
-        await page.goBack();
-        await view.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
-        await nextFrames(page);
-        assert.deepEqual(await page.locator("h1:focus").allTextContents(), ["Recovery Agent"]);
+        const sessionUrl = `${fixture.origin}/api/auth/session`;
+        const sessionRead = { once: true, method: "GET", afterServer: true };
+        const account = page.locator(":is(.account-toggle, .topbar-avatar):visible");
+        for (const timing of ["ordinary", "tab return", "focus moved"]) {
+          await page.goBack();
+          await view.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+          await nextFrames(page);
+          assert.deepEqual(await page.locator("h1:focus").allTextContents(), ["Recovery Agent"]);
 
-        await page.goForward();
-        await editor.waitFor();
-        await nextFrames(page);
-        assert.deepEqual(await place(), before);
-        assert.equal(await editor.inputValue(), draft);
+          if (timing === "ordinary") {
+            await page.goForward();
+          } else {
+            // The first successful read is still held when returning to the tab starts its own.
+            const forward = await holdRequests(t, page, sessionUrl, sessionRead);
+            await page.goForward();
+            assert.equal((await forward.requested)?.status(), 200);
+            const resumed = await holdRequests(t, page, sessionUrl, sessionRead);
+            // Chrome can report focus on the holding heading on either side of visibilitychange.
+            // Exercise both event orders across the two existing viewport cases.
+            await page.evaluate((focusFirst) => {
+              const refocus = () =>
+                document.activeElement?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+              if (focusFirst) {
+                refocus();
+              }
+              document.dispatchEvent(new Event("visibilitychange"));
+              if (!focusFirst) {
+                refocus();
+              }
+            }, viewport.width === 390);
+            assert.equal((await resumed.requested)?.status(), 200);
+            if (timing === "focus moved") {
+              await account.focus();
+              assert.equal(await account.evaluate((node) => node === document.activeElement), true);
+            }
+            const delivered = responseTo(page, "GET", sessionUrl);
+            resumed.release();
+            assert.equal((await delivered).status(), 200);
+            forward.release();
+          }
+
+          await editor.waitFor();
+          await nextFrames(page);
+          assert.equal(await editor.inputValue(), draft);
+          const returned = await place();
+          if (timing === "focus moved") {
+            assert.equal(await account.evaluate((node) => node === document.activeElement), true);
+            assert.equal(await inViewport(account), true);
+            assert.equal(returned.focused, false);
+            assert.deepEqual(returned.selection, before.selection);
+            assert.equal(
+              returned.scrollTop,
+              before.scrollTop,
+              "Forward preserves the editor scroll when focus moves to Account",
+            );
+          } else {
+            assert.equal(returned.focused, true, "Forward restores focus to the draft editor");
+            assert.deepEqual(returned, before);
+          }
+        }
       }
     });
   }
@@ -3442,6 +3731,25 @@ async function pendingDeploy(
   return { page, recordUrl, agent, pending, open };
 }
 
+// Pause just ahead of the page's own time so only the test advances subsequent polls.
+async function pauseDeploymentClock(page: Page) {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 1000));
+}
+
+async function pollDeployment(
+  page: Page,
+  recordUrl: string,
+  intervalMs: number,
+  expectedStatus = 200,
+) {
+  const [response] = await Promise.all([
+    responseTo(page, "GET", recordUrl),
+    page.clock.runFor(intervalMs),
+  ]);
+  assert.equal(response.status(), expectedStatus);
+}
+
 test("Unchanged deployment polls preserve selected Draft readiness text", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { page, recordUrl, pending, open } = await pendingDeploy(
@@ -3469,18 +3777,14 @@ test("Unchanged deployment polls preserve selected Draft readiness text", async 
   await expectDeploymentOutcome(page, "Queued", { reveal: false });
   await waitForEnabled(deploy);
   await waitForIdleFetches(page);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await status.textContent(), queued);
   assert.equal(await deploy.isEnabled(), true);
   assert.equal(await deploy.getAttribute("aria-description"), queued);
 
   const poll = async (expectedStatus: number) => {
     statusCode = expectedStatus;
-    const read = page.waitForResponse(
-      (result) => result.url() === recordUrl && result.request().method() === "GET",
-    );
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    assert.equal((await read).status(), expectedStatus);
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS, expectedStatus);
     await waitForIdleFetches(page);
   };
   record = deploymentStatusResponse(pending, { status: "running" });
@@ -3539,14 +3843,12 @@ test("Draft shows deployment in progress for the selected version until it compl
   const running = "v1 was in progress at the last check.";
   await waitForEnabled(deploy);
   await waitForIdleFetches(page);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await status.textContent(), running);
   assert.equal(await deploy.getAttribute("aria-description"), running);
 
   deployment = deploymentStatusResponse(revision, { status: "succeeded" });
-  const read = responseTo(page, "GET", recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await expectDeploymentOutcome(page, "Completed", { reveal: false });
   await status.filter({ hasText: /^Ready to deploy\.$/ }).waitFor();
   assert.equal(await deploy.getAttribute("aria-description"), null);
@@ -3558,10 +3860,7 @@ test("Draft shows deployment in progress for the selected version until it compl
 // changed one only what changed, and the details keep their space until the deploy is over. Kept
 // after that, the space was an empty band under the outcome (finding 2369), so the settle gives
 // it back.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`deployment polls touch only what changed and keep Share Agent in place at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -3575,9 +3874,7 @@ for (const viewport of [
       await route.fulfill(deploymentStatusResponse(pending, record));
     });
     await open();
-    // Polls run only when the test advances the clock.
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     await page.evaluate(() => globalThis.document.fonts.ready);
     const summaryNote = page
       .getByRole("region", { name: "Agent state at a glance" })
@@ -3626,9 +3923,7 @@ for (const viewport of [
       });
     const firstTop = await shareTop();
     const poll = async () => {
-      const read = page.waitForResponse(recordUrl);
-      await page.clock.runFor(DEPLOYMENT_POLL_MS);
-      await read;
+      await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
       await waitForIdleFetches(page);
     };
 
@@ -3776,8 +4071,7 @@ for (const refreshDuring of ["terminal poll", "automatic overview reread"]) {
         await route.fulfill({ response, json: body });
       });
       await open();
-      const now = await page.evaluate(() => Date.now());
-      await page.clock.pauseAt(new Date(now + 1000));
+      await pauseDeploymentClock(page);
       await showDeploymentTab(page);
       const refresh = page.getByRole("button", { name: "Refresh deployment", exact: true });
       await refresh.hover();
@@ -3884,8 +4178,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
   let record: DeploymentResponseOptions = { status: "queued" };
   await page.route(recordUrl, (route) => route.fulfill(deploymentStatusResponse(pending, record)));
   await open("Queued");
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(new Date(now + 1000));
+  await pauseDeploymentClock(page);
   await page.evaluate(() => globalThis.document.fonts.ready);
   const measure = () =>
     page.evaluate(() => {
@@ -3909,9 +4202,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
   await page.getByText(/^Eligible for next attempt:/).waitFor();
 
   record = { status: "running" };
-  const read = page.waitForResponse(recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  await read;
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await waitForIdleFetches(page);
   await expectDeploymentOutcome(page, "In progress");
   assert.equal(await page.getByText(/^Eligible for next attempt:/).count(), 0);
@@ -3932,10 +4223,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
 // scroll position unchanged. The browser anchors on the first box crossing the top of the view:
 // here the details at 390 and their "Latest visible deployment" label at 1440. Neither is an
 // anchor any more, so the page scrolls by the change and the record stays where it is read.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`a settling deploy keeps the version's record in place on the Deployment tab at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -3952,11 +4240,10 @@ for (const viewport of [
     await open("In progress", "deployment");
     await expectVersionRecord(page, "In progress");
     await page.getByText(/^Eligible for next attempt:/).waitFor();
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     await page.evaluate(() => globalThis.document.fonts.ready);
     // The reader scrolls the record's heading to 60% of the viewport, as the dogfood walk did.
-    const heading = page.getByRole("heading", { name: "This version’s deployment record" });
+    const heading = page.getByRole("heading", { name: "v2 deployment record", exact: true });
     const headingTop = () => heading.evaluate((node) => node.getBoundingClientRect().top);
     await page.evaluate(
       (top) => globalThis.scrollBy(0, top - globalThis.innerHeight * 0.6),
@@ -3970,9 +4257,7 @@ for (const viewport of [
     );
 
     record = { status: "succeeded" };
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
     await expectDeploymentOutcome(page, "Completed", { folded: false, reveal: false });
     await expectVersionRecord(page, "Completed");
@@ -4039,14 +4324,12 @@ test("Workspace preserves focus on Deployment when the first version activates",
     assert.equal(await strip.locator('[role="tab"][tabindex="0"]').textContent(), "Deployment");
   };
   await expectDeploymentFocus();
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
 
   // Only the worker outcome is modeled. The Agent read sees the fixture's real selection.
   await fixture.activateRevision(namespace.id, agent.id, pending.id);
   outcome = "succeeded";
-  const read = responseTo(page, "GET", recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await page.clock.resume();
   await page.waitForFunction((node) => !node.isConnected, before);
   await before.dispose();
@@ -4094,7 +4377,7 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
   await page.evaluate(() => globalThis.document.fonts.ready);
   await deployment.hover();
   assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await configuration.getAttribute("aria-selected"), "true");
 
   // The poll delivers the failure before the permissions response can show recovery.
@@ -4102,11 +4385,7 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
     status: "failed",
     error: persistedDeploymentError("EXECUTION_ADMISSION_UNAVAILABLE"),
   });
-  const read = page.waitForResponse(
-    (response) => response.url() === recordUrl && response.request().method() === "GET",
-  );
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await page.clock.resume();
   await versionChooser(page)
     .locator("option:checked")
@@ -4142,15 +4421,272 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
   assert.equal(await failure.isVisible(), true);
 });
 
+async function queuedReplacement(
+  t: TestContext,
+  namespaceName: string,
+  agentName: string,
+  draftValues?: Parameters<Fixture["updateConfiguration"]>[2],
+) {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { fixture, namespace, agent, page } = await agentPage(t, namespaceName, agentName);
+  const { revision: current } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  if (draftValues) {
+    await fixture.updateConfiguration(namespace.id, agent.configurationId, draftValues);
+  }
+  const pending = await fixture.deployAgent(namespace.id, agent.id);
+  const recordUrl = deploymentRecordUrl(fixture, namespace.id, agent.id, pending.id);
+  let record = deploymentStatusResponse(pending, { status: "queued" });
+  await page.route(recordUrl, (route) => route.fulfill(record));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await trackSettledFetches(page);
+  await page.clock.install({ time: new Date("2026-10-16T12:00:00Z") });
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, current.id, "configuration"),
+  );
+  await expectDeploymentOutcome(page, "Queued", { reveal: false });
+  await page.locator(settledView).waitFor();
+  await waitForIdleFetches(page);
+  const writes = apiRequests(page, fixture.origin);
+
+  const poll = () => pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
+  const completeReplacement = async () => {
+    // Let the worker outcome paint before the slower Agent read reports that v2 replaced v1.
+    const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+    const reread = await holdRequests(t, page, agentUrl, {
+      method: "GET",
+      once: true,
+      afterServer: true,
+    });
+    await fixture.activateRevision(namespace.id, agent.id, pending.id, current.id);
+    record = deploymentStatusResponse(pending, { status: "succeeded" });
+    await poll();
+    assert.equal(required(await reread.requested).status(), 200);
+    await expectDeploymentOutcome(page, "Completed", { reveal: false });
+
+    return async function showHistoricalSnapshot() {
+      reread.release();
+      await page.clock.resume();
+      await page.getByText(/^Historical version · read-only admitted snapshot\./).waitFor();
+      await waitForIdleFetches(page);
+      await nextFrames(page);
+      assert.equal(await versionOption(page, 2).textContent(), "v2 · Selected for service");
+    };
+  };
+  return { fixture, namespace, agent, page, current, writes, poll, completeReplacement };
+}
+
+test("A parked click opens Deployment after a replacement succeeds", async (t) => {
+  const { page, current, writes, completeReplacement } = await queuedReplacement(
+    t,
+    "Replacement",
+    "Parked tab",
+  );
+
+  // The reader scrolls, then rests the pointer just inside Deployment's top edge.
+  const deployment = page.getByRole("tab", { name: "Deployment", exact: true });
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  await page.mouse.move(720, 675);
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => globalThis.scrollY === 120);
+  const box = required(await deployment.boundingBox());
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.ceil(box.y) + 6 };
+  await page.mouse.move(point.x, point.y);
+  await nextFrames(page);
+  const hitsDeployment = () =>
+    deployment.evaluate(
+      (node, { x, y }) => node.contains(globalThis.document.elementFromPoint(x, y)),
+      point,
+    );
+  assert.equal(await hitsDeployment(), true);
+  await pauseDeploymentClock(page);
+  const showHistoricalSnapshot = await completeReplacement();
+  assert.equal(
+    await hitsDeployment(),
+    true,
+    "the pointer still hits Deployment before the refresh",
+  );
+  await showHistoricalSnapshot();
+
+  // A locator click would follow the tab if it moved out from under the pointer.
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(
+    await deployment.getAttribute("aria-selected"),
+    "true",
+    "the parked click opens Deployment",
+  );
+  await page.getByRole("tabpanel", { name: "Deployment", exact: true }).waitFor();
+  assert.equal(await versionChooser(page).inputValue(), current.id);
+  assert.equal(new URL(page.url()).searchParams.get("revision"), current.id);
+  await waitForIdleFetches(page);
+  assert.deepEqual(writeRequests(writes), []);
+});
+
+test("A parked click opens Draft credentials after a replacement succeeds", async (t) => {
+  const draftValues = nativeValues("v2", { providerModel: "gpt-5.1" });
+  const { fixture, namespace, agent, page, current, writes, poll, completeReplacement } =
+    await queuedReplacement(t, "Reading v1", "Draft link", draftValues);
+  const configuration = page.getByRole("tabpanel", { name: "Configuration", exact: true });
+  const link = configuration.getByRole("link", { name: "Draft credentials", exact: true });
+  const currentNotice = page.getByText("Current version · read-only admitted snapshot.", {
+    exact: true,
+  });
+  await currentNotice.waitFor();
+  await page.evaluate(() => globalThis.document.fonts.ready);
+
+  // The reader scrolls to the snapshot and rests the pointer at the center of the link.
+  await link.evaluate((node) =>
+    node.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }),
+  );
+  assert.ok((await page.evaluate(() => globalThis.scrollY)) > 0);
+  const box = required(await link.boundingBox());
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+  await page.mouse.move(point.x, point.y);
+  await nextFrames(page);
+  const hitsCredentials = () =>
+    link.evaluate(
+      (node, { x, y }) => node.contains(node.ownerDocument.elementFromPoint(x, y)),
+      point,
+    );
+  assert.equal(await hitsCredentials(), true);
+
+  await pauseDeploymentClock(page);
+  await poll();
+  await page.clock.resume();
+  await waitForIdleFetches(page);
+  await nextFrames(page);
+  assert.equal(await hitsCredentials(), true, "an unchanged poll keeps the link under the pointer");
+
+  await pauseDeploymentClock(page);
+  const showHistoricalSnapshot = await completeReplacement();
+  assert.equal(await currentNotice.isVisible(), true);
+  assert.equal(await hitsCredentials(), true, "completion keeps the link under the pointer");
+  await showHistoricalSnapshot();
+  assert.equal(await versionChooser(page).inputValue(), current.id);
+  assert.equal(new URL(page.url()).searchParams.get("revision"), current.id);
+
+  // A locator click would follow a moved link. Use the pointer parked before both polls.
+  const parkedPointHitsLink = await hitsCredentials();
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.equal(
+    parkedPointHitsLink,
+    true,
+    "the historical snapshot keeps Draft credentials under the pointer",
+  );
+
+  const draft = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
+  await page.waitForURL(
+    (url) =>
+      url.origin === draft.origin &&
+      url.pathname === draft.pathname &&
+      url.searchParams.get("namespace") === namespace.id &&
+      url.searchParams.get("revision") === "draft" &&
+      url.searchParams.get("tab") === "credentials",
+  );
+  // The address changes before the draft mounts. Wait for the draft-only Credentials control.
+  const settled = page.locator(settledView);
+  await settled
+    .getByRole("tabpanel", { name: "Credentials", exact: true })
+    .getByRole("button", { name: "Save authentication source", exact: true })
+    .waitFor();
+  assert.equal(await versionChooser(page).inputValue(), "draft");
+  assert.equal(
+    await page.getByRole("tab", { name: "Credentials", selected: true, exact: true }).count(),
+    1,
+  );
+  await waitForIdleFetches(page);
+  assert.deepEqual(writeRequests(writes), []);
+});
+
+test("A slow return to retained Draft credentials keeps the wait in view", async (t) => {
+  const { fixture, namespace, agent, page } = await agentPage(t, "Draft return", "Retained draft");
+  const { revision: historical } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id, historical.id);
+  const viewport = { width: 390, height: 844 };
+  await page.setViewportSize(viewport);
+  await trackSettledFetches(page);
+
+  // Sign in from the draft link, then return to the same draft through the snapshot shortcut.
+  await loginThroughForm(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
+  );
+  const settled = page.locator(settledView);
+  const link = settled.getByRole("link", { name: "Draft credentials", exact: true });
+  const save = settled.getByRole("button", { name: "Save authentication source", exact: true });
+  await save.waitFor();
+  await waitForIdleFetches(page);
+  const requests = apiRequests(page, fixture.origin);
+  await versionChooser(page).selectOption(historical.id);
+  await link.waitFor();
+  await waitForIdleFetches(page);
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  await link.focus();
+  await link.evaluate((node) => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  const scrollY = await page.evaluate(() => globalThis.scrollY);
+  assert.ok(scrollY > 0, "the reader has scrolled to the snapshot link");
+
+  const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const checking = page.getByRole("status").filter({ hasText: /^Still checking…$/u });
+  const original = required(await link.elementHandle());
+  const linkTop = required(await original.boundingBox()).y;
+  const slowRead = { method: "GET", once: true, afterServer: true };
+  const hold = await holdRequests(t, page, agentUrl, slowRead);
+  try {
+    await page.keyboard.press("Enter");
+    assert.equal(required(await hold.requested).status(), 200);
+    await checking.or(page.getByText("Reading this Agent.", { exact: true })).waitFor();
+    assert.equal(await checking.count(), 1, "returning to the draft keeps the snapshot in view");
+    assert.ok(
+      await original.evaluate((node) => node.isConnected && node.closest("[inert]") !== null),
+    );
+    assert.equal(await save.count(), 0);
+
+    // A status above the viewport still matches Playwright's visible check. Measure its text.
+    const bounds = await checking.evaluate((node) => {
+      const text = node.ownerDocument.createRange();
+      text.selectNodeContents(node);
+      const { left, top, right, bottom } = text.getBoundingClientRect();
+      return { left, top, right, bottom };
+    });
+    const { left, top, right, bottom } = bounds;
+    assert.ok(
+      left >= 0 &&
+        right > left &&
+        right <= viewport.width &&
+        top >= 0 &&
+        bottom > top &&
+        bottom <= viewport.height,
+      `the full waiting message must be in the viewport: ${JSON.stringify(bounds)}`,
+    );
+    assert.ok(
+      Math.abs(required(await original.boundingBox()).y - linkTop) < 1,
+      "the link stays in place",
+    );
+    assert.equal(await page.evaluate(() => globalThis.scrollY), scrollY);
+  } finally {
+    hold.release();
+  }
+
+  await save.waitFor();
+  await waitForIdleFetches(page);
+  await page.waitForFunction(versionDetailInView);
+  assert.equal(await checking.count(), 0);
+  assert.equal(await versionChooser(page).inputValue(), "draft");
+  assert.equal(await focusedTab(page), "Credentials");
+  assert.deepEqual(writeRequests(requests), []);
+});
+
 // Watching a deploy that failed, the "Deployment needs attention" card appeared above the
 // overview and pushed it down (finding 1655), so it moved below the deployment activity. There it
 // sat under the open Deployment details, below the fold at 1440, and the failure's error showed
 // once more than after a reload, which put the card first (finding 2094). A watched failure now
 // renders as a reload of the same page does: the card leads the page and the details fold.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`a watched deploy that fails shows its recovery as a reload does at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -4169,9 +4705,7 @@ for (const viewport of [
     await open();
     await page.evaluate(() => globalThis.document.fonts.ready);
     await nextFrames(page);
-    // Polls run only when the test advances the clock.
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     const recovery = page.getByRole("region", { name: "Deployment needs attention" });
     assert.equal(await recovery.isVisible(), false);
     // open() left the running deploy's details open, as the reader sees them before it fails.
@@ -4186,9 +4720,7 @@ for (const viewport of [
       status: "failed",
       error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED"),
     });
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     const failure = "v2 failed its startup model check (RUNTIME_MODEL_PROBE_FAILED).";
     await recovery.getByText(failure, { exact: false }).waitFor();
     await waitForIdleFetches(page);
@@ -4734,30 +5266,78 @@ test("Share Agent is on the Access tab, not the overview", async (t) => {
   assert.equal((await second.getByRole("tab").allTextContents()).at(-1), "Access");
 });
 
+async function sharePage(
+  t: TestContext,
+  namespaceName: string,
+  agentName: string,
+  recipient: string,
+) {
+  const { fixture, namespace, agent, page } = await agentPage(t, namespaceName, agentName, {
+    provisionedPeople: [recipient],
+  });
+  const subjectId = required(fixture.provisionedAccounts[0]).principal.id;
+  const bindingsPath = `/namespaces/${namespace.id}/iam/access-bindings`;
+  const requests = apiRequests(page, fixture.origin);
+  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+  const submit = panel.getByRole("button", { name: "Share Agent", exact: true });
+  const holdFirstGrant = () =>
+    holdRequests(t, page, `${fixture.origin}${bindingsPath}`, { method: "POST", once: true });
+  const open = async (revision: string, tab: string) => {
+    const url = detailUrl(fixture, namespace.id, agent.id, revision, tab);
+    await login(page, fixture, url);
+    return url;
+  };
+  const fillRecipient = async () => {
+    await panel.getByLabel("Existing person’s Principal ID").fill(subjectId);
+    await panel.getByRole("checkbox").check();
+  };
+  const expectGrants = async () => {
+    const expected = [
+      { subjectKind: "identity", subjectId, resourceKind: "namespace", resourceId: namespace.id },
+      { subjectKind: "identity", subjectId, resourceKind: "agent", resourceId: agent.id },
+    ];
+    const writes = requests.filter(
+      ({ method, path }) => method === "POST" && /\/iam\/access-bindings(?:\?|$)/u.test(path),
+    );
+    assert.equal(writes.length, expected.length);
+    for (const [index, grant] of expected.entries()) {
+      assert.partialDeepStrictEqual(writes[index], { path: bindingsPath, body: grant });
+    }
+
+    const response = await fixture.request("GET", bindingsPath);
+    assert.equal(response.status, 200);
+    const stored = records(response.data).filter((binding) => binding.subjectId === subjectId);
+    assert.equal(stored.length, expected.length);
+    for (const grant of expected) {
+      const binding = stored.find((row) => row.resourceKind === grant.resourceKind);
+      assert.partialDeepStrictEqual(binding, { namespaceId: namespace.id, ...grant });
+    }
+  };
+  return {
+    fixture,
+    namespace,
+    agent,
+    page,
+    panel,
+    submit,
+    holdFirstGrant,
+    open,
+    fillRecipient,
+    expectGrants,
+  };
+}
+
 // The sharing panel is built once per page with the page's own context, as it was on the
 // overview: a share still running when the reader opens another tab finishes, and its outcome
 // shows when they come back. Each grant is written once.
 test("A share in flight finishes across a tab switch", async (t) => {
-  const { fixture, namespace } = await readyNamespace(t, "Share in flight", {
-    provisionedPeople: ["flight-recipient"],
-  });
-  const agent = await fixture.createAgent(namespace.id, "Flight Agent", nativeValues("v1"));
-  const person = fixture.provisionedAccounts[0];
-  assert.ok(person);
-  const { page } = await newPage(t, fixture, { browser });
-  const requests = apiRequests(page, fixture.origin);
-  const write = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`,
-    { method: "POST", once: true },
-  );
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "access"));
-  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+  const share = await sharePage(t, "Share in flight", "Flight Agent", "flight-recipient");
+  const { page, panel } = share;
+  const write = await share.holdFirstGrant();
+  await share.open("draft", "access");
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await panel.getByLabel("Existing person’s Principal ID").fill(person.principal.id);
-  await panel.getByRole("checkbox").check();
-  await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+  await share.fillRecipient();
+  await share.submit.click();
   await write.requested;
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   await page.waitForURL((current) => current.searchParams.get("tab") === "plugins");
@@ -4765,20 +5345,7 @@ test("A share in flight finishes across a tab switch", async (t) => {
   write.release();
   await page.getByRole("tab", { name: "Access", exact: true }).click();
   await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
-  const writes = requests.filter(
-    (request) => request.method === "POST" && request.path.endsWith("/iam/access-bindings"),
-  );
-  assert.deepEqual(
-    writes.map((request) => [record(request.body).resourceKind, record(request.body).subjectId]),
-    [
-      ["namespace", person.principal.id],
-      ["agent", person.principal.id],
-    ],
-  );
-  const bindings = records(
-    (await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`)).data,
-  ).filter((binding) => binding.subjectId === person.principal.id);
-  assert.equal(bindings.length, 2);
+  await share.expectGrants();
 });
 
 // A share writes the Namespace discovery grant, then the Agent grant. Leaving the page between
@@ -4786,31 +5353,18 @@ test("A share in flight finishes across a tab switch", async (t) => {
 // Refresh wait for it, as they do for a draft's writes; the tabs still switch. A reload or tab
 // close asks first (finding 2125).
 test("A share in flight holds version and page changes until it finishes", async (t) => {
-  const { fixture, namespace } = await readyNamespace(t, "Share hold", {
-    provisionedPeople: ["hold-recipient"],
-  });
-  const agent = await fixture.createAgent(namespace.id, "Hold Agent", nativeValues("v1"));
+  const share = await sharePage(t, "Share hold", "Hold Agent", "hold-recipient");
+  const { fixture, namespace, agent, page, panel } = share;
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const person = fixture.provisionedAccounts[0];
-  assert.ok(person);
-  const { page } = await newPage(t, fixture, { browser });
-  const write = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`,
-    { method: "POST", once: true },
-  );
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "access");
-  await login(page, fixture, url);
-  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+  const write = await share.holdFirstGrant();
+  const url = await share.open("draft", "access");
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
   const versionOptions = { exact: true, includeHidden: true };
   const version = page.getByLabel("Viewing version", versionOptions);
   await waitForEnabled(version);
-  await panel.getByLabel("Existing person’s Principal ID").fill(person.principal.id);
-  await panel.getByRole("checkbox").check();
+  await share.fillRecipient();
   assert.equal(await asksBeforeUnload(page), false);
-  await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+  await share.submit.click();
   await write.requested;
 
   assert.equal(await version.isDisabled(), true);
@@ -4843,22 +5397,14 @@ test("A share in flight holds version and page changes until it finishes", async
   await held.waitFor({ state: "detached" });
   await waitForEnabled(version);
   assert.equal(await asksBeforeUnload(page), false);
-  const bindings = records(
-    (await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`)).data,
-  ).filter((binding) => binding.subjectId === person.principal.id);
-  assert.deepEqual(bindings.map((binding) => binding.resourceKind).sort(), ["agent", "namespace"]);
+  await share.expectGrants();
 });
 
 // The page's own reloads of its current address (here a failed read's Retry) rebuild it, so a
 // share waits for them too (finding 2108; untested until finding 2125).
 test("A share in flight holds a Retry that would rebuild the page", async (t) => {
-  const { fixture, namespace } = await readyNamespace(t, "Share retry hold", {
-    provisionedPeople: ["retry-recipient"],
-  });
-  const agent = await fixture.createAgent(namespace.id, "Retry Hold Agent", nativeValues("v1"));
-  const person = fixture.provisionedAccounts[0];
-  assert.ok(person);
-  const { page } = await newPage(t, fixture, { browser });
+  const share = await sharePage(t, "Share retry hold", "Retry Hold Agent", "retry-recipient");
+  const { fixture, namespace, agent, page, panel } = share;
   // The draft's Configuration read fails, so its tab offers Retry.
   await page.route(
     `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
@@ -4873,22 +5419,14 @@ test("A share in flight holds a Retry that would rebuild the page", async (t) =>
           })
         : route.fallback(),
   );
-  const write = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`,
-    { method: "POST", once: true },
-  );
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
-  await login(page, fixture, url);
+  const write = await share.holdFirstGrant();
+  await share.open("draft", "configuration");
   const retry = page.getByRole("tabpanel").getByRole("button", { name: "Retry", exact: true });
   await retry.waitFor();
   await page.getByRole("tab", { name: "Access", exact: true }).click();
-  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await panel.getByLabel("Existing person’s Principal ID").fill(person.principal.id);
-  await panel.getByRole("checkbox").check();
-  await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+  await share.fillRecipient();
+  await share.submit.click();
   await write.requested;
 
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
@@ -4906,35 +5444,19 @@ test("A share in flight holds a Retry that would rebuild the page", async (t) =>
 
   write.release();
   await held.waitFor({ state: "detached" });
-  const bindings = records(
-    (await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`)).data,
-  ).filter((binding) => binding.subjectId === person.principal.id);
-  assert.deepEqual(bindings.map((binding) => binding.resourceKind).sort(), ["agent", "namespace"]);
+  await share.expectGrants();
 });
 
 // Delete replaces the page with its deletion row. During a share that took the hold's note with
 // it, so ← Agents was refused in silence until the share finished (finding 2125).
 test("Delete during a share in flight keeps saying why the page stays open", async (t) => {
-  const { fixture, namespace } = await readyNamespace(t, "Share delete hold", {
-    provisionedPeople: ["delete-recipient"],
-  });
-  const agent = await fixture.createAgent(namespace.id, "Delete Hold Agent", nativeValues("v1"));
-  const person = fixture.provisionedAccounts[0];
-  assert.ok(person);
-  const { page } = await newPage(t, fixture, { browser });
-  const write = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`,
-    { method: "POST", once: true },
-  );
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "access");
-  await login(page, fixture, url);
-  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
+  const share = await sharePage(t, "Share delete hold", "Delete Hold Agent", "delete-recipient");
+  const { page, panel } = share;
+  const write = await share.holdFirstGrant();
+  await share.open("draft", "access");
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await panel.getByLabel("Existing person’s Principal ID").fill(person.principal.id);
-  await panel.getByRole("checkbox").check();
-  await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+  await share.fillRecipient();
+  await share.submit.click();
   await write.requested;
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   const beforeDelete = page.url();
@@ -5031,25 +5553,16 @@ test("A page that opens on a deleting Agent can still be left", async (t) => {
 // The same hold from a version's Access tab: Open draft and Back to another version
 // keep the page (and its history) while the share runs (finding 2108).
 test("A share in flight on a version preserves Back to the draft and Forward to Access", async (t) => {
-  const { fixture, namespace } = await readyNamespace(t, "Share hold version", {
-    provisionedPeople: ["hold-version-recipient"],
-  });
-  const agent = await fixture.createAgent(namespace.id, "Hold Version Agent", nativeValues("v1"));
-  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const person = fixture.provisionedAccounts[0];
-  assert.ok(person);
-  const { page } = await newPage(t, fixture, { browser });
-  const write = await holdRequests(
+  const share = await sharePage(
     t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`,
-    { method: "POST", once: true },
+    "Share hold version",
+    "Hold Version Agent",
+    "hold-version-recipient",
   );
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, revision.id, "configuration"),
-  );
+  const { fixture, namespace, agent, page, panel } = share;
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const write = await share.holdFirstGrant();
+  await share.open(revision.id, "configuration");
   await page.locator(".agent-toolbar-actions").getByRole("button", { name: "Open draft" }).click();
   const draft = page.getByRole("heading", { name: "Configuration draft" });
   await draft.waitFor();
@@ -5063,11 +5576,9 @@ test("A share in flight on a version preserves Back to the draft and Forward to 
   await waitForChosenVersion(page);
   await page.getByRole("tab", { name: "Access", exact: true }).click();
   await page.waitForURL((current) => current.searchParams.get("tab") === "access");
-  const panel = page.getByRole("region", { name: "Share Agent", exact: true });
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await panel.getByLabel("Existing person’s Principal ID").fill(person.principal.id);
-  await panel.getByRole("checkbox").check();
-  await panel.getByRole("button", { name: "Share Agent", exact: true }).click();
+  await share.fillRecipient();
+  await share.submit.click();
   await write.requested;
 
   const held = page.getByRole("tabpanel").getByText("This page stays open until sharing finishes.");
@@ -5095,10 +5606,7 @@ test("A share in flight on a version preserves Back to the draft and Forward to 
 
   write.release();
   await held.waitFor({ state: "detached" });
-  const bindings = records(
-    (await fixture.request("GET", `/namespaces/${namespace.id}/iam/access-bindings`)).data,
-  ).filter((binding) => binding.subjectId === person.principal.id);
-  assert.deepEqual(bindings.map((binding) => binding.resourceKind).sort(), ["agent", "namespace"]);
+  await share.expectGrants();
 
   // A held Back used to overwrite the draft entry. Visit the actual destinations in both
   // directions: replacing the draft or pushing a copy of Configuration loses one of them.
@@ -5350,32 +5858,343 @@ test("Version picker retains selection and focus while deployment outcomes chang
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
   );
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   const chooser = versionChooser(page);
   const latestOption = chooser.locator("option").filter({ hasText: /^v3(?: ·|$)/ });
   await latestOption.filter({ hasText: "Queued" }).waitFor({ state: "attached" });
   await chooser.focus();
-  const poll = async () => {
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+  const pollAndCheckPicker = async (label: RegExp) => {
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
+    assert.match(required(await latestOption.textContent()), label);
+    assert.equal(await chooser.inputValue(), active.revision.id);
+    assert.equal(
+      await chooser.evaluate((node) => node === globalThis.document.activeElement),
+      true,
+    );
   };
   // Polling must update the newest version without browsing away from v1 or taking focus.
   record = deploymentStatusResponse(latest, { status: "running" });
-  await poll();
-  assert.match(required(await latestOption.textContent()), /In progress/);
-  assert.equal(await chooser.inputValue(), active.revision.id);
-  assert.equal(await chooser.evaluate((node) => node === globalThis.document.activeElement), true);
+  await pollAndCheckPicker(/In progress/);
   record = deploymentStatusResponse(latest, {
     status: "failed",
     error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED"),
   });
-  await poll();
-  assert.match(required(await latestOption.textContent()), /Failed/);
-  assert.equal(await chooser.inputValue(), active.revision.id);
-  assert.equal(await chooser.evaluate((node) => node === globalThis.document.activeElement), true);
+  await pollAndCheckPicker(/Failed/);
   await page.clock.resume();
   await chooser.selectOption(latest.id);
   await page.waitForURL("**revision=" + latest.id + "**");
 });
+
+// The in-memory Controller has no maintenance Worker. Keep the real Agent read, active
+// pointer and revision identities, supplying only the list outcomes and deployment records.
+async function retirementFixture(t: TestContext, name: string, initial: "succeeded" | "queued") {
+  const { fixture, namespace, agent, page } = await agentPage(t, name, "Viewed deployment");
+  const revision =
+    initial === "queued"
+      ? await fixture.deployAgent(namespace.id, agent.id)
+      : (await fixture.seedActiveAgentRevision(namespace.id, agent.id)).revision;
+  const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const listUrl = `${agentUrl}/revisions`;
+  const url = deploymentRecordUrl(fixture, namespace.id, agent.id, revision.id);
+  const path = new URL(url).pathname;
+  const code = initial === "queued" ? "REVISION_SUPERSEDED" : "CREDENTIAL_SOURCE_VERSION_CHANGED";
+  const healthy = deploymentStatusResponse(revision, { status: initial });
+  const failed = deploymentStatusResponse(revision, {
+    status: "failed",
+    error: persistedDeploymentError(code),
+  });
+  let retired = false;
+  await page.route(listUrl, async (route) => {
+    const response = await route.fetch();
+    const body = record(await response.json());
+    for (const row of records(body.data)) {
+      const lost = row.id === revision.id && retired;
+      const prior = row.id === revision.id ? initial : "succeeded";
+      row.deploymentStatus = lost ? "failed" : prior;
+      row.deploymentErrorCode = lost ? code : null;
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(url, (route) => route.fulfill(retired ? failed : healthy));
+  await trackSettledFetches(page);
+  const summary = page.getByRole("region", { name: "Agent state at a glance" });
+
+  async function retire() {
+    if (initial === "succeeded") {
+      const controller: unknown = fixture.controller;
+      assert.ok(controller instanceof OpenClawController);
+      const cleared = await controller.transact((unit) =>
+        unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revision.id),
+      );
+      assert.equal(cleared?.desiredRuntimeState, "running");
+    }
+    retired = true;
+  }
+
+  async function holdRecord(fulfill: ReturnType<typeof deploymentStatusResponse>) {
+    const held = await holdRequests(t, page, url, { once: true, method: "GET", fulfill });
+    return {
+      get requested() {
+        return held.requested;
+      },
+      async releaseAndCheck() {
+        const response = nextOverviewRead(page, url);
+        held.release();
+        const answer = await response;
+        assert.equal(answer.status(), 200);
+        assert.deepEqual(await answer.json(), fulfill.json);
+      },
+    };
+  }
+
+  return {
+    fixture,
+    namespace,
+    agent,
+    page,
+    revision,
+    agentUrl,
+    listUrl,
+    url,
+    path,
+    healthy,
+    failed,
+    summary,
+    retire,
+    holdRecord,
+  };
+}
+
+function waitForFailedV1(page: Page) {
+  return versionOption(page, 1)
+    .filter({ hasText: /^v1 · Failed$/ })
+    .waitFor({ state: "attached" });
+}
+
+async function viewedRetirement(
+  t: TestContext,
+  name: string,
+  initial: "succeeded" | "queued" = "succeeded",
+) {
+  const setup = await retirementFixture(t, name, initial);
+  const { page, fixture, namespace, agent, revision, summary, path } = setup;
+  await page.clock.install();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment"));
+  const label = initial === "queued" ? "Queued" : "Completed";
+  await summary.getByText(`v1 · ${label}`, { exact: true }).waitFor();
+  const selected = await expectVersionRecord(page, label);
+  await waitForIdleFetches(page);
+  const before = await settledFetches(page, path);
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  return { ...setup, selected, before };
+}
+
+test("A new deployment releases the viewed version's pending retirement read", async (t) => {
+  await replaceViewedDeployment(t, "succeeded");
+});
+
+test("A new deployment supersedes a viewed queued record before its next poll", async (t) => {
+  await replaceViewedDeployment(t, "queued");
+});
+
+async function replaceViewedDeployment(t: TestContext, initial: "succeeded" | "queued") {
+  const setup = await viewedRetirement(t, `Replacing ${initial}`, initial);
+  const { fixture, namespace, agent, page, revision, path, summary, selected, before } = setup;
+  // Freeze both the shared-read fallback and the original queued record's poll.
+  await pauseDeploymentClock(page);
+  const outcome = initial === "queued" ? "Superseded" : "Failed";
+  const stale = initial === "succeeded" ? await setup.holdRecord(setup.healthy) : null;
+  await setup.retire();
+  if (stale) {
+    await refocusSandboxOverview(page);
+    await stale.requested;
+    await waitForReadmittedSandbox(page);
+    await selected.getByText("Recorded outcome: Loading…", { exact: true }).waitFor();
+    await waitForFailedV1(page);
+    await waitForIdleFetches(page, { except: path });
+  }
+
+  const owned = await setup.holdRecord(setup.failed);
+  const { revision: replacement } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const newUrl = deploymentRecordUrl(fixture, namespace.id, agent.id, replacement.id);
+  await page.route(newUrl, (route) =>
+    route.fulfill(deploymentStatusResponse(replacement, { status: "succeeded" })),
+  );
+  await refocusSandboxOverview(page);
+  await summary.getByText("v2 · Completed", { exact: true }).waitFor();
+  await waitForReadmittedSandbox(page);
+  await waitForIdleFetches(page, { except: path });
+  assert.equal(await versionOption(page, 1).textContent(), `v1 · ${outcome}`);
+  assert.equal(
+    await startedFetches(page, path),
+    before + (stale ? 2 : 1),
+    "one independent v1 read",
+  );
+  await owned.requested;
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  await selected.getByText("Recorded outcome: Loading…", { exact: true }).waitFor();
+  await owned.releaseAndCheck();
+  await expectVersionRecord(page, outcome);
+  assert.equal(await settledFetches(page, path), before + 1);
+
+  if (stale) {
+    // The old activity response arrives after the selected reader has learned the failure.
+    await stale.releaseAndCheck();
+  }
+  await waitForIdleFetches(page);
+  assert.equal(await settledFetches(page, path), before + (stale ? 2 : 1));
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  await expectVersionRecord(page, outcome);
+  assert.equal(await summary.getByText("v2 · Completed", { exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole("region", { name: "Deployment needs attention" }).count(), 0);
+}
+
+test("A refresh that sees a retired version discards its earlier successful record", async (t) => {
+  const setup = await viewedRetirement(t, "Retiring during refresh");
+  const { page, agentUrl, listUrl, path, summary, selected, before } = setup;
+  const activity = await openDeploymentActivity(page);
+  // Park the two overview requests before they reach the Controller. Release the original
+  // successful record first, so its generation has to reconcile the newer overview.
+  const gate = Promise.withResolvers<void>();
+  t.after(() => gate.resolve());
+  for (const address of [agentUrl, listUrl]) {
+    await page.route(
+      address,
+      async (route) => {
+        await gate.promise;
+        await route.fallback();
+      },
+      { times: 1 },
+    );
+  }
+  const agentRequest = page.waitForRequest(agentUrl);
+  const listRequest = page.waitForRequest(listUrl);
+  const stale = await setup.holdRecord(setup.healthy);
+  await activity.getByRole("button", { name: "Refresh deployment" }).click();
+  await Promise.all([agentRequest, listRequest, stale.requested]);
+  await stale.releaseAndCheck();
+  await waitForSettledFetches(page, path, before + 1);
+  await setup.retire();
+  const repeat = await setup.holdRecord(setup.failed);
+  const freshAgent = nextOverviewRead(page, agentUrl);
+  const freshList = nextOverviewRead(page, listUrl);
+  gate.resolve();
+  assert.equal(record(record(await (await freshAgent).json()).data).activeRevisionId, undefined);
+  const rows = records(record(await (await freshList).json()).data);
+  assert.equal(rows[0]?.deploymentStatus, "failed");
+  await waitForFailedV1(page);
+  await repeat.requested;
+  await waitForIdleFetches(page, { except: path });
+  assert.equal(await summary.getByText("v1 · Completed", { exact: true }).count(), 0);
+  assert.equal(await selected.getByText("Recorded outcome: Completed", { exact: true }).count(), 0);
+
+  await repeat.releaseAndCheck();
+  await summary.getByText("v1 · Failed", { exact: true }).waitFor();
+  await expectVersionRecord(page, "Failed");
+  await waitForIdleFetches(page);
+  assert.equal(await settledFetches(page, path), before + 2, "one bounded repair read");
+});
+
+// A new failure in the list can repair an earlier outage. It cannot undo a definitive refusal.
+for (const [status, code] of [
+  [503, "DEPENDENCY_UNAVAILABLE"],
+  [403, "FORBIDDEN"],
+  [404, "NOT_FOUND"],
+] as const) {
+  test(`Retirement after deployment refresh returned ${status}`, async (t) => {
+    const { page, url, path, before, summary, selected, retire } = await viewedRetirement(
+      t,
+      `Retiring after ${status}`,
+    );
+    await pauseDeploymentClock(page);
+    const activity = await openDeploymentActivity(page);
+    const rejected = apiErrorResponse(status, code, "Read failed.");
+    await page.route(url, (route) => route.fulfill(rejected), { times: 1 });
+    const first = nextOverviewRead(page, url);
+    await activity.getByRole("button", { name: "Refresh deployment" }).click();
+    assert.equal((await first).status(), status);
+    await summary.getByText("v1 · Unavailable", { exact: true }).waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(await settledFetches(page, path), before + 1);
+    const refusal = await selected.innerText();
+    assert.doesNotMatch(refusal, /Recorded outcome:/);
+
+    await retire();
+    await refocusSandboxOverview(page);
+    await waitForFailedV1(page);
+    await waitForReadmittedSandbox(page);
+    await waitForIdleFetches(page);
+    const repairs = (await startedFetches(page, path)) - before - 1;
+    assert.equal(repairs, status === 503 ? 1 : 0, "only a transient failure permits repair");
+    if (status === 503) {
+      await summary.getByText("v1 · Failed", { exact: true }).waitFor();
+      await expectVersionRecord(page, "Failed");
+      await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+    } else {
+      assert.equal(await selected.innerText(), refusal);
+      assert.equal(await summary.getByText("v1 · Unavailable", { exact: true }).isVisible(), true);
+    }
+  });
+}
+
+for (const phase of ["shared repair", "cleanup poll"] as const) {
+  test(`Contradictory deployment during ${phase} waits for manual refresh`, async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+    const setup = await viewedRetirement(t, `Disagreement during ${phase}`);
+    const { page, url, path, revision, before, healthy, failed, selected, summary, retire } = setup;
+    await pauseDeploymentClock(page);
+    await retire();
+    const cleanup = phase === "cleanup poll";
+    if (cleanup) {
+      // A confirmed failure can still have cleanup pending, which normally arms a new poll.
+      const pending = {
+        ...failed.json,
+        data: { ...failed.json.data, cleanup: { status: "queued", nextAttemptAt: null } },
+      };
+      await page.route(url, (route) => route.fulfill({ json: pending }), { times: 1 });
+      await refocusSandboxOverview(page);
+      await expectVersionRecord(page, "Failed");
+      await waitForIdleFetches(page);
+    }
+
+    // Hold the reply so the list marks v1 failed first. A stale pending record also disagrees.
+    const conflict = cleanup ? deploymentStatusResponse(revision, { status: "running" }) : healthy;
+    const held = await setup.holdRecord(conflict);
+    if (cleanup) {
+      await page.clock.runFor(DEPLOYMENT_POLL_MS);
+    } else {
+      await refocusSandboxOverview(page);
+    }
+    await held.requested;
+    await waitForFailedV1(page);
+    await held.releaseAndCheck();
+    await waitForIdleFetches(page);
+    const seen = before + (cleanup ? 2 : 1);
+    assert.equal(await startedFetches(page, path), seen, "no immediate fallback GET");
+    await page.clock.runFor(2 * DEPLOYMENT_POLL_MS);
+    await waitForIdleFetches(page);
+    assert.equal(await startedFetches(page, path), seen, "no automatic poll after disagreement");
+    assert.match(await selected.innerText(), /disagree|does not match|inconsistent|conflict/i);
+    assert.equal(await summary.getByText("v1 · Completed", { exact: true }).count(), 0);
+
+    // A fresh, authorized shared read must win even if an older selected GET disagrees later.
+    const late = await setup.holdRecord(healthy);
+    await selected.getByRole("button", { name: "Refresh record" }).click();
+    await late.requested;
+    const activity = await openDeploymentActivity(page);
+    const current = nextOverviewRead(page, url);
+    await activity.getByRole("button", { name: "Refresh deployment" }).click();
+    const repaired = await current;
+    assert.equal(repaired.status(), 200);
+    assert.deepEqual(await repaired.json(), failed.json);
+    await expectVersionRecord(page, "Failed");
+    await waitForIdleFetches(page, { except: path });
+    await late.releaseAndCheck();
+    await waitForIdleFetches(page);
+    assert.equal(await startedFetches(page, path), seen + 2);
+    await expectVersionRecord(page, "Failed");
+    assert.equal(await summary.getByText("v1 · Failed", { exact: true }).isVisible(), true);
+    await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+  });
+}

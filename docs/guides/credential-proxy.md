@@ -8,9 +8,11 @@ contract.
 
 ## Choose the path before changing an installation
 
-- For managed model Sources, use OCC CredentialService and an OpenShell Sandbox
-  registration that exposes native Credential Proxy delivery.
-  [Driver selections](../reference/drivers/selection.md#supported-selections)
+- For managed model Sources, select OCC or OpenShell CredentialService and an OpenShell
+  Sandbox registration that supplies native Credential Proxy delivery.
+- For [OpenShell custody](../reference/credential-sources/openshell.md),
+  give OCC exclusive control of each Workspace. Leave its member list empty and
+  restrict Platform Admin and operator access separately.
 - For native Git, follow [GitHub App setup](repository-credentials.md#set-github-app-access-for-an-openshell-agent).
   CredentialService renews the GitHub installation token, and Credential Proxy
   injects it only on requests admitted for the Agent.
@@ -26,8 +28,8 @@ contract.
 
 ## Register, authorize, and deploy an OpenAI static inference source
 
-1. Select OCC CredentialService and the paired OpenShell Sandbox and native Proxy.
-   [Driver selections](../reference/drivers/selection.md#supported-selections)
+1. [Select a CredentialService](../reference/drivers/selection.md#supported-selections)
+   with the OpenShell Sandbox and its native Proxy.
 2. [Register a static Source](../reference/credential-sources/managed-static.md#register-a-source)
    in the Agent's Namespace with the `openai` provider preset.
 3. Select the Source in Harness authentication, grant the Agent permission to
@@ -77,9 +79,12 @@ may finish.
 ### Withdraw repository access
 
 Remove the Agent's Source-backed repository selection using its **Repositories**
-settings. Check that the deployment's Git delivery is withdrawn and that a fresh
-Git read fails. Send a model request through the same Agent to verify that its
-independent model credential continues to work. See the [Git withdrawal flow](../flows/agent-repository-credentials.md#2-freeze-a-deployable-revision).
+settings. Saving a downgrade from Read/write to Read-only, or a different GitHub
+App Client, on a running Agent also withdraws its Git access; restoring the
+earlier setting does not bring it back. Check that the deployment's Git
+delivery is withdrawn and that a fresh Git read fails. Send a model request
+through the same Agent to verify that its independent model credential
+continues to work. Stop and redeploy the Agent to restore Git. See the [Git withdrawal flow](../flows/agent-repository-credentials.md#2-freeze-a-deployable-revision).
 
 Prepared Git uses a separate standing or finite session procedure.
 [Prepared native Git access](../reference/repository-credentials/prepared-native-git.md#what-a-request-authorizes)

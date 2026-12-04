@@ -3,9 +3,9 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
   type OpenShellServiceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   DependencyUnavailableError,
   type TransientDependencyError,
@@ -125,6 +125,12 @@ export async function verifySandboxDriverHarnessObservation({
   );
   // PAT uses the same static custody type as API keys, but its frozen model binding selects
   // Codex's personalAccessToken readiness observation. No loginMode is persisted on the Source.
+  const accountRequest = {
+    binary: "/usr/local/bin/codex",
+    host: "chatgpt.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "POST", path: "/backend-api/codex/responses" },
+  };
   const patRevision: typeof revision = {
     ...revision,
     executionAdmission: { version: 8, mode: "standalone" },
@@ -141,16 +147,21 @@ export async function verifySandboxDriverHarnessObservation({
         implementation: driver.implementation,
         configurationId: "a".repeat(64),
       },
-      networkAccessPolicy: { allowed: [] },
+      networkAccessPolicy: { allowed: [accountRequest] },
       bindings: [
         {
           bindingRef: "model",
           consumer: { kind: "model", providerId: "codex" },
           sourceRef: { kind: "credential_source", id: "cs_pat", namespaceId: revision.namespaceId },
-          projection: { environment: "CODEX_ACCESS_TOKEN", presentation: "bearer" },
+          projection: { environment: "CODEX_ACCESS_TOKEN" },
         },
       ],
-      injectionPolicies: [],
+      injectionPolicies: [
+        {
+          bindingRef: "model",
+          allowedRequests: [{ ...accountRequest, presentation: { header: "authorization" } }],
+        },
+      ],
     },
   };
   expectedPat = true;

@@ -8,13 +8,7 @@ import type {
 import type { DeviceAuthenticationState } from "../device-authorization.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
-const oauthKeys = [
-  "pkceVerifier",
-  "selectedScopes",
-  "issuerRequired",
-  "sessionId",
-  "redirectUri",
-] as const;
+const oauthKeys = ["pkceVerifier", "selectedScopes", "sessionId", "redirectUri"] as const;
 const deviceKeys = [
   "agentId",
   "harnessId",

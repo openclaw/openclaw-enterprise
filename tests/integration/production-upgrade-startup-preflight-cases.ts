@@ -54,6 +54,9 @@ type StartupPreflightCases = {
   repository: string;
 };
 
+const privateStatusAdvisory =
+  /^Upgrade: .*network\.pluginStatusProxySourceCidrs.*docs\/guides\/operate\/network-isolation\.md#check-the-status-port\./m;
+
 function commandStderr(error: unknown): string {
   const stderr = asRecord(error)?.stderr;
   assert.ok(typeof stderr === "string");
@@ -335,11 +338,13 @@ async function stopAtApplyCleanup(prepared: Awaited<ReturnType<typeof prepareSep
       ...stopped,
       preflightFault: { target: "job.batch", mode: "delete-refused" },
       preflightResults: {
-        migration: {
+        "--apply-for-installation": {
           phase: "Succeeded",
-          log:
-            '{"event":"migration.completed","history":"preAuthenticationStates"}\n' +
-            '{"event":"migration.checked","history":"completed"}\n',
+          log: '{"event":"migration.completed","history":"preAuthenticationStates"}\n',
+        },
+        "--require-current-for-installation": {
+          phase: "Succeeded",
+          log: '{"event":"migration.checked","history":"completed"}\n',
         },
       },
     }),
@@ -640,7 +645,55 @@ exec "$0.fixture" "$@"
     };
     const unsupported =
       '{"event":"migration.failed","code":"MIGRATION_HISTORY_UNSUPPORTED","message":"private detail"}\n';
+    const login =
+      '{"event":"migration.failed","code":"MIGRATION_DEVICE_LOGIN_PENDING","message":"private detail"}\n';
+    const cutover =
+      '{"event":"migration.failed","code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED","message":"private detail"}\n';
+    const cleanup =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED","message":"private detail"}\n';
+    const connections =
+      '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
+      [
+        "credential cutover blocked",
+        { phase: "Failed", log: "diagnostic\n" + cutover },
+        /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
+      ],
+      [
+        "conflicting cutover receipt",
+        { phase: "Failed", log: cutover + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "retained OAuth connections",
+        { phase: "Failed", log: "diagnostic\n" + connections },
+        /MIGRATION_OAUTH_CONNECTIONS_PENDING.*No OCC writer was stopped.*credential owner.*installed release.*consent cleanup/,
+      ],
+      [
+        "conflicting OAuth receipts",
+        { phase: "Failed", log: connections + cleanup },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "confidential OAuth Client",
+        { phase: "Failed", log: "diagnostic\n" + cleanup },
+        /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED.*No OCC writer was stopped.*Client owner.*installed release.*private-material cleanup/,
+      ],
+      [
+        "conflicting cleanup receipt",
+        { phase: "Failed", log: cleanup + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
+      [
+        "pending device login",
+        { phase: "Failed", log: "diagnostic\n" + login },
+        /MIGRATION_DEVICE_LOGIN_PENDING.*No OCC writer was stopped.*Cancel .* or wait for them to expire/,
+      ],
+      [
+        "conflicting login receipt",
+        { phase: "Failed", log: login + ordinary.log },
+        /failed the guarded database migration check/,
+      ],
       [
         "unsupported option",
         { phase: "Failed", log: '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' },
@@ -650,6 +703,15 @@ exec "$0.fixture" "$@"
         "unsupported history",
         { phase: "Failed", log: "diagnostic\n" + unsupported },
         /does not support the installed database history \(MIGRATION_HISTORY_UNSUPPORTED\).*Preserve the database and select an image verified against this history/,
+      ],
+      [
+        "successful Job with a conflicting failure receipt",
+        {
+          phase: "Succeeded",
+          log:
+            '{"event":"migration.checked-for-installation","history":"completed"}\n' + unsupported,
+        },
+        /did not report a successful guarded database migration check/,
       ],
       [
         "conflicting guarded receipt",
@@ -673,30 +735,51 @@ exec "$0.fixture" "$@"
     ] as const) {
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
+        const blocksBothModes =
+          scenario === "credential cutover blocked" ||
+          scenario === "pending device login" ||
+          scenario === "confidential OAuth Client" ||
+          scenario === "retained OAuth connections";
         await writeFile(
           join(f.directory, "state.json"),
           JSON.stringify({
             ...(await f.state()),
-            // The command fixture supplies an older image's outcomes. The real
-            // helper must require its guarded invocation and result before any stop.
-            preflightResults: { "--check": ordinary, "--check-for-installation": guarded },
+            // A confirmed migration refusal applies to both modes. An ordinary success
+            // must never substitute for a guarded check before writer shutdown.
+            preflightResults: {
+              "--check": blocksBothModes ? guarded : ordinary,
+              "--check-for-installation": guarded,
+            },
           }),
         );
-        if (scenario === "unsupported option") {
-          const { stdout } = await f.run(
+        if (scenario === "unsupported option" || blocksBothModes) {
+          const check = f.run(
             "--migration-check-only",
             "--candidate-installation",
             "",
             "--evidence-dir",
             join(f.directory, "standalone-migration-check"),
           );
-          assert.match(stdout, /Migration check passed/);
+          if (blocksBothModes) {
+            await assert.rejects(check, { code: 1, stderr: refusal });
+          } else {
+            assert.match((await check).stdout, /Migration check passed/);
+          }
         }
         await assert.rejects(f.run(), (error: unknown) => {
           assert.ok(error instanceof Error && "code" in error && "stderr" in error);
           assert.equal(error.code, 1);
           assert.match(String(error.stderr), refusal);
           assert.doesNotMatch(String(error.stderr), /private detail/);
+          if (scenario === "conflicting cutover receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED/);
+          }
+          if (scenario === "conflicting cleanup receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED/);
+          }
+          if (scenario === "conflicting login receipt") {
+            assert.doesNotMatch(String(error.stderr), /MIGRATION_DEVICE_LOGIN_PENDING/);
+          }
           return true;
         });
         await assertStoppedBeforeWriters(f, [], originalSecrets);
@@ -1164,8 +1247,34 @@ exec "$0.fixture" "$@"
           [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
         );
 
-        // Resume the same evidence after verification succeeds on the second attempt.
+        // The migrator can now reach an older copy of the same Installation.
+        // Its pending history contradicts the successful verification on disk.
         const resume = ["--resume", "--migration-history-checked"];
+        const values = join(f.directory, "values.json");
+        const originalValues = await stat(values);
+        const journal = f.evidence + ".migration-state.json";
+        const verified = await readFile(journal);
+        await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+        const held = await f.state();
+        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal((await stat(values)).ino, originalValues.ino);
+        assert.deepEqual(held.secret, stopped.secret);
+        assert.deepEqual(await readFile(journal), verified);
+
+        // Resume the same attempt once the database reports the completed history.
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...held,
+            preflightResults: {
+              "--check-for-installation": {
+                phase: "Succeeded",
+                log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+              },
+            },
+          }),
+        );
         const created = async () =>
           list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
         const beforeRejection = await created();
@@ -1346,33 +1455,46 @@ exec "$0.fixture" "$@"
       },
     );
 
-    await t.test("busy migration names the lock while keeping the original Job", async (t) => {
-      const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
-      const marker = "private-job-marker";
-      await writeFile(
-        statePath,
-        JSON.stringify({
-          ...stopped,
-          preflightResults: {
-            "--apply-for-installation": {
-              phase: "Failed",
-              log: marker + '\n{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n',
+    const busy = '{"event":"migration.failed","code":"MIGRATION_DATABASE_BUSY"}\n';
+    const completed = '{"event":"migration.completed","history":"completed"}\n';
+    for (const [name, phase, log] of [
+      ["busy migration names the lock while keeping the original Job", "Failed", busy],
+      [
+        "a check result alongside completion holds the original apply Job",
+        "Succeeded",
+        completed + '{"event":"migration.checked","history":"providerCompleted"}\n',
+      ],
+      ["conflicting apply receipts hold a successful Job", "Succeeded", completed + busy],
+      ["conflicting apply receipts do not diagnose a lock", "Failed", busy + completed],
+    ] as const) {
+      await t.test(name, async (t) => {
+        const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
+        const marker = "private-job-marker";
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...stopped,
+            preflightResults: {
+              "--apply-for-installation": {
+                phase,
+                log: marker + "\n" + log,
+              },
             },
-          },
-        }),
-      );
-      await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
-        const message = error.stderr ?? "";
-        assert.match(message, /MIGRATION_DATABASE_BUSY/);
-        assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
-        assert.match(message, /Do not replay the Job/);
-        assert.equal(message.includes(marker), false);
-        return true;
+          }),
+        );
+        await assert.rejects(attempt(), (error: Error & { stderr?: string }) => {
+          const message = error.stderr ?? "";
+          assert.equal(message.includes("MIGRATION_DATABASE_BUSY"), log === busy);
+          assert.match(message, /migration-deploy-apply\/preflight-migration\.log/);
+          assert.match(message, /Do not replay the Job/);
+          assert.equal(message.includes(marker), false);
+          return true;
+        });
+        assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
+        await assert.rejects(attempt(), /evidence directory is locked/);
+        await assertHeld(1);
       });
-      assert.equal(field((await readMigrationStages(f)).apply, "state"), "creating");
-      await assert.rejects(attempt(), /evidence directory is locked/);
-      await assertHeld(1);
-    });
+    }
 
     await t.test("an older candidate rejecting guarded apply never advances", async (t) => {
       const { f, statePath, stopped, attempt, assertHeld } = await prepare(t);
@@ -1504,6 +1626,50 @@ exec "$0.fixture" "$@"
     );
   });
 
+  test("startup preflight runs before the chart creates runtime audit certificates", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: {
+        values: (values) => ({
+          ...values,
+          controlPlaneAudit: { enabled: true },
+          gatewayRouting: { ...values.gatewayRouting, enabled: true },
+        }),
+        installation: (installation) => installation,
+      },
+    });
+    // This release has a routed Gateway and audit enabled, but no runtime TLS Secrets yet.
+    // Neither Job can depend on resources Helm has yet to create.
+    await f.run("--preflight-only");
+    for (const component of ["api", "worker"]) {
+      const job = await readEvidenceObject(f, `preflight-${component}-job.json`);
+      const pod = jobTemplate(evidenceObject(job.spec, "Job spec"));
+      const application = podContainers(pod.spec)[0]!;
+      const runtimeOnly = new Set(["runtime-audit-tls", "runtime-audit-ca"]);
+      const mounts = evidenceArray(application.volumeMounts, "mounts");
+      for (const volume of [...podVolumes(pod.spec), ...mounts]) {
+        const name = field(volume, "name");
+        assert.ok(
+          typeof name === "string" && !runtimeOnly.has(name),
+          `${component} Job requires ${name}`,
+        );
+      }
+      // The startup check must still read the candidate Installation with audit enabled.
+      assert.ok(podVolumes(pod.spec).some((v) => v.name === "installation-startup"));
+      assert.ok(
+        containerEnvironment(application).some((v) => v.name === "OCC_CHART_RUNTIME_AUDIT"),
+      );
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /installation-startup-ready/,
+      );
+    }
+    await assertStoppedBeforeWriters(f);
+  });
+
   test(
     "the image-upgrade startup preflight validates the API's mounted theme before stopping writers",
     { concurrency: true },
@@ -1537,6 +1703,8 @@ exec "$0.fixture" "$@"
               chart: {
                 values: (values) => ({
                   ...values,
+                  controlPlaneAudit: { enabled: true },
+                  gatewayRouting: { ...values.gatewayRouting, enabled: true },
                   api: { ...values.api, consoleTheme: { configMapName: themeName } },
                 }),
                 installation: (installation) => installation,
@@ -2321,7 +2489,14 @@ exec "$0.fixture" "$@"
   test("a completed migration preflight without a valid check result leaves writers running", async (t) => {
     for (const log of [
       '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.checked","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":"completed"}\n' +
+        '{"event":"migration.completed","history":"providerCompleted"}\n',
+      '{"event":"migration.checked","history":" "}\n',
       '{"event":"migration.checked","history":null}\n',
+      '{"event":"migration.failed","code":"MIGRATION_FAILED"}\n' +
+        '{"event":"migration.checked","history":"completed"}\n',
     ]) {
       const f = await fixture(t, {
         controllerOnly: true,
@@ -2329,7 +2504,7 @@ exec "$0.fixture" "$@"
       });
       await assert.rejects(
         f.run("--preflight-only"),
-        /migration preflight succeeded without migration.checked/,
+        /migration preflight did not report a consistent migration\.checked result/,
       );
       assert.equal(existsSync(join(f.evidence, "startup-preflight-passed")), false);
       await assertStoppedBeforeWriters(f);
@@ -2369,6 +2544,75 @@ exec "$0.fixture" "$@"
       await f.readEvidence("preflight-worker.log"),
       "worker cannot load the Installation\n",
     );
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // The Pod is scheduled but its volume never mounts, so it reports no status
+  // condition; only the kubelet's event names the missing ConfigMap. The mount
+  // event repeated after the other warning, so its series time must win.
+  const unmountablePod = {
+    status: {
+      phase: "Pending",
+      containerStatuses: [{ name: "api", state: { waiting: { reason: "ContainerCreating" } } }],
+    },
+    events: [
+      {
+        reason: "FailedMount",
+        message:
+          'MountVolume.SetUp failed for volume "repository-registry" : configmap "gone" not found',
+        eventTime: "2026-11-25T14:20:00.000000Z",
+        series: { count: 3, lastObservedTime: "2026-11-25T14:25:00.000000Z" },
+      },
+      {
+        reason: "BackOff",
+        message: "older than the last mount failure",
+        lastTimestamp: "2026-11-25T14:21:00Z",
+      },
+    ],
+  };
+
+  test("a preflight Pod that cannot mount a volume names the mount failure", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightResults: { api: unmountablePod },
+    });
+    await assert.rejects(f.run("--preflight-only", "--timeout-seconds", "3"), (error) => {
+      assert.match(
+        commandStderr(error),
+        /the api startup preflight did not finish before the timeout \(FailedMount: MountVolume\.SetUp failed .*configmap "gone" not found\)/,
+      );
+      return true;
+    });
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // Once the Job deadline removes the Pod, the helper can no longer ask Kubernetes why.
+  test("a preflight Pod removed after a mount failure keeps its last event in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "replace-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only");
+    assert.match(failure.stderr, /cannot establish the api startup preflight child Pod identity/);
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // The deadline fails the Job while its unmountable Pod is still listed, so the
+  // identity check passes and the refusal must still carry the saved mount event.
+  test("a preflight Job that hits its deadline keeps the mount failure in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "deadline-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only", "--timeout-seconds", "30");
+    assert.match(
+      failure.stderr,
+      /the api startup preflight Job failed; see preflight-api-job-status\.json/,
+    );
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
     await assertStoppedBeforeWriters(f);
   });
 
@@ -2536,20 +2780,50 @@ exec "$0.fixture" "$@"
     assert.ok(deleted.includes(`networkpolicy.networking.k8s.io/${policyName}`));
   });
 
+  test("runtime preflight omits the private status notice when proxy sources are configured", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const source = "192.0.2.99/32";
+    const f = await fixture(t, {
+      agent: true,
+      chart: {
+        installation: (installation) => {
+          installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs = [
+            source,
+          ];
+          return installation;
+        },
+      },
+    });
+    const { stdout, stderr } = await f.run("--preflight-only");
+    assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
+    assert.ok(!(stdout + stderr).includes(source));
+    assert.ok(!(stdout + stderr).includes("pluginStatusProxySourceCidrs"));
+  });
+
   test("preflight-only checks the candidate without preparing or deploying it", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
     }
     const f = await fixture(t, {
       agent: true,
-      chart: { installation: (installation) => installation },
+      chart: {
+        installation: (installation) => {
+          delete installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs;
+          return installation;
+        },
+      },
     });
     const state = await f.state();
     state.denyWorkerPatch = true;
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
     await assert.rejects(f.run("--resume", "--preflight-only"), /cannot be combined/);
     assert.equal(existsSync(f.evidence), false);
-    assert.match((await f.run("--preflight-only")).stdout, /Preflight passed/);
+    const { stdout, stderr } = await f.run("--preflight-only");
+    assert.match(stdout, /^Preflight passed; no OCC writer was stopped\./m);
+    assert.doesNotMatch(stdout, /pluginStatusProxySourceCidrs/);
+    assert.match(stderr, privateStatusAdvisory);
     assert.match(await f.readEvidence("preflight-worker.log"), /^installation-startup-ready$/m);
     // The API Pod checked the recorded Agent's draft with the selected image's deploy rules.
     assert.match(await f.readEvidence("preflight-api.log"), /^agent-drafts-accepted$/m);
@@ -3392,11 +3666,23 @@ exec "$0.fixture" "$@"
     }
     const f = await fixture(t, {
       agent: true,
-      chart: { installation: (installation) => installation },
+      chart: {
+        installation: (installation) => {
+          installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs = [];
+          return installation;
+        },
+      },
       olderDraftRules: true,
       configurationValues: { cfg_agt_test: { security: { preset: "corporate" } } },
     });
     const result = await f.run();
+    assert.match(result.stdout, /^Upgraded runtime image;/m);
+    assert.match(result.stderr, privateStatusAdvisory);
+    assert.equal(result.stderr.match(/pluginStatusProxySourceCidrs/g)?.length, 1);
+    assert.ok(
+      result.stderr.search(privateStatusAdvisory) <
+        result.stderr.indexOf("Upgrade: Checking and stopping OCC writers."),
+    );
     assert.match(
       result.stderr,
       /upgrade-production-images: the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it\./,

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-11-22
-last_updated_session: authoring-run/88a02f98-14c3-4a30-af11-58217411a763
+updated: 2026-12-02
+last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -13,8 +13,8 @@ See [managed service provisioning](openshell-managed-workload.md).
 ## Entry Points
 
 - Trigger: worker reconciliation with OpenShell Sandbox and Kubernetes Compute.
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
-- Source: `apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
+- Source: `apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 - Source: `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevision`
 - Assumptions: `openshell` Backend; ready operator-mode Gateway; Namespace isolation
   [excludes Gateway authority](../reference/drivers/openshell-sandbox.md#gateway-kubernetes-authority).
@@ -99,14 +99,18 @@ graph TD
 
 [downloadVerified](../../internal/occdev/openshell_assets.go) streams archives;
 [launcher](../../internal/occdev/routing_manifest.go) and [CI](../../scripts/ci/routing.ts)
-cap manifests at 32 MiB. Network/HTTP 408/429/5xx failures allow eight cancelable
+cap manifests at 32 MiB. Network/HTTP 408/429/5xx/618 failures allow eight cancelable
 60-second attempts starting within 120 seconds. Retries remove partial `0600`
 archives, preserving existing files.
+
+The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
+OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
+to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
 
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
 [`importOpenShellImage`](../../internal/occdev/openshell_image.go) journals staging-tag/engine-ID intent before creation.
-`imageCommand` accepts Podman 6 exit `125` only for the complete absence diagnostic
+`imageCommand` accepts exit `125` only for exact local/API Podman absence
 naming the requested image, with empty/`[]` stdout.
 Return/rollback/`dev down` reconcile without clusters/Compose. Incomplete inspection
 or uncertain/replaced tags retain state.
@@ -145,10 +149,10 @@ Status reads the stored revision result.
 `apps/controller/src/composition/namespace-lifecycle.ts:sandboxNamespaceLifecycleBinding`
 
 After Compute isolation, OCC invokes Sandbox with placement and cancellation.
-`openshell-namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
+`apps/controller/src/drivers/sandbox/openshell/namespace-gateway.ts:reconcileNamespaceGateway` prepares configured gateways;
 operator mode checks health and owns the Workspace.
 
-`apps/controller/src/backends/openshell.ts:clientForNamespace` passes raw endpoints (including
+`apps/controller/src/backends/openshell/backend.ts:clientForNamespace` passes raw endpoints (including
 bracketed IPv6) unchanged to gRPC. HTTP retains explicit port 80; HTTPS and nondefault ports are unchanged.
 
 Compute names Workspaces `oce-` plus a 15-character digest (19 characters total).
@@ -189,7 +193,7 @@ matches the selected Harness.
 
 ### 3. Validate and serialize the Sandbox
 
-`apps/controller/src/drivers/sandbox/openshell.ts:provisionHarness`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:provisionHarness`
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:admitRevision` freezes
 [scratch](../reference/drivers/kubernetes-compute/configuration.md#scratch-volumes).
@@ -209,6 +213,8 @@ updates only `node_setup_json`. `sandboxCommand` adds workspace links, setup wai
 and account bootstrap. OpenShell caps arguments at 32 KiB each and 256 KiB total.
 Tests target 64 KiB serialized.
 `filesystemPolicy` defaults to read/execute access for `/opt/devtools`.
+`provisionStagedHarness` selects the forwarding supervisor only for OpenClaw
+revisions with a saved direct binding. Detaching a Provider preserves the command.
 `verifyExistingSandbox` compares the full spec; differences require
 [revision recovery](../guides/topics/agent-troubleshoot.md#an-openshell-agent-stops-answering).
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration` omits the
@@ -263,7 +269,7 @@ See [document initialization](workspace-files.md#2-deployment-initializes-storag
 
 ### 4. Call the versioned gateway contract
 
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createSandbox`
+`apps/controller/src/backends/openshell/gateway-client.ts:createSandbox`
 
 Send Workspace-scoped identity/spec, a unique name and `request_id` (revision UUID, then 15 derived IDs).
 After `REQUEST_OUTCOME_UNCERTAIN`, `REQUEST_ID_PAYLOAD_MISMATCH` or `REQUEST_REPLAY_UNAVAILABLE`,
@@ -294,8 +300,8 @@ After dispatch it stops local gRPC, but remote mutations may require recovery.
 origin and `sandboxDataMount.mountPath` (default `/sandbox/enterprise`). Native hooks
 use `harnessHome` (`0700`). Invalid or changed exposure fails closed.
 
-`apps/controller/src/drivers/sandbox/openshell.ts:harnessStatus` calls
-`apps/controller/src/drivers/sandbox/openshell-service-transport.ts:serviceCodexReadinessStatus`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:harnessStatus` calls
+`apps/controller/src/backends/openshell/service-transport.ts:serviceCodexReadinessStatus`
 on the exact Harness exposure. After bearer-authenticated initialization, `configRequirements/read`
 denials fail preparation or activation with `RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE`.
 `worker.completed.failure` records fixed categories even when candidate stop defers.
@@ -416,6 +422,10 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 
 ## Changelog
 
+- 2026-12-02 09:37: Enable Harness service routing in the Gateway chart. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
+
+- 2026-12-02 05:36: Explain how a revision selects its staged supervisor. (authoring-run/8394b4c5-f543-4ab6-ae2f-a8d26abd0100 - bfaa8b7b8ed6b4e5e476acaf098b5d472ede4f67)
+
 - 2026-11-22 10:40: Link the exposure sweep. (authoring-run/88a02f98-14c3-4a30-af11-58217411a763 - ac82af3d6e61946fc2a6874eeb39363c9ba8c3f5)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
@@ -434,11 +444,5 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 - 2026-11-16 13:30: Trace Gateway reply checks in the operator turn helper. (authoring-run/e9ccbf5f-ad37-4b03-80d1-9af4109c533d - 7a8e52f38b378151c8c08ef1b6dd466ab24834bb)
 
 - 2026-11-14 14:53: Explain workspace lock and retry timing. (authoring-run/e22da2ae-8be7-42d3-876f-6355fa901e9f - 8a15b18175c508fe54672fc12ea0ff5a0847967d)
-
-- 2026-11-11 21:41: Bind controller preload to node identity. (authoring-run/6d4239da-0b3c-4a1d-baaf-cd0d1b4646a6 - 7a2f352a44c42459a3a33c784199a47d11d98e1e)
-
-- 2026-11-11 21:12: Preload Agent Sandbox locally. (authoring-run/6d4239da-0b3c-4a1d-baaf-cd0d1b4646a6 - dfbdd7bfa6ccfba7d3d2e6b28f2770988c0cfc0d)
-
-- 2026-11-11 16:37: Check the managed controller before local Agent deployment. (authoring-run/8dc2b49c-caf2-4594-9d69-06d1826b336e - 98da01c910)
 
 [OpenShell Sandbox provisioning documentation history](openshell-sandbox-provisioning/history.md) preserves the older dated entries.

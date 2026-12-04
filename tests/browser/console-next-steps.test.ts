@@ -27,15 +27,19 @@ import {
   apiRequests,
   authorizationDenials,
   denyRevisionRead,
+  deploymentStatusResponse,
   detailUrl,
   login,
   nativeValues,
   newPage,
+  revokeMemberGrant,
   routeOneVersionPerPage,
   shortId,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 
+import { deploymentRecordUrl } from "./console-deployment-activity-helpers.ts";
+import { refocusHeld } from "./console-refocus-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 
@@ -209,6 +213,39 @@ test("a rejected model credential tells a member without Agent update which gran
   const row = page.getByRole("row").filter({ hasText: "Rejected Agent" });
   await row.getByText(modelCredentialRejectedAsk(access), { exact: true }).waitFor();
   assert.doesNotMatch(await row.innerText(), /update or replace/);
+
+  // A newer version succeeds. The fixture has no worker, so supply its completed record.
+  const { revision: next } = await fixture.seedActiveAgentRevision(
+    namespace.id,
+    agent.id,
+    revision.id,
+  );
+  await page.route(deploymentRecordUrl(fixture, namespace.id, agent.id, next.id), (route) =>
+    route.fulfill(deploymentStatusResponse(next, { status: "succeeded" })),
+  );
+  await trackSettledFetches(page);
+  await page.goto(detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment").href);
+  await activity
+    .getByText("Recorded status: Completed", { exact: true })
+    .waitFor({ state: "attached" });
+  const historical = page
+    .locator(".version-deployment-record")
+    .filter({ hasText: `v${revision.revision} deployment record` });
+  const advice = (deploy: boolean) => {
+    const text = modelCredentialRejectedAsk({ ...access, deploy });
+    return historical.getByRole("alert").getByText(`RUNTIME_AUTHENTICATION_FAILED: ${text}`, {
+      exact: true,
+    });
+  };
+  await advice(true).waitFor();
+  // Let the success-triggered overview refresh settle before changing the grant.
+  await waitForIdleFetches(page);
+  const restoreDeploy = revokeMemberGrant(fixture, "rejected-operator", ["deploy", "agent"]);
+  await refocusHeld(t, page);
+  await advice(false).waitFor();
+  restoreDeploy();
+  await refocusHeld(t, page);
+  await advice(true).waitFor();
 });
 
 // The answer allows Agent update but not the Secret grant each Agent update checks, or denies
@@ -268,7 +305,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
     const recovery = page.getByRole("region", { name: "Deployment needs attention" });
     if (label === "bindingEditor") {
       const denied =
-        "The model provider rejected this version's credential (HTTP 401 or 403). Choose a valid authentication source in Credentials. Your access does not include deploying this Agent. Ask an Installation administrator for Agent deploy on it.";
+        "Model authentication failed when this version started. Check the authentication source in Credentials. Your access does not include deploying this Agent. Ask an Installation administrator for Agent deploy on it.";
       await recovery.getByText(denied, { exact: false }).waitFor();
       await page
         .getByRole("region", { name: "Deployment activity" })

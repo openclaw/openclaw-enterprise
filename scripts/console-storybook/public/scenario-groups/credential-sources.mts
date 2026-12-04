@@ -31,7 +31,7 @@ const previewTemplateSource: StaticSource = {
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
 };
 const oauthSourceId = "cs_00000000-0000-4000-8000-000000000024";
-const previewOAuthSource: OAuthSource = {
+const previewOAuthSource = {
   id: oauthSourceId,
   namespaceId,
   name: "Support OAuth",
@@ -52,7 +52,32 @@ const previewOAuthSource: OAuthSource = {
   state: "ready",
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
+} satisfies OAuthSource;
+const registeringId = "cs_00000000-0000-4000-8000-000000000029";
+const registeringOAuthSource: OAuthSource = {
+  ...previewOAuthSource,
+  id: registeringId,
+  name: "Unfinished support login",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: registeringId },
 };
+const gitHubId = "cs_00000000-0000-4000-8000-000000000030";
+const registeringGitHubSource = {
+  id: gitHubId,
+  namespaceId,
+  name: "Repository access",
+  type: "github-app-installation",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: gitHubId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  clientId: "ccr_00000000-0000-4000-8000-000000000008",
+  scope: {
+    appId: "12345",
+    installationId: "67890",
+    repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+    permissions: { metadata: "read", contents: "read" },
+  },
+} satisfies CredentialSourceResponse["data"];
 const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
 const previewProxySource: ProxySource = {
   id: proxySourceId,
@@ -75,7 +100,24 @@ const previewProxySource: ProxySource = {
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
-  previewOAuthSource,
+  {
+    ...previewOAuthSource,
+    // This grant predates the Template and Client used for new sign-ins.
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000014",
+    consent: {
+      ...previewOAuthSource.consent,
+      oauthClientId: "ccr_00000000-0000-4000-8000-000000000016",
+      clientId: "support-demo-legacy",
+    },
+    status: {
+      state: "failed",
+      refresh: {
+        state: "failed",
+        failureCode: "consent_upgrade_required",
+        recoveryAction: "reauthorize",
+      },
+    },
+  } satisfies OAuthSource,
   previewProxySource,
 ];
 const previewCodexPatSource: StaticSource = {
@@ -121,9 +163,13 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: previewInventory,
+    initialCredentialSources: [
+      registeringOAuthSource,
+      registeringGitHubSource,
+      ...previewInventory,
+    ],
     description:
-      "Inspect readable static, OAuth, and protected Proxy Source metadata. This preview uses the interim combined Credentials route while Channel consumers move off Namespace Secrets; the fixture contains no credential values or Proxy configuration.",
+      "Inspect the GitHub App and OAuth Sources during registration. Another OAuth account needs reconnection after an upgrade.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
@@ -165,7 +211,7 @@ export const credentialSourceScenarios = {
     initialCredentialSources: previewInventory,
     actions: [click("Create Credential Source")],
     description:
-      "Choose a built-in preset or approved Connection Template. Static choices reveal a write-only value; OAuth choices reveal the relevant sign-in or compatible Client controls.",
+      "Choose a built-in preset or a Connection Template. Static choices show a write-only field. OAuth choices show sign-in options or compatible Clients.",
   },
   credentialsSourceStatic: {
     group: "Pages/Credentials",
@@ -209,7 +255,7 @@ export const credentialSourceScenarios = {
       },
     ],
     description:
-      "An approved OAuth Template offers only issuer-compatible available Credential Clients and Continue to sign in. No Source exists until the verified callback succeeds.",
+      "Choose a Credential Client that matches the issuer and allows the exact token URL. The Source appears only after a successful callback.",
   },
   credentialsSourceOAuthNoClient: {
     group: "Pages/Credentials",
@@ -397,7 +443,7 @@ export const credentialSourceScenarios = {
       click("Enter model ID manually"),
       { selector: "#agent-model-manual", value: "gpt-5.1" },
       { selector: "#agent-model-credential", value: sourceId },
-      { selector: ".launch-advanced summary", click: true },
+      { selector: "#create-tab-configuration", click: true },
       {
         selector: "#configuration-json",
         value: JSON.stringify(
@@ -426,7 +472,7 @@ export const credentialSourceScenarios = {
       click("Create Agent"),
     ],
     description:
-      "The selected Source preset does not authorize the custom destination in Advanced settings. The form refuses the save before writing Configuration or Agent state.",
+      "The selected Source preset does not authorize the custom destination on the Configuration tab. The form refuses the save before writing Configuration or Agent state.",
   },
   createExistingSourceDenied: {
     group: "Pages/Create Agent",
