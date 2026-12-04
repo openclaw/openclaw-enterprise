@@ -65,7 +65,7 @@ of Namespace Secret retirement.
    pending broker work or missing evidence. Identify the owner and next action.
    Prevent new admissions and recheck the durable conditions in the migration.
 
-A lost reply can leave a [final draft receipt](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts#L1365-L1391)
+A lost reply can leave a [final draft receipt](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts#L1365-L1391)
 marked `outcome_unknown`. The running broker cannot count that as a confirmed
 withdrawal. For retirement, we propose to keep this receipt as history once
 the revision has stopped, no send remains possible and the original owner
@@ -78,7 +78,7 @@ receipt or missing disposal evidence still blocks the upgrade.
 ### APIs
 
 Remove `repositoryStandingApproval` from Agent updates. Remove these routes
-under `/namespaces/{namespaceId}/agents/{agentId}` from the [API](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/packages/contracts/src/api/routes.ts#L1921-L1988).
+under `/namespaces/{namespaceId}/agents/{agentId}` from the [API](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/contracts/src/api/routes.ts#L1921-L1988).
 
 - `GET repository-approval-scopes`
 - `GET repository-approvals`
@@ -104,12 +104,12 @@ uses and draft allowances from active use. Keep the nonsecret records needed
 to explain approvals, disposal and possible writes, including spent allowances.
 Retain audit and immutable revision history without allowing another deployment
 from retired authority. Remove dependent grants, functions and the
-[standing execution trigger on `occ.agents`](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/migrations/0061_repository_credential_authority.sql#L160)
+[standing execution trigger on `occ.agents`](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/migrations/0061_repository_credential_authority.sql#L160)
 before removing their targets.
 
-**Keep withdrawal durable.** A [GitHub grant change](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/packages/occ/src/github-withdrawal.ts#L65-L98)
+**Keep withdrawal durable.** A [GitHub grant change](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/occ/src/github-withdrawal.ts#L65-L98)
 can remove access from an active revision. It can also affect a Source-backed
-deployment while its work is queued or claimed. Today [`withdrawFinite`](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/packages/occ/src/state/postgres-repository-sessions.ts#L132-L188)
+deployment while its work is queued or claimed. Today [`withdrawFinite`](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/occ/src/state/postgres-repository-sessions.ts#L132-L188)
 queues removal for each affected revision and marks any broker sessions for
 closure. Keep the queue write in the same transaction as the grant change.
 The Worker must finish pending removals. Preserve removal, retirement and
@@ -118,15 +118,15 @@ finishes.
 
 ### Driver contracts
 
-- Remove [`NativeRepositorySender`](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/packages/contracts/src/drivers/repo/index.ts#L145-L180),
+- Remove [`NativeRepositorySender`](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/contracts/src/drivers/repo/index.ts#L145-L180),
   broker session types and the Repo Driver's `standingApprovalScope` and
   `allowsStandingApproval`. Keep `listOptions`, `resolve`, the GitHub Backend’s
   `drivers.repo` selection, policy, identity checks and Source token issuance.
-- Remove [Compute](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/packages/contracts/src/drivers/compute/index.ts)
+- Remove [Compute](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/packages/contracts/src/drivers/compute/index.ts)
   inputs and observations for broker files, release checks and standing
   execution evidence. Keep placement checks, Source activation, Stop and
   withdrawal. Keep `repositoryWorkerRestartDisposition` and the deployment
-  inventory’s `repositoryWorkerRestart`. The [updater](https://github.com/openclaw/openclaw-enterprise/blob/b223c02eae30709b67b9e838b1a964e5920a6139/scripts/upgrade-production-images#L2054-L2079)
+  inventory’s `repositoryWorkerRestart`. The [updater](https://github.com/openclaw/openclaw-enterprise/blob/0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a/scripts/upgrade-production-images#L2054-L2079)
   can refuse a controller-only update when it cannot verify that a running
   Source-backed Agent can safely lose its Worker.
 - Reject `repository.nativeSender`, `repository.preparedGitHub` and the
