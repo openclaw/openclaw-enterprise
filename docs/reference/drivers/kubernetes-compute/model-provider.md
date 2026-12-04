@@ -22,9 +22,7 @@ keys. Other providers and ChatGPT account authentication keep their existing pat
 
 Omitting the object uses OpenAI's default endpoint and native API defaults.
 Custom OpenAI URLs in Agent Configuration must match the resolved revision provider.
-Source-backed OpenAI credentials
-authorize the default `https://api.openai.com/v1` endpoint unless explicitly
-authorized for the configured custom endpoint.
+For managed keys, also check [credential destination authorization](#credential-destination-authorization).
 
 Before relying on a custom Responses endpoint for Codex, [verify a real conversation and tool call](../../../guides/operate/model-verification.md#qualify-a-custom-codex-provider). A successful startup probe does not establish tool compatibility.
 
@@ -85,22 +83,27 @@ receipt recovery must include the same values. See [Agent revisions](../../../gu
 
 ## Credential destination authorization
 
-An `openai` Credential Source supplies an `api_key` Secret reference.
-Its immutable `config.authorized_base_url` permits one destination. Registration
-can authorize a destination different from the Installation default. Deployment,
-attachment, and protected dispatch require it to match the resolved revision provider. Omitting that field authorizes only
-the default OpenAI endpoint. Registering a custom authorization still requires
-the existing create-source and operate-Secret permissions.
+For a managed static key, OCC checks the resolved model request against the
+Source's preset or Connection Template. The `openai` preset permits inference
+at the default OpenAI endpoint. To use a
+[custom endpoint on OpenShell](../../credential-sources/managed-static.md#custom-openai-compatible-endpoints),
+register a Source with a Static Template that permits the request. Check the
+transport limit before deployment. OpenShell can also substitute the key on
+a matching plaintext request.
 
-Attachment, protected dispatch, and refresh reject destination mismatches.
-Changing the Installation endpoint cannot expand an existing source's grant.
-See [Credential Sources](../../credential-sources.md) for operations and permissions.
+Complete **Stop** before replacing an active managed revision. Deploy a new
+revision with that Source and endpoint. The retired protected path's
+`config.authorized_base_url` does not grant access for a TokenService Source.
+
+The [managed stock Strands Box profile](../strands-box.md#use-a-managed-openai-source)
+requires the OpenAI preset. Changing the Installation default or allowing a
+host in network policy cannot expand the Source's grant.
 
 ## Validation and recovery
 
 URLs reject credentials, `@`, wildcards, whitespace, controls, queries, fragments,
-port zero, and ambiguous IPv4 spellings. Gateway-backed sources require exact DNS
-hostnames. Dedicated native OpenClaw retains its HTTPS port 443 restriction.
+port zero, and ambiguous IPv4 spellings. OpenShell requires DNS hostnames for
+managed model routes. Dedicated native OpenClaw retains its HTTPS port 443 restriction.
 Existing [egress policies](networking-and-isolation.md) remain in force; endpoint
 configuration or authorization does not grant network access.
 
@@ -108,8 +111,5 @@ The removed `runtime.codexModelBaseUrl` and
 `runtime.codexModelSupportsStandaloneWebSearch` settings fail validation. Replace
 them with the shared object and its capability field.
 
-New source requests reject `config.base_url`. Stored sources containing that
-field cannot be attached or refreshed, even when its value matches the new
-endpoint. Existing Gateway copies retain their original destination until withdrawn. Register an explicitly authorized replacement, update the Agent's
-source binding, and deploy a new Agent revision. Existing read and delete
-operations retain their normal permissions and reference checks.
+For a Source from the [retired protected path](../../credential-sources/protected-inference.md),
+enroll a managed replacement, update the Agent binding and deploy a new revision.
