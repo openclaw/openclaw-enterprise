@@ -24,7 +24,7 @@ Select **GitHub App**. The available scopes depend on TokenService. OpenShell cu
 requires a ready Namespace.
 
 With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)
-before using Console discovery. The API and Worker each need an operator
+before using Console discovery. Helm gives the API and Worker the same operator
 certificate. Enabling Secret reveal lets operators read accessible secrets
 across the Gateway. OCC reads the key into memory. Registration leaves this
 setting unchanged. File-based Git works with reveal disabled.
