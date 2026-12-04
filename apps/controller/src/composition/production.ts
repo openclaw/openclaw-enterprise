@@ -37,7 +37,7 @@ import {
 import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
 import { createChannelProviders } from "../drivers/channel/index.ts";
-import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
+import type { GitHubAppIssuerOptions } from "../connections/github-app-issuer.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,

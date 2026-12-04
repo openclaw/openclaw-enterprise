@@ -65,6 +65,7 @@ export async function ensurePostgresAgentBootstrap(t, { label, authSecret }) {
  * @param [options.appOptions] extra Fastify app options, such as `agentRuntimeLogs`. They are
  *   spread last, so they may also replace a default above.
  * @param [options.controllerOptions]
+ * @param [options.repositoryAdmission] Bind a configured Installation repository policy.
  * @param [options.stateOptions]
  * @param [options.sandboxDriver]
  * @param [options.secretDriver]
@@ -86,6 +87,7 @@ export async function createPostgresAgentApp(
     appOptions,
     openShellAuditHeaders,
     controllerOptions,
+    repositoryAdmission,
     stateOptions,
     sandboxDriver,
     transportDatabaseUrl = databaseUrl,
@@ -113,7 +115,7 @@ export async function createPostgresAgentApp(
     ...(sandboxDriver === undefined ? {} : { sandboxNamespaceName: kubernetesNamespaceName }),
   });
   const configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` });
-  const controller = new OpenClawController(installation, {
+  const options = {
     oauthIssuer: oauthIssuerOperations,
     state,
     ...(appOptions?.agentAuditCursorSecret === undefined
@@ -125,7 +127,10 @@ export async function createPostgresAgentApp(
         ? []
         : [sandboxNamespaceLifecycleBinding(computeDriver, sandboxDriver)],
     ...controllerOptions,
-  });
+  };
+  const controller = repositoryAdmission
+    ? OpenClawController.forInstallation(installation, options, repositoryAdmission)
+    : new OpenClawController(installation, options);
   for (const driver of [iamDriver, computeDriver, configurationDriver, secretDriver]) {
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);

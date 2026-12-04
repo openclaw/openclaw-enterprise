@@ -217,9 +217,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubSourceLifecycle";
   }
   if (count === 113 && completedCount > 113) {
-    return "preInstallationNetworkPolicyCeiling";
+    return "preGitHubDiscovery";
   }
   if (count === 114 && completedCount > 114) {
+    return "preInstallationNetworkPolicyCeiling";
+  }
+  if (count === 115 && completedCount > 115) {
     return "preDynamicInstallationNetworkPolicyCeiling";
   }
   if (count === completedCount) {

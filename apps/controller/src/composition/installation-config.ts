@@ -157,6 +157,7 @@ import { readWorkspaceFilesApiKey } from "./workspace-files.ts";
 import { TokenService } from "../backends/token-service/service.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { loadRepositoryPolicy } from "./repository-credentials/policy.ts";
+import { composeLiveRepositoryPolicy } from "./live-repository-policy.ts";
 import type { PreparedRepositoryGitConfiguration } from "../backends/repository-credentials/prepared-git-owner.ts";
 import {
   createOpenShellBackend,
@@ -366,7 +367,10 @@ export interface InstallationRuntimeDrivers {
   readonly repositoryPolicy?: RepositoryPolicyDriver;
   readonly repositoryAdmission?: Awaited<
     ReturnType<typeof loadRepositoryPolicy>
-  >["repositoryAdmission"] & { readonly policyMode?: "built-in" };
+  >["repositoryAdmission"] & {
+    readonly policyMode?: "built-in";
+    readonly live?: ReturnType<typeof composeLiveRepositoryPolicy>["repositoryAdmission"]["live"];
+  };
   readonly nativeRepositorySender?: NativeRepositorySender;
   readonly preparedRepositoryGit?: PreparedRepositoryGitConfiguration;
   readonly repositoryTransport?: RepositoryTransportBinding;
@@ -1670,7 +1674,20 @@ async function composeInstallationConfiguration(
   const repositoryBackend = backends.find((backend) => backend.type === "github");
   let repositoryRuntime;
   if (repoSelection !== undefined && repositoryBackend !== undefined) {
-    if (nativeRepositorySelection !== undefined) {
+    if (repositoryBackend.configuration.registryPath === undefined) {
+      if (
+        repositoryDeliveryMode !== "token-service" ||
+        configuration.repositoryNetworkPolicyCeiling !== undefined
+      ) {
+        throw new Error(
+          "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
+        );
+      }
+      repositoryRuntime = composeLiveRepositoryPolicy({
+        backend: repositoryBackend,
+        selection: repoSelection,
+      });
+    } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
       repositoryRuntime = await composeRepositoryAccess(
         { backend: repositoryBackend, selection: repoSelection },

@@ -135,6 +135,13 @@ export function bindPlatformUnitOfWork(
     ]),
     credentialClients: bindRepository(repositories.credentialClients, lifetime, [
       ...platformReadMethods.credentialClients,
+      "lockGitHubPolicy",
+      "lockForGitHubReview",
+      "advanceGitHubPolicy",
+      "githubAssignments",
+      "setGitHubInstallations",
+      "setGitHubLimit",
+      "setGitHubAssignments",
       "lock",
       "lockReservation",
       "publish",

@@ -14,6 +14,24 @@ export function createConnectionTemplateFixture(
     appId: "12345",
     tokenUrl: "https://api.github.com/app/installations/67890/access_tokens",
   };
+  const discovery = mode?.startsWith("discovery-");
+  const openShell = mode === "discovery-unavailable" || mode === "configured-openshell";
+  const accounts = ["acme", "example", "archive"].map((accountLogin, i) => ({
+    installationId: String(67890 + i),
+    accountLogin,
+    accountId: String(3200 + i),
+    accountType: "Organization",
+    permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    suspended: i === 2,
+    tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
+  }));
+  const assignments = new Map<string, unknown[]>();
+  const caps = new Map<string, "read" | "none">();
+  if (mode === "discovery-manage") {
+    caps.set("7102", "none");
+    caps.set("7103", "read");
+  }
+  let version = "00000000-0000-4000-8000-000000000001";
   const issuer = "https://identity.example.com";
   const pluginConsent = mode === "plugin-consent" || mode === "plugin-consent-multiple-clients";
   const populated =
@@ -205,6 +223,21 @@ export function createConnectionTemplateFixture(
       tokenEndpointAuthMethod: "client_secret_basic",
     });
   }
+  if (discovery && (mode === "discovery-manage" || openShell)) {
+    oauthClients.push({
+      kind: "github-app",
+      id: "ccr_00000000-0000-4000-8000-000000000008",
+      displayName: "Release automation",
+      appId: "12345",
+      createdAt,
+      installations: [accounts[0]],
+      ...(openShell && { namespaceId }),
+      allowedTokenUrls: [accounts[0]!.tokenUrl],
+    });
+    assignments.set("ccr_00000000-0000-4000-8000-000000000008/67890/7101", [
+      { namespaceId, access: "read" },
+    ]);
+  }
   if (mode === "github-app-namespaces") {
     oauthClients.push(
       {
@@ -267,7 +300,97 @@ export function createConnectionTemplateFixture(
       );
     }
     if (path === "/credential-clients" && method === "GET") {
-      return response(oauthClients, 200, undefined, { githubAppRegistration });
+      return response(oauthClients, 200, undefined, {
+        githubAppScopes: openShell ? ["namespace"] : ["installation", "namespace"],
+        ...(discovery
+          ? {
+              githubDiscovery: {
+                requiresSecretReveal: openShell,
+                ...(openShell && { fixedTokenUrlLimit: 16 }),
+              },
+            }
+          : { githubAppRegistration }),
+      });
+    }
+    if (
+      discovery &&
+      path === "/credential-clients/github-app/preview" &&
+      method === "POST" &&
+      isRecord(body)
+    ) {
+      if (mode === "discovery-failed") {
+        return error(
+          409,
+          "RESOURCE_CONFLICT",
+          "The App could not be verified. Check the App ID and key.",
+        );
+      }
+      return response({
+        appId: body.appId,
+        appName: "Release automation",
+        installations: mode === "discovery-empty" ? [] : accounts,
+      });
+    }
+    const review = path.match(
+      /^\/credential-clients\/([^/]+)\/github-app\/installations(?:\/(\d+)\/repositories)?$/,
+    );
+    if (discovery && review) {
+      const client = oauthClients.find((item) => item.id === review[1]);
+      if (!client) {
+        return error(404, "NOT_FOUND");
+      }
+      const savedOnly = query?.get("savedOnly") === "true";
+      if (method === "GET" && openShell && !savedOnly) {
+        return error(
+          503,
+          "DEPENDENCY_UNAVAILABLE",
+          "Stored GitHub discovery is unavailable. Check GitHub and operator TLS. Discovery requires Gateway-wide Secret reveal. You can still remove saved access.",
+        );
+      }
+      const account = accounts.find((item) => item.installationId === review[2]);
+      const prefix = client.id + "/" + review[2] + "/";
+      if (method === "GET") {
+        if (!account) {
+          return response({
+            appId: client.appId,
+            ...(!savedOnly && { appName: client.displayName, installations: accounts }),
+            approved: client.installations,
+            version,
+          });
+        }
+        const repositories = ["site", "payroll", "handbook"].map((name, i) => ({
+          repositoryId: String(7101 + accounts.indexOf(account) * 10 + i),
+          repository: account.accountLogin + "/" + name,
+        }));
+        return response({
+          version,
+          installation: account,
+          ...(!savedOnly && { repositories }),
+          limits: repositories.flatMap((item) => {
+            const namespaces = assignments.get(prefix + item.repositoryId) ?? [];
+            const installationLimit = caps.get(item.repositoryId);
+            return namespaces.length || installationLimit
+              ? [{ ...item, namespaces, ...(installationLimit && { installationLimit }) }]
+              : [];
+          }),
+        });
+      }
+      if (method === "PUT" && isRecord(body)) {
+        version = crypto.randomUUID();
+        if (!account && Array.isArray(body.installations)) {
+          client.installations = body.installations;
+          if (!openShell) {
+            client.allowedTokenUrls = body.installations.map((item) => item.tokenUrl);
+          }
+          return response(client);
+        }
+        if (account && Array.isArray(body.changes)) {
+          for (const change of body.changes) {
+            assignments.set(prefix + change.repositoryId, change.namespaces);
+          }
+          return response({ version });
+        }
+      }
     }
     if (method === "DELETE" && path.startsWith("/connection-templates/")) {
       const index = templates.findIndex((t) => path === "/connection-templates/" + t.id);
@@ -312,8 +435,14 @@ export function createConnectionTemplateFixture(
                 kind: "github-app",
                 id: nextId("ccr"),
                 displayName: body.displayName,
-                appId: githubAppRegistration.appId,
-                allowedTokenUrls: [githubAppRegistration.tokenUrl],
+                appId: body.appId,
+                ...(Array.isArray(body.installations)
+                  ? {
+                      registrationId: body.registrationId,
+                      installations: body.installations,
+                      allowedTokenUrls: body.installations.map((item) => item.tokenUrl),
+                    }
+                  : { allowedTokenUrls: [githubAppRegistration.tokenUrl] }),
                 ...(typeof body.namespaceId === "string" && { namespaceId: body.namespaceId }),
                 createdAt,
               }

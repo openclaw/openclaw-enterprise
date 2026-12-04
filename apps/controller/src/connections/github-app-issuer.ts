@@ -1,23 +1,27 @@
 import { constants, createPrivateKey, sign } from "node:crypto";
 import { Agent, request as sendRequest } from "undici";
 
-import type { GitHubAppRepositorySelection } from "@openclaw-enterprise/contracts";
-import { ResourceStateConflictError } from "@openclaw-enterprise/occ";
+import type {
+  CredentialClientSecretRegistration,
+  GitHubAppRepositorySelection,
+} from "@openclaw-enterprise/contracts";
+import { ResourceStateConflictError, ScopeViolationError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
+import { parseUnambiguousJson } from "../drivers/json-members.ts";
 import {
   parseInstallationTokenResponse,
   validateInstallationTokenResponse,
-} from "../repo/github/access/installation-token-response.ts";
-import { tokenLifetimeMs } from "../repo/github/access/driver/lifetime.ts";
-import type { GitHubRepositoryRegistry } from "../repo/github/access/registry.ts";
-import { githubProviderOrigin } from "../repo/github/access/origin.ts";
+} from "../drivers/repo/github/access/installation-token-response.ts";
+import { tokenLifetimeMs } from "../drivers/repo/github/access/driver/lifetime.ts";
+import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
+import { githubProviderOrigin } from "../drivers/repo/github/access/origin.ts";
 import {
   createRepositorySlugPattern,
   isGitHubRepositoryPermissions,
   parseGitHubNumericId,
   validateGitHubFiniteInstallationScope,
-} from "../repo/github/access/repository-grant.ts";
-import { isGitHubWireCredential } from "../repo/github/access/wire-credential.ts";
+} from "../drivers/repo/github/access/repository-grant.ts";
+import { isGitHubWireCredential } from "../drivers/repo/github/access/wire-credential.ts";
 
 const requestTimeoutMs = 10_000;
 const responseLimitBytes = 256 * 1024;
@@ -28,6 +32,11 @@ export interface GitHubAppIssuerOptions {
   readonly ca?: Uint8Array;
   readonly clock?: { wallNow(): number };
 }
+
+export type GitHubSigningClient = Extract<
+  CredentialClientSecretRegistration,
+  { kind: "github-app" }
+>;
 
 function appJwt(appId: string, pem: string, now: number): string {
   try {
@@ -102,7 +111,7 @@ function selectedScope(selection: GitHubAppRepositorySelection) {
 // Required receipt fields survive a delivery acknowledgment by an older reader.
 export const invalidGitHubGrantExpiry = new Date(0).toISOString();
 
-/** TokenService alone selects the trusted GitHub origin and uses App signing material. */
+/** Discovery and Source issuance use the same trusted GitHub origin and App JWT format. */
 export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}) {
   const origin = githubProviderOrigin(options.apiOrigin ?? "https://api.github.com");
   const now = () => options.clock?.wallNow() ?? Date.now();
@@ -143,6 +152,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         }
         return {
           status: response.statusCode,
+          link: response.headers.link,
           body: Buffer.from(await response.body.arrayBuffer()),
         };
       } finally {
@@ -157,6 +167,10 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     const response = await request("DELETE", "/installation/token", credential, signal);
     response.body.fill(0);
     return response.status === 204;
+  }
+
+  function tokenPath(installationId: string) {
+    return `/app/installations/${installationId}/access_tokens`;
   }
 
   function invalidate(projection: { credential: string; providerExpiresAt: string }) {
@@ -176,10 +190,66 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   }
 
   function installationTokenUrl(installationId: string) {
-    return `${origin}/app/installations/${installationId}/access_tokens`;
+    return origin + tokenPath(installationId);
+  }
+
+  async function get(path: string, bearer: string, signal: AbortSignal) {
+    const reply = await request("GET", path, bearer, signal);
+    try {
+      return {
+        status: reply.status,
+        link: reply.link,
+        data:
+          reply.status === 200
+            ? parseUnambiguousJson(new TextDecoder("utf-8", { fatal: true }).decode(reply.body))
+            : undefined,
+      };
+    } finally {
+      reply.body.fill(0);
+    }
+  }
+
+  async function app(appId: string, jwt: string, signal: AbortSignal) {
+    const record = asRecord((await get("/app", jwt, signal)).data);
+    if (!record || record.id !== parseGitHubNumericId(appId)) {
+      throw new Error("The GitHub App identity could not be verified.");
+    }
+    return record;
+  }
+
+  async function installation(appId: string, id: string, jwt: string, signal: AbortSignal) {
+    const numericId = parseGitHubNumericId(id);
+    if (numericId === undefined) {
+      throw new Error("Invalid GitHub installation ID.");
+    }
+    const reply = await get(`/app/installations/${id}`, jwt, signal);
+    if (reply.status === 404) {
+      return undefined;
+    }
+    const record = asRecord(reply.data);
+    if (!record || record.id !== numericId || record.app_id !== parseGitHubNumericId(appId)) {
+      throw new Error("The GitHub installation identity could not be verified.");
+    }
+    return record;
+  }
+
+  async function mint(id: string, jwt: string, body: object, signal: AbortSignal) {
+    const reply = await request("POST", tokenPath(id), jwt, signal, body);
+    try {
+      return { status: reply.status, ...parseInstallationTokenResponse(reply.body) };
+    } finally {
+      reply.body.fill(0);
+    }
   }
 
   return {
+    origin,
+    now,
+    get,
+    app,
+    installation,
+    mint,
+    sign: (appId: string, key: string) => appJwt(appId, key, now()),
     installationTokenUrl,
     registration(registry: GitHubRepositoryRegistry) {
       return {
@@ -187,23 +257,20 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         tokenUrl: installationTokenUrl(registry.githubInstallationId),
       };
     },
-    async verifySigningKey(appId: string, privateKey: string, signal: AbortSignal): Promise<void> {
+    async verifySigningKey(
+      client: { readonly appId: string; readonly origin?: string },
+      privateKey: string,
+      signal: AbortSignal,
+    ): Promise<void> {
+      if (client.origin !== undefined && client.origin !== origin) {
+        throw new ScopeViolationError("The stored GitHub App does not match its origin.");
+      }
       try {
-        const reply = await request("GET", "/app", appJwt(appId, privateKey, now()), signal);
-        try {
-          if (
-            reply.status === 200 &&
-            asRecord(JSON.parse(reply.body.toString("utf8")))?.id === parseGitHubNumericId(appId)
-          ) {
-            return;
-          }
-        } finally {
-          reply.body.fill(0);
-        }
+        await app(client.appId, appJwt(client.appId, privateKey, now()), signal);
       } catch {
         signal.throwIfAborted();
+        throw new ScopeViolationError("The GitHub App identity could not be verified.");
       }
-      throw new Error("The GitHub App identity could not be verified.");
     },
     async mintInstallationToken(
       scope: GitHubAppRepositorySelection,
@@ -222,26 +289,15 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const jwt = appJwt(scope.appId, privateKey, now());
         let selection = scope;
         if (scope.repositories.some(({ repositoryId }) => repositoryId === undefined)) {
-          const reply = await request("GET", `/app/installations/${installationId}`, jwt, signal);
-          let owner: string | undefined;
-          try {
-            const record = asRecord(JSON.parse(reply.body.toString("utf8")));
-            const login = asRecord(record?.account)?.login;
-            if (
-              reply.status === 200 &&
-              record?.id === installationId &&
-              record.app_id === appId &&
-              typeof login === "string" &&
-              createRepositorySlugPattern().test(`${login}/repository`)
-            ) {
-              owner = login.toLowerCase();
-            }
-          } finally {
-            reply.body.fill(0);
-          }
-          if (!owner) {
+          const record = await installation(scope.appId, scope.installationId, jwt, signal);
+          const login = asRecord(record?.account)?.login;
+          if (
+            typeof login !== "string" ||
+            !createRepositorySlugPattern().test(`${login}/repository`)
+          ) {
             throw new Error();
           }
+          const owner = login.toLowerCase();
           selection = {
             ...scope,
             repositories: scope.repositories.map((repo) => ({
@@ -262,81 +318,70 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
           }
         }
         const { expected, body } = selectedScope(selection);
-        const reply = await request(
-          "POST",
-          `/app/installations/${installationId}/access_tokens`,
-          jwt,
-          signal,
-          body,
+        const reply = await mint(scope.installationId, jwt, body, signal);
+        candidate = reply.token;
+        if (
+          projection?.expiresAt === invalidGitHubGrantExpiry &&
+          candidate === projection.credential
+        ) {
+          // A new response naming the rejected token supersedes any earlier
+          // revocation confirmation. Keep it closed and retire it afresh.
+          return invalidate(projection);
+        }
+        const observedAt = now();
+        const result = validateInstallationTokenResponse(
+          reply.status,
+          reply.packet,
+          candidate,
+          observedAt,
+          expected,
+          projection ? 0 : minimumValidityMs,
         );
-        try {
-          const parsed = parseInstallationTokenResponse(reply.body);
-          candidate = parsed.token;
-          if (
-            projection?.expiresAt === invalidGitHubGrantExpiry &&
-            candidate === projection.credential
-          ) {
-            // A new response naming the rejected token supersedes any earlier
-            // revocation confirmation. Keep it closed and retire it afresh.
-            return invalidate(projection);
-          }
-          const observedAt = now();
-          const result = validateInstallationTokenResponse(
-            reply.status,
-            parsed.packet,
-            candidate,
-            observedAt,
-            expected,
-            projection ? 0 : minimumValidityMs,
-          );
-          if (
-            result.kind === "rejected" &&
-            result.expired?.repositories &&
-            projection &&
-            candidate === projection.credential
-          ) {
-            return {
-              disposition: "expire" as const,
-              reducesLifetime: true,
-              credential: projection.credential,
-              // A terminal decision must survive readers whose clocks lag the issuer.
-              expiresAt: invalidGitHubGrantExpiry,
-              providerExpiresAt: new Date(result.expired.providerExpiresAt).toISOString(),
-              repositories: result.expired.repositories,
-            };
-          }
-          if (result.kind === "validated" && result.repositories) {
-            let disposition: "mint" | "defer" | "shorten" = "mint";
-            let reducesLifetime = false;
-            if (projection) {
-              // A Pod may still use these exact bytes, even after a newer Secret is saved.
-              // Once scope and usability are established, never revoke them as mint cleanup.
-              candidate = undefined;
-              const same = result.credential === projection.credential;
-              const previousExpiry = Date.parse(projection.expiresAt);
-              const short = result.usableUntil - observedAt < minimumValidityMs;
-              const earlier = result.usableUntil < previousExpiry;
-              reducesLifetime = same && earlier;
-              if (reducesLifetime) {
-                disposition = "shorten";
-              } else if (short || (mode === "due" && !same && earlier)) {
-                disposition = "defer";
-              }
+        if (
+          result.kind === "rejected" &&
+          result.expired?.repositories &&
+          projection &&
+          candidate === projection.credential
+        ) {
+          return {
+            disposition: "expire" as const,
+            reducesLifetime: true,
+            credential: projection.credential,
+            // A terminal decision must survive readers whose clocks lag the issuer.
+            expiresAt: invalidGitHubGrantExpiry,
+            providerExpiresAt: new Date(result.expired.providerExpiresAt).toISOString(),
+            repositories: result.expired.repositories,
+          };
+        }
+        if (result.kind === "validated" && result.repositories) {
+          let disposition: "mint" | "defer" | "shorten" = "mint";
+          let reducesLifetime = false;
+          if (projection) {
+            // A Pod may still use these exact bytes, even after a newer Secret is saved.
+            // Once scope and usability are established, never revoke them as mint cleanup.
+            candidate = undefined;
+            const same = result.credential === projection.credential;
+            const previousExpiry = Date.parse(projection.expiresAt);
+            const short = result.usableUntil - observedAt < minimumValidityMs;
+            const earlier = result.usableUntil < previousExpiry;
+            reducesLifetime = same && earlier;
+            if (reducesLifetime) {
+              disposition = "shorten";
+            } else if (short || (mode === "due" && !same && earlier)) {
+              disposition = "defer";
             }
-            if (!reducesLifetime) {
-              signal.throwIfAborted();
-            }
-            return {
-              disposition,
-              reducesLifetime,
-              credential: result.credential,
-              expiresAt: new Date(result.usableUntil).toISOString(),
-              providerExpiresAt: new Date(result.providerExpiresAt).toISOString(),
-              repositories: result.repositories,
-            };
           }
-        } finally {
-          reply.body.fill(0);
+          if (!reducesLifetime) {
+            signal.throwIfAborted();
+          }
+          return {
+            disposition,
+            reducesLifetime,
+            credential: result.credential,
+            expiresAt: new Date(result.usableUntil).toISOString(),
+            providerExpiresAt: new Date(result.providerExpiresAt).toISOString(),
+            repositories: result.repositories,
+          };
         }
       } catch (error) {
         if (projection && candidate === undefined) {
