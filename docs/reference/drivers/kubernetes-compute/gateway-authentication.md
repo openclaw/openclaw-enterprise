@@ -95,12 +95,16 @@ Configurations may omit this setting or retain that exact generated value;
 conflicting values fail admission. Native profiles persist in
 [Gateway storage](storage-and-credentials.md#gateway-storage).
 
-The private browser route preserves `x-occ-identity`, `x-occ-browser-key`, and
-`x-openclaw-scopes` after OCC replaces browser-supplied values. Native
-authentication requires the credential, reserved subject, and permitted scope
-together. It rejects a reserved subject through static, password, or device
-authentication without valid delegation. Missing profile storage or credentials
-refuse access instead of selecting a machine identity.
+OCC replaces browser-supplied `x-occ-identity`, `x-occ-browser-key` and
+`x-openclaw-scopes`. On both the exact browser path and its prefix, Envoy
+requires `x-occ-identity` to match `^oce:v1:[0-9a-f]{64}$`. Even with a valid
+service key, a machine identity cannot match. Use the private machine route
+for machine requests.
+
+Envoy preserves the delegated headers. OpenClaw separately verifies the
+revision credential, reserved subject and permitted scope together. It
+rejects a reserved subject through static, password or device authentication
+without valid delegation. Missing profile storage or credentials block access.
 
 The delegated scope is `operator.admin` or `operator.sessions.write` according
 to current [OCE Agent access](../../agent-native-admin.md#native-authority-and-drift).
