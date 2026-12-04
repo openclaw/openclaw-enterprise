@@ -4441,8 +4441,8 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   assert.ok(twoRepoPrep);
   assert.equal(twoRepoPrep.resolveGrants(oneRepoSource), undefined);
   assert.deepEqual(twoRepoPrep.resolveGrants(twoRepoSource), [
-    { repository: "fixture/second", access: "write" },
     { repository: "fixture/first", access: "read" },
+    { repository: "fixture/second", access: "write" },
   ]);
 
   assert.deepEqual(
