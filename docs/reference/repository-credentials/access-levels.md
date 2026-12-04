@@ -16,6 +16,14 @@ each Namespace Read or Write through that Client and GitHub account. Write
 can include pull request creation if the administrator explicitly allows it.
 Changing a grant here leaves other Clients alone.
 
+On a Console-managed account using OCC TokenService, **Read/write Git** also
+allows filing issues when the App has Issues write, every repository on the
+token has Write, and the runtime supports the route. Box must allow
+`api.github.com:443`. GitHub handles the whole issue, including any parent
+link. There is no separate issue switch in this picker. If the available
+permissions change, review the selection again before deploying, even if
+you chose Read. Renewal cannot add issue access to a running revision.
+
 OCC reads the full GitHub list, including when it checks a selected repository
 at deployment. Each list can span at most 100 pages of 20 entries. If the App
 has more installations or an installation has more repositories, the affected
@@ -78,7 +86,7 @@ For `github-repository`, `profiles` must contain only that value and the Namespa
 policy must include the GitHub App token `permissions`, such as `contents: write`
 and `metadata: read`. The map sets the maximum token permissions.
 
-For a GitHub App Source, TokenService requests `metadata: read` and the configured
+For a configured-registry GitHub App Source, TokenService requests `metadata: read` and the configured
 `contents` permission. With `contents: write`, it can also request `workflows: write`
 when configured and `pull_requests: write` when at least one selected repository
 permits pull request creation. It omits issue permissions. The Sandbox limits each

@@ -171,7 +171,12 @@ identity and grants. Legacy sessions include the configured deadline.
 reuses a ready GitHub App Source only for an exact repository set; issuance drops
 unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
+when the Agent reads every Source repo. On a live GitHub App account with OCC
+TokenService, a reviewed Agent with Write on every repository on the token
+can also create issues if the App permits Issues write. OpenShell and Box
+admit the numeric POST. Box needs the GitHub API endpoint. GitHub handles
+all issue fields, including parent links. Verify uncertain writes before retrying.
+OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
 and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and

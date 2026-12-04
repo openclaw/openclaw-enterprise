@@ -12,6 +12,7 @@ import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts"
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
+  githubIssueCreationRequest,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
@@ -76,6 +77,12 @@ export function strandsBoxRepositoryMetadataRequest(repository: string): Deploym
   };
 }
 
+export function hasGitHubApiEndpoint(sandbox: StrandsBoxSandboxDriver) {
+  return sandbox.configuredNetworkEndpoints.some(
+    ({ host, ports }) => host === "api.github.com" && ports.includes(443),
+  );
+}
+
 /** Revalidate a GitHub App Source and Agent grants for whole-Agent Strands Box delivery. */
 export function admitStrandsBoxRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
@@ -94,11 +101,14 @@ export function admitStrandsBoxRepositoryCredentials(
       return undefined;
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const apiEndpointConfigured = sandbox.configuredNetworkEndpoints.some(
-      ({ host, ports }) => host === "api.github.com" && ports.includes(443),
-    );
+    const apiEndpointConfigured = hasGitHubApiEndpoint(sandbox);
     const publication = apiEndpointConfigured
-      ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
+      ? [
+          ...eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest),
+          ...eligibility.issueRepositoryIds.map((id) =>
+            githubIssueCreationRequest(id, { subject: "agent" }),
+          ),
+        ]
       : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))

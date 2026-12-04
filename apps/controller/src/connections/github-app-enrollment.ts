@@ -88,6 +88,7 @@ export async function approvedGitHubScope(
     input.scope,
     (entry, requested) =>
       entry.repository === requested.repository && entry.repositoryId === requested.repositoryId,
+    input.deployment === true,
   );
 }
 
@@ -142,10 +143,11 @@ export function admitGitHubAppSourceScope(
   { registry, repositoryNetworkPolicyCeiling }: GitHubAppEnrollment,
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
+  deployment = false,
 ): GitHubAppRepositorySelection {
   let approved: ReturnType<typeof resolveGitHubRepositorySourceScope>;
   try {
-    approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection);
+    approved = resolveGitHubRepositorySourceScope(registry, namespaceId, selection, deployment);
   } catch {
     throw new TokenServiceSourceInputError(
       "The GitHub App repository selection is unavailable in this Namespace.",
@@ -167,7 +169,7 @@ export function qualifyGitHubAppSourceScopeWithCeiling(
 ): GitHubAppRepositorySelection {
   const repositories = scope.repositories.map((entry) => {
     const limit = repositoryNetworkLimitForSelection(ceiling, entry.repository, true);
-    if (limit === undefined) {
+    if (!limit || (scope.permissions.issues === "write" && limit.access !== "write")) {
       throw new ResourceStateConflictError(
         "The GitHub App repository selection exceeds the Installation ceiling.",
       );
@@ -194,8 +196,14 @@ function checkedGitHubScope(
   namespaceId: string,
   scope: GitHubAppRepositorySelection,
   matchesRepository: typeof matchesConfiguredGitHubRepository,
+  deployment: boolean,
 ): GitHubAppRepositorySelection {
-  const approved = admitGitHubAppSourceScope(config, namespaceId, scope.repositories);
+  const approved = admitGitHubAppSourceScope(
+    config,
+    namespaceId,
+    scope.repositories,
+    deployment && scope.permissions.contents === "write" && scope.permissions.issues === "write",
+  );
   if (
     approved.appId !== scope.appId ||
     approved.installationId !== scope.installationId ||
@@ -223,6 +231,7 @@ export function isGitHubAppSourceScopeCurrent(
       namespaceId,
       scope,
       matchesConfiguredGitHubRepository,
+      true,
     );
     return true;
   } catch {

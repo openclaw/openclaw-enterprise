@@ -331,6 +331,7 @@ function openShellGitCase(mode: "configured" | "live") {
       allowRequestedSubset: true,
       additionalRepositories: [repositories[1]!],
       additionalPermissions: [
+        { metadata: "read", contents: "write", issues: "write" },
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
@@ -1109,6 +1110,8 @@ function openShellGitCase(mode: "configured" | "live") {
         assert.equal(denied.statusCode, 409, denied.body);
       }
       const read = selection(["read", "read"]);
+      // An editor can select the second repository first. Admission uses canonical names.
+      read.repositories.reverse();
       const created = await create(read);
       assert.equal(created.statusCode, 201, created.body);
       const agentId: string = created.json().data.id;
@@ -1233,6 +1236,7 @@ function openShellGitCase(mode: "configured" | "live") {
             status: { phase: "Active" },
           }),
       );
+      const savedClients = Reflect.get(compute, "apiClients");
       Reflect.set(compute, "apiClients", Promise.resolve(k8s.clients));
       await compute["credentialDeploymentTarget"](
         revision,
@@ -1317,6 +1321,83 @@ function openShellGitCase(mode: "configured" | "live") {
         installationId: fixtureInstallationId,
         repositoryRefs: [fixtureRepositoryId],
       });
+      Reflect.set(compute, "apiClients", savedClients);
+      await change("write", false);
+      const options = await offered();
+      // A single token cannot combine Git Write with a Read sibling on the live path.
+      const before = github.issuesOfTokens.length;
+      const mixed = await create(options(["write", "read"]));
+      assert.equal(mixed.statusCode, 409, mixed.body);
+      assert.match(mixed.json().error.message, /same Git access/);
+      const discoveryTokens = github.issuesOfTokens.slice(before);
+      assert.deepEqual(
+        discoveryTokens.map((t) => t.permissions),
+        [{ metadata: "read" }],
+      );
+      assert.ok(github.tokenState().find((t) => t.index === discoveryTokens[0]!.index)?.revoked);
+      const writer = await create(options(["write", "write"]));
+      assert.equal(writer.statusCode, 201, writer.body);
+      const id = writer.json().data.id;
+      const result = await request("POST", base + "/agents/" + id + "/deploy", {});
+      assert.equal(result.statusCode, 202, result.body);
+      const rev = await state.read((v) =>
+        v.revisions.findRevision(namespaceId, id, result.json().data.id),
+      );
+      assert.ok(rev?.credentialDeployment && rev.sandboxPolicy);
+      const routes = narrowOpenShellRepositoryRoutes(
+        rev,
+        compileOpenShellCredentialPolicy(rev.credentialDeployment, rev.sandboxPolicy.defaults)
+          .credentialRoutes,
+      );
+      const ids = repositories.map((r) => r.repositoryId);
+      const issued = github.issuesOfTokens.at(-1)!;
+      assert.deepEqual(
+        issued.repositoryIds,
+        ids.map(Number).sort((a, b) => a - b),
+      );
+      assert.equal(issued.permissions.issues, "write");
+      assert.deepEqual(
+        routes
+          .filter((r) => r.host === "api.github.com" && r.binary === "/**")
+          .map((r) => r.path)
+          .sort(),
+        ids.map((id) => "/repositories/" + id + "/issues").sort(),
+      );
+      github.installations[0]!.permissions.issues = "read";
+      const refreshed = await request(
+        "GET",
+        "/credential-clients/" + clientId + "/github-app/installations",
+      );
+      assert.equal(refreshed.statusCode, 200, refreshed.body);
+      assert.ok(await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(rev.id))));
+      // The application role cannot persist the old issue grant after the App loses Issues write.
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+        SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+        FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), rev.id],
+        ),
+        { code: "23514", message: "Issue creation requires current approval for every repository" },
+      );
+      const refreshedReader = await request(
+        "POST",
+        `${base}/credential-sources/${peerBinding.sourceRef.id}/rotate`,
+      );
+      assert.equal(refreshedReader.statusCode, 200, refreshedReader.body);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+      });
+      const staleReader = await create(options(["read", "read"]));
+      assert.equal(staleReader.statusCode, 409, staleReader.body);
+      const stale = await create(options(["write", "write"]));
+      assert.equal(stale.statusCode, 409, stale.body);
+      assert.equal(
+        await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
+        undefined,
+      );
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -4463,6 +4544,10 @@ const boxGitOptions = {
 
 const boxGitCases = [
   [
+    "Box omits issue creation without the API host",
+    { kind: "discovery", when: "serving", reduction: "pull_request", omit: "api.github.com" },
+  ],
+  [
     "Strands Box discovers GitHub after startup and withdraws serving access when PR permission narrows",
     { kind: "discovery", when: "serving", reduction: "pull_request" },
   ],
@@ -4644,6 +4729,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       expectedRepositoryIds: [fixtureRepositoryId],
       additionalPermissions: [
         { metadata: "read", contents: "write", pull_requests: "write" },
+        { metadata: "read", contents: "write", pull_requests: "write", issues: "write" },
         { metadata: "read", contents: "read" },
         { metadata: "read", contents: "write" },
       ],
@@ -5106,6 +5192,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
       request("github.com", "POST", `${gitPath}/git-receive-pack`),
       ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
+      ...(api && scenario.kind === "discovery"
+        ? [request("api.github.com", "POST", "/repositories/" + fixtureRepositoryId + "/issues")]
+        : []),
     ];
     const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
     const expected = [modelRoute, ...metadata, ...repository];
@@ -5356,7 +5445,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const initial = await settled(reconcile);
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           assert.ok(release());
-          assertSeed();
+          const { git } = assertSeed();
+          assert.ok(github.authorize("Bearer " + String(git.value)));
+          const token = github.issuesOfTokens.find(
+            (x) => x.index === github.authenticationAttempts.at(-1)?.tokenIndex,
+          );
+          assert.ok(token);
+          assert.equal(token.permissions.issues, api ? "write" : undefined);
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.
             // That local edit must not reduce Write or PR publication on the original Client.

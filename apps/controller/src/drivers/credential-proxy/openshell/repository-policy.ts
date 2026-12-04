@@ -13,7 +13,10 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
-import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  githubIssueCreationRequest,
+  githubPullRequestCreationRequest,
+} from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
@@ -104,9 +107,25 @@ export function narrowOpenShellRepositoryRoutes(
     const request = githubPullRequestCreationRequest(repository);
     return requests.some((allowed) => isDeepStrictEqual(request, allowed)) ? [request] : [];
   });
+  const git = openShellRepositoryCredentialRequests(grants);
+  const issues: ReturnType<typeof githubIssueCreationRequest>[] = [];
   if (
-    !isDeepStrictEqual(requests, [...openShellRepositoryCredentialRequests(grants), ...publication])
+    requests.length > git.length + publication.length &&
+    grants.every(
+      ({ access, apiLimits }) =>
+        limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
+    )
   ) {
+    const ids = (revision.repositoryCredentials?.bindings ?? []).map(
+      ({ grant }) => grant.repositoryId,
+    );
+    if (ids.length === grants.length && new Set(ids).size === ids.length) {
+      for (const id of ids.sort((a, b) => Number(a) - Number(b))) {
+        issues.push(githubIssueCreationRequest(id, { binary: "/**" }));
+      }
+    }
+  }
+  if (!isDeepStrictEqual(requests, [...git, ...publication, ...issues])) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   const rulesByPath = new Map<string, ReturnType<typeof openShellGitServiceRules>>();
@@ -127,7 +146,7 @@ export function narrowOpenShellRepositoryRoutes(
     }
     const allowed = route.rules[0]?.allow;
     if (
-      publication.some(
+      [...publication, ...issues].some(
         ({ binary, host, requestPolicy }) =>
           route.binary === binary &&
           route.host === host &&

@@ -22,6 +22,7 @@ import {
 } from "./openshell-credential-admission.ts";
 import {
   admitStrandsBoxRepositoryCredentials,
+  hasGitHubApiEndpoint,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./strands-box-credential-admission.ts";
@@ -1447,10 +1448,20 @@ async function composeInstallationConfiguration(
           "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
         );
       }
-      repositoryRuntime = composeLiveRepositoryPolicy({
-        backend: repositoryBackend,
-        selection: repoSelection,
-      });
+      repositoryRuntime = composeLiveRepositoryPolicy(
+        {
+          backend: repositoryBackend,
+          selection: repoSelection,
+        },
+        () =>
+          tokenServiceId === "occ" &&
+          ((sandboxDriver instanceof OpenShellSandboxDriver &&
+            stagedOpenShellGit &&
+            credentialDeliveryRegistration !== undefined) ||
+            (sandboxDriver instanceof StrandsBoxSandboxDriver &&
+              sandboxDriver.agentResponsesGrant?.allowRepositoryAccess === true &&
+              hasGitHubApiEndpoint(sandboxDriver))),
+      );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
       repositoryRuntime = await composeRepositoryAccess(
