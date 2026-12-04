@@ -22,7 +22,7 @@ Some channel providers deliver messages by calling a public HTTPS address.
 Microsoft Teams is the first one that OCE supports. This RFC adds an optional
 method, `enablePublicListener()`, to the Channel Driver contract. A Driver that
 needs a callback declares the Gateway handler path and the native settings that
-keep that handler in place. Kubernetes Compute publishes one exact route for
+the callback depends on. Kubernetes Compute publishes one exact route for
 each Agent that enables such a provider, and contains no provider-specific
 callback code. The public listener, its hostname, certificate and peers come
 from the [Gateway routing domains RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072).
@@ -69,8 +69,10 @@ listener that HTML previews use.
 interface ChannelPublicListener {
   /** Path of the provider's handler on the Agent Gateway's main HTTP port. */
   readonly path: `/${string}`;
+  /** True when the provider authenticates with the Authorization header. */
+  readonly forwardAuthorization: boolean;
   /** Native settings under channels.<provider> that Compute owns. */
-  readonly configuration: Readonly<Record<string, JSONValue>>;
+  readonly configuration: Readonly<Record<string, unknown>>;
 }
 
 interface ChannelDriver {
@@ -82,16 +84,19 @@ The method follows the rules of `enableRouting()`: it is deterministic, reads
 no credentials, and changes no infrastructure. Kubernetes Compute calls it at
 Configuration save, deployment admission, and preparation.
 
-`configuration` lists the native settings that fix the handler. Compute applies
-one rule to each key:
+`configuration` lists the native settings that the callback depends on. Compute
+applies one rule to each declared setting, at any depth:
 
-- When the Agent's Configuration omits the key, Compute sets the declared value
-  in the deployed revision.
+- When the Agent's Configuration omits the setting, Compute sets the declared
+  value in the deployed revision.
 - When the Configuration sets a different value, Compute refuses it at save and
   at deployment.
-- A declared `null` means that the key must be absent.
+- A declared `null` means that the setting must be absent.
 
-The Teams Driver returns `path: "/api/messages"` and this configuration:
+Compute already owns native settings in this way for HTML previews.
+
+The Teams Driver returns `path: "/api/messages"`, `forwardAuthorization: true`,
+and this configuration:
 
 ```json
 {
@@ -103,9 +108,11 @@ The Teams Driver returns `path: "/api/messages"` and this configuration:
 }
 ```
 
-The native Teams runtime applies an account's settings over the channel's, and
-serves a named account on another path. The two `null` entries keep one bot on
-the declared path.
+`webhook.path` and `legacyWebhook` keep the handler on the declared path and
+port. `cloud` selects the token issuer that the SDK trusts. The native Teams
+runtime applies an account's settings over the channel's, and serves a named
+account on another path, so the two `null` entries keep one bot on the declared
+path.
 
 Kubernetes Compute keeps no other Teams rule. The Teams Driver uses the app and
 tenant IDs as written, so its credential check refuses IDs that are not literal
@@ -115,16 +122,17 @@ GUIDs before deployment starts.
 
 For each Agent whose serving revision enables a provider with a declared
 callback, Kubernetes Compute publishes one `HTTPRoute` on the public listener,
-on the hostname that the operator gave the `channels` purpose. Compute derives
-everything except the Driver's `path`:
+on the hostname that the operator gave the `channels` purpose. The Driver's
+declaration is the per-provider rule that the Gateway routing domains RFC
+requires. Compute derives the rest:
 
 - It matches only `POST` at
   `/namespaces/<namespace-id>/agents/<agent-id>/channels/<provider>`.
 - It replaces the full path with the Driver's `path` and forwards to that
   Agent's Gateway Service on its main HTTP port.
 - It removes `cookie`, `forwarded`, `x-forwarded-for`, `x-api-key`, OCC trusted
-  identity and scope headers, and Tailscale identity headers. It keeps
-  `authorization`, which carries the provider's signed token.
+  identity and scope headers, and Tailscale identity headers. It removes
+  `authorization` unless the Driver declares `forwardAuthorization`.
 - It attaches a route-level SecurityPolicy without authentication fields, as
   the node and preview routes do, so that the OCC service key is not required
   on this route only.
@@ -135,16 +143,17 @@ Installation has no `channels` domain.
 ### Trust boundary
 
 OCE admits a callback by hostname, method and path only. The provider's SDK in
-the Gateway authenticates it. For Teams, the SDK verifies the token's
-signature, issuer, and audience against the configured app ID, and refuses the
-request before Agent work starts. The full-path rewrite means that every
+the Gateway authenticates it. For Teams, the SDK verifies Microsoft's signed
+token for the configured app, and refuses the request before Agent work
+starts. The full-path rewrite means that every
 admitted request reaches the Gateway on the declared path, whatever the caller
 sent.
 
 That holds only while the declared handler owns the path. In the pinned
-Gateway, the native hooks handler runs before plugin routes and claims its
-configured base path. Compute therefore refuses a Configuration with enabled
-native hooks whose path equals a declared callback path or is a prefix of it.
+Gateway, the native hooks handler runs before plugin routes. It claims its
+configured base path and every path under it, and authenticates with the hook
+token. Compute therefore refuses a Configuration with enabled native hooks
+whose base path is a declared callback path or a parent of it.
 Compute sets the declared values at each deployment. With Gateway managed mode
 off, a native administrator can edit the Gateway's writable configuration
 after deployment, as for Slack access settings. This RFC does not prevent that
@@ -157,10 +166,10 @@ no OCE identity, so it stays outside that admission.
 
 ### Lifecycle
 
-Compute publishes the callback from the serving Gateway Deployment, not from a
-candidate. A failed candidate cannot remove or replace its predecessor's
-callback. Compute deletes the route and then its policy when the serving
-revision disables the provider, or when the Agent stops or is deleted.
+Compute publishes the callback only for the serving revision. It removes the
+route and then its policy when the serving revision disables the provider, or
+when the Agent stops or is deleted. Replacement and withdrawal follow the rules
+of the Gateway routing domains RFC.
 
 ## Interface changes
 
@@ -211,8 +220,7 @@ longer adds a listener, Helm values, or a Compute setting.
   path, at save and at deployment. Verify through the Configuration API and
   Kubernetes Compute integration tests.
 - **AC-5 — Lifecycle:** Disabling the provider, stopping, or deleting the Agent
-  removes the route. A failed candidate leaves the serving callback in place.
-  Verify with the real Compute worker on a cluster.
+  removes the route. Verify with the real Compute worker on a cluster.
 
 ## Delivery and verification
 
