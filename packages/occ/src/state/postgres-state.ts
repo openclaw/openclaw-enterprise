@@ -2051,7 +2051,29 @@ export class PostgresPlatformState implements PlatformStateStore {
           if (installation.rowCount !== 1 || event.resource.namespaceId !== event.namespaceId) {
             throw new ScopeViolationError("The audit event scope does not match.");
           }
-          await appendAuditRow(client, event);
+          let evidence = event;
+          if (event.action === "agent.deletion.completed" && event.resource.kind === "agent") {
+            const found = await client.query(
+              "SELECT deleted_at, deleted_by_actor_id, audit_disposition FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+              [event.namespaceId, event.resource.id],
+            );
+            const tombstone = found.rows[0] as
+              | { deleted_at: Date; deleted_by_actor_id: string; audit_disposition: string }
+              | undefined;
+            if (tombstone === undefined) {
+              throw new ScopeViolationError("The finalized Agent tombstone is unavailable.");
+            }
+            evidence = {
+              ...event,
+              details: {
+                ...event.details,
+                deletedAt: tombstone.deleted_at.toISOString(),
+                requestedByActorId: tombstone.deleted_by_actor_id,
+                auditDisposition: tombstone.audit_disposition,
+              },
+            };
+          }
+          await appendAuditRow(client, evidence);
           committing = true;
           const committed = await client.query("COMMIT");
           if ((committed as { command?: unknown }).command !== "COMMIT") {

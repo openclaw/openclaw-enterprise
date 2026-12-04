@@ -4309,6 +4309,8 @@ export class ControllerWorker {
               deletedAgentId: claim.agentId,
               requestedByActorId: claim.actorId,
               auditDisposition: "keep",
+              reasonCode: "AGENT_DELETED",
+              attemptCount: claim.attemptCount,
               workId: claim.idempotencyKey,
             },
           });

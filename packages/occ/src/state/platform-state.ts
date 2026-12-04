@@ -5052,20 +5052,30 @@ function finalizeAgentDeletion(
   snapshot.agents.delete(key);
   snapshot.predecessorReplacements.delete(key);
 
+  const deletedAt = new Date().toISOString();
   snapshot.audit.push(
     immutableCopy({
       id: `aud_${crypto.randomUUID()}`,
       installationId: installation.id,
       namespaceId,
-      occurredAt: new Date().toISOString(),
+      occurredAt: deletedAt,
       kind: "mutation" as const,
-      actorId: work.actorId,
+      actorId: "unresolved",
       source: "occ" as const,
-      action: "openclaw.agents.lifecycle.delete",
+      schemaVersion: 2,
+      actor: { unresolved: true },
+      action: "agent.deletion.completed",
       resource: { kind: "agent" as const, id: agentId, namespaceId },
       outcome: "success" as const,
       // Memory work is never claimed or retried, so its completion is the first attempt.
-      details: { reasonCode: "AGENT_DELETED", attemptCount: 1 },
+      details: {
+        reasonCode: "AGENT_DELETED",
+        attemptCount: 1,
+        deletedAgentId: agentId,
+        requestedByActorId: work.actorId,
+        deletedAt,
+        auditDisposition: "keep",
+      },
     }),
   );
 
