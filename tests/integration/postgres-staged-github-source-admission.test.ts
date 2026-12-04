@@ -331,6 +331,9 @@ function openShellGitCase(mode: "configured" | "live") {
       allowRequestedSubset: true,
       additionalRepositories: [repositories[1]!],
       additionalPermissions: [
+        { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+        { metadata: "read", contents: "write", issues: "write", pull_requests: "read" },
+        { metadata: "read", contents: "write", issues: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", issues: "write" },
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "read" },
@@ -1041,7 +1044,10 @@ function openShellGitCase(mode: "configured" | "live") {
         });
         assert.equal(result.statusCode, 200, result.body);
       };
-      const change = async (first: "read" | "write", publish = true) => {
+      const change = async (
+        first: "read" | "write",
+        publish: "second" | "both" | "none" = "second",
+      ) => {
         const listed = await request("GET", path);
         assert.equal(listed.statusCode, 200, listed.body);
         const changed = await request("PUT", path, {
@@ -1055,7 +1061,9 @@ function openShellGitCase(mode: "configured" | "live") {
                 access: index === 0 ? first : "write",
                 // Only one repository permits opening pull requests. The shared token
                 // can grant Read on both, but cannot grant PR Write on just one.
-                ...(publish && index === 1 && { apiLimits: { pull_requests: "write" } }),
+                ...((publish === "both" || (publish === "second" && index === 1)) && {
+                  apiLimits: { pull_requests: "write" },
+                }),
               },
             ],
           })),
@@ -1126,6 +1134,50 @@ function openShellGitCase(mode: "configured" | "live") {
         ({ consumer }) => consumer.kind === "repository",
       );
       assert.ok(revision && binding);
+      const expectedReads = repositories
+        .flatMap(({ repository, repositoryId }) =>
+          ["issues", "pulls"].flatMap((family) => [
+            `/repos/${repository.toLowerCase()}/${family}/**`,
+            `/repositories/${repositoryId}/${family}/**`,
+          ]),
+        )
+        .sort();
+      const apiRequests = revision
+        .credentialDeployment!.injectionPolicies.find((r) => r.bindingRef === "repository")!
+        .allowedRequests.filter((r) => r.host === "api.github.com");
+      assert.deepEqual(apiRequests.map((r) => r.requestPolicy?.path).sort(), expectedReads);
+      assert.ok(
+        apiRequests.every(
+          (r) =>
+            r.requestPolicy?.method === "GET" &&
+            r.binary === "/**" &&
+            r.presentation.header === "authorization",
+        ),
+      );
+      // Keep the Source and its four routes per repository fixed. Change only the bound Client.
+      const insertWithClient = async (provider: string) => {
+        const db = await pool.connect();
+        try {
+          await db.query("BEGIN");
+          const inserted = await db.query(
+            `INSERT INTO occ.agent_revisions
+               (id, namespace_id, agent_id, revision_number, admitted_spec, admitted_at, backend_id, gateway_managed_mode)
+             SELECT $1, namespace_id, agent_id, revision_number + 1,
+                    jsonb_set(admitted_spec, '{repository_credentials,bindings,0,grant,providerInstanceId}', to_jsonb($3::text), false),
+                    admitted_at, backend_id, gateway_managed_mode
+             FROM occ.agent_revisions WHERE id = $2`,
+            ["rev_" + randomUUID(), revisionId, provider],
+          );
+          assert.equal(inserted.rowCount, 1);
+          await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+        } finally {
+          await db.query("ROLLBACK");
+          db.release();
+        }
+      };
+      assert.equal(revision.repositoryCredentials?.bindings[0]?.grant.providerInstanceId, clientId);
+      await insertWithClient(clientId);
+      await assert.rejects(insertWithClient("other"), { code: "23514" });
       const source = {
         sourceRef: binding.sourceRef,
         tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
@@ -1185,7 +1237,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.ok(peerBinding);
       // A new Write draft cannot widen or retire the deployed Read token. The
       // reader still fits when one Namespace limit subsequently returns to Read.
-      await change("write", false);
+      await change("write", "none");
       const writable = await offered();
       const wider = await request("PATCH", `${base}/agents/${agentId}`, {
         configurationId: config.json().data.id,
@@ -1200,6 +1252,8 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
+        issues: "read",
+        pull_requests: "read",
       });
       // A new Installation cap on the second repository still permits both
       // exact Read revisions, including renewal after the first loses access.
@@ -1322,7 +1376,23 @@ function openShellGitCase(mode: "configured" | "live") {
         repositoryRefs: [fixtureRepositoryId],
       });
       Reflect.set(compute, "apiClients", savedClients);
-      await change("write", false);
+      // A Write deployment without PR publication keeps issue creation and issue/PR reads.
+      await change("write", "none");
+      const limitedWriter = await create((await offered())(["write", "write"]));
+      assert.equal(limitedWriter.statusCode, 201, limitedWriter.body);
+      const limitedDeploy = await request(
+        "POST",
+        base + "/agents/" + limitedWriter.json().data.id + "/deploy",
+        {},
+      );
+      assert.equal(limitedDeploy.statusCode, 202, limitedDeploy.body);
+      assert.deepEqual(github.issuesOfTokens.at(-1)!.permissions, {
+        metadata: "read",
+        contents: "write",
+        issues: "write",
+        pull_requests: "read",
+      });
+      await change("write", "both");
       const options = await offered();
       // A single token cannot combine Git Write with a Read sibling on the live path.
       const before = github.issuesOfTokens.length;
@@ -1361,24 +1431,43 @@ function openShellGitCase(mode: "configured" | "live") {
           .filter((r) => r.host === "api.github.com" && r.binary === "/**")
           .map((r) => r.path)
           .sort(),
-        repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`).sort(),
+        [
+          ...repositories.map((r) => `/repos/${r.repository.toLowerCase()}/issues`),
+          ...expectedReads,
+        ].sort(),
       );
-      // Cross-repository tampering on the issue route fails the persisted deployment check.
-      await assert.rejects(
-        pool.query(
-          `INSERT INTO occ.agent_revisions
-        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
-        SELECT $1,namespace_id,agent_id,revision_number+1,
-          replace(admitted_spec::text, $3, '/repos/evil/other/issues')::jsonb,
-          admitted_at,backend_id,gateway_managed_mode
-        FROM occ.agent_revisions WHERE id=$2`,
-          [
-            "rev_" + randomUUID(),
-            rev.id,
-            `/repos/${repositories[0]!.repository.toLowerCase()}/issues`,
-          ],
-        ),
-        { code: "23514" },
+      assert.equal(issued.permissions.pull_requests, "write");
+      assert.deepEqual(
+        routes
+          .filter((r) => r.host === "api.github.com" && r.binary === "/usr/local/bin/gh")
+          .map((r) => r.path)
+          .sort(),
+        repositories.map((r) => `/repos/${r.repository.toLowerCase()}/pulls`).sort(),
+      );
+      // Cross-repository tampering on issue create or read routes fails the DB check.
+      for (const [fromPath, toPath] of [
+        [`/repos/${repositories[0]!.repository.toLowerCase()}/issues`, "/repos/evil/other/issues"],
+        [
+          `/repositories/${repositories[0]!.repositoryId}/pulls/**`,
+          "/repositories/999999/pulls/**",
+        ],
+      ]) {
+        await assert.rejects(
+          pool.query(
+            `INSERT INTO occ.agent_revisions
+          (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+          SELECT $1,namespace_id,agent_id,revision_number+1,
+            replace(admitted_spec::text, $3, $4)::jsonb,
+            admitted_at,backend_id,gateway_managed_mode
+          FROM occ.agent_revisions WHERE id=$2`,
+            ["rev_" + randomUUID(), rev.id, fromPath, toPath],
+          ),
+          { code: "23514" },
+        );
+      }
+      assert.equal(
+        await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(rev.id))),
+        undefined,
       );
       github.installations[0]!.permissions.issues = "read";
       const refreshed = await request(
@@ -1406,6 +1495,8 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
         metadata: "read",
         contents: "read",
+        issues: "read",
+        pull_requests: "read",
       });
       const staleReader = await create(options(["read", "read"]));
       assert.equal(staleReader.statusCode, 409, staleReader.body);
@@ -1415,6 +1506,51 @@ function openShellGitCase(mode: "configured" | "live") {
         await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
         undefined,
       );
+      // Removing Issues read fences the shared reader and falls back to Git-only on new deploys.
+      Reflect.deleteProperty(github.installations[0]!.permissions, "issues");
+      const status = await request(
+        "GET",
+        "/credential-clients/" + clientId + "/github-app/installations",
+      );
+      assert.equal(status.statusCode, 200, status.body);
+      assert.ok(
+        await state.read((v) => v.operations.findWork(repositoryRemovalWorkKey(peerRevisionId))),
+      );
+      const revokedRotate = await request(
+        "POST",
+        `${base}/credential-sources/${peerBinding.sourceRef.id}/rotate`,
+      );
+      assert.equal(revokedRotate.statusCode, 409, revokedRotate.body);
+      assert.equal(
+        revokedRotate.json().error.message,
+        "The GitHub App Source scope is no longer approved.",
+      );
+      await assert.rejects(
+        pool.query(
+          `INSERT INTO occ.agent_revisions
+        (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,backend_id,gateway_managed_mode)
+        SELECT $1,namespace_id,agent_id,revision_number+1,admitted_spec,admitted_at,backend_id,gateway_managed_mode
+        FROM occ.agent_revisions WHERE id=$2`,
+          ["rev_" + randomUUID(), peerRevisionId],
+        ),
+        { code: "23514" },
+      );
+      const fresh = await create((await offered())(["read", "read"]));
+      assert.equal(fresh.statusCode, 201, fresh.body);
+      const freshAgent = fresh.json().data.id;
+      const deployed = await request("POST", base + "/agents/" + freshAgent + "/deploy", {});
+      assert.equal(deployed.statusCode, 202, deployed.body);
+      const active = await state.read((v) =>
+        v.revisions.findRevision(namespaceId, freshAgent, deployed.json().data.id),
+      );
+      const api = active!
+        .credentialDeployment!.injectionPolicies.find((p) => p.bindingRef === "repository")!
+        .allowedRequests.filter((r) => r.host === "api.github.com");
+      assert.deepEqual(api, []);
+      assert.deepEqual(github.issuesOfTokens.at(-1)?.permissions, {
+        metadata: "read",
+        contents: "read",
+      });
       return;
     }
     assert.ok(runtime.repositoryRegistry);
@@ -2006,7 +2142,7 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.deepEqual(revision.sandboxPolicy?.repositoryNetworkPolicy?.grants, grants);
       if (agents.length === 0) {
-        // Admission derives only the reviewed preset requests for the ceiling-covered stock executable.
+        // Admission derives only the reviewed preset requests for every process in the Sandbox.
         assert.deepEqual(
           deployedPolicy.networkAccessPolicy.allowed.filter(({ host }) => host === "chatgpt.com"),
           [
@@ -2014,7 +2150,7 @@ function openShellGitCase(mode: "configured" | "live") {
             { method: "GET", path: "/backend-api/wham/accounts/check" },
             { method: "GET", path: "/backend-api/wham/config/bundle" },
           ].map(({ method, path }) => ({
-            binary: OPEN_SHELL_CODEX_BINARIES[0],
+            binary: ANY_EXECUTABLE,
             host: "chatgpt.com",
             ports: [{ from: 443, to: 443 }],
             requestPolicy: { type: "http", method, path },
