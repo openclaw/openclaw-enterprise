@@ -2002,10 +2002,11 @@ export async function runOidcAgentChatUpgradeScenario(
     (await requestFor(returningOwnerPage)("GET", "/api/auth/session")).data.user.id,
     alice.userId,
   );
-  const secretRole = await role("Use selected model", [
-    { action: "operate", resourceKind: "secret" },
+  const modelRef = topology.secretApi.model.ref;
+  const modelRole = await role("Use selected model", [
+    { action: "operate", resourceKind: modelRef.kind },
   ]);
-  await bind(alice, secretRole, "secret", topology.secretApi.model.ref.id);
+  await bind(alice, modelRole, modelRef.kind, modelRef.id);
 
   assert.equal((await ownerRequest("GET", "/installation")).status, 403);
   const capabilities = await ownerRequest("GET", `${namespacePath}/agent-capabilities`);
@@ -2014,7 +2015,7 @@ export async function runOidcAgentChatUpgradeScenario(
 
   // The saved embedded draft has no Agent-specific origins or app-server transport.
   // Drop the fixture's Gateway password reference: ordinary create derives the new
-  // Agent's browser profile, and the model Secret is separately bound by reference.
+  // Agent's browser profile, with its own model binding.
   const values = structuredClone(topology.secretApi.configuration.values);
   delete values.gateway.auth.password;
   const configuration = await ownerRequest("POST", `${namespacePath}/configurations`, {
@@ -2027,6 +2028,7 @@ export async function runOidcAgentChatUpgradeScenario(
     executionMode: "embedded",
     configurationId: configuration.data.id,
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
     nativeAdmin: true,
     expectedConfigurationGeneration: configuration.data.generation,
   });
