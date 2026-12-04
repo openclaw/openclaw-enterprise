@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer, isIP, type Socket } from "node:net";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
@@ -14,6 +14,7 @@ import {
   idHash,
   readyGateway,
   stopAgent,
+  type allowAgentAuditRead,
   type CodexAdmission,
   type GatewayPod,
 } from "./agents.ts";
@@ -550,7 +551,8 @@ async function enableSlack(
       mode: "socket",
       appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
       botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-      dmPolicy: "disabled",
+      dmPolicy: suffix === "a" ? "allowlist" : "disabled",
+      ...(suffix === "a" ? { allowFrom: ["USMOKE001"], streaming: "off" } : {}),
       groupPolicy: "allowlist",
     },
   };
@@ -800,11 +802,82 @@ async function containment(
   return gateway;
 }
 
+async function proveChannelAudit(
+  reader: Awaited<ReturnType<typeof allowAgentAuditRead>>,
+  revision: string,
+  directory: string,
+) {
+  const nonce = `OCE_SMOKE_${randomUUID()}`;
+  const file = join(directory, "smoke-slack-nonce");
+  await writeFile(file, nonce, { flag: "wx", mode: 0o644 });
+  try {
+    await chmod(file, 0o644);
+    await waitFor(
+      "the local Slack stand-in to receive the Agent reply",
+      async () => {
+        const events = (await modelEvents()).filter(
+          (e) => e.caller === "A" && e.event?.startsWith("slack-"),
+        );
+        return {
+          done: events.some((e) => e.event === "slack-dm-answered"),
+          state: events.slice(-12).map((e) => e.method ?? e.event),
+        };
+      },
+      2 * minute,
+    );
+    const seen = await waitFor(
+      "both protected channel observations",
+      async () => {
+        const page = await reader.readAudit(undefined, undefined, 6);
+        const records = page.events
+          .filter((e) => e.event === "agent_activity")
+          .filter((e) => e.details.agentRevisionId === revision && e.details.channelId === "slack");
+        assert.ok(!JSON.stringify(records).includes(nonce), "channel text appeared in metadata");
+        const input = records.find(
+          (e) =>
+            e.action === "agent.message.received" &&
+            e.details.provenance === "message_received_hook",
+        );
+        const output = records.find(
+          (e) =>
+            e.action === "agent.message.sent" &&
+            e.details.provenance === "message_sent_hook" &&
+            e.details.sendSuccess,
+        );
+        const captured = (event: typeof input, kind: string) => {
+          const item = event?.content.find((d) => d.kind === kind);
+          return event && item?.status === "captured" ? { id: event.id, ref: item.ref } : undefined;
+        };
+        const sent = captured(output, "message_output");
+        const received = captured(input, "message_input");
+        return {
+          done: !!(sent && received),
+          value: { sent, received },
+          state: records.map((e) => [e.action, e.content.map((d) => d.status)]),
+        };
+      },
+      minute,
+    );
+    assert.ok(seen?.received && seen.sent);
+    for (const { id, ref } of [seen.received, seen.sent]) {
+      const text = wireField(await reader.readContent(id, ref), "content");
+      assert.ok(
+        typeof text === "string" && text.includes(nonce),
+        "saved channel text differs from fixture",
+      );
+    }
+    log("installed Slack channel saved both sides of the simulated message exchange");
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
 export async function proveControlledChannelProxy(
   stack: SmokeStack,
   admissions: [CodexAdmission, CodexAdmission],
   modelDirectory: string,
   smokeStep: SmokeStep,
+  auditReader: Awaited<ReturnType<typeof allowAgentAuditRead>>,
 ) {
   const [address, ca] = await Promise.all([
     bridgeAddress(stack),
@@ -971,6 +1044,8 @@ export async function proveControlledChannelProxy(
       "OCC directory did not use the independent managed route",
     );
     assert.deepEqual(proxyCounts(proxies), beforeDirectory, "OCC directory used an Agent proxy");
+
+    await proveChannelAudit(auditReader, aRevision, modelDirectory);
 
     const bSockets = await socketCount("B");
     https.reject();

@@ -392,11 +392,14 @@ async function smoke() {
       },
     );
     await smokeStep("controlled-channel-proxy", async () => {
-      await proveControlledChannelProxy(
-        stack,
-        [codex, control],
-        modelDirectory,
-        workspaceReads.step,
+      await codexReader.withCapture(() =>
+        proveControlledChannelProxy(
+          stack,
+          [codex, control],
+          modelDirectory,
+          workspaceReads.step,
+          codexReader,
+        ),
       );
       workspaceReads.assertComplete();
     });
