@@ -30,6 +30,9 @@ HTTP methods there; Hummingbird has no apt, so the Konflux runtime records
 - `deploy/konflux/<image>/smoke-test.sh`: image checks, using `common.sh`.
 - `deploy/konflux/oce_pins.py`: derives the runtime pins and detects recipe
   drift (see below). `test_oce_pins.py` holds its unit tests.
+- `deploy/konflux/port-drafter.py`: drafts the runtime port's mirror region
+  from `deploy/runtime/Dockerfile` (see below). `test_port_drafter.py` holds
+  its unit tests.
 - `deploy/konflux/patches/`: fork-only patches to upstream-owned files, such
   as dependency fixes, that the controller build applies to its context. See
   its [README](patches/README.md).
@@ -94,17 +97,48 @@ checksum.
 The `Konflux OCE Pins` workflow runs the same check on pull requests and on
 pushes to main.
 
+## The runtime mirror region
+
+Most upstream recipe churn lands in the final stage of the runtime port, which
+is a fixed Hummingbird preamble followed by a near-verbatim mirror of
+upstream's runtime stage. `port-drafter.py` regenerates only that mirror
+region, between the `konflux-port: mirror` markers in
+`deploy/docker/Dockerfile.konflux.oce-runtime`; hand edits inside the markers
+are overwritten. Everything outside them, including the base-image digests
+MintMaker bumps, stays hand-maintained.
+
+The drafter refuses, changing nothing, when the upstream runtime stage changed
+beyond its pins before the mirror region (measured against
+`OCE_REVIEWED_COMMIT`, with pin values masked), or when the region holds an
+instruction shape its rules do not translate, such as a heredoc, a secret
+mount or a non-bind RUN flag. A refusal leaves the manual flow above in place.
+The inventory RUN keeps upstream's command lines verbatim inside its heredoc:
+bash reads continuation and chain lines from its input exactly as the
+upstream continuation-style RUN executes them, so the drafter never
+reclassifies a line and quoted content cannot be corrupted.
+
+```sh
+python3 deploy/konflux/port-drafter.py           # rewrite the mirror region
+python3 deploy/konflux/port-drafter.py --check   # exit 1 when it differs
+```
+
+After the drafter rewrites the region, record the port with
+`oce_pins.py --ported runtime` as usual. The `Konflux OCE Pins` workflow also
+runs `port-drafter.py --check`, so a committed region that no longer matches
+its draft fails the gate.
+
 The `Konflux OCE Pins Refresh` workflow runs `refresh-pins.sh` after every push
 to main, daily, and on demand. It refreshes the derived pins, records the
 upstream commit of the latest sync in `OCE_UPSTREAM_COMMIT` in both build-args
-files, and opens or updates one pull request from the `konflux/oce-pins-refresh`
+files, drafts the runtime mirror region with `port-drafter.py` and records the
+port, then opens or updates one pull request from the `konflux/oce-pins-refresh`
 branch. Every sync changes both build-args files, so merging that pull request
-rebuilds both images. The pull request is a draft with the `--check` output
-when a recipe change still needs a manual port; port it in a separate pull
-request, and the job closes its own once main has the pins. Pushes made with
-the workflow token start no workflows, so the job dispatches the pins check on
-its branch, and the Konflux builds on that pull request may need a maintainer
-to close and reopen it.
+rebuilds both images. When the drafter refuses, or drift remains that it does
+not cover, the pull request is a draft with the `--check` output and the port
+needs a manual change; the job closes its own once main has the pins. Pushes
+made with the workflow token start no workflows, so the job dispatches the
+pins check on its branch, and the Konflux builds on that pull request may need
+a maintainer to close and reopen it.
 
 ## Status
 
