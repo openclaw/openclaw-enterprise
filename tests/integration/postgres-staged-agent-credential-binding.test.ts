@@ -1807,14 +1807,24 @@ test(
           ? rows[0]
           : undefined;
       });
-    const waitForReconcileWork = (agentId: string, revisionId: string, label: string) =>
-      waitFor(label, async () => {
+    const waitForReconcileWork = async (
+      agentId: string,
+      revisionId: string,
+      label: string,
+      expected: "succeeded" | "failed_permanent" = "succeeded",
+    ) => {
+      const result = await waitFor(label, async () => {
         const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
           "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
           [namespaceId, agentId, `agent_revision:${revisionId}:reconcile`],
         );
-        return rows[0]?.state === "succeeded" ? rows[0] : undefined;
+        return ["succeeded", "failed_permanent"].includes(rows[0]?.state ?? "")
+          ? rows[0]
+          : undefined;
       });
+      assert.equal(result.state, expected, result.reason_code ?? label);
+      return result;
+    };
 
     const nativeSource = await createStaticSource("Production admission source", {
       config: { provider_preset: "openai" },
@@ -3517,7 +3527,7 @@ test(
         }
 
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
-        const deployAndStop = async (previous?: Harness) => {
+        const admit = async (previous?: Harness, beforeReadRelease?: () => Promise<void>) => {
           const deployed = await request(
             "POST",
             `${base}/agents/${approved.id}/deploy`,
@@ -3541,8 +3551,13 @@ test(
             revision,
             core,
             ...(previous && { retainedObjects: previous.retainedObjects }),
+            ...(beforeReadRelease && { beforeReadRelease }),
           });
+          return { revision, harness };
+        };
 
+        const deployAndStop = async (previous?: Harness) => {
+          const { revision, harness } = await admit(previous);
           await withWorker(
             box.drivers,
             async () => {
@@ -3791,6 +3806,50 @@ test(
         assert.notEqual(next.revision.id, first.revision.id);
         assert.notEqual(next.harness.podUid, first.harness.podUid);
         assert.equal(next.harness.hasObject("Deployment", first.harness.harnessName), false);
+
+        // Both models share the release check. Exercise refusal once with the static Source.
+        if (!custom) {
+          return;
+        }
+        // After publication, Sandbox looks up the release after the Proxy reports ready.
+        // Revoke the Agent's exact grant while the launcher is still waiting.
+        const bindings = await state.read((view) => view.iamPolicy.listAccessBindings(namespaceId));
+        const grant = bindings.find(
+          (binding) =>
+            binding.subjectKind === "identity" &&
+            binding.subjectId === next.revision.servicePrincipalId &&
+            binding.resourceKind === "credential_source" &&
+            binding.resourceId === model.id,
+        );
+        assert.ok(grant);
+        const path = `${base}/agents/${approved.id}`;
+        let revoked = false;
+        const { revision, harness } = await admit(next.harness, async () => {
+          const agent = await state.read((view) => view.agents.findAgent(namespaceId, approved.id));
+          if (!revoked && agent?.activeRevisionId === revision.id) {
+            await request(
+              "DELETE",
+              `${base}/iam/access-bindings/${grant.id}`,
+              undefined,
+              204,
+              box.app,
+            );
+            revoked = true;
+          }
+        });
+        await withWorker(box.drivers, async () => {
+          const result = await waitForReconcileWork(
+            approved.id,
+            revision.id,
+            "the final launch decision",
+            "failed_permanent",
+          );
+          await request("POST", `${path}/stop`, undefined, 202, box.app);
+          assert.equal((await waitForStopWork(approved.id)).state, "succeeded");
+          assert.equal(revoked, true);
+          assert.equal(harness.releaseCreates(), 0);
+          assert.equal(result.reason_code, "AUTHORIZATION_DENIED");
+        });
       });
     }
 

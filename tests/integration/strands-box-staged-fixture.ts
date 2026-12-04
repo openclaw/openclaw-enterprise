@@ -182,6 +182,7 @@ export async function attachStagedBoxKubernetesHarness(
     agentId: string;
     revision: Readonly<AgentRevision>;
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
+    beforeReadRelease?: () => Promise<void>;
     core: SecretCore;
   },
 ) {
@@ -254,6 +255,9 @@ export async function attachStagedBoxKubernetesHarness(
   let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
+      if (ref.kind === "ConfigMap" && ref.metadata?.name === `${harnessName}-release`) {
+        await options.beforeReadRelease?.();
+      }
       const stored = transport.objects.get(objectKey(ref));
       if (!stored) {
         if (ref.kind === "Secret" && ref.metadata?.name) {

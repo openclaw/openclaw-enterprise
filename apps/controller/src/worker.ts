@@ -2284,6 +2284,14 @@ export class ControllerWorker {
       }
       validateExecutionAdmission(this.compute, revision, this.credentialDeliveryRegistration?.ref);
       validateRepositoryNetworkPolicy(this.compute, revision);
+      if (revision.credentialDeployment && context) {
+        context = {
+          ...context,
+          authorizeStagedRelease: async () => {
+            await this.authorizedCredentialDeployment(claim, revision, signal);
+          },
+        };
+      }
     }
     signal.throwIfAborted();
     const applyStage = async () => {

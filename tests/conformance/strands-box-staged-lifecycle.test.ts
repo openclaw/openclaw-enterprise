@@ -220,7 +220,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
   });
-  const context = { ...staged, kubernetes, signal: new AbortController().signal, transportToken };
+  const held = { ...staged, kubernetes, signal: new AbortController().signal, transportToken };
+  const context = { ...held, authorizeStagedRelease: async () => {} };
   const labels = {
     "openclaw.dev/namespace": staged.namespace.id,
     "openclaw.dev/agent": staged.revision.agentId,
@@ -794,6 +795,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   resources.set(materialKey, original);
   assert.equal(resources.has(releaseKey), false);
+  await assert.rejects(driver.activateStagedHarness(held), /requires Worker authorization/);
+  assert.equal(resources.has(releaseKey), false);
   // Simulate a committed release with a lost acknowledgement. Recovery must
   // check the material too, even though it need not write a second release.
   const lostRelease = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
@@ -821,7 +824,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   assert.equal(resources.get(releaseKey), committed);
   resources.set(materialKey, original);
-  await driver.activateStagedHarness(context);
+  // Recovery verifies the existing release without authorizing a new one.
+  await driver.activateStagedHarness(held);
   assert.equal(resources.get(releaseKey), committed);
   assert.equal(resolved, 1);
   const release = resources.get(releaseKey) as V1ConfigMap;
@@ -1132,6 +1136,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const context = {
     ...multiStaged,
     kubernetes,
+    authorizeStagedRelease: async () => {},
     signal: new AbortController().signal,
     transportToken,
   };
@@ -2013,6 +2018,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
   const dir = await temporaryDirectory(t, "strands-direct-lifecycle-");
   const context = {
     ...staged,
+    authorizeStagedRelease: async () => {},
     revision: {
       ...staged.revision,
       credentialDeployment: directDeployment,

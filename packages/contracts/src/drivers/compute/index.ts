@@ -71,6 +71,8 @@ export interface ComputeRevisionContext {
     expected: CredentialDeploymentConfiguration,
     signal: AbortSignal,
   ) => Promise<{ readonly credentialProjections: readonly CredentialProjection[] }>;
+  /** Pass the Worker's current grant check to the Sandbox for a new staged release. */
+  readonly authorizeStagedRelease?: () => Promise<void>;
   /** An active provider's maintenance pass may update its existing Harness only. */
   readonly existingHarnessOnly?: true;
   /** Verify the live Worker-owned grant and exact broker session immediately before releasing it. */

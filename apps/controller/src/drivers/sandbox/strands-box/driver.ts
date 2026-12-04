@@ -52,6 +52,7 @@ import type {
   OpenClawConfigurationValue,
   RepositoryNetworkPolicy,
   RevisionHarnessDescriptor,
+  SandboxActivationContext,
   SandboxDriver,
   SandboxHarnessContext,
   SandboxHarnessEndpoint,
@@ -1149,10 +1150,17 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
   }
 
-  async activateStagedHarness(context: ExecutionContext): Promise<void> {
+  async activateStagedHarness(context: SandboxActivationContext): Promise<void> {
     const { resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
-      // Create only. A lost reply is reconciled by the next activation pass.
+      if (!context.authorizeStagedRelease) {
+        throw new DependencyUnavailableError(
+          "Strands Box requires Worker authorization to launch.",
+        );
+      }
+      await context.authorizeStagedRelease();
+      // Check ownership and expiry again after waiting for IAM. A lost reply
+      // is reconciled by the next activation pass.
       requireOwner();
       await api(context).create(resource);
     }
