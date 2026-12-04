@@ -3483,6 +3483,52 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   font-weight: var(--weight-semibold);
   margin-block-start: var(--space-4);
 }
+.github-access[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.github-access > .dialog-body {
+  overflow: auto;
+}
+.github-list {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+.github-item,
+.github-notice {
+  min-inline-size: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+.github-check {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+.github-check input {
+  flex: none;
+}
+.github-item code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.github-account,
+.github-repository {
+  width: 100%;
+  text-align: start;
+  justify-content: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.github-account {
+  margin-bottom: var(--space-2);
+}
+.github-repository .hint {
+  display: block;
+}
 .connection-destinations {
   margin-block: var(--space-3);
   padding: var(--space-2) var(--space-3);
@@ -3738,7 +3784,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-inline-start: auto;
   align-items: center;
 }
-.credential-source-catalog .oauth-catalog-table .resource-row-actions {
+:is(.credential-source-catalog, .credential-client-catalog)
+  .oauth-catalog-table
+  .resource-row-actions {
   width: auto;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -5119,7 +5167,7 @@ html:has(#create-agent-form) {
 }
 .repository-grant > .field {
   min-width: 0;
-  width: 10.5rem;
+  width: 12rem;
   margin: 0;
 }
 .repository-grant select {

@@ -27,6 +27,7 @@ import {
   CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  GitHubDiscoveryUnavailableError,
   DeviceAuthorizationStartError,
   BrowserAuthorizationError,
   IAMAccessBindingRoleError,
@@ -979,7 +980,10 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     }
     return result;
   }
-  if (error instanceof CredentialDeliveryFailedError) {
+  if (
+    error instanceof CredentialDeliveryFailedError ||
+    error instanceof GitHubDiscoveryUnavailableError
+  ) {
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (isDependencyUnavailable(error)) {

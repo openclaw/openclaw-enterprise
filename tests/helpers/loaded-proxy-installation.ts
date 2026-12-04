@@ -12,7 +12,6 @@ export async function loadedProxyInstallation(
   input: {
     profile: "repository" | "execution";
     id: string;
-    registry: { backendId: string };
     preview?: boolean;
     tokenService?: true;
     /** repository.preparedGitHub.apiOrigin; omitted selects github.com. */
@@ -20,12 +19,15 @@ export async function loadedProxyInstallation(
     createOpenShellBackend: NonNullable<
       Parameters<typeof loadInstallationConfiguration>[0]["createOpenShellBackend"]
     >;
-  },
+  } & ({ registry: { backendId: string } } | { liveBackendId: string }),
 ) {
   const directory = await temporaryDirectory(t, "proxy-installation-");
   const registryPath = join(directory, "registry.json");
-  await writeFile(registryPath, JSON.stringify(input.registry), { mode: 0o644 });
+  if ("registry" in input) {
+    await writeFile(registryPath, JSON.stringify(input.registry), { mode: 0o644 });
+  }
   const base = createCredentialProxyInstallationConfiguration();
+  const live = "liveBackendId" in input;
   const authority = base.drivers.credential_proxy.configuration.authority;
   const repository = input.profile === "repository";
   const configuration = {
@@ -44,17 +46,16 @@ export async function loadedProxyInstallation(
           }),
         },
         drivers: {
-          ...base.backend[0]!.drivers,
           sandbox: input.id,
-          credential_proxy: input.id,
+          ...(!live && { credential_proxy: input.id }),
         },
       },
       ...(repository
         ? [
             {
-              id: input.registry.backendId,
+              id: "registry" in input ? input.registry.backendId : input.liveBackendId,
               type: "github",
-              configuration: { registryPath },
+              configuration: "registry" in input ? { registryPath } : {},
               drivers: { repo: "repository-credentials" },
             },
           ]
@@ -71,23 +72,27 @@ export async function loadedProxyInstallation(
           kubernetes: { ...base.drivers.sandbox.configuration.kubernetes, userNamespaces: false },
         },
       },
-      credential_proxy: {
-        id: input.id,
-        configuration: repository
-          ? { ...(input.preview && { observedHookPreviewWorkspace: "preview-1" }) }
-          : base.drivers.credential_proxy.configuration,
-      },
+      credential_proxy: live
+        ? undefined
+        : {
+            id: input.id,
+            configuration: repository
+              ? { ...(input.preview && { observedHookPreviewWorkspace: "preview-1" }) }
+              : base.drivers.credential_proxy.configuration,
+          },
     },
     ...(repository && {
       repository: {
         id: "repository-credentials",
         configuration: { sessionDurationSeconds: 600 },
-        preparedGitHub: {
-          custodyKeyPath: join(directory, "custody.key"),
-          privateKeyPath: join(directory, "app.pem"),
-          ...(input.apiOrigin && { apiOrigin: input.apiOrigin }),
-        },
-        openShell: { registrationName: "oce-prepared-git", authority },
+        ...("registry" in input && {
+          preparedGitHub: {
+            custodyKeyPath: join(directory, "custody.key"),
+            privateKeyPath: join(directory, "app.pem"),
+            ...(input.apiOrigin && { apiOrigin: input.apiOrigin }),
+          },
+          openShell: { registrationName: "oce-prepared-git", authority },
+        }),
       },
     }),
   };
