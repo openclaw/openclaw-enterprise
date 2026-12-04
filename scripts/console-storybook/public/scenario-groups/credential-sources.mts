@@ -407,6 +407,21 @@ export const credentialSourceScenarios = {
       "Select Refresh Source list and confirm Research model stays selected before creating the Agent.",
     ],
   },
+  createWithPresetCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Preset with a model Credential Source",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0]],
+    presetAgent: { harnessAuth: { method: "credential_source", sourceId } },
+    description:
+      "Use a Preset that already names a ready static Source for a dedicated Codex Agent.",
+    steps: [
+      "Choose Research assistant, enter an Agent name, and select Use Preset.",
+      "Check that Preset authentication displays the Credential Source ID without asking for a value.",
+      "Select Create Agent. The simulated provisioning request uses the same model Source ID.",
+    ],
+  },
   createExistingSourceUnsupportedDestination: {
     group: "Pages/Create Agent",
     name: "Existing Source destination mismatch",
