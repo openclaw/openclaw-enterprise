@@ -1071,19 +1071,20 @@ async function main(options: Options) {
 
   await withRecord(local.directory, options.name, async (existing, save) => {
     const configuredModel = process.env.OPENCLAW_FIRST_AGENT_MODEL;
-    // Refuse an older helper's record before the model check reads it.
-    const reused: unknown =
-      existing &&
-      reuseFirstAgentRecord(existing, {
-        name: options.name,
-        namespaceId: namespace.id,
-        harness: options.harness,
-        sandboxDriver: local.sandboxDriver,
-        controlUi: options.controlUi,
-      });
+    // Validate every saved record before the model check reads it.
+    const reused =
+      existing === undefined
+        ? undefined
+        : reuseFirstAgentRecord(existing, {
+            name: options.name,
+            namespaceId: namespace.id,
+            harness: options.harness,
+            sandboxDriver: local.sandboxDriver,
+            controlUi: options.controlUi,
+          });
     const model: unknown = selectFirstAgentModel(configuredModel, existing);
     const record: Fields =
-      reused == null
+      reused === undefined
         ? {
             version: 3,
             authMethod:
@@ -1131,7 +1132,7 @@ async function main(options: Options) {
     if (!record.agentId || options.replaceKey) {
       await checkProvisioning();
     }
-    if (!existing) {
+    if (existing === undefined) {
       await save(record);
     }
     const agents = await api("GET", `${base}/agents`);

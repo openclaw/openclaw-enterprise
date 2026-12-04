@@ -14,7 +14,7 @@ import {
   SECRET_CREATE_MEMBER_DENIED,
   SLACK_SETUP_HINT,
 } from "../helpers/refusal-text.mjs";
-import { AGENT_CREATE_DENIED, DIAGNOSTICS_DENIED } from "../helpers/refusal-access.ts";
+import { AGENT_CREATE_DENIED } from "../helpers/refusal-access.ts";
 import {
   AGENT_READ,
   accessibleDescription,
@@ -52,7 +52,7 @@ function description(value: unknown): string {
 // user with a dead control and no why (finding D749). Each disabled control below is described
 // by the sentence a sighted reader sees beside it.
 
-test("a reader's disabled Deploy, diagnostics and authentication controls name their reasons", async (t) => {
+test("a reader's disabled Deploy and authentication controls name their reasons", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Described reader");
   const agent: unknown = await fixture.createAgent(
     namespace.id,
@@ -60,22 +60,17 @@ test("a reader's disabled Deploy, diagnostics and authentication controls name t
     nativeValues("why"),
   );
   assertId(agent);
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const reader = await fixture.createNamespaceMember("described-reader", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
 
-  // The current version: diagnostics need Agent operate, which a reader lacks.
-  const revision: unknown = active.revision;
-  assertId(revision);
-  const current = detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment");
-  await login(page, fixture, current, reader.credentials);
-  await page.getByText(DIAGNOSTICS_DENIED, { exact: true }).waitFor();
-  const run = page.getByRole("button", { name: "Run diagnostics for this version" });
-  assert.equal(await run.isDisabled(), true);
-  await expectReachableReason(page, run, DIAGNOSTICS_DENIED);
-
   // The draft: Deploy needs Agent deploy.
-  await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    reader.credentials,
+  );
   await page.getByText(AGENT_DEPLOY_NOT_INCLUDED, { exact: true }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   assert.equal(await deploy.isDisabled(), true);

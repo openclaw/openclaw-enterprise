@@ -908,6 +908,7 @@ export function createVersionDeploymentEvidence(
   {
     shared,
     operateAllowed,
+    compact,
     isCurrentVersion,
     onRecord,
     onInvalidRecord,
@@ -916,6 +917,7 @@ export function createVersionDeploymentEvidence(
   }: {
     shared: boolean;
     operateAllowed: Promise<boolean | undefined>;
+    compact?: () => boolean;
     isCurrentVersion: () => boolean;
     hasVisibleReadError?: (cause: unknown) => boolean;
     // Each record this panel shows, read here or handed over by the page.
@@ -941,6 +943,7 @@ export function createVersionDeploymentEvidence(
     () => status,
     operateAllowed,
     isCurrentVersion,
+    compact,
   );
   // Bumped whenever a newer record arrives from elsewhere so a slower read cannot overwrite it.
   let generation = 0;
