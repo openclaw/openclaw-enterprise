@@ -22,9 +22,8 @@ use OCC TokenService. OCC checks that an MCP-discovered token endpoint
 resolves only to public addresses on each token request. The Gateway resolves the
 host independently during renewal and cannot apply that check.
 
-Use OCC TokenService if the Agent's Gateway needs a
-[Secret binding](../configuration/secrets.md#secret-bindings) to load a
-Credential Source at startup, such as a Slack Channel bot token.
+For [Gateway startup bindings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
+use a ready static Source and [configure operator access](#supply-the-gateway-credentials).
 See [current support](../credential-sources.md#implementation-status) for Agent
 and Plugin limits.
 
@@ -71,21 +70,27 @@ authenticated user as a Platform Admin for Workspace access.
 
 ### Supply the Gateway credentials
 
-Direct Provider attachment uses the management connection. Configure a separate
-`operatorTls` identity to register Namespace Clients (including GitHub Apps)
-or read Provider credentials, including PAT discovery in the Console and hosted
-Apps.
+Use one operator certificate for the OCC API and Worker. Keep it separate
+from the management identity. Operator access lets OCC register Namespace
+Clients and read Provider credentials, including tokens for Gateway startup,
+PAT discovery and hosted Apps. For Sandbox attachment alone, keep management
+access and omit both `operatorSecretName` and `operatorTls`.
 
-For [OpenShell 0.1.11 operator authentication](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/cli.rs#L264-L266),
-set `--enable-operator-auth true` and use `--tls-client-ca` to trust the CA that
-issued the operator certificate. Include `OU=operator` in that certificate's
-subject. **Keep this OU off the shared management certificate.** It grants
-Gateway-wide administration even when Workspace Secret reveal is disabled.
-Helm requires separate Secret names but cannot check the certificate subjects.
+**Review access before upgrading.** Earlier charts mounted
+`backend.openshell.operatorSecretName` only in the API. Keeping it gives the
+Worker and its upgrade preflight Job administrative access across Workspaces,
+even with reveal disabled. OpenShell sees one identity. If you cannot grant this access,
+[remove both settings](../../guides/deploy/production-installation-changes.md)
+before upgrading. This disables operator reads.
 
-For Helm with mTLS, create the Secrets in the release namespace and set these
-chart values. For direct attachment alone you can omit the operator Secret
-and `operatorTls`.
+For [OpenShell 0.1.11](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/cli.rs#L264-L266),
+set `--enable-operator-auth true` and use `--tls-client-ca` to trust the issuer.
+For the OpenShell chart, see the [mTLS settings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
+Issue a client authentication certificate with `OU=operator`. Keep this OU
+off the management certificate. Helm checks that the Secret names
+differ. It cannot verify the certificate subjects.
+
+In the OCE chart, name two existing Secrets in the release namespace.
 
 ```yaml
 backend:
@@ -94,13 +99,10 @@ backend:
     operatorSecretName: gateway-operator
 ```
 
-The chart mounts the management Secret (`ca.crt`, `tls.crt`, `tls.key`) at
-`/etc/openclaw/openshell` as in the [Backend example](../backends.md#openshell-gateway).
-Both processes use management credentials. `operatorSecretName` supplies the
-API only. The Worker can attach Providers without reading their values.
-For [Console-managed Git](#manage-repositories-in-the-console), the Worker also
-needs its own operator certificate. Set the paths below in the shared OpenShell
-Backend `configuration`.
+Both processes mount the management Secret (`ca.crt`, `tls.crt`, `tls.key`)
+at `/etc/openclaw/openshell` as in the [Backend example](../backends.md#openshell-gateway).
+Helm mounts the operator Secret (`tls.crt`, `tls.key`) read-only in both processes.
+Set these paths in the Backend. Restart both processes after key rotation.
 
 ```yaml
 operatorTls:
@@ -108,10 +110,10 @@ operatorTls:
   privateKeyPath: /etc/openclaw/openshell-operator/tls.key
 ```
 
-For Namespace Clients, also set `--enable-workspace-secrets true` on the
-Gateway. Helm does not change Gateway settings.
+For Namespace Clients, set `--enable-workspace-secrets true` on the Gateway.
+The OCE chart leaves Gateway settings unchanged.
 
-**You can leave Secret reveal disabled for configured GitHub Apps.** OCC verifies
+**Configured GitHub Apps can leave Secret reveal disabled.** OCC verifies
 the key you supply at registration or rotation. OpenShell uses the stored key
 inside the Gateway to issue and renew installation tokens.
 
@@ -128,10 +130,16 @@ GitHub App keys. Restrict access to operator credentials accordingly.
 
 [Register a static Source](managed-static.md#register-a-source) with a nonempty
 credential of at most 8,192 UTF-8 bytes. Omit NUL, CR and LF characters.
-Each approved request must use the Provider's `Authorization` header. The client
-chooses the prefix. A Sandbox can bind the Source only once because the Provider
-supplies one placeholder. The Sandbox maps it to the binding's environment at
-launch.
+
+For Sandbox delivery, each approved request must use the Provider's
+`Authorization` header. The client chooses the prefix. A Sandbox can bind the
+Source only once because the Provider supplies one placeholder. The Sandbox
+maps it to the binding's environment at launch.
+
+For [dedicated Gateway delivery](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
+bind a ready static Source in the same Namespace. The API uses operator mTLS for
+Slack validation and directory lookup. The Worker uses it to read the credential
+for Compute. Both read the Provider without Secret reveal. Redeploy after rotation.
 
 If a Source still uses an earlier preview profile, withdraw it, delete it and
 enroll a replacement. OCC can remove those profiles but cannot use or update them.
@@ -216,7 +224,7 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
 
 ## GitHub App custody
 
-Give the API [operator access](#supply-the-gateway-credentials) through `operatorTls`.
+Configure [operator access](#supply-the-gateway-credentials) through `operatorTls`.
 Use a generated placement for the Agent's ready Namespace.
 
 ### Manage repositories in the Console
@@ -238,14 +246,13 @@ The JWT carries App-wide authority beyond the approved Provider URLs. OCC uses
 it to check installations and requests a temporary metadata-read token to list
 repositories. It revokes that token after use.
 
-The Worker checks GitHub again before activation. Mount a separate certificate
-and key at the Worker's `operatorTls` paths. A chart with only the API operator
-mount cannot supply them. Without Worker access, the API can list repositories
-but activation fails. A missing certificate or an outage alone leaves grants intact.
+The Worker checks GitHub again before activation. It uses the same operator
+identity to read the saved key. Missing access or an outage alone leaves
+grants intact.
 
 With reveal disabled you can verify a supplied key, register or rotate it and
 remove saved access. Checks that require the saved key fail. File-based Git and
-existing Provider renewal work without reveal or a Worker operator certificate. [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188)
+existing Provider renewal work without reveal. [OpenShell #6188](https://github.com/ai-openshell/openshell/issues/6188)
 could keep the key in OpenShell during discovery. It is optional and does not
 block Credential Design 1.0.
 
