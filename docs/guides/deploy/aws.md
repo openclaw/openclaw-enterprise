@@ -40,8 +40,15 @@ manage the cluster, use its existing infrastructure workflow.
   and the [controllers and webhooks](eks-openshell-setup.md#enable-console-workspace-files).
   Refresh the API and webhook addresses after both node groups join.
   EKS can change these addresses during setup.
-- Install cert-manager, Gateway API, Envoy Gateway and Agent Sandbox.
-  Verify allowed and denied traffic, certificate issuance and an encrypted
+- Install cert-manager, Gateway API, Envoy Gateway and Agent Sandbox on the
+  control pool. For EKS 1.36, we checked the release manifests for
+  [cert-manager 1.21.3](https://github.com/cert-manager/cert-manager/releases/tag/v1.21.3),
+  [Agent Sandbox 0.5.2](https://github.com/kubernetes-sigs/agent-sandbox/releases/tag/v0.5.2)
+  and [Envoy Gateway 1.10.0](https://github.com/envoyproxy/gateway/releases/tag/v1.10.0)
+  (includes Gateway API). We haven't run that combination on EKS.
+  If you use Helm, account for extra Jobs such as cert-manager's
+  `startupapicheck` in your network policies.
+- Verify allowed and denied traffic, certificate issuance and an encrypted
   volume mount.
 
 Keep the cluster name, ARN and Region for the next step. If you used the
