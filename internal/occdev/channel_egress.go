@@ -12,8 +12,6 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Read the chart's normal channel defaults and use the same settings in the
-// external Installation. Discovery belongs to local setup, not the worker.
 func (r *runner) channelEgressEnabled() (bool, error) {
 	switch r.env["OCC_DEVELOPMENT_CHANNEL_EGRESS"] {
 	case "", "0":
@@ -25,6 +23,19 @@ func (r *runner) channelEgressEnabled() (bool, error) {
 	}
 }
 
+func (r *runner) checkChannelEgressProfile(profile Profile) error {
+	enabled, err := r.channelEgressEnabled()
+	if err != nil {
+		return err
+	}
+	if enabled && (profile.ComputeDriver != "kubernetes" || profile.ControlPlane != "kubernetes") {
+		return fmt.Errorf("OCC_DEVELOPMENT_CHANNEL_EGRESS=1 requires the Kubernetes-only profile (compute=kubernetes, controlPlane=kubernetes)")
+	}
+	return nil
+}
+
+// Read the chart's normal channel defaults and use the same settings in the
+// external Installation. Discovery belongs to local setup, not the worker.
 func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *developmentState) (map[string]any, error) {
 	data, err := os.ReadFile(filepath.Join(r.opts.Repository, "deploy/helm/openclaw-enterprise/values.yaml"))
 	if err != nil {

@@ -14,9 +14,9 @@ selects OCC TokenService and native Credential Proxy delivery for dedicated Code
 - [Prepare your Linux host](local-kubernetes-tools.md). Check that your operator account can use Docker, pnpm and the Kubernetes tools.
 - Use an operator account with permission to create CredentialSources, Configurations, Agents, roles and bindings, and to update and operate the Agent. Channel setup separately requires Namespace Secret permissions.
 
-The local launcher prepares [managed channel egress](channel-egress.md), including
-the Envoy dependencies and matching network exclusions. After deploying a
-dedicated Codex Agent, you can [connect it to Slack](../integrations/channels.md).
+Local Kubernetes startup leaves [managed channel egress](channel-egress.md) off by
+default; set `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` to prepare matching network exclusions
+before you [connect a dedicated Codex Agent to Slack](../integrations/channels.md).
 
 ## 1. Prepare the quickstart files and select a matching release
 

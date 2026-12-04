@@ -232,8 +232,8 @@ Let the helper manage each stack through cleanup.
 
 ## Configure Slack channel egress
 
-Fresh Kubernetes-only startup checks dependencies and configures
-[channel egress](channel-egress.md#local-development) for either sandbox before Helm installation.
+Fresh Kubernetes-only startup leaves [channel egress](channel-egress.md#local-development)
+off by default; set `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` to configure it.
 
 Existing releases need [current inputs](local-k3d-image-upgrade.md#apply-installation-changes),
 the original backup and installed images. Before retrying or deploying Agents,

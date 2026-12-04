@@ -1105,6 +1105,7 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 		{"HTTPS without native routing", "none", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "")
 			state := kubernetesOnlyOpenShellState(t)
 			state.SandboxDriver = test.sandboxDriver
 			state.APIPort = 3100
@@ -1379,6 +1380,49 @@ func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
 	t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "invalid")
 	stateDir := filepath.Join(t.TempDir(), "should-not-create")
 	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", stateDir)
+	for _, tc := range []struct {
+		name         string
+		compute      string
+		controlPlane string
+		value        string
+		wantSubstr   string
+	}{
+		{"invalid on default", "", "", "invalid", "OCC_DEVELOPMENT_CHANNEL_EGRESS"},
+		{"invalid on docker", "docker", "", "true", "OCC_DEVELOPMENT_CHANNEL_EGRESS"},
+		{"opt-in on docker", "docker", "", "1", "Kubernetes-only profile"},
+		{"opt-in on compose", "kubernetes", "compose", "1", "Kubernetes-only profile"},
+		{"opt-in on kubernetes-only", "kubernetes", "kubernetes", "1", ""},
+	} {
+		t.Run("CheckDevelopmentProfile/"+tc.name, func(t *testing.T) {
+			for _, key := range []string{"OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_DATABASE_NAME"} {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			}
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", tc.compute)
+			t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", tc.controlPlane)
+			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", tc.value)
+			err := CheckDevelopmentProfile()
+			if tc.wantSubstr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSubstr, err)
+			}
+		})
+	}
+	t.Run("Up rejects opt-in on compose before policy load", func(t *testing.T) {
+		t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+		t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "compose")
+		t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
+		t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "1")
+		err := Up(context.Background(), Options{Repository: repositoryRoot(t), SandboxNetworkPolicyFile: "/nonexistent/policy.yaml", Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
+		if err == nil || !strings.Contains(err.Error(), "Kubernetes-only profile") {
+			t.Fatalf("expected channel egress profile error, got %v", err)
+		}
+	})
 	err := upK3d(context.Background(), Options{Repository: repositoryRoot(t), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}, "none", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_CHANNEL_EGRESS") {
 		t.Fatalf("expected OCC_DEVELOPMENT_CHANNEL_EGRESS validation error, got %v", err)
@@ -1421,5 +1465,18 @@ func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
 	wantCIDRs := []any{"10.42.0.0/24", "10.43.0.0/16", "172.30.42.3/32"}
 	if !reflect.DeepEqual(egress["excludedCidrs"], wantCIDRs) {
 		t.Fatalf("excludedCidrs = %#v, want %#v", egress["excludedCidrs"], wantCIDRs)
+	}
+	rawInstallation, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installation map[string]any
+	if err := yaml.Unmarshal(rawInstallation, &installation); err != nil {
+		t.Fatal(err)
+	}
+	runtimeCfg := installation["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)["runtime"].(map[string]any)
+	instEgress, ok := runtimeCfg["channelEgress"].(map[string]any)
+	if !ok || instEgress["gatewayName"] != "openclaw-channel-egress" || !reflect.DeepEqual(instEgress["excludedCidrs"], wantCIDRs) {
+		t.Fatalf("expected installation.yaml runtime.channelEgress with gatewayName and excludedCidrs=%#v, got %#v", wantCIDRs, runtimeCfg["channelEgress"])
 	}
 }
