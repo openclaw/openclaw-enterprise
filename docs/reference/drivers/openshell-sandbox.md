@@ -99,6 +99,8 @@ Sandbox processes as the workload identity, normally `10001:10001`.
 
 The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
+A default rule that reaches a model credential host must name that host exactly
+and list the port in `ports`; otherwise deploying an Agent with that model credential is refused.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
 

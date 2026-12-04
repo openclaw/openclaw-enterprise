@@ -81,6 +81,9 @@ equal the ceiling entry's text: a symlink or alternate interpreter path is a
 different executable, and a glob in the ceiling delegates only that same glob.
 OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
 and its ancestors, so a `/**` rule covers every process in the Sandbox.
+OpenShell records each executable's content at its first connection and refuses every
+connection from an executable replaced at the same path, and from its children, until the
+Sandbox restarts or the original content is restored.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
