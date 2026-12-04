@@ -11,30 +11,12 @@ protected egress implementation. Use [Credential Design 1.0](https://github.com/
 
 ## Check useful Git work
 
-From the repository root, use a Node.js version supported by [the workspace](../../package.json), Git, OpenSSL, matching installed
-workspace dependencies, and an owned disposable PostgreSQL fixture. Follow the
-[prepared PostgreSQL setup](./postgresql.md#revision-worker-tests). Inside its
-cleanup-trapped subshell, replace the `run-tests` command with these commands.
-Each case copies the migrated template and runs as the limited application role.
-Clearing stale overrides ensures it uses this run's prepared database:
-
-```sh
-node scripts/ci/prepare.ts --lane postgres-application \
-  --file tests/integration/postgres-external-protected-git.test.ts \
-  --state "$PG_RUN_DIR/state.json" --github-env "$PG_RUN_DIR/test.env"
-env -u OCC_TEST_DATABASE_URL -u OPENCLAW_ENTERPRISE_CI_STATE \
-  -u OPENCLAW_ENTERPRISE_CI_PREFIX node --env-file="$PG_RUN_DIR/test.env" --test \
-  tests/integration/postgres-external-protected-git.test.ts
-```
-
-Require every selected case to pass without skips. The installation journeys fetch a
-previously absent object, push a new commit, create and update a PR, then push a
-second distinct commit to the same branch. They read the same PR through the
-authorized API route and compare its head ref with the exact commit in the real
-bare origin. They also require rejection of a provider-protected ref and fresh
-Git denial after withdrawal, with no issuance or workload traffic, while the same token
-still works directly at the controlled provider. Git and PostgreSQL are real;
-the installed external Driver, workload, placement and GitHub API are fixtures.
+The [previous-release procedure](https://github.com/openclaw/openclaw-enterprise/blob/b206e5f876e875be91186b0f9afd6b0134dcb260/docs/testing/protected-repository-custody.md#check-useful-git-work)
+covers the retired external protected Git suite. Its cases fetched a new
+object, pushed two commits, and checked the pull request head against the
+bare repository. They also checked that withdrawal denied fresh Git requests
+before dispatch. Git and PostgreSQL were real. The Driver, workload,
+placement and GitHub API were fixtures.
 
 The `git-write` journey admits one repository grant with a single draft pull request
 for online authorization. The installed sender pushes the granted ref; OCC refuses
