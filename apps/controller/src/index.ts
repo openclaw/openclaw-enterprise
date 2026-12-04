@@ -1257,7 +1257,12 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ) {
       throw dependencyUnavailable();
     }
-    return { allowed: decision.allowed, restricted: decision.evidence.restrictionIds.length > 0 };
+    return {
+      allowed: decision.allowed,
+      restricted: decision.evidence.restrictionIds.length > 0,
+      reason: decision.reason,
+      evidence: decision.evidence,
+    };
   }
 
   async function callerMay(
@@ -1641,6 +1646,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     const params = request.params as Record<string, unknown>;
     if (
       Object.keys(request.query as Record<string, unknown>).length > 0 &&
+      operation.operationId !== "listGitHubAppInstallations" &&
+      operation.operationId !== "listGitHubAppRepositories" &&
       operation.operationId !== "listRepositoryOptions" &&
       operation.operationId !== "listAgentRepositoryOptions" &&
       operation.operationId !== "getAgentDeploymentRuntimeLogs" &&
@@ -1958,6 +1965,38 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         extraLevelBelow === undefined
           ? undefined
           : `/${extraLevelBelow.map(jsonPointer).join("/")}`,
+      );
+    }
+
+    // TODO(#8063): Remove when discovery and live Agent admission ship together.
+    // Never interpret an explicit installation choice as configured Git access.
+    const access = body?.repositoryAccess;
+    if (
+      operation.action.startsWith("openclaw.credential_clients.github_app.") ||
+      (operation.operationId === "createCredentialClient" && body && "installations" in body) ||
+      (operation.operationId === "createCredentialSource" &&
+        body?.type === "github-app-installation" &&
+        "installationId" in body) ||
+      (access && typeof access === "object" && "githubInstallationId" in access) ||
+      ((operation.operationId === "listRepositoryOptions" ||
+        operation.operationId === "listAgentRepositoryOptions") &&
+        Object.keys(request.query as object).length > 0)
+    ) {
+      const resource = operationTarget(operation, installationId, params);
+      const action = operation.iamAction;
+      const decision = await callerDecision(context.actorId, action, resource);
+      if (!decision.allowed) {
+        throw new AuthorizationDeniedError(
+          decision.reason,
+          decision.evidence,
+          { action, resource },
+          context.actorId,
+        );
+      }
+      throw failure(
+        503,
+        "DEPENDENCY_UNAVAILABLE",
+        "GitHub App discovery is unavailable on this controller.",
       );
     }
 

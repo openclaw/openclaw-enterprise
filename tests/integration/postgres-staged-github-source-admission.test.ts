@@ -25,7 +25,10 @@ import {
 } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import {
+  bindGitHubApp,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
@@ -579,6 +582,10 @@ test(
       selectedTokenService.id,
       storeIdentity,
     );
+    const githubApp = {
+      registry: runtime.repositoryRegistry,
+      repositoryNetworkPolicyCeiling: runtime.installation.repositoryNetworkPolicyCeiling ?? [],
+    };
     const owner = new OCCTokenServiceDriver(
       selectedTokenService.id,
       controller.installation.id,
@@ -593,13 +600,15 @@ test(
         refreshCodexOAuthGrant,
       ),
       { apiOrigin, ca: tls.ca, clock },
-      {
-        registry: runtime.repositoryRegistry,
-        repositoryNetworkPolicyCeiling: runtime.installation.repositoryNetworkPolicyCeiling ?? [],
-      },
+      githubApp,
     );
     nativeController.registerDriver(owner);
     nativeController.selectDriver("token_service", owner.id);
+    bindGitHubApp(nativeController, owner, githubApp, {
+      apiOrigin,
+      ca: tls.ca,
+      clock,
+    });
     nativeController.registerDriver(runtime.computeDriver);
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
@@ -3370,6 +3379,33 @@ test(
       0,
     );
 
+    const sourceRequest = {
+      type: "github-app-installation" as const,
+      namespaceId,
+      credentialClientId: clientId,
+      deployment: false,
+      scope: {
+        appId: fixtureAppId,
+        installationId: fixtureInstallationId,
+        repositories: [{ repository: "org-a/app" }],
+        permissions,
+      },
+    };
+    // A direct caller cannot invent an ID to bypass the owner lookup or exceed the Namespace grant.
+    for (const scope of [
+      {
+        ...sourceRequest.scope,
+        repositories: [{ repository: "org-a/app", repositoryId: fixtureRepositoryId }],
+      },
+      { ...sourceRequest.scope, permissions: { ...permissions, contents: "write" } },
+    ]) {
+      await assert.rejects(
+        owner.createSource({ ...sourceRequest, name: "Unapproved scope", scope }, t.signal),
+        { name: "TokenServiceSourceInputError" },
+      );
+    }
+    assert.equal(github.trace.length, traceCountBeforeOutsideCeiling);
+
     // Defense-in-depth: if GET /app/installations matches the pinned ceiling owner "org-a" but
     // POST /access_tokens unexpectedly returns "org-b/app", TokenService rejects the token and
     // attempts best-effort revocation without persisting custody—even if revocation fails.
@@ -3410,11 +3446,8 @@ test(
         () =>
           unexpectedOwner.createSource(
             {
-              type: "github-app-installation",
-              namespaceId,
+              ...sourceRequest,
               name: `Unexpected repo reply ${revokeStatus}`,
-              clientId,
-              repositoryRefs: ["app"],
             },
             t.signal,
           ),
@@ -6102,7 +6135,7 @@ test(
         namespaceId,
         name: "Migrated narrowed GitHub Source",
         type: "github-app-installation",
-        clientId,
+        credentialClientId: clientId,
         ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "ready",
@@ -6171,7 +6204,7 @@ test(
         namespaceId,
         name: "ConfigMap-withheld-PR GitHub Source",
         type: "github-app-installation",
-        clientId,
+        credentialClientId: clientId,
         ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "ready",
@@ -6390,7 +6423,7 @@ test(
         namespaceId,
         name: "ConfigMap-withheld-PR GitHub Source bound to a running Agent",
         type: "github-app-installation",
-        clientId,
+        credentialClientId: clientId,
         ownerCapability: "token_service",
         tokenServiceInstanceId: instanceId,
         state: "ready",

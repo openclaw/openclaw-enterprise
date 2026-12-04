@@ -682,10 +682,10 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
       namespaceId: namespace.id,
       name: "External OAuth account",
       connectionTemplateId: jsonString(templateData.id),
+      credentialClientId: jsonString(jsonObject(client.data).id),
       consent: {
         kind: "connection_template",
         version: Number(jsonObject(templateData.current).version),
-        oauthClientId: jsonString(jsonObject(client.data).id),
         ownerPrincipalId: fixture.principal.id,
       },
       grant: {

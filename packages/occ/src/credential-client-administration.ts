@@ -4,6 +4,7 @@ import {
   validateOAuthUrl,
   type AuditEvent,
   type CredentialClient,
+  type GitHubAppRegistration,
   type OAuthClient,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -65,6 +66,7 @@ interface CredentialClientAdministrationDependencies {
     "read" | "transact" | "requireIndependentMutation"
   >;
   readonly authority: Pick<ControllerAuthority, "authorize">;
+  readonly githubAppRegistration: () => GitHubAppRegistration | undefined;
   readonly tokenServiceDriver: (expectedInstanceId?: string) => TokenServiceDriver;
   readonly tokenServiceInstanceId: () => string;
   readonly tokenServiceTimeoutMs: number;
@@ -76,6 +78,7 @@ export function createCredentialClientAdministration({
   installationId,
   transactions,
   authority,
+  githubAppRegistration,
   tokenServiceDriver,
   tokenServiceInstanceId,
   tokenServiceTimeoutMs,
@@ -144,7 +147,7 @@ export function createCredentialClientAdministration({
       if (!isNonEmptyString(input.privateKey)) {
         throw new ConnectionTemplateValidationError("privateKey", "Provide the App private key.");
       }
-      const registration = selected.githubAppRegistration;
+      const registration = githubAppRegistration();
       if (!registration) {
         throw new ResourceStateConflictError(
           "Configure the GitHub repository registry before registering an App.",
