@@ -6,12 +6,82 @@ import { setImmediate } from "node:timers/promises";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import { AuditCaptureObserver } from "../../packages/occ/src/audit-capture-observer.ts";
+import { ProtectedChatOutput } from "../../apps/controller/src/http/protected-chat-output.ts";
+import type { AuditEvent, AgentRevision } from "../../packages/contracts/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { listen } from "../helpers/listen.ts";
 import { waitUntil, within } from "../helpers/wait-for.ts";
+
+test("HTTP capture keeps a committed Namespace policy when an older lookup finishes later", async (t) => {
+  const stale = { version: "before", enabled: false };
+  const pending = Promise.withResolvers<typeof stale>();
+  const received: AuditEvent[] = [];
+  let started = false;
+  const options = {
+    load: () => {
+      started = true;
+      return pending.promise;
+    },
+    startup: async () => {
+      throw new Error("unexpected installation lookup");
+    },
+    deliver: (event: AuditEvent) => {
+      received.push(event);
+    },
+    loss: () => {},
+    failure: () => {},
+  };
+  const observer = new AuditCaptureObserver(options);
+  t.after(() => observer.close());
+  const namespaceId = `ns_${randomUUID()}`;
+  const request: AuditEvent = {
+    id: `aud_${randomUUID()}`,
+    namespaceId,
+    installationId: `ins_${randomUUID()}`,
+    resource: { kind: "agent", id: `agt_${randomUUID()}`, namespaceId },
+    kind: "runtime_activity",
+    action: "agent.message.received",
+    outcome: "success",
+    actorId: "unresolved",
+    occurredAt: new Date().toISOString(),
+  };
+  const secret = randomUUID();
+  const observe = () =>
+    observer.observe(request, [{ kind: "message_input", value: "short test prompt" }], secret);
+  observe();
+  assert.ok(started, "the older lookup must be pending");
+  observer.rememberNamespace(namespaceId, {
+    version: "after",
+    enabled: true,
+    maxItemBytes: 1024,
+    capacityBytes: 8192,
+    contentRetentionDays: 1,
+  });
+  // An outstanding response may still arrive even after the lookup is cancelled.
+  pending.resolve(stale);
+  await setImmediate();
+  observe();
+  const item = received.at(-1)?.content?.[0];
+  assert.equal(item?.capturePolicyVersion, "after");
+  assert.equal(item?.status, "captured");
+});
+
+test("HTTP capture does not present a text choice alone as a complete mixed-choice stream", () => {
+  const capture = new ProtectedChatOutput(4096);
+  const choices = [
+    { index: 0, delta: { content: "first answer" } },
+    { index: 1, delta: { tool_calls: [{ index: 0, function: { name: "lookup" } }] } },
+  ];
+  capture.push(Buffer.from(`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`));
+  const result = capture.finish(true);
+  assert.ok(
+    !result.available || ("partial" in result && result.partial === true),
+    "a choice without observable text must be marked partial or unavailable",
+  );
+});
 
 // Real Fastify, authentication and native IAM admission. No runtime completion is simulated.
 test("HTTP chat authenticates and authorizes the exact Agent before reporting unavailable revisions", async (t) => {
