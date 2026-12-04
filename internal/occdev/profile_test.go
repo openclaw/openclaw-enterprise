@@ -116,9 +116,9 @@ func TestChooseDownStack(t *testing.T) {
 		"kubernetes control plane selects kubernetes":                   {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "kubernetes"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
 		"kubernetes control plane with compose options":                 {env: map[string]string{"OCC_DEVELOPMENT_CONTROL_PLANE": "kubernetes"}, composeOptions: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
 		"openshell selects kubernetes":                                  {env: map[string]string{"OCC_DEVELOPMENT_SANDBOX_DRIVER": "openshell"}, want: Profile{"kubernetes", "kubernetes", "openshell"}, reason: downKubernetesSelected},
-		"state directory selects kubernetes without recorded state":     {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
-		"state directory with compose control plane selects kubernetes": {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s", "OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}, want: Profile{"kubernetes", "compose", "none"}, reason: downKubernetesSelected},
-		"state directory with compose options selects kubernetes":       {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, composeOptions: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downKubernetesSelected},
+		"state directory selects kubernetes without recorded state":     {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downStateDirectorySelected},
+		"state directory with compose control plane selects kubernetes": {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s", "OCC_DEVELOPMENT_CONTROL_PLANE": "compose"}, want: Profile{"kubernetes", "compose", "none"}, reason: downStateDirectorySelected},
+		"state directory with compose options selects kubernetes":       {env: map[string]string{"OCC_DEVELOPMENT_STATE_DIRECTORY": "/tmp/my-k8s"}, composeOptions: true, want: Profile{"kubernetes", "kubernetes", "none"}, reason: downStateDirectorySelected},
 	} {
 		t.Run(name, func(t *testing.T) {
 			consulted := false

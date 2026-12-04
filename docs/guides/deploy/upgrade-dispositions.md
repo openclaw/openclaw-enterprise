@@ -27,8 +27,11 @@ goal. If you already clicked **Resume**, check the outcome in the chat
 without sending the command.
 
 On OpenShell, a controller that predates credential routes for every process in
-the Sandbox cannot configure or withdraw a revision that names `/**`. Before
-rolling back to it, stop the Agents deployed after the upgrade.
+the Sandbox cannot configure or withdraw a revision that names `/**`. Sandbox
+policies already applied stay as they are. A Source update fails for every
+Agent that shares the Source, and a withdrawal is accepted but not applied
+until the controller is upgraded again. Before rolling back to it, stop the
+Agents deployed after the upgrade.
 
 | Surface                                                | Disposition                                         | Upgrade behavior                                                                                                                                                                                                                                                                                                               | Required operator action                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
