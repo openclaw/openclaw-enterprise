@@ -61,6 +61,12 @@ The launcher installs PostgreSQL and OCE, without OpenShell, on pinned K3s in
 It prepares [routing prerequisites](workspace-routing.md#requirements)
 and matching Helm/Installation settings before bootstrap.
 
+With Kubernetes Compute, `occ dev up` enables both [Plugin Drivers](../../reference/drivers/plugin-bundled.md).
+For a Dedicated Agent, the Console shows the catalog for the selected Harness.
+OpenClaw offers Google Workspace and Slack. Codex uses the OpenAI curated catalog.
+Choose [plugins for each Agent](../../reference/agent-plugins.md) and configure
+the credentials and network access they need.
+
 Before bootstrapping, startup checks the Codex `0.164.0` sandbox with
 its exact imported runtime image. If the node's `RuntimeDefault` blocks it, the
 launcher derives a [reviewed profile](codex-sandbox.md) from the node's actual
@@ -118,7 +124,7 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=none
 ```
 
 Expect `Control plane: Compose` and `Compute Driver: Kubernetes`. PostgreSQL,
-OCC, and its worker run in Compose; Agents run in k3d. This profile includes both default Presets, the Codex Plugin Driver,
+OCC, and its worker run in Compose; Agents run in k3d. This profile includes the default Presets
 and the same Codex seccomp preparation, but not the Kubernetes-only browser
 endpoint, private workspace routing, or repository service. Dedicated Codex
 requires [hybrid private routing](local-compose-kubernetes.md), configured
@@ -258,8 +264,6 @@ For Credential Design 1.0, configure the OpenShell Backend and Sandbox without
 the retired Gateway or Refresh Driver selections. Select TokenService and native
 Credential Proxy delivery, then [register and bind a Source](deploy-first-agent.md#1-select-or-register-the-model-credential).
 See [credential implementation status](../../reference/credential-sources.md#implementation-status).
-
-The profile supports [managed Codex plugins](../../reference/agent-plugins.md).
 
 The Kubernetes-only OpenShell Gateway requires TLS, mTLS and authentication.
 Static-inference enforcement is separate and off by default; it is not required
