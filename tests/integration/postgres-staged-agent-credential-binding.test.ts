@@ -1571,7 +1571,7 @@ test(
     const credentialDeliveryRegistration = runtime.credentialDeliveryRegistration;
     assert.ok(credentialDeliveryRegistration);
     const sandbox = credentialDeliveryRegistration.require("sandbox");
-    const proxy = credentialDeliveryRegistration.require("credential_proxy_delivery");
+    const proxy = credentialDeliveryRegistration.require("credential_proxy");
     assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
     assert.equal(sandbox, runtime.sandboxDriver);
     const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
@@ -1617,7 +1617,7 @@ test(
       await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
       instanceId,
     );
-    assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
+    assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
     const pluginDriver = new OCCPluginDriver();
     nativeController.installPluginDrivers([pluginDriver]);
     const nativeApp = createApp(nativeController);
@@ -3736,10 +3736,10 @@ test(
             namespaceId,
             name: "Box Linear Direct OAuth",
             connectionTemplateId: linearTemplateId,
+            credentialClientId: linearOAuthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: linearOAuthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -3840,7 +3840,7 @@ test(
             endpoints: fullEndpoints,
           }),
         );
-        const boxProxy = box.controller.selectedDriver("credential_proxy_delivery");
+        const boxProxy = box.controller.selectedDriver("credential_proxy");
         assert.ok(boxProxy instanceof StrandsBoxCredentialProxyDriver);
         await request(
           "PATCH",
@@ -4577,14 +4577,8 @@ test(
         );
         const defaultOpenShellApp = createApp(defaultOpenShellController);
 
-        let lastAdmittedTemplates:
-          | ReadonlyMap<string, { readonly templateId: string; readonly version: number }>
-          | undefined;
         const admissionController = buildStagedController({
-          supportsCredentialDeployment: ({ templates }) => {
-            lastAdmittedTemplates = templates;
-            return true;
-          },
+          supportsCredentialDeployment: () => true,
         });
         assert.equal(
           await admissionController.activateTokenServiceInstance(owner.id, storeIdentity),
@@ -4702,10 +4696,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Billing OAuth Direct Source",
             connectionTemplateId: billingTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: billingTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4816,10 +4810,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Plugin-Only OAuth Source",
             connectionTemplateId: pluginOnlyOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: pluginOnlyOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4859,10 +4853,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Unverified OAuth Source",
             connectionTemplateId: unverifiedOAuthTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: unverifiedOAuthTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -4939,10 +4933,10 @@ test(
             namespaceId: directNamespaceId,
             name: "MCP Discovery Source",
             connectionTemplateId: mcpTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: 1,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -6022,8 +6016,6 @@ test(
         const admittedOpenClaw = (
           await directRequest("POST", `${directBase}/agents/${openclawAgent.id}/deploy`, {}, 202)
         ).data;
-        assert.equal(lastAdmittedTemplates?.get(crmSource.id)?.version, 2);
-        assert.equal(lastAdmittedTemplates?.get(billingSource.id)?.version, 2);
         const storedOpenClaw = await state.read((view) =>
           view.revisions.findRevision(directNamespaceId, openclawAgent.id, admittedOpenClaw.id),
         );
@@ -6504,10 +6496,10 @@ test(
             namespaceId: directNamespaceId,
             name: "Ledger OAuth Direct Source",
             connectionTemplateId: ledgerTemplate.id,
+            credentialClientId: oauthClient.id,
             consent: {
               kind: "connection_template",
               version: ledgerTemplate.current.version,
-              oauthClientId: oauthClient.id,
               ownerPrincipalId: principal.id,
             },
             grant: {
@@ -6633,7 +6625,7 @@ test(
             destination: jsonLineDestination(deliveryLogs),
           }),
         });
-        const openShellProxy = openShellController.selectedDriver("credential_proxy_delivery");
+        const openShellProxy = openShellController.selectedDriver("credential_proxy");
         const sourceRevisionResolver = Reflect.get(
           openShellProxy as object,
           "sourceRevisionResolver",
@@ -7281,7 +7273,7 @@ test(
             };
             const config = stockBoxInstallation({ agentGrants: [agentGrant] });
             const other = await loadInstallationFile(race, config);
-            const capability = "credential_proxy_delivery";
+            const capability = "credential_proxy";
             const replacement = other?.credentialDeliveryRegistration?.require(capability);
             assert.ok(replacement);
             nativeController.registerDriver(replacement);
@@ -7332,7 +7324,7 @@ test(
           });
 
           // The same app admits the same request once the original delivery pair is restored.
-          assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
           const revision = await deploy(agent.id, codexRoute);
           assert.equal((await deploymentEffects(source.id, agent)).work, 1);
           assert.deepEqual(revision.harness.configuration, {

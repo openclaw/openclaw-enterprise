@@ -15,14 +15,15 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientDisplayName,
   CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
   CredentialSourceReference,
-  CredentialSourceSecrets,
-  CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
+  GitHubApiLimits,
+  GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
   RevisionHarnessSchema,
@@ -39,6 +40,7 @@ import {
   RepositoryBindingSelectionSchema,
   RepositoryBindingSelectionsSchema,
   RepositoryAccessSchema,
+  RepositoryReview,
   RevisionId,
   RequestId,
   ResourceKindSchema,
@@ -371,42 +373,6 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   { additionalProperties: false },
 );
 
-const CredentialSourceFieldSchema = Type.Object(
-  {
-    name: Type.String({ minLength: 1 }),
-    required: Type.Boolean(),
-    description: Type.Optional(Type.String()),
-    issuerRotated: Type.Optional(Type.Boolean()),
-  },
-  { additionalProperties: false },
-);
-
-const CredentialSourceCatalogSchema = Type.Object(
-  {
-    type: CredentialSourceType,
-    config: Type.Array(CredentialSourceFieldSchema),
-    secrets: Type.Array(CredentialSourceFieldSchema),
-    rotation: Type.Union([Type.Literal("none"), Type.Literal("external"), Type.Literal("refresh")]),
-    deviceAuthorization: Type.Optional(
-      Type.Object({ harnessId: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
-    ),
-    harnessAuth: Type.Optional(
-      Type.Object(
-        {
-          modelProvider: Type.String({ minLength: 1 }),
-          loginMode: Type.Union([
-            Type.Literal("api_key"),
-            Type.Literal("codex_pat"),
-            Type.Literal("chatgptAuthTokens"),
-          ]),
-        },
-        { additionalProperties: false },
-      ),
-    ),
-  },
-  { additionalProperties: false },
-);
-
 const InstallationPluginDiscoverySchema = Type.Object(
   { credential: PluginDiscoveryCredentialSchema },
   { additionalProperties: false },
@@ -418,12 +384,6 @@ const InstallationCapabilitiesSchema = Type.Object(
     deviceAuthorization: Type.Optional(Type.Literal(true)),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
-    ),
-    credentialSources: Type.Optional(
-      Type.Object(
-        { types: Type.Array(CredentialSourceCatalogSchema) },
-        { additionalProperties: false },
-      ),
     ),
     agentProvisioning: Type.Optional(
       Type.Object(
@@ -770,8 +730,7 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    description:
-      "Source admission or owner status. For protected sources, ready does not attest an installed enforcing Sandbox; current supervisor evidence is checked separately. Never contains credential values.",
+    description: "Source admission or owner status. This field contains no credential values.",
   },
 );
 
@@ -891,7 +850,6 @@ export const OAuthCredentialSourceSchema = Type.Union([
   ),
 ]);
 
-const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
@@ -932,47 +890,6 @@ export const CredentialSourceSchema = Type.Union([
   Type.Object(GitHubAppInstallationCredentialSourceSchema.properties, {
     additionalProperties: false,
   }),
-]);
-
-const LegacyCredentialSourceSchema = Type.Object(
-  {
-    id: CredentialSourceId,
-    namespaceId: NamespaceId,
-    name: Name,
-    type: CredentialSourceType,
-    ownerCapability: Type.Union([
-      Type.Literal("credential_gateway"),
-      Type.Literal("credential_proxy"),
-    ]),
-    config: CredentialSourceConfig,
-    egress: Type.Optional(
-      Type.Object(
-        {
-          adoption: Type.Union([
-            Type.Literal("live"),
-            Type.Literal("prepared"),
-            Type.Literal("credential_free"),
-          ]),
-          retention: Type.Literal("none"),
-        },
-        {
-          additionalProperties: false,
-          description:
-            "Protected live static, eligible prepared, or explicitly credential-free metadata access. Each profile requires its own grant; missing material never selects credential-free access. Runtime readiness requires current authenticated supervisor evidence.",
-        },
-      ),
-    ),
-    secrets: CredentialSourceSecrets,
-    state: CredentialSourceState,
-    ref: CredentialSourceReference,
-    status: Type.Optional(CredentialSourceStatusSchema),
-  },
-  { additionalProperties: false },
-);
-
-const CredentialSourceResultSchema = Type.Union([
-  CredentialSourceSchema,
-  LegacyCredentialSourceSchema,
 ]);
 
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
@@ -1332,6 +1249,20 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
+    githubSelection: Type.Optional(
+      Type.Object(
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          apiLimits: Type.Optional(GitHubApiLimits),
+          review: RepositoryReview,
+        },
+        {
+          additionalProperties: false,
+          description:
+            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+        },
+      ),
+    ),
     githubAccess: Type.Optional(
       Type.Object(
         {
@@ -1343,7 +1274,7 @@ export const RepositoryOptionSchema = Type.Object(
         {
           additionalProperties: false,
           description:
-            "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+            "Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
         },
       ),
     ),
@@ -1435,7 +1366,7 @@ export const SecretDetailResponse = Type.Object(
 );
 
 export const CredentialSourceResponse = Type.Object(
-  { data: CredentialSourceResultSchema, meta: Meta },
+  { data: CredentialSourceSchema, meta: Meta },
   {
     $id: "CredentialSourceResponse",
     additionalProperties: false,
@@ -1454,7 +1385,7 @@ export const CredentialWithdrawalSchema = Type.Object(
     credentialSourceId: CredentialSourceId,
     state: Type.Union([Type.Literal("pending"), Type.Literal("revoked")], {
       description:
-        "`revoked` only after the Credential Gateway confirms that the Agent revision's placeholders no longer resolve.",
+        "`revoked` only after Compute confirms that the Agent revision can no longer use the Source.",
     }),
     requestedBy: Type.String({
       minLength: 1,
@@ -1468,7 +1399,7 @@ export const CredentialWithdrawalSchema = Type.Object(
       Type.String({
         pattern: "^[A-Z0-9_]{1,64}$",
         description:
-          "Reason code of the worker's most recent attempt, for example `CREDENTIAL_WITHDRAWAL_PENDING` while the gateway has not confirmed revocation.",
+          "Reason code of the worker's most recent attempt, for example `CREDENTIAL_WITHDRAWAL_PENDING` while Compute has not confirmed revocation.",
       }),
     ),
     lastAttemptAt: Type.Optional(Type.String({ format: "date-time" })),
@@ -1486,7 +1417,7 @@ export const CredentialWithdrawalResponse = Type.Object(
 );
 
 export const CredentialSourceListResponse = Type.Object(
-  { data: Type.Array(CredentialSourceResultSchema), meta: Meta },
+  { data: Type.Array(CredentialSourceSchema), meta: Meta },
   { additionalProperties: false },
 );
 
@@ -1607,6 +1538,23 @@ export const RepositoryOptionListResponse = Type.Object(
     meta: Type.Object(
       {
         ...Meta.properties,
+        githubInstallations: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                githubAppClientId: CredentialClientId,
+                clientName: CredentialClientDisplayName,
+                githubInstallationId: GitHubNumericId,
+                accountLogin: Name,
+              },
+              { additionalProperties: false },
+            ),
+            {
+              description:
+                "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
+            },
+          ),
+        ),
         notConfigured: Type.Optional(
           Type.Literal(true, {
             description:
@@ -1643,6 +1591,11 @@ export const RepositoryRevisionStateSchema = Type.Object(
     ),
     deadlineWallMs: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     bindings: RepositoryBindingSelectionsSchema,
+    grants: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description: "Git repository names and access frozen for this Source-backed revision.",
+      }),
+    ),
   },
   { additionalProperties: false },
 );

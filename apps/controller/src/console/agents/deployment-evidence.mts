@@ -26,6 +26,7 @@ type Outcome = ReturnType<typeof deploymentOutcome>;
 export interface DeploymentContext {
   request(path: string, options?: RequestOptions & { readOnly?: true }): Promise<unknown>;
   isCurrent(): boolean;
+  listedAsFailed?(id: string): boolean;
   onExpired(): void;
   onResume?(resume: () => void): void;
   /**
@@ -257,9 +258,29 @@ function deploymentProgress(record: Deployment) {
 
 export const DEPLOYMENT_POLL_MS = 5000;
 
+// A disagreement is local to the accepted record, unlike an HTTP refusal that can
+// still revoke a newer read. Check it only after the reader's generation guards.
+const historyMismatch = new Error(
+  "The deployment record disagrees with the version history. Refresh to check again.",
+);
+
+function deploymentReadMessage(error: unknown) {
+  return error === historyMismatch ? historyMismatch.message : message(error);
+}
+
+function needsFailureRead(record: Deployment | null, loading: boolean, error: unknown) {
+  if (record) {
+    return record.status !== "failed";
+  }
+  return loading || (error !== null && transientReadError(error));
+}
+
 // A read failure that a later read can clear: no answer (a network error), a timeout, a rate
 // limit or a server error. A refusal or a missing record is an answer, and polling stops on it.
 function transientReadError(error: unknown) {
+  if (error === historyMismatch) {
+    return false;
+  }
   const { status } = requestFailure(error);
   return status === undefined || status < 400 || status >= 500 || status === 408 || status === 429;
 }
@@ -463,6 +484,10 @@ export function createDeploymentStatusPanel(
       }
       if (statusResult.status === "fulfilled") {
         if (!verifiedRecord && startedRecord === recordGeneration) {
+          if (statusResult.value.status !== "failed" && context.listedAsFailed?.(revision.id)) {
+            invalidate(historyMismatch);
+            return;
+          }
           if (
             lastRecord?.status !== statusResult.value.status ||
             deploymentPending(statusResult.value.status)
@@ -588,7 +613,7 @@ export function createDeploymentStatusPanel(
 
   function renderStatus() {
     if (error && !record) {
-      return statusBlock("danger", null, message(error));
+      return statusBlock("danger", null, deploymentReadMessage(error));
     }
     if (!record) {
       return element("p", { className: "muted" }, "Deployment status has not loaded.");
@@ -684,7 +709,8 @@ export function createDeploymentStatusPanel(
           repositoryAccess?.message,
         ].join("/");
     const readerRefresh = !polling;
-    if (evidence !== previousEvidence || (readerRefresh && error)) {
+    // Clearing a stale record before its replacement arrives should not open a folded panel.
+    if ((record || error) && (evidence !== previousEvidence || (readerRefresh && error))) {
       const late = previousEvidence === undefined && pageShown();
       // Routine polls preserve the reader's disclosure choice, including recovery from a
       // failed read and a pending cleanup's progress after a final outcome. A terminal result
@@ -814,6 +840,12 @@ export function createDeploymentStatusPanel(
   // It is not a user refresh of an unsuccessful read.
   return Object.assign(section, {
     invalidate,
+    recheckFailure() {
+      if (needsFailureRead(record, loading, error)) {
+        invalidate(null);
+        void loadStatus(false, true);
+      }
+    },
     showLoadingDetails(previousHeight: number) {
       // Only the loading row holds the old panel's space. The first response
       // replaces it, so the new record measures its own height.
@@ -878,7 +910,7 @@ export function createVersionDeploymentEvidence(
     operateAllowed,
     isCurrentVersion,
     onRecord,
-    onRefused,
+    onInvalidRecord,
     onFreshRecord,
     hasVisibleReadError = () => false,
   }: {
@@ -888,7 +920,7 @@ export function createVersionDeploymentEvidence(
     hasVisibleReadError?: (cause: unknown) => boolean;
     // Each record this panel shows, read here or handed over by the page.
     onRecord: (record: Deployment) => void;
-    onRefused: (cause: unknown) => void;
+    onInvalidRecord: (cause: unknown) => void;
     onFreshRecord: (record: Deployment) => void;
   },
 ) {
@@ -901,7 +933,7 @@ export function createVersionDeploymentEvidence(
   // record names its outcome without repeating the error text (finding 2368).
   let failureShownAbove = false;
   // A shared read that never settles must not leave this panel loading.
-  const sharedTimer = shared ? setTimeout(release, DEPLOYMENT_POLL_MS) : undefined;
+  let sharedTimer = shared ? setTimeout(release, DEPLOYMENT_POLL_MS) : undefined;
   const diagnostics = createVersionDiagnostics(
     context,
     path,
@@ -927,6 +959,11 @@ export function createVersionDeploymentEvidence(
     try {
       const next = await readDeployment(context, path, revision.id);
       if (context.isCurrent() && started === generation) {
+        if (next.status !== "failed" && context.listedAsFailed?.(revision.id)) {
+          fail(historyMismatch);
+          onInvalidRecord(historyMismatch);
+          return;
+        }
         status = next;
         fresh = next;
       }
@@ -942,7 +979,7 @@ export function createVersionDeploymentEvidence(
         // A shared success can render while this read is pending. Its generation
         // must not suppress a definitive refusal for the same immutable revision.
         fail(cause);
-        onRefused(cause);
+        onInvalidRecord(cause);
       } else if (started === generation) {
         status = null;
         error = cause;
@@ -976,6 +1013,22 @@ export function createVersionDeploymentEvidence(
     render();
     diagnostics.render();
     onRecord(next);
+  }
+
+  function clearRecord() {
+    generation += 1;
+    loading = false;
+    status = null;
+    error = null;
+    diagnostics.render();
+  }
+
+  function waitForShared() {
+    clearTimeout(sharedTimer);
+    awaitingShared = true;
+    sharedTimer = setTimeout(release, DEPLOYMENT_POLL_MS);
+    clearRecord();
+    render();
   }
 
   // A shared failure supersedes older successes, including an in-flight manual read.
@@ -1023,7 +1076,7 @@ export function createVersionDeploymentEvidence(
           "div",
           {},
           error && !status
-            ? statusBlock("danger", null, message(error), [], {
+            ? statusBlock("danger", null, deploymentReadMessage(error), [], {
                 role: hasVisibleReadError(error) ? null : "alert",
               })
             : status
@@ -1104,6 +1157,13 @@ export function createVersionDeploymentEvidence(
   return {
     panels: [section, diagnostics.section],
     show,
+    waitForShared,
+    recheckFailure() {
+      if (needsFailureRead(status, loading, error)) {
+        clearRecord();
+        void load();
+      }
+    },
     fail,
     render,
     release,

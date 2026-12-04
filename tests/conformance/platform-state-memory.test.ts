@@ -429,11 +429,11 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
       ownerCapability: "token_service",
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
+      credentialClientId: oauthClientId,
       connectionTemplateId: templateId,
       consent: {
         kind: "connection_template",
         version: 1,
-        oauthClientId,
         ownerPrincipalId: "operator",
         requestedScopes: ["read"],
         grantedScopes: ["read"],
@@ -474,16 +474,9 @@ test("qualifyAssociatedTemplate uses the direct label for an unconfigured OAuth 
       },
       occBindingDriver: () => undefined,
     },
-    drivers: { hasSelection: () => false },
     installationId,
     timestamp: () => now,
-    sourceDrivers: {
-      credentialSourceOwner: () => {
-        throw new Error("unexpected credentialSourceOwner call");
-      },
-    },
     requireTokenServiceOwner: () => undefined,
-    offersProtectedType: () => false,
   });
 
   await state.transact(async (unit) => {

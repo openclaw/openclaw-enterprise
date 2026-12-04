@@ -359,10 +359,10 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
           namespaceId: session.namespaceId,
           name: `Connection ${randomUUID()}`,
           connectionTemplateId: session.connectionTemplateId,
+          credentialClientId: client.id,
           consent: {
             kind: "connection_template",
             version: session.connectionTemplateVersion,
-            oauthClientId: client.id,
             ownerPrincipalId: principalId,
           },
           grant,
@@ -378,7 +378,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         source.consent.kind !== "connection_template" ||
         source.connectionTemplateId !== session.connectionTemplateId ||
         source.consent.version !== session.connectionTemplateVersion ||
-        source.consent.oauthClientId !== client.id ||
+        source.credentialClientId !== client.id ||
         source.consent.ownerPrincipalId !== principalId ||
         !isDeepStrictEqual(source.consent.requestedScopes, session.selectedScopes) ||
         !isDeepStrictEqual(source.consent.grantedScopes, grant.grantedScopes)
@@ -445,7 +445,7 @@ export function createOAuthConsent(deps: OAuthConsentDependencies) {
         view,
         ref.namespaceId,
         version,
-        source.consent.oauthClientId,
+        source.credentialClientId,
       );
       return { version, client };
     });

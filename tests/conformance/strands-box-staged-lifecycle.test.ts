@@ -295,7 +295,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   function pair(sandbox: StrandsBoxSandboxDriver, delivery: StrandsBoxCredentialProxyDriver) {
     return new InstalledDriver(
       { id: sandbox.id, implementation: sandbox.implementation, configuration: stagedOptions },
-      { capabilities: { sandbox, credential_proxy_delivery: delivery } },
+      { capabilities: { sandbox, credential_proxy: delivery } },
     );
   }
   const registration = pair(driver, proxy);
@@ -313,7 +313,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         },
       })),
     });
-    controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+    controller.installDriver(registration, ["sandbox", "credential_proxy"]);
     await installTokenServiceDriver(
       controller,
       { ...runtime, credentialDeliveryRegistration: registration },
@@ -445,7 +445,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
           const tokenService = controller.selectedDriver("token_service");
           controller.selectDriver("sandbox", otherSandbox.id);
           assert.equal(controller.selectedDriver("sandbox"), otherSandbox);
-          assert.equal(controller.selectedDriver("credential_proxy_delivery"), proxy);
+          assert.equal(controller.selectedDriver("credential_proxy"), proxy);
           assert.equal(controller.selectedDriver("token_service"), tokenService);
         },
         error: DependencyUnavailableError,
@@ -457,7 +457,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       },
       {
         action: "delivery change",
-        change: () => controller.selectDriver("credential_proxy_delivery", otherProxy.id),
+        change: () => controller.selectDriver("credential_proxy", otherProxy.id),
         error: DependencyUnavailableError,
       },
       {
@@ -484,7 +484,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         t.after(() => {
           controller.selectDriver("sandbox", driver.id);
           controller.selectDriver("token_service", owner.id);
-          controller.selectDriver("credential_proxy_delivery", proxy.id);
+          controller.selectDriver("credential_proxy", proxy.id);
           proxy.bindProjectionVerifier(verify);
           driver.bindMaterialObserver(observer);
           resources.delete(resourceKey);
@@ -2773,10 +2773,10 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
       connectionTemplateId: templateId,
+      credentialClientId: oauthClientId,
       consent: {
         kind: "connection_template",
         version: 1,
-        oauthClientId,
         ownerPrincipalId: "operator",
         requestedScopes: ["read"],
         grantedScopes: ["read"],
@@ -2792,7 +2792,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       ownerCapability: "token_service",
       type: "github-app-installation",
       tokenServiceInstanceId: instanceId,
-      clientId: githubClientId,
+      credentialClientId: githubClientId,
       scope: {
         appId: "12345",
         installationId: "67890",
@@ -2844,7 +2844,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   const grantProxy = new StrandsBoxCredentialProxyDriver(grantDriver);
   const registration = new InstalledDriver(
     { id: grantDriver.id, implementation: grantDriver.implementation, configuration: grantOptions },
-    { capabilities: { sandbox: grantDriver, credential_proxy_delivery: grantProxy } },
+    { capabilities: { sandbox: grantDriver, credential_proxy: grantProxy } },
   );
 
   const authorization = { header: "authorization" as const };
@@ -3076,7 +3076,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     ),
     ["iam"],
   );
-  controller.installDriver(registration, ["sandbox", "credential_proxy_delivery"]);
+  controller.installDriver(registration, ["sandbox", "credential_proxy"]);
   await installTokenServiceDriver(
     controller,
     { ...runtime, credentialDeliveryRegistration: registration },
