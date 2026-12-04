@@ -39,6 +39,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
+import { topologyModelBindings } from "../helpers/topology-launch-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import {
   kubeconfigPath,
@@ -101,7 +102,8 @@ type ResourceByKind = {
 };
 type ResourcesByKind = { pods: Pod; deployments: Deployment };
 type AgentWithCredentials = AgentResponse["data"] & {
-  modelSecretId: string;
+  modelRef: SecretResponse["data"]["ref"] | CredentialSourceResponse["data"]["ref"];
+  modelDigest: string;
   gatewaySource?: CredentialSourceResponse["data"];
   gatewaySourceValue?: string;
 };
@@ -664,7 +666,7 @@ test(
       assert.equal(bindings.status, 200, JSON.stringify(bindings.error));
       assert.ok(bindings.data);
       for (const [kind, id] of [
-        ["secret", agent.modelSecretId],
+        [agent.modelRef.kind, agent.modelRef.id],
         ["credential_source", agent.gatewaySource?.id],
       ] as const) {
         if (id === undefined) {
@@ -729,12 +731,22 @@ test(
       const executionMode = options.executionMode ?? "dedicated";
       const model = executionMode === "embedded" ? "openai/gpt-4.1" : "codex/gpt-4.1";
       const agentRuntime = executionMode === "embedded" ? "openclaw" : "codex";
-      const secret = await request<SecretResponse>("POST", `/namespaces/${namespaceId}/secrets`, {
-        name: `${label} fixture model key`,
-        value: `fixture-only-${randomUUID()}`,
-      });
-      assert.equal(secret.status, 201, JSON.stringify(secret.error));
-      assert.ok(secret.data);
+      const name = `${label} fixture model key`;
+      const value = `fixture-only-${randomUUID()}`;
+      const credential =
+        executionMode === "embedded"
+          ? await request<CredentialSourceResponse>(
+              "POST",
+              `/namespaces/${namespaceId}/credential-sources`,
+              { name, type: "static", secret: value },
+            )
+          : await request<SecretResponse>("POST", `/namespaces/${namespaceId}/secrets`, {
+              name,
+              value,
+            });
+      assert.equal(credential.status, 201, JSON.stringify(credential.error));
+      assert.ok(credential.data);
+      const modelRef = credential.data.ref;
       let gatewaySource: CredentialSourceResponse["data"] | undefined;
       let gatewaySourceValue: string | undefined;
       if (options.gatewaySource === true) {
@@ -808,10 +820,7 @@ test(
               workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
             }),
         executionMode,
-        harnessAuth: {
-          method: "api_key",
-          source: { kind: "secret", namespaceId, id: secret.data.id },
-        },
+        ...topologyModelBindings(modelRef),
       });
       assert.equal(created.status, 201, JSON.stringify(created.error));
       assert.ok(created.data);
@@ -863,7 +872,8 @@ test(
       }
       return {
         ...created.data,
-        modelSecretId: secret.data.id,
+        modelRef,
+        modelDigest: digest(value),
         ...(gatewaySource === undefined
           ? {}
           : { gatewaySource, gatewaySourceValue: gatewaySourceValue! }),
@@ -1207,6 +1217,11 @@ test(
             );
           }
         } else {
+          const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+          assert.equal(
+            await startupEnvironmentDigest(namespaceId, pod, "OPENAI_API_KEY"),
+            agent.modelDigest,
+          );
           assert.equal(await missing("deployment", revisionName(candidate), placement), true);
           assert.equal(await missing("service", agentName(agent.id), placement), true);
         }
@@ -1694,6 +1709,13 @@ test(
         ({ kind, name }) => kind === "deployment" && name === gatewayName(embeddedDelete.id),
       ),
     );
+    assert.ok(
+      embeddedOwned.some(
+        ({ kind, name }) =>
+          kind === "secret" &&
+          name === `gateway-secrets-${hash(embeddedDelete.id)}-${hash(admitted[3].id)}`,
+      ),
+    );
     if (runtimeImage !== undefined) {
       assert.ok(embeddedOwned.some(({ kind }) => kind === "networkpolicy"));
       assert.ok(embeddedOwned.some(({ kind }) => kind === "persistentvolumeclaim"));
@@ -1716,7 +1738,12 @@ test(
     const updatedEmbedded = await request(
       "PATCH",
       `/namespaces/${secondaryNamespaceId}/agents/${embeddedDelete.id}`,
-      { configurationId: embeddedDelete.configurationId, executionMode: "dedicated" },
+      {
+        configurationId: embeddedDelete.configurationId,
+        executionMode: "dedicated",
+        harnessAuth: separateTenant.harnessAuth,
+        credentialSources: [],
+      },
     );
     assert.equal(updatedEmbedded.status, 400, JSON.stringify(updatedEmbedded.error));
     assert.ok(updatedEmbedded.error);
