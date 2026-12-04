@@ -119,6 +119,7 @@ test("Kubernetes runtime description reports declared main and init containers i
   fixture.state.initContainerStatuses = [
     {
       name: "prepare-private-state",
+      restartCount: 3,
       state: { terminated: { reason: "Completed", exitCode: 0 } },
     },
   ];
@@ -138,9 +139,21 @@ test("Kubernetes runtime description reports declared main and init containers i
       { name: "prepare-private-state", state: "terminated", exitCode: 0 },
     ],
   );
+  assert.deepEqual(
+    pending.pods[0]?.containers.map(({ restartCount }) => restartCount),
+    [0, 3],
+  );
+  assert.deepEqual(
+    pending.sources[0]?.pods.map(({ container, restartCount }) => [container, restartCount]),
+    [
+      ["agent", 0],
+      ["prepare-private-state", 3],
+    ],
+  );
   fixture.state.noMainStatus = false;
   fixture.state.containerStatus = {
     ready: false,
+    restartCount: 5,
     state: { terminated: { reason: "Error", exitCode: 1 } },
   };
   const failed = await describe();
@@ -149,6 +162,14 @@ test("Kubernetes runtime description reports declared main and init containers i
   assert.deepEqual(
     failed.sources[0]?.pods.map(({ container }) => container),
     ["agent", "prepare-private-state"],
+  );
+  assert.deepEqual(
+    failed.pods[0]?.containers.map(({ restartCount }) => restartCount),
+    [5, 3],
+  );
+  assert.deepEqual(
+    failed.sources[0]?.pods.map(({ restartCount }) => restartCount),
+    [5, 3],
   );
 });
 
@@ -215,6 +236,64 @@ test("Kubernetes runtime description retains newest Events across API pages", as
       .filter((entry) => entry.call === "listNamespacedEvent")
       .map(({ _continue }) => _continue),
     [undefined, "filtered", "latest", "final"],
+  );
+});
+
+test("Kubernetes runtime description preserves Event order across pages and validates beyond the limit", async () => {
+  const fixture = runtimeLogDriverFixture();
+  const podUid = "gateway-runtime-logs-uid";
+  const event = (reason: string, uid = podUid) => ({
+    type: "Normal",
+    reason,
+    lastTimestamp: "2026-09-30T11:00:00Z",
+    involvedObject: { kind: "Pod", uid, namespace: fixture.namespaceName },
+  });
+  const tiedEvents = Array.from({ length: 100 }, (_, index) => event(`Tied${index}`));
+  let malformedEventPodUid = "foreign-pod";
+  fixture.state.eventPage = ({ _continue }) => {
+    if (_continue === undefined) {
+      const unsafeSeriesCount = Number.MAX_SAFE_INTEGER + 1;
+      return {
+        items: [{ ...event("FirstPage"), count: 7, series: { count: unsafeSeriesCount } }],
+        metadata: { _continue: "next" },
+      };
+    }
+    assert.equal(_continue, "next");
+    return {
+      // A newer Event must survive even if the API returns it beyond the requested limit.
+      items: [
+        ...tiedEvents,
+        {
+          ...event("Newest"),
+          lastTimestamp: "2026-09-30T11:01:00Z",
+          count: 8,
+          series: { count: 0 },
+        },
+        { ...event("Malformed", malformedEventPodUid), lastTimestamp: "not-a-time" },
+      ],
+    };
+  };
+  const describe = () =>
+    fixture.describeAgentRuntime(new AbortController().signal, { source: "gateway" });
+  const description = await describe();
+  const pod = description.pods[0];
+  assert.ok(pod);
+  // Earlier pages win ties, then the API's order within a page.
+  assert.deepEqual(
+    pod.events.map(({ reason }) => reason),
+    ["Newest", "FirstPage", ...Array.from({ length: 98 }, (_, index) => `Tied${index}`)],
+  );
+  assert.deepEqual(
+    pod.events.slice(0, 2).map(({ count }) => count),
+    [1, 7],
+  );
+
+  // Matching ownership makes the same malformed timestamp a failure, even after 100 Events.
+  malformedEventPodUid = podUid;
+  await assert.rejects(
+    describe(),
+    (error) =>
+      error instanceof DependencyUnavailableError && /invalid timestamp/.test(error.message),
   );
 });
 
