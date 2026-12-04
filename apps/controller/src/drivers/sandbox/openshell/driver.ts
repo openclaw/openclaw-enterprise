@@ -3,7 +3,11 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
-import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
+import {
+  openShellNetworksOverlapRoutes,
+  reduceStagedCredentialPolicy,
+  stagedCredentialPolicies,
+} from "./staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
@@ -13,7 +17,6 @@ import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellBindingProviderName,
-  openShellNetworksOverlappingCredentialPath,
 } from "./credential-policy.ts";
 
 import { compileOpenShellBoundGitRule } from "./git-network-policy.ts";
@@ -93,10 +96,7 @@ import {
 } from "./workspace-node-policy.ts";
 import {
   AGENT_POLICY_PREFIX,
-  OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
-  isCredentialFreeAgentL4Rule,
   openShellAgentNetworkRules,
-  openShellNetworkRouteMayOverlap,
   openShellPolicyCandidate,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -5628,7 +5628,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       this.nativeSourceOwner,
     );
     const routes = compiled.credentialRoutes;
-    const httpDestinations = [...routes, ...compiled.publicRoutes];
     const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
     if (selected.length === 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged credential binding has no route.");
@@ -5668,154 +5667,16 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     if (current.state !== "POLICY_STATUS_LOADED" || current.activeVersion !== current.version) {
       throw new DependencyUnavailableError("The current staged Sandbox policy is not loaded.");
     }
-    const removable = new Map<
-      string,
-      {
-        readonly bindingRef: string;
-        readonly renameable: boolean;
-        readonly value: Record<string, unknown>;
-      }
-    >();
-    for (const [name, value] of Object.entries(admittedNetworks)) {
-      const rule = asRecord(value);
-      const endpoints = rule?.endpoints;
-      if (!rule || !Array.isArray(endpoints) || endpoints.length !== 1) {
-        continue;
-      }
-      const provider = asRecord(asRecord(endpoints[0])?.credential_binding)?.provider;
-      const route = routes.find(
-        (candidate) =>
-          candidate.provider === provider &&
-          candidate.endpointPath === asRecord(endpoints[0])?.path &&
-          candidate.host === asRecord(endpoints[0])?.host &&
-          sameOpenShellPolicy(rule.binaries, [{ path: candidate.binary }]) &&
-          sameOpenShellPolicy(asRecord(endpoints[0])?.ports, [candidate.port]),
-      );
-      if (route) {
-        removable.set(name, {
-          bindingRef: route.binding.bindingRef,
-          renameable:
-            route.binding.consumer.kind === "model" ||
-            route.binding.consumer.kind === "credential_source",
-          value: rule,
-        });
-      }
-    }
-    if (
-      removable.size !== routes.length ||
-      [...removable.values()].filter(({ bindingRef: ref }) => ref === bindingRef).length !==
-        selected.length
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The admitted staged credential routes differ from the revision.",
-      );
-    }
-    // Live Agent policy edits can rename a model or direct credential rule between
-    // `oce-agent-<grantId>` and `oce-staged-http-<hash>` without altering its binaries, endpoint,
-    // rules, or provider binding. Match current credential rules 1-to-1 by exact rule content and
-    // remove their current names so live edits cannot block subsequent credential withdrawal.
-    const currentRemovable = new Map<string, string>();
-    const matchedAdmittedRemovable = new Map<string, string>();
-    for (const [currentName, currentValue] of Object.entries(currentNetworks)) {
-      for (const [admittedName, entry] of removable.entries()) {
-        if (matchedAdmittedRemovable.has(admittedName)) {
-          continue;
-        }
-        const nameAllowed =
-          currentName === admittedName ||
-          (entry.renameable &&
-            (currentName.startsWith(OPEN_SHELL_STAGED_HTTP_RULE_PREFIX) ||
-              currentName.startsWith(AGENT_POLICY_PREFIX)));
-        if (
-          nameAllowed &&
-          sameOpenShellPolicy({ ...entry.value, name: currentName }, currentValue)
-        ) {
-          currentRemovable.set(currentName, entry.bindingRef);
-          matchedAdmittedRemovable.set(admittedName, currentName);
-          break;
-        }
-      }
-    }
-    // Classify current Agent L4 additions from current rule content and current credential
-    // matches (not admitted rule names), because a live edit can reuse an original grant ID
-    // (such as `oce-agent-model`) for a disjoint L4 destination while moving the preserved
-    // credential rule to `oce-staged-http-*`.
-    const isAdmittedAgentAddition = (name: string, value: unknown): boolean =>
-      !removable.has(name) && isCredentialFreeAgentL4Rule(name, value);
-    const isCurrentAgentAddition = (name: string, value: unknown): boolean =>
-      !currentRemovable.has(name) &&
-      isCredentialFreeAgentL4Rule(name, value) &&
-      !httpDestinations.some((route) => openShellNetworkRouteMayOverlap({ [name]: value }, route));
-    const retainedEntries: [string, unknown][] = [];
-    for (const [admittedName, admittedValue] of Object.entries(admittedNetworks)) {
-      if (removable.has(admittedName)) {
-        const currentName = matchedAdmittedRemovable.get(admittedName);
-        if (currentName !== undefined) {
-          retainedEntries.push([currentName, currentNetworks[currentName]]);
-        }
-        continue;
-      }
-      if (isAdmittedAgentAddition(admittedName, admittedValue)) {
-        if (
-          Object.hasOwn(currentNetworks, admittedName) &&
-          (isCurrentAgentAddition(admittedName, currentNetworks[admittedName]) ||
-            (!currentRemovable.has(admittedName) &&
-              sameOpenShellPolicy(currentNetworks[admittedName], admittedValue)))
-        ) {
-          retainedEntries.push([admittedName, currentNetworks[admittedName]]);
-        }
-        continue;
-      }
-      if (!Object.hasOwn(currentNetworks, admittedName)) {
-        throw new SandboxNetworkPolicyConflictError(
-          "The current Sandbox policy differs from the admitted credential routes.",
-        );
-      }
-      retainedEntries.push([admittedName, admittedValue]);
-    }
-    const retainedNames = new Set(retainedEntries.map(([name]) => name));
-    for (const [currentName, currentValue] of Object.entries(currentNetworks)) {
-      if (!retainedNames.has(currentName) && isCurrentAgentAddition(currentName, currentValue)) {
-        retainedEntries.push([currentName, currentValue]);
-      }
-    }
-    const retained = Object.fromEntries(retainedEntries);
-    if (!sameOpenShellPolicy(current.policy, { ...admitted, network_policies: retained })) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The current Sandbox policy differs from the admitted credential routes.",
-      );
-    }
-    const overlapsSelected = (networks: Record<string, unknown>) =>
-      selected.some((route) =>
-        openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
-          route,
-        ),
-      );
-    // Previously admitted revisions can carry a pre-upgrade credential-free L4 addition (such as a
-    // wildcard host rule) that overlaps the withdrawn route. Remove only exact admitted L4 rules
-    // that overlap the selected route so verified withdrawal and retirement succeed without
-    // permitting tampered or non-addition rules.
-    const isRetainedOverlappingAddition = (name: string, value: unknown): boolean =>
-      Object.hasOwn(admittedNetworks, name) &&
-      isAdmittedAgentAddition(name, admittedNetworks[name]) &&
-      sameOpenShellPolicy(value, admittedNetworks[name]) &&
-      overlapsSelected({ [name]: value });
-    const reduced = {
-      ...admitted,
-      network_policies: Object.fromEntries(
-        Object.entries(currentNetworks).filter(
-          ([name, value]) =>
-            currentRemovable.get(name) !== bindingRef &&
-            !isRetainedOverlappingAddition(name, value),
-        ),
-      ),
-    };
-    if (overlapsSelected(reduced.network_policies)) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The reduced Sandbox policy still permits the selected credential path.",
-      );
-    }
+    const reduced = reduceStagedCredentialPolicy({
+      admitted,
+      admittedNetworks,
+      currentPolicy: current.policy,
+      currentNetworks,
+      routes,
+      publicRoutes: compiled.publicRoutes,
+      selected,
+      bindingRef,
+    });
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!sandbox.resourceVersion) {
         throw new DependencyUnavailableError("The staged Sandbox resource version is unavailable.");
@@ -5850,7 +5711,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       effective.configuration_error ||
       effective.version !== observed.version ||
       !effectiveNetworks ||
-      overlapsSelected(effectiveNetworks)
+      openShellNetworksOverlapRoutes(effectiveNetworks, selected)
     ) {
       throw new DependencyUnavailableError("The effective reduced Sandbox policy is unconfirmed.");
     }

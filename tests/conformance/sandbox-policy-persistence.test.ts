@@ -99,6 +99,19 @@ test("memory SandboxPolicy keeps pending custody until explicit settlement", asy
   assert.deepEqual(await save(afterApplied, next.version), afterApplied);
 });
 
+const CREATED_AT = "2030-03-17T17:46:40.000Z";
+const GRANT_A: SandboxNetworkGrant = {
+  id: "api-a",
+  binary: "/usr/bin/curl",
+  host: "api-a.example.test",
+  ports: [{ from: 443, to: 443 }],
+};
+const GRANT_B: SandboxNetworkGrant = {
+  id: "api-b",
+  binary: "/usr/bin/curl",
+  host: "api-b.example.test",
+  ports: [{ from: 443, to: 443 }],
+};
 const ALLOWED_DECISION: AuthorizationDecision = {
   allowed: true,
   reason: "allowed",
@@ -136,11 +149,11 @@ function stubSandboxDriver(): SandboxDriver {
     facets: ["networking"],
     cleanup: async () => {},
     networkPolicy: { wildcards: true, portRanges: true, live: true },
-    admitNetworkPolicy: (additions, version, defaults) => ({
+    admitNetworkPolicy: (additions, version, defaults = {}) => ({
       driverId: "sandbox-openshell",
       implementation: "openshell",
       version,
-      defaults: defaults ?? {},
+      defaults,
       additions,
     }),
     observeNetworkPolicy: async () => ({
@@ -153,29 +166,24 @@ function stubSandboxDriver(): SandboxDriver {
   };
 }
 
-function buildPolicyOperations(input: {
+function bindPolicyOperations(input: {
   readonly state: InMemoryPlatformState;
   readonly namespaceId: string;
   readonly agentId: string;
   readonly driver: SandboxDriver;
-  readonly ceiling: readonly SandboxNetworkGrant[];
   readonly hasCredentialProxy: boolean;
-  readonly hasCredentialProxyDelivery: boolean;
-  readonly operationsRecorded: unknown[];
   readonly activeRevisionOverride?: AgentRevision;
 }) {
-  const createdAt = "2030-03-17T17:46:40.000Z";
   const baseTransactions = createControllerTransactions({
     platformState: input.state,
-    installation: {
-      id: "ins_staged_policy",
-      name: "Staged policy test",
-      createdAt,
-    },
+    installation: { id: "ins_staged_policy", name: "Staged policy test", createdAt: CREATED_AT },
   });
   const override = input.activeRevisionOverride;
   const wrapView = <
-    T extends { agents: Record<string, unknown>; revisions: Record<string, unknown> },
+    T extends {
+      agents: Record<string, (...a: unknown[]) => Promise<unknown>>;
+      revisions: Record<string, unknown>;
+    },
   >(
     view: T,
   ): T =>
@@ -185,23 +193,16 @@ function buildPolicyOperations(input: {
           ...view,
           agents: {
             ...view.agents,
-            findAgent: async (...args: unknown[]) => {
-              const agent = await (
-                view.agents.findAgent as (...a: unknown[]) => Promise<Agent | undefined>
-              )(...args);
+            findAgent: async (...args) => {
+              const agent = (await view.agents.findAgent!(...args)) as Agent | undefined;
               return agent ? { ...agent, activeRevisionId: override.id } : undefined;
             },
-            lockAgent: async (...args: unknown[]) => {
-              const agent = await (
-                view.agents.lockAgent as (...a: unknown[]) => Promise<Agent | undefined>
-              )(...args);
+            lockAgent: async (...args) => {
+              const agent = (await view.agents.lockAgent!(...args)) as Agent | undefined;
               return agent ? { ...agent, activeRevisionId: override.id } : undefined;
             },
           },
-          revisions: {
-            ...view.revisions,
-            findRevision: async () => override,
-          },
+          revisions: { ...view.revisions, findRevision: async () => override },
         };
   const transactions =
     override === undefined
@@ -212,7 +213,8 @@ function buildPolicyOperations(input: {
           transact: <T>(work: (unit: PlatformUnitOfWork) => Promise<T>) =>
             baseTransactions.transact((unit) => work(wrapView(unit as never) as never)),
         };
-  const snapshot = {
+  const operationsRecorded: unknown[] = [];
+  const authSnapshot = {
     request: {
       principalId: "principal",
       action: "read" as const,
@@ -220,15 +222,15 @@ function buildPolicyOperations(input: {
     },
     decision: ALLOWED_DECISION,
   };
-  return createSandboxPolicyOperations({
+  const ops = createSandboxPolicyOperations({
     qualifyRepositoryEdit: async () => undefined,
     repositoryCeiling: () => [],
     installationId: "ins_staged_policy",
-    ceiling: input.ceiling,
+    ceiling: [GRANT_A, GRANT_B],
     transactions,
     authority: {
-      authorize: async () => snapshot,
-      authorizationDecision: async () => snapshot,
+      authorize: async () => authSnapshot,
+      authorizationDecision: async () => authSnapshot,
       holdAuthority: async () => {},
       authorizationAuthority: () => ({
         capability: "iam",
@@ -239,19 +241,16 @@ function buildPolicyOperations(input: {
       }),
     },
     hasCredentialProxy: () => input.hasCredentialProxy,
-    hasCredentialProxyDelivery: () => input.hasCredentialProxyDelivery,
+    hasCredentialProxyDelivery: () => true,
     record: async (_unit, operation) => {
-      input.operationsRecorded.push(operation);
+      operationsRecorded.push(operation);
     },
     resolveConfiguration: () => ({
       capability: "sandbox",
       driverId: input.driver.id,
       implementation: input.driver.implementation,
       binding: "sandbox-policy",
-      definition: {
-        configurationSchema: { type: "object" },
-        validateConfiguration: () => [],
-      },
+      definition: { configurationSchema: { type: "object" }, validateConfiguration: () => [] },
       contribution: {
         scope: "agent",
         key: "sandbox-network-policy",
@@ -264,59 +263,73 @@ function buildPolicyOperations(input: {
     selectedCompute: () => stubComputeDriver(),
     timestamp: () => "2030-03-17T17:47:00.000Z",
   });
+  return {
+    operationsRecorded,
+    get: () =>
+      ops.getAgentSandboxPolicy("principal", input.namespaceId, input.agentId, "networking"),
+    validate: (version: number, additions: readonly SandboxNetworkGrant[]) =>
+      ops.validateAgentSandboxPolicy(
+        "principal",
+        input.namespaceId,
+        input.agentId,
+        "networking",
+        version,
+        additions,
+      ),
+    save: (version: number, additions: readonly SandboxNetworkGrant[]) =>
+      ops.updateAgentSandboxPolicy(
+        "principal",
+        input.namespaceId,
+        input.agentId,
+        "networking",
+        version,
+        additions,
+      ),
+    apply: (version: number, revisionId: string, additions?: readonly SandboxNetworkGrant[]) =>
+      ops.applyAgentSandboxPolicy(
+        "principal",
+        input.namespaceId,
+        input.agentId,
+        "networking",
+        version,
+        revisionId,
+        additions,
+      ),
+  };
 }
 
-async function createStagedPolicyFixture(options: {
-  readonly hasCredentialProxy: boolean;
-  readonly hasCredentialProxyDelivery: boolean;
-}) {
+async function createStagedPolicyFixture(hasCredentialProxy = false) {
   const state = new InMemoryPlatformState();
-  const createdAt = "2030-03-17T17:46:40.000Z";
   const namespaceId = `ns_${randomUUID()}`;
   const configurationId = `cfg_${randomUUID()}`;
   const agentId = `agt_${randomUUID()}`;
   const modelSourceId = `cs_${randomUUID()}`;
   const servicePrincipalId = `service-agent-${randomUUID()}`;
-  const namespace = {
-    id: namespaceId,
-    name: "staged-policy",
-    status: "ready" as const,
-    createdAt,
-  };
-  const grantA: SandboxNetworkGrant = {
-    id: "api-a",
-    binary: "/usr/bin/curl",
-    host: "api-a.example.test",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const grantB: SandboxNetworkGrant = {
-    id: "api-b",
-    binary: "/usr/bin/curl",
-    host: "api-b.example.test",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const ceiling = [grantA, grantB] as const;
-  const driver = stubSandboxDriver();
   const tokenServiceInstanceId = randomUUID();
-  const repoSourceId = `cs_${randomUUID()}`;
+  const driver = stubSandboxDriver();
   await state.transact(async (unit) => {
     await unit.installations.createInstallation({
       id: "ins_staged_policy",
       name: "Staged policy test",
-      createdAt,
+      createdAt: CREATED_AT,
     });
     await unit.installations.selectTokenServiceInstance({
       id: tokenServiceInstanceId,
       driverId: "token-service-test",
       storeIdentity: "staged-policy-test",
     });
-    await unit.namespaces.createNamespace(namespace);
+    await unit.namespaces.createNamespace({
+      id: namespaceId,
+      name: "staged-policy",
+      status: "ready",
+      createdAt: CREATED_AT,
+    });
     await unit.configurations.createConfiguration({
       id: configurationId,
       namespaceId,
       kind: "agent",
       generation: 1,
-      createdAt,
+      createdAt: CREATED_AT,
     });
     await unit.credentialSources.createCredentialSource({
       id: modelSourceId,
@@ -327,9 +340,9 @@ async function createStagedPolicyFixture(options: {
       ownerCapability: "token_service",
       tokenServiceInstanceId,
       state: "ready",
-      createdAt,
+      createdAt: CREATED_AT,
     });
-    const agent: Agent = {
+    await unit.agents.createAgent({
       id: agentId,
       namespaceId,
       name: "Staged model Agent",
@@ -343,9 +356,8 @@ async function createStagedPolicyFixture(options: {
       sandboxPolicyEditing: true,
       harnessAuth: { method: "credential_source", sourceId: modelSourceId },
       credentialSources: [{ sourceId: modelSourceId }],
-      createdAt,
-    };
-    await unit.agents.createAgent(agent);
+      createdAt: CREATED_AT,
+    });
     await unit.agents.setSandboxPolicyEditing(namespaceId, agentId, true);
     await unit.agents.transitionAgentDesiredRuntimeState(
       namespaceId,
@@ -354,310 +366,222 @@ async function createStagedPolicyFixture(options: {
       "running",
     );
   });
-  const operationsRecorded: unknown[] = [];
-  const operations = buildPolicyOperations({
-    state,
-    namespaceId: namespace.id,
-    agentId,
-    driver,
-    ceiling,
-    hasCredentialProxy: options.hasCredentialProxy,
-    hasCredentialProxyDelivery: options.hasCredentialProxyDelivery,
-    operationsRecorded,
-  });
-  return {
-    state,
-    namespace,
-    configurationId,
-    servicePrincipalId,
-    agentId,
-    modelSourceId,
-    repoSourceId,
-    tokenServiceInstanceId,
-    grantA,
-    grantB,
-    ceiling,
-    driver,
-    operations,
-    operationsRecorded,
-  };
-}
-
-function buildStagedModelRevision(input: {
-  readonly namespaceId: string;
-  readonly agentId: string;
-  readonly configurationId: string;
-  readonly servicePrincipalId: string;
-  readonly modelSourceId: string;
-  readonly repoSourceId?: string;
-  readonly tokenServiceInstanceId?: string;
-  readonly additions: readonly SandboxNetworkGrant[];
-  readonly version: number;
-  readonly repositoryBinding?: boolean;
-  readonly repositoryNetworkPolicy?: boolean;
-  readonly repositoryCredentials?: boolean;
-}): AgentRevision {
-  const revisionId = `rev_${randomUUID()}`;
-  const modelRequest = {
-    binary: "/usr/bin/codex",
-    host: "api.openai.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "POST", path: "/v1/responses" },
-  };
-  const repoRequest = {
-    binary: "/usr/bin/git",
-    host: "github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http" as const, method: "GET", path: "/org/repo.git/info/refs" },
-  };
-  const repoSourceId = input.repoSourceId ?? `cs_${randomUUID()}`;
-  const tokenServiceInstanceId = input.tokenServiceInstanceId ?? "ts_instance_1";
-  const repoPolicy = input.repositoryNetworkPolicy
-    ? admitRepositoryNetworkPolicy(
-        [{ repository: "org/repo", access: "read" }],
-        [{ repository: "org/repo", access: "read" }],
-      )
-    : undefined;
-  return {
-    id: revisionId,
-    namespaceId: input.namespaceId,
-    agentId: input.agentId,
-    revision: 1,
-    configurationId: input.configurationId,
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    gatewayManagedMode: true,
-    backendId: null,
-    servicePrincipalId: input.servicePrincipalId,
-    configuration: { models: { default: "openai/gpt-5" } },
-    harness: {
-      id: "codex",
-      mode: "dedicated",
-      version: "1.0.0",
-      overrides: {},
-      configuration: {},
-    },
-    compute: { id: "compute-k8s", implementation: "kubernetes" },
-    sandboxDriverId: "sandbox-openshell",
-    harnessAuth: {
-      method: "credential_source",
-      sourceId: input.modelSourceId,
-      sourceType: "static",
-      tokenServiceInstanceId,
-    },
-    credentialSources: [
-      {
-        sourceId: input.modelSourceId,
+  const makeRevision = (
+    options: {
+      readonly additions?: readonly SandboxNetworkGrant[];
+      readonly version?: number;
+      readonly repositoryBinding?: boolean;
+      readonly repositoryNetworkPolicy?: boolean;
+      readonly repositoryCredentials?: boolean;
+    } = {},
+  ): AgentRevision => {
+    const additions = options.additions ?? [];
+    const repoSourceId = `cs_${randomUUID()}`;
+    const modelRequest = {
+      binary: "/usr/bin/codex",
+      host: "api.openai.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method: "POST", path: "/v1/responses" },
+    };
+    const repoRequest = {
+      binary: "/usr/bin/git",
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method: "GET", path: "/org/repo.git/info/refs" },
+    };
+    const repoPolicy = options.repositoryNetworkPolicy
+      ? admitRepositoryNetworkPolicy(
+          [{ repository: "org/repo", access: "read" }],
+          [{ repository: "org/repo", access: "read" }],
+        )
+      : undefined;
+    return {
+      id: `rev_${randomUUID()}`,
+      namespaceId,
+      agentId,
+      revision: 1,
+      configurationId,
+      configurationKind: "agent",
+      configurationGeneration: 1,
+      gatewayManagedMode: true,
+      backendId: null,
+      servicePrincipalId,
+      configuration: { models: { default: "openai/gpt-5" } },
+      harness: {
+        id: "codex",
+        mode: "dedicated",
+        version: "1.0.0",
+        overrides: {},
+        configuration: {},
+      },
+      compute: { id: "compute-k8s", implementation: "kubernetes" },
+      sandboxDriverId: "sandbox-openshell",
+      harnessAuth: {
+        method: "credential_source",
+        sourceId: modelSourceId,
         sourceType: "static",
         tokenServiceInstanceId,
       },
-      ...(input.repositoryBinding
-        ? [
-            {
-              sourceId: repoSourceId,
-              sourceType: "github-app-installation" as const,
-              tokenServiceInstanceId,
-            },
-          ]
-        : []),
-    ],
-    executionAdmission: { version: 8, mode: "standalone" },
-    credentialDeployment: {
-      driver: {
-        id: "sandbox-openshell",
-        implementation: "openshell",
-        configurationId: "a".repeat(64),
-      },
-      proxyDriverId: "sandbox-openshell",
-      networkAccessPolicy: {
-        allowed: [
-          modelRequest,
-          ...(input.repositoryBinding ? [repoRequest] : []),
-          ...input.additions.map(({ binary, host, ports }) => ({ binary, host, ports })),
+      credentialSources: [
+        { sourceId: modelSourceId, sourceType: "static", tokenServiceInstanceId },
+        ...(options.repositoryBinding
+          ? [
+              {
+                sourceId: repoSourceId,
+                sourceType: "github-app-installation" as const,
+                tokenServiceInstanceId,
+              },
+            ]
+          : []),
+      ],
+      executionAdmission: { version: 8, mode: "standalone" },
+      credentialDeployment: {
+        driver: {
+          id: "sandbox-openshell",
+          implementation: "openshell",
+          configurationId: "a".repeat(64),
+        },
+        proxyDriverId: "sandbox-openshell",
+        networkAccessPolicy: {
+          allowed: [
+            modelRequest,
+            ...(options.repositoryBinding ? [repoRequest] : []),
+            ...additions.map(({ binary, host, ports }) => ({ binary, host, ports })),
+          ],
+        },
+        bindings: [
+          {
+            bindingRef: "model",
+            sourceRef: { kind: "credential_source", namespaceId, id: modelSourceId },
+            consumer: { kind: "model", providerId: "openai" },
+            projection: { environment: "OPENAI_API_KEY" },
+          },
+          ...(options.repositoryBinding
+            ? [
+                {
+                  bindingRef: "repository",
+                  sourceRef: { kind: "credential_source" as const, namespaceId, id: repoSourceId },
+                  consumer: { kind: "repository" as const },
+                  projection: { environment: "GITHUB_TOKEN" },
+                },
+              ]
+            : []),
+        ],
+        injectionPolicies: [
+          {
+            bindingRef: "model",
+            allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+          },
+          ...(options.repositoryBinding
+            ? [
+                {
+                  bindingRef: "repository",
+                  allowedRequests: [{ ...repoRequest, presentation: { header: "authorization" } }],
+                },
+              ]
+            : []),
         ],
       },
-      bindings: [
-        {
-          bindingRef: "model",
-          sourceRef: {
-            kind: "credential_source",
-            namespaceId: input.namespaceId,
-            id: input.modelSourceId,
-          },
-          consumer: { kind: "model", providerId: "openai" },
-          projection: { environment: "OPENAI_API_KEY" },
-        },
-        ...(input.repositoryBinding
-          ? [
-              {
-                bindingRef: "repository",
-                sourceRef: {
-                  kind: "credential_source" as const,
-                  namespaceId: input.namespaceId,
-                  id: repoSourceId,
+      sandboxPolicy: {
+        driverId: "sandbox-openshell",
+        implementation: "openshell",
+        version: options.version ?? 1,
+        defaults: {},
+        additions,
+        ...(repoPolicy === undefined ? {} : { repositoryNetworkPolicy: repoPolicy }),
+      },
+      ...(options.repositoryCredentials
+        ? {
+            repositoryCredentials: {
+              authorization: "credential_source" as const,
+              driver: { id: "sandbox-openshell", implementation: "openshell" },
+              bindings: [
+                {
+                  backendId: "github-backend",
+                  repositoryRef: "github-repository:org/repo",
+                  profile: "github-repository" as const,
+                  grant: {
+                    providerInstanceId: "provider-1",
+                    repositoryId: "1",
+                    grantId: "grant-1",
+                  },
                 },
-                consumer: { kind: "repository" as const },
-                projection: {
-                  environment: "GITHUB_TOKEN",
-                },
-              },
-            ]
-          : []),
-      ],
-      injectionPolicies: [
-        {
-          bindingRef: "model",
-          allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
-        },
-        ...(input.repositoryBinding
-          ? [
-              {
-                bindingRef: "repository",
-                allowedRequests: [{ ...repoRequest, presentation: { header: "authorization" } }],
-              },
-            ]
-          : []),
-      ],
-    },
-    sandboxPolicy: {
-      driverId: "sandbox-openshell",
-      implementation: "openshell",
-      version: input.version,
-      defaults: {},
-      additions: input.additions,
-      ...(repoPolicy === undefined ? {} : { repositoryNetworkPolicy: repoPolicy }),
-    },
-    ...(input.repositoryCredentials
-      ? {
-          repositoryCredentials: {
-            authorization: "credential_source" as const,
-            driver: { id: "sandbox-openshell", implementation: "openshell" },
-            bindings: [
-              {
-                backendId: "github-backend",
-                repositoryRef: "github-repository:org/repo",
-                profile: "github-repository" as const,
-                grant: {
-                  providerInstanceId: "provider-1",
-                  repositoryId: "1",
-                  grantId: "grant-1",
-                },
-              },
-            ],
-          },
-        }
-      : {}),
-    createdAt: "2030-03-17T17:46:50.000Z",
+              ],
+            },
+          }
+        : {}),
+      createdAt: "2030-03-17T17:46:50.000Z",
+    };
+  };
+  const ops = bindPolicyOperations({ state, namespaceId, agentId, driver, hasCredentialProxy });
+  return {
+    state,
+    namespaceId,
+    agentId,
+    modelSourceId,
+    servicePrincipalId,
+    driver,
+    ops,
+    makeRevision,
+    withOverride: (activeRevisionOverride: AgentRevision) =>
+      bindPolicyOperations({
+        state,
+        namespaceId,
+        agentId,
+        driver,
+        hasCredentialProxy,
+        activeRevisionOverride,
+      }),
   };
 }
 
 for (const hasCredentialProxy of [false, true]) {
   test(`staged-model standalone Agent allows pre-deploy and post-deploy save and live apply (legacyProxy=${hasCredentialProxy})`, async () => {
-    const f = await createStagedPolicyFixture({
-      hasCredentialProxy,
-      hasCredentialProxyDelivery: true,
-    });
-    const before = await f.operations.getAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-    );
+    const f = await createStagedPolicyFixture(hasCredentialProxy);
+    const before = await f.ops.get();
     assert.equal(before.protectedExecution, false);
     assert.equal(before.configuration?.actions.save?.available, true);
     assert.equal(before.configuration?.actions.apply?.available, false);
-
-    const validatedBefore = await f.operations.validateAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      1,
-      [f.grantA],
-    );
-    assert.deepEqual(validatedBefore, { success: true, data: { additions: [f.grantA] } });
-
-    const savedBefore = await f.operations.updateAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      1,
-      [f.grantA],
-    );
-    assert.equal(savedBefore.version, 2);
-    assert.deepEqual(savedBefore.additions, [f.grantA]);
-
-    const revision = buildStagedModelRevision({
-      namespaceId: f.namespace.id,
-      agentId: f.agentId,
-      configurationId: f.configurationId,
-      servicePrincipalId: f.servicePrincipalId,
-      modelSourceId: f.modelSourceId,
-      tokenServiceInstanceId: f.tokenServiceInstanceId,
-      additions: [f.grantA],
-      version: 2,
+    assert.deepEqual(await f.ops.validate(1, [GRANT_A]), {
+      success: true,
+      data: { additions: [GRANT_A] },
     });
+    const savedBefore = await f.ops.save(1, [GRANT_A]);
+    assert.equal(savedBefore.version, 2);
+    assert.deepEqual(savedBefore.additions, [GRANT_A]);
+
+    const revision = f.makeRevision({ additions: [GRANT_A], version: 2 });
     await f.state.transact(async (unit) => {
       await unit.revisions.createRevision(revision);
       await unit.agents.compareAndSetActiveRevision(
-        f.namespace.id,
+        f.namespaceId,
         f.agentId,
         undefined,
         revision.id,
       );
     });
 
-    const after = await f.operations.getAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-    );
+    const after = await f.ops.get();
     assert.equal(after.protectedExecution, false);
     assert.equal(after.configuration?.actions.save?.available, true);
     assert.equal(after.configuration?.actions.apply?.available, true);
-
-    const validatedAfter = await f.operations.validateAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      2,
-      [f.grantA, f.grantB],
-    );
-    assert.deepEqual(validatedAfter, {
+    assert.deepEqual(await f.ops.validate(2, [GRANT_A, GRANT_B]), {
       success: true,
-      data: { additions: [f.grantA, f.grantB] },
+      data: { additions: [GRANT_A, GRANT_B] },
     });
-
-    const savedAfter = await f.operations.updateAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      2,
-      [f.grantA, f.grantB],
-    );
+    const savedAfter = await f.ops.save(2, [GRANT_A, GRANT_B]);
     assert.equal(savedAfter.version, 3);
-    assert.deepEqual(savedAfter.additions, [f.grantA, f.grantB]);
+    assert.deepEqual(savedAfter.additions, [GRANT_A, GRANT_B]);
 
-    const applied = await f.operations.applyAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      3,
-      revision.id,
-    );
+    const applied = await f.ops.apply(3, revision.id);
     assert.equal(applied.application?.state, "pending");
     assert.equal(applied.application?.revisionId, revision.id);
-    assert.deepEqual(applied.application?.snapshot.additions, [f.grantA, f.grantB]);
-    assert.equal(f.operationsRecorded.length, 1);
+    assert.deepEqual(applied.application?.snapshot.additions, [GRANT_A, GRANT_B]);
+    assert.equal(f.ops.operationsRecorded.length, 1);
 
     // Save-and-apply also succeeds once the pending application settles.
     await f.state.transact(async (unit) => {
-      const current = await unit.sandboxPolicies.find(f.namespace.id, f.agentId);
+      const current = await unit.sandboxPolicies.find(f.namespaceId, f.agentId);
       assert.ok(current?.application);
       await unit.sandboxPolicies.save(
         {
@@ -667,238 +591,120 @@ for (const hasCredentialProxy of [false, true]) {
         current.version,
       );
     });
-    const saveAndApplied = await f.operations.applyAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      3,
-      revision.id,
-      [f.grantB],
-    );
+    const saveAndApplied = await f.ops.apply(3, revision.id, [GRANT_B]);
     assert.equal(saveAndApplied.version, 4);
-    assert.deepEqual(saveAndApplied.additions, [f.grantB]);
+    assert.deepEqual(saveAndApplied.additions, [GRANT_B]);
     assert.equal(saveAndApplied.application?.state, "pending");
-    assert.equal(f.operationsRecorded.length, 2);
+    assert.equal(f.ops.operationsRecorded.length, 2);
   });
 }
 
-test("repository-bound standalone revisions stay locked against additions and live apply", async () => {
-  for (const variant of [
+test("repository-bound standalone and protected revisions stay locked against additions and live apply", async () => {
+  type Fixture = Awaited<ReturnType<typeof createStagedPolicyFixture>>;
+  const lockedCases: readonly {
+    readonly name: string;
+    readonly hasCredentialProxy?: boolean;
+    readonly applyError:
+      typeof ResourceStateConflictError | typeof ProtectedExecutionNetworkPolicyError;
+    readonly build: (f: Fixture) => AgentRevision;
+  }[] = [
     {
       name: "full native staged repository",
-      repositoryBinding: true,
-      repositoryNetworkPolicy: true,
-      repositoryCredentials: true,
+      applyError: ResourceStateConflictError,
+      build: (f) =>
+        f.makeRevision({
+          repositoryBinding: true,
+          repositoryNetworkPolicy: true,
+          repositoryCredentials: true,
+        }),
     },
-    { name: "repository binding only", repositoryBinding: true },
-    { name: "repositoryNetworkPolicy only", repositoryNetworkPolicy: true },
-    { name: "repositoryCredentials only", repositoryCredentials: true },
-  ]) {
-    const f = await createStagedPolicyFixture({
-      hasCredentialProxy: false,
-      hasCredentialProxyDelivery: true,
-    });
-    const syntheticRevision = buildStagedModelRevision({
-      namespaceId: f.namespace.id,
-      agentId: f.agentId,
-      configurationId: f.configurationId,
-      servicePrincipalId: f.servicePrincipalId,
-      modelSourceId: f.modelSourceId,
-      repoSourceId: f.repoSourceId,
-      tokenServiceInstanceId: f.tokenServiceInstanceId,
-      additions: [],
-      version: 1,
-      ...variant,
-    });
-    const syntheticOps = buildPolicyOperations({
-      state: f.state,
-      namespaceId: f.namespace.id,
-      agentId: f.agentId,
-      driver: f.driver,
-      ceiling: f.ceiling,
-      hasCredentialProxy: false,
-      hasCredentialProxyDelivery: true,
-      operationsRecorded: [],
-      activeRevisionOverride: syntheticRevision,
-    });
+    {
+      name: "repository binding only",
+      applyError: ResourceStateConflictError,
+      build: (f) => f.makeRevision({ repositoryBinding: true }),
+    },
+    {
+      name: "repositoryNetworkPolicy only",
+      applyError: ResourceStateConflictError,
+      build: (f) => f.makeRevision({ repositoryNetworkPolicy: true }),
+    },
+    {
+      name: "repositoryCredentials only",
+      applyError: ResourceStateConflictError,
+      build: (f) => f.makeRevision({ repositoryCredentials: true }),
+    },
+    {
+      name: "protected execution (mode=protected)",
+      hasCredentialProxy: true,
+      applyError: ProtectedExecutionNetworkPolicyError,
+      build: (f) => {
+        const {
+          credentialDeployment: _c,
+          credentialSources: _s,
+          sandboxPolicy: _p,
+          ...base
+        } = f.makeRevision();
+        return {
+          ...base,
+          executionAdmission: { version: 3, mode: "protected" },
+          harnessAuth: {
+            method: "credential_source",
+            sourceId: f.modelSourceId,
+            sourceType: "static",
+            credentialGatewayId: "proxy-legacy",
+            loginMode: "api_key",
+          },
+          egressPlan: {
+            id: `egp_${randomUUID()}`,
+            generation: 1,
+            driver: {
+              id: "proxy-legacy",
+              implementation: "openshell",
+              configurationId: "a".repeat(64),
+            },
+            egressDriverId: "proxy-legacy",
+            sandboxDriverId: "sandbox-openshell",
+            execution: {
+              installationId: "ins_staged_policy",
+              namespaceId: f.namespaceId,
+              agentId: f.agentId,
+              revisionId: base.id,
+              servicePrincipalId: f.servicePrincipalId,
+              executionId: randomUUID(),
+            },
+            routes: [],
+          },
+        };
+      },
+    },
+  ];
 
-    const view = await syntheticOps.getAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-    );
-    assert.equal(view.protectedExecution, true, variant.name);
-    assert.equal(view.configuration?.actions.apply?.available, false, variant.name);
+  for (const scenario of lockedCases) {
+    const f = await createStagedPolicyFixture(scenario.hasCredentialProxy ?? false);
+    const revision = scenario.build(f);
+    const ops = f.withOverride(revision);
+    const view = await ops.get();
+    assert.equal(view.protectedExecution, true, scenario.name);
+    assert.equal(view.configuration?.actions.apply?.available, false, scenario.name);
     await assert.rejects(
-      () =>
-        syntheticOps.validateAgentSandboxPolicy(
-          "principal",
-          f.namespace.id,
-          f.agentId,
-          "networking",
-          1,
-          [f.grantA],
-        ),
+      () => ops.validate(1, [GRANT_A]),
       ProtectedExecutionNetworkPolicyError,
-      variant.name,
+      scenario.name,
     );
     await assert.rejects(
-      () =>
-        syntheticOps.updateAgentSandboxPolicy(
-          "principal",
-          f.namespace.id,
-          f.agentId,
-          "networking",
-          1,
-          [f.grantA],
-        ),
+      () => ops.save(1, [GRANT_A]),
       ProtectedExecutionNetworkPolicyError,
-      variant.name,
+      scenario.name,
     );
-    const cleared = await syntheticOps.updateAgentSandboxPolicy(
-      "principal",
-      f.namespace.id,
-      f.agentId,
-      "networking",
-      1,
-      [],
-    );
-    assert.equal(cleared.version, 2, variant.name);
-    await assert.rejects(
-      () =>
-        syntheticOps.applyAgentSandboxPolicy(
-          "principal",
-          f.namespace.id,
-          f.agentId,
-          "networking",
-          2,
-          syntheticRevision.id,
-        ),
-      ResourceStateConflictError,
-      variant.name,
-    );
+    const cleared = await ops.save(1, []);
+    assert.equal(cleared.version, 2, scenario.name);
+    await assert.rejects(() => ops.apply(2, revision.id), scenario.applyError, scenario.name);
   }
 });
 
-test("protected execution revisions remain locked against additions and live apply", async () => {
-  const f = await createStagedPolicyFixture({
-    hasCredentialProxy: true,
-    hasCredentialProxyDelivery: true,
-  });
-  const baseRevision = buildStagedModelRevision({
-    namespaceId: f.namespace.id,
-    agentId: f.agentId,
-    configurationId: f.configurationId,
-    servicePrincipalId: f.servicePrincipalId,
-    modelSourceId: f.modelSourceId,
-    tokenServiceInstanceId: f.tokenServiceInstanceId,
-    additions: [],
-    version: 1,
-  });
-  const {
-    credentialDeployment: _credentialDeployment,
-    credentialSources: _credentialSources,
-    sandboxPolicy: _sandboxPolicy,
-    ...baseWithoutStaged
-  } = baseRevision;
-  const protectedRevision: AgentRevision = {
-    ...baseWithoutStaged,
-    executionAdmission: { version: 3, mode: "protected" },
-    harnessAuth: {
-      method: "credential_source",
-      sourceId: f.modelSourceId,
-      sourceType: "static",
-      credentialGatewayId: "proxy-legacy",
-      loginMode: "api_key",
-    },
-    egressPlan: {
-      id: `egp_${randomUUID()}`,
-      generation: 1,
-      driver: {
-        id: "proxy-legacy",
-        implementation: "openshell",
-        configurationId: "a".repeat(64),
-      },
-      egressDriverId: "proxy-legacy",
-      sandboxDriverId: "sandbox-openshell",
-      execution: {
-        installationId: "ins_staged_policy",
-        namespaceId: f.namespace.id,
-        agentId: f.agentId,
-        revisionId: baseRevision.id,
-        servicePrincipalId: f.servicePrincipalId,
-        executionId: randomUUID(),
-      },
-      routes: [],
-    },
-  };
-  const protectedOps = buildPolicyOperations({
-    state: f.state,
-    namespaceId: f.namespace.id,
-    agentId: f.agentId,
-    driver: f.driver,
-    ceiling: f.ceiling,
-    hasCredentialProxy: true,
-    hasCredentialProxyDelivery: true,
-    operationsRecorded: [],
-    activeRevisionOverride: protectedRevision,
-  });
-
-  const view = await protectedOps.getAgentSandboxPolicy(
-    "principal",
-    f.namespace.id,
-    f.agentId,
-    "networking",
-  );
-  assert.equal(view.protectedExecution, true);
-  assert.equal(view.configuration?.actions.apply?.available, false);
-  await assert.rejects(
-    () =>
-      protectedOps.updateAgentSandboxPolicy(
-        "principal",
-        f.namespace.id,
-        f.agentId,
-        "networking",
-        1,
-        [f.grantA],
-      ),
-    ProtectedExecutionNetworkPolicyError,
-  );
-  await assert.rejects(
-    () =>
-      protectedOps.applyAgentSandboxPolicy(
-        "principal",
-        f.namespace.id,
-        f.agentId,
-        "networking",
-        1,
-        protectedRevision.id,
-      ),
-    ProtectedExecutionNetworkPolicyError,
-  );
-});
-
 test("sandbox policy worker fails permanently before touching the provider for repository-bound standalone revisions", async () => {
-  const namespaceId = `ns_${randomUUID()}`;
-  const agentId = `agt_${randomUUID()}`;
-  const grant: SandboxNetworkGrant = {
-    id: "api-a",
-    binary: "/usr/bin/curl",
-    host: "api-a.example.test",
-    ports: [{ from: 443, to: 443 }],
-  };
-  const revision = buildStagedModelRevision({
-    namespaceId,
-    agentId,
-    configurationId: `cfg_${randomUUID()}`,
-    servicePrincipalId: `service-agent-${randomUUID()}`,
-    modelSourceId: `cs_${randomUUID()}`,
-    additions: [],
-    version: 1,
-    repositoryBinding: true,
-  });
+  const f = await createStagedPolicyFixture();
+  const revision = f.makeRevision({ repositoryBinding: true });
   const application: SandboxPolicyApplication = {
     id: randomUUID(),
     revisionId: revision.id,
@@ -908,7 +714,7 @@ test("sandbox policy worker fails permanently before touching the provider for r
       implementation: "openshell",
       version: 2,
       defaults: {},
-      additions: [grant],
+      additions: [GRANT_A],
     },
     expectedProviderVersion: "1",
     state: "pending",
@@ -916,20 +722,20 @@ test("sandbox policy worker fails permanently before touching the provider for r
     requestedAt: "2030-03-17T17:47:00.000Z",
   };
   let policy: SandboxPolicy = {
-    id: `sbp_${agentId.slice(4)}`,
-    namespaceId,
-    agentId,
+    id: `sbp_${f.agentId.slice(4)}`,
+    namespaceId: f.namespaceId,
+    agentId: f.agentId,
     version: 2,
-    additions: [grant],
+    additions: [GRANT_A],
     application,
   };
   const outcomes: string[] = [];
   let providerCalls = 0;
   const unit = {
-    namespaces: { lockNamespace: async () => ({ id: namespaceId, status: "ready" }) },
+    namespaces: { lockNamespace: async () => ({ id: f.namespaceId, status: "ready" }) },
     agents: {
       lockAgent: async () => ({
-        id: agentId,
+        id: f.agentId,
         status: "active",
         desiredRuntimeState: "running",
         activeRevisionId: revision.id,
@@ -976,7 +782,7 @@ test("sandbox policy worker fails permanently before touching the provider for r
       } as unknown as PostgresPlatformState,
       queueOptions: {} as never,
       driver: {
-        ...stubSandboxDriver(),
+        ...f.driver,
         async observeNetworkPolicy() {
           providerCalls++;
           return { resourceVersion: "1", policyVersion: "1", state: "applied", matches: false };
@@ -985,10 +791,7 @@ test("sandbox policy worker fails permanently before touching the provider for r
           providerCalls++;
         },
       },
-      compute: {
-        ...stubComputeDriver(),
-        resolveSandboxNamespace: async (ns) => ns,
-      },
+      compute: { ...stubComputeDriver(), resolveSandboxNamespace: async (ns) => ns },
       iam: {
         capability: "iam",
         id: "iam",
@@ -997,16 +800,16 @@ test("sandbox policy worker fails permanently before touching the provider for r
         authorize: async () => ALLOWED_DECISION,
       },
       installationId: "ins_test",
-      ceiling: [grant],
+      ceiling: [GRANT_A],
       signal: AbortSignal.timeout(5_000),
       maxAttempts: 5,
       deadlineMs: 600_000,
       leaseDurationMs: 30_000,
     },
     {
-      idempotencyKey: `agent:${agentId}:reconcile:sandbox_policy:${application.id}`,
-      namespaceId,
-      agentId,
+      idempotencyKey: `agent:${f.agentId}:reconcile:sandbox_policy:${application.id}`,
+      namespaceId: f.namespaceId,
+      agentId: f.agentId,
       actorId: "principal",
       attemptCount: 1,
       ageMs: 0,

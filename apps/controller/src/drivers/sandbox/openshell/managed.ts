@@ -528,10 +528,8 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     const createPolicy = asRecord(create.spec.policy);
     const legacyBaseline =
-      typeof baselineOptions !== "boolean" &&
-      baselineOptions.allowStagedExtraL4Rules === true &&
-      createPolicy !== undefined
-        ? openShellPolicyBaselineDigest(createPolicy, false)
+      baselineOptions.allowStagedExtraL4Rules && createPolicy !== undefined
+        ? openShellPolicyBaselineDigest(createPolicy)
         : undefined;
     const matches = (value: OpenShellSandboxResponse) => {
       const actualAnnotations = userMetadata(value.annotations);
@@ -841,7 +839,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           binding.sourceRef.namespaceId === revision.namespaceId,
       );
     if (stagedRepository) {
-      return true;
+      return { stagedRepository: true };
     }
     if (staged && revision.sandboxPolicy !== undefined) {
       return {
@@ -853,7 +851,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         allowStagedExtraL4Rules: true,
       };
     }
-    return false;
+    return {};
   }
 
   private matchesLegacyStagedBaseline(
@@ -864,8 +862,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
   ): boolean {
     if (
       expectedDigest === undefined ||
-      typeof options === "boolean" ||
-      options.allowStagedExtraL4Rules !== true ||
+      !options.allowStagedExtraL4Rules ||
       revision.sandboxPolicy === undefined ||
       (revision.sandboxPolicy.additions.length === 0 &&
         revision.sandboxPolicy.repositoryNetworkPolicy === undefined)
@@ -873,13 +870,14 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       return false;
     }
     const liveNetworks = asRecord(policy.network_policies) ?? {};
-    for (const [name, value] of Object.entries(liveNetworks)) {
-      if (
-        name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX) &&
-        !isCredentialFreeAgentL4Rule(name, value)
-      ) {
-        return false;
-      }
+    if (
+      Object.entries(liveNetworks).some(
+        ([name, value]) =>
+          name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX) &&
+          !isCredentialFreeAgentL4Rule(name, value),
+      )
+    ) {
+      return false;
     }
     const creationIdle = stagedCredentialPolicies(
       { network_policies: revision.sandboxPolicy.defaults },
@@ -889,8 +887,9 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       this.nativeSourceOwner,
       { allowRetainedOverlap: true },
     ).idle;
-    const creationNetworks = asRecord(creationIdle.network_policies) ?? {};
-    const creationLegacyRules = Object.entries(creationNetworks).filter(
+    const creationLegacyRules = Object.entries(
+      asRecord(creationIdle.network_policies) ?? {},
+    ).filter(
       ([name, value]) =>
         (name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX) &&
           isCredentialFreeAgentL4Rule(name, value)) ||
@@ -901,23 +900,18 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     }
     const normalized = openShellNormalizedBaselinePolicy(policy, options);
     const normalizedNetworks = asRecord(normalized.network_policies) ?? {};
-    for (const [name] of creationLegacyRules) {
-      if (Object.hasOwn(normalizedNetworks, name)) {
-        return false;
-      }
+    if (creationLegacyRules.some(([name]) => Object.hasOwn(normalizedNetworks, name))) {
+      return false;
     }
     return (
       expectedDigest ===
-      openShellPolicyBaselineDigest(
-        {
-          ...normalized,
-          network_policies: {
-            ...normalizedNetworks,
-            ...Object.fromEntries(creationLegacyRules),
-          },
+      openShellPolicyBaselineDigest({
+        ...normalized,
+        network_policies: {
+          ...normalizedNetworks,
+          ...Object.fromEntries(creationLegacyRules),
         },
-        false,
-      )
+      })
     );
   }
 
@@ -1188,7 +1182,7 @@ function comparableWorkload(spec: OpenShellSandboxResponse["spec"]) {
 
 function withManagedPolicyBaseline(
   request: Omit<OpenShellSandboxCreateRequest, "requestId">,
-  options: OpenShellPolicyBaselineOptions = false,
+  options: OpenShellPolicyBaselineOptions = {},
 ): Omit<OpenShellSandboxCreateRequest, "requestId"> {
   const policy = asRecord(request.spec.policy);
   if (policy === undefined) {

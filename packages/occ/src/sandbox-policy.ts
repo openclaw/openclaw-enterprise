@@ -115,10 +115,7 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (revision?.executionAdmission?.mode !== "unprotected") {
-    return false;
-  }
+function hasValidExecutionAdmission(revision: Readonly<AgentRevision>): boolean {
   try {
     assertExecutionAdmission(revision);
     return true;
@@ -127,25 +124,29 @@ export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | un
   }
 }
 
-function standalonePolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
+export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
+  return (
+    revision?.executionAdmission?.mode === "unprotected" && hasValidExecutionAdmission(revision)
+  );
+}
+
+function editablePolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
+  if (revision === undefined) {
+    return false;
+  }
+  const mode = revision.executionAdmission?.mode;
+  if (mode === "unprotected") {
+    return hasValidExecutionAdmission(revision);
+  }
   if (
-    revision?.executionAdmission?.mode !== "standalone" ||
+    mode !== "standalone" ||
     revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
     revision.repositoryCredentials !== undefined ||
     revision.credentialDeployment?.bindings.some(({ consumer }) => consumer.kind === "repository")
   ) {
     return false;
   }
-  try {
-    assertExecutionAdmission(revision);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function editablePolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
-  return unprotectedPolicyRevision(revision) || standalonePolicyRevision(revision);
+  return hasValidExecutionAdmission(revision);
 }
 
 function policyResource(namespaceId: string, agentId: string): ResourceRef {

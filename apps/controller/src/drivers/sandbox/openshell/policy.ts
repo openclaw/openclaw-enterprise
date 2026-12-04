@@ -167,25 +167,22 @@ export function sameOpenShellPolicy(left: unknown, right: unknown): boolean {
   return isDeepStrictEqual(canonical(left), canonical(right));
 }
 
-export type OpenShellPolicyBaselineOptions =
-  | boolean
-  | {
-      readonly stagedRepository?: boolean;
-      readonly allowedStagedHttpRules?: ReadonlySet<string>;
-      readonly allowStagedExtraL4Rules?: boolean;
-    };
+export interface OpenShellPolicyBaselineOptions {
+  readonly stagedRepository?: boolean;
+  readonly allowedStagedHttpRules?: ReadonlySet<string>;
+  readonly allowStagedExtraL4Rules?: boolean;
+}
 
 /** Strip mutable Agent/staged rules while retaining every fixed or unauthorized rule. */
 export function openShellNormalizedBaselinePolicy(
   policy: Readonly<Record<string, unknown>>,
-  options: OpenShellPolicyBaselineOptions = false,
+  options: OpenShellPolicyBaselineOptions = {},
 ): Readonly<Record<string, unknown>> {
-  const stagedRepository =
-    typeof options === "boolean" ? options : options.stagedRepository === true;
-  const allowedStagedHttpRules =
-    typeof options === "boolean" ? undefined : options.allowedStagedHttpRules;
-  const allowStagedExtraL4Rules =
-    typeof options === "boolean" ? false : options.allowStagedExtraL4Rules === true;
+  const {
+    stagedRepository = false,
+    allowedStagedHttpRules,
+    allowStagedExtraL4Rules = false,
+  } = options;
   const network = asRecord(policy.network_policies) ?? {};
   return {
     ...policy,
@@ -210,7 +207,7 @@ export function openShellNormalizedBaselinePolicy(
 /** Bind fixed policy while Agent grants and Proxy-owned credential routes are reconciled. */
 export function openShellPolicyBaselineDigest(
   policy: Readonly<Record<string, unknown>>,
-  options: OpenShellPolicyBaselineOptions = false,
+  options: OpenShellPolicyBaselineOptions = {},
 ): string {
   return sha256Hex(JSON.stringify(canonical(openShellNormalizedBaselinePolicy(policy, options))));
 }

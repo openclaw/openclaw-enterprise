@@ -6350,7 +6350,6 @@ test("OpenShell refuses fresh repository delivery with an overlapping model addi
     consumer: { kind: "repository" },
     projection: { environment: "GITHUB_TOKEN" },
   };
-  const authorization = { header: "authorization" as const };
   f.sourceVersions.set(repository.sourceRef.id, "gh-v1");
 
   const baselineRule = {
@@ -6359,12 +6358,6 @@ test("OpenShell refuses fresh repository delivery with an overlapping model addi
     endpoints: [{ host: "example.com", ports: [443] }],
   };
   const baseline = { version: 1, network_policies: { baseline: baselineRule } };
-  const wildcardModelGrant: SandboxNetworkGrant = {
-    id: "wild-model",
-    binary: "/usr/bin/curl",
-    host: "*.openai.com",
-    ports: [{ from: 443, to: 443 }],
-  };
   const context: CredentialDeploymentContext = {
     ...f.context,
     revision: {
@@ -6374,7 +6367,14 @@ test("OpenShell refuses fresh repository delivery with an overlapping model addi
         implementation: "openshell",
         version: 1,
         defaults: { baseline: baselineRule },
-        additions: [wildcardModelGrant],
+        additions: [
+          {
+            id: "wild-model",
+            binary: "/usr/bin/curl",
+            host: "*.openai.com",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ],
         repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants)!,
       },
       credentialDeployment: {
@@ -6387,14 +6387,24 @@ test("OpenShell refuses fresh repository delivery with an overlapping model addi
             bindingRef: repository.bindingRef,
             allowedRequests: repoRequests.map((entry) => ({
               ...entry,
-              presentation: authorization,
+              presentation: { header: "authorization" as const },
             })),
           },
         ],
       },
     },
   };
-
+  const deliveryConfig = {
+    ...configuration,
+    bindings: [
+      f.suppliedBinding,
+      {
+        binding: repository,
+        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+      },
+    ],
+    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
+  };
   const allRoutes = narrowOpenShellRepositoryRoutes(
     context.revision,
     compileOpenShellCredentialPolicy(
@@ -6414,41 +6424,22 @@ test("OpenShell refuses fresh repository delivery with an overlapping model addi
     active_version: 1,
   };
   await assert.rejects(
-    f.proxy.configureDeployment(context, {
-      ...configuration,
-      bindings: [
-        f.suppliedBinding,
-        {
-          binding: repository,
-          resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
-        },
-      ],
-      injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
-    }),
+    f.proxy.configureDeployment(context, deliveryConfig),
     OpenShellCredentialDeliveryRefusedError,
   );
 
   // Reconstruct the pre-upgrade retained Sandbox state carrying the wildcard rule beside
-  // both the model and repository credential routes (create and attach the Providers cleanly,
-  // then load the pre-upgrade combined policy on the Sandbox).
-  const cleanContext: CredentialDeploymentContext = {
-    ...context,
-    revision: {
-      ...context.revision,
-      sandboxPolicy: { ...context.revision.sandboxPolicy!, additions: [] },
-    },
-  };
-  await f.proxy.configureDeployment(cleanContext, {
-    ...configuration,
-    bindings: [
-      f.suppliedBinding,
-      {
-        binding: repository,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+  // both model and repository credential routes.
+  await f.proxy.configureDeployment(
+    {
+      ...context,
+      revision: {
+        ...context.revision,
+        sandboxPolicy: { ...context.revision.sandboxPolicy!, additions: [] },
       },
-    ],
-    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
-  });
+    },
+    deliveryConfig,
+  );
   const preUpgrade = openShellRepositoryDeploymentPolicy(
     context.revision,
     baseline,
@@ -6509,8 +6500,7 @@ test("OpenShell refuses fresh repository delivery with an overlapping model addi
   );
 
   // Restore exact retained policy: withdrawing the overlapped model binding strips both the
-  // model credential rule and the verified pre-upgrade wildcard addition, and detaches only
-  // the model Provider; subsequently withdrawing repository succeeds cleanly too.
+  // model credential rule and verified pre-upgrade wildcard, then repository withdrawal succeeds.
   f.state.policyStatus = savedStatus;
   await f.proxy.removeDeployment(context, {
     targetRef: configuration.targetRef,
