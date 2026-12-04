@@ -11,7 +11,6 @@ author: miguelbranco80
 - **Last updated:** 2026-12-04
 - **RFC PR:** [#7806](https://github.com/openclaw/openclaw-enterprise/pull/7806)
 - **Related:** [Teams issue #6821](https://github.com/openclaw/openclaw-enterprise/issues/6821),
-  [Teams implementation PR #7771](https://github.com/openclaw/openclaw-enterprise/pull/7771),
   [Gateway routing domains RFC, PR #8072](https://github.com/openclaw/openclaw-enterprise/pull/8072),
   [RFC-20261120-channel-provider-drivers](20261120-channel-provider-drivers.md),
   [ChannelDriver contract](../../docs/reference/drivers/channel.md)
@@ -222,9 +221,9 @@ adds no listener, Helm values, or Compute setting.
 
 ## Delivery and verification
 
-PR #7771 implements this contract with the Teams Channel Driver. Its callback
-route needs the public listener from the Gateway routing domains RFC. A token
-from another tenant is not yet tested against the Teams SDK check.
+The Teams Channel Driver is the first Driver that declares a callback. The
+callback route needs the public listener from the Gateway routing domains RFC.
+A token from another tenant is not yet tested against the Teams SDK check.
 
 ## Rationale and alternatives
 
