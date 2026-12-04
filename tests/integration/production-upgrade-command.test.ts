@@ -1949,14 +1949,13 @@ test("profile and native snapshot paths reject selected built-in authentication"
     const bin = join(f.directory, "bin");
     const invoked = join(f.directory, "cluster-tool-started");
     await mkdir(bin);
-    const kubectl = spawnSync("sh", ["-c", "command -v kubectl"], { encoding: "utf8" });
-    assert.equal(kubectl.status, 0, kubectl.stderr);
     // Keep kubectl's real offline decoder. Stop before any cluster operation
     // so even the raw-mode control cannot contact the API or refresh a token.
+    // A kubectl launcher may search PATH again. Exclude the fixture on that hop.
     const canary = 'printf "%s\n" "$0" > "$TEST_CLUSTER_MARKER"\nexit 74\n';
     await writeFile(
       join(bin, "kubectl"),
-      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  exec "$TEST_KUBECTL" "$@"\nfi\n' +
+      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  PATH="$ORIGINAL_TOOL_PATH" exec kubectl "$@"\nfi\n' +
         canary,
       { mode: 0o700 },
     );
@@ -1988,7 +1987,7 @@ test("profile and native snapshot paths reject selected built-in authentication"
           encoding: "utf8",
           env: {
             PATH: [bin, process.env.PATH].join(":"),
-            TEST_KUBECTL: kubectl.stdout.trim(),
+            ORIGINAL_TOOL_PATH: process.env.PATH,
             TEST_CLUSTER_MARKER: invoked,
             KUBERC: kuberc,
             OCC_UPGRADE_APPROVED_INPUTS: approval,
