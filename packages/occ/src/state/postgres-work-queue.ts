@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import {
   CREDENTIAL_WITHDRAWAL_TARGET,
   nonempty,
+  type AgentWorkTarget,
   type ClaimedWork,
   type ControllerWork,
   type ControllerWorkKind,
@@ -93,13 +94,7 @@ interface WorkRow {
   readonly revision_id: string | null;
   readonly actor_id: string;
   readonly namespace_target: "ready" | "deleted" | null;
-  readonly agent_target:
-    | "stopped"
-    | "deleted"
-    | "provisioned"
-    | "sandbox_policy"
-    | typeof CREDENTIAL_WITHDRAWAL_TARGET
-    | null;
+  readonly agent_target: AgentWorkTarget | null;
   readonly state: ControllerWorkState;
   readonly available_at: Date | string;
   readonly attempt_count: number;

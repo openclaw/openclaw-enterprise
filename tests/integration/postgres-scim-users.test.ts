@@ -438,12 +438,13 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   await t.test("profile selection, retry lookup and failed updates are atomic", async () => {
     const candidate = {
       userName: "  Profile-Fallback@Example.Test ",
+      externalId: "profile-fallback",
       name: { formatted: "Formatted Name" },
       displayName: "  ",
     };
     const sent = await request("/Users", "POST", candidate);
     assert.equal(sent.status, 201);
-    // The client loses the response body and has only its original userName to recover by.
+    // The client loses the response body before it learns the assigned ID.
     assert.ok(sent.body);
     await sent.body.cancel();
     const lookup = await check(
@@ -454,6 +455,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
     );
     assert.equal(lookup.totalResults, 1);
     const record = lookup.Resources[0];
+    assert.equal(record.externalId, candidate.externalId);
     assert.equal(record.displayName, "Formatted Name");
     const url = "/Users/" + record.id;
     await check("/Users", "POST", 409, candidate);
@@ -1136,6 +1138,7 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   );
   assert.match((await login(subject)).callback.headers.location, /authError=/);
   assert.equal((await check(path, "PATCH", 200, patch(true))).active, true);
+  assert.ok(!(await currentSession(app, cookie))?.user);
   await assertConsoleSignIn(app, (await login(subject)).callback, user.id);
   await check(path, "DELETE", 204);
   await check(path, "GET", 404);
@@ -1152,6 +1155,8 @@ test("SCIM Users own the guarded OIDC lifecycle", requiresPostgres, async (t) =>
   assert.notEqual(recreated.id, user.id);
   assert.equal(await accountPrincipalId(pool, user.id), principal);
   await check(path, "GET", 404);
+  await check(path, "DELETE", 404);
+  await check(path, "PATCH", 404, patch(true));
   await assertConsoleSignIn(app, (await login(subject)).callback, user.id);
   await check("/Users/" + recreated.id, "DELETE", 204);
   const wrongModeFile = join(tokenDirectory, "verified-wrong-mode");

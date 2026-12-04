@@ -111,9 +111,8 @@ transfer sign-in. SCIM profile roles confer no grants.
 
 `/Users` supports create, read, list, PUT, PATCH and DELETE. Use one-based
 pagination with up to 200 results. Join up to eight equality predicates on
-`id`, `externalId`, `userName`, `active` and email values with `and`. After
-a lost create response, look up the username before retrying. A duplicate
-create returns `409`. Updates are atomic. PUT preserves activation if omitted.
+`id`, `externalId`, `userName`, `active` and email values with `and`.
+Updates are atomic. PUT preserves activation if omitted.
 
 Only the directory changes activation. Deactivation withdraws sessions and
 retains memberships. Administrators can revoke sessions. Reactivation requires a
@@ -124,6 +123,23 @@ Running Agents, service keys and downstream credentials have separate lifecycles
 Reprovisioning the same identity in the same source issues a new SCIM ID.
 Current memberships and ownership grant access. Other direct roles remain
 suspended until a different administrator [approves each binding](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+
+### Recover from a lost response
+
+After a timeout, disconnect or `5xx`, the write may have committed. Reading
+current state cannot identify which request committed.
+
+- For POST, filter by the original `userName`. Confirm the identity against
+  the directory's original mapping before saving the returned ID. Neither a
+  matching email nor the editable `externalId` alone proves ownership.
+  Retry only if the user is absent and still wanted. Resolve a `409` or an
+  uncertain match before linking.
+- For DELETE, read or retry by the original ID. Both return `404` once it is
+  retired, even after reprovisioning. Never retry against the replacement ID.
+- For PUT or PATCH, read by ID and reconcile with the latest directory state.
+  OCE does not support ETags. A late `active: true` on the same ID allows
+  sign-in again. Use a connector that orders writes per user and discards
+  superseded retries. Verify withdrawal after outstanding requests settle.
 
 ## Groups and memberships
 

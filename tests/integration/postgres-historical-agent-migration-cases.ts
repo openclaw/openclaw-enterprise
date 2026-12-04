@@ -760,16 +760,18 @@ export async function assertDrizzleJournalPreserved(
   assert.equal(await commandOutput("docker", dumpArgs), beforeSchema);
 }
 
-// These historical grant migrations predate SCIM. Use the real, initially
-// empty suspension table so today's IAM driver can evaluate the old policies
-// on both sides of the migration without applying later policy upgrades.
-async function historicalGrantDriver(pool: Pool, migrationsDirectory: string) {
-  const sql = await readFile(join(migrationsDirectory, "0114_scim_directory.sql"), "utf8");
+// Today's IAM driver reads grant suspensions, even on test histories that predate SCIM.
+export async function createGrantSuspensionTable(db: Client | Pool, migrationsDirectory: string) {
+  const sql = await readFile(join(migrationsDirectory, "0119_scim_directory.sql"), "utf8");
   const create = sql
     .split("--> statement-breakpoint")
     .find((ddl) => ddl.trimStart().startsWith("CREATE TABLE occ.scim_suspended_bindings ("));
   assert.ok(create, "Expected the canonical grant suspension table");
-  await pool.query(create);
+  await db.query(create);
+}
+
+async function historicalGrantDriver(pool: Pool, migrationsDirectory: string) {
+  await createGrantSuspensionTable(pool, migrationsDirectory);
   const [{ NativeIAMDriver }, { PostgresPlatformState }] = await Promise.all([
     import("../../packages/iam/src/index.ts"),
     import("../../packages/occ/src/state/postgres-state.ts"),

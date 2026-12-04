@@ -411,7 +411,9 @@ test(
           ).rows,
           [],
         );
-        group(await request("/Groups", "POST", groupInput("NEW NAME", [])), 201);
+        const empty = group(await request("/Groups", "POST", groupInput("NEW NAME", [])), 201);
+        assert.equal(await permission(), 403);
+        assert.equal((await request("/Groups/" + empty.id, "DELETE")).status, 204);
         assert.equal(await permission(), 403);
         await fixture.pool.query(
           "INSERT INTO occ.iam_groups(id,name) VALUES ('team1','Ambiguous'),('team2','AMBIGUOUS')",

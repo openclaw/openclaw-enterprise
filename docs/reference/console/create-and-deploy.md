@@ -103,7 +103,7 @@ and the [policy contract](../agent-plugins.md); browsing proves no runtime permi
 The Console submits a new static [Credential Source](../credential-sources.md) directly
 to the selected TokenService through OCC. Creating it requires CredentialSource `create`;
 binding it requires `operate`. Source reads return metadata, not the credential value.
-Guided provisioning does not accept managed Sources or direct Template-associated `agent.credentialSources` (including from a Preset), so those choices save an ordinary draft (`POST /agents`) for later deployment; see [Direct API credentials](../../guides/console/channels-and-credentials.md#direct-api-credentials).
+The Console can queue deployment for a Dedicated Preset with a fixed model Source. It saves a draft if you pick or create a model Source, add [direct API credentials](../../guides/console/channels-and-credentials.md#direct-api-credentials) or select scoped Git access.
 For Secret-backed authentication, each Secret menu disables a readable Secret if the caller
 lacks Secret `operate`. A new Secret has no `operate` grant, so a Preset's **Create new Secret**
 is disabled when that access is denied. Credential values stay out of Configuration JSON,
@@ -172,7 +172,7 @@ existing Namespace Secrets before starting again.
 If Source creation is uncertain, open **Credentials** and refresh Credential Sources. If absent, ask the owner to inspect custody before retrying.
 The Console clears the entered key and does not repeat the write automatically. If a later
 Agent save fails after Source creation succeeds, retry in the same form to reuse that Source.
-See the [provisioning flow](../../flows/agent-provisioning.md) for Secret-backed provisioning.
+See the [provisioning flow](../../flows/agent-provisioning.md).
 
 If the first deployment fails with valid Agent and version IDs, follow the linked
 version's recovery guidance even without an error message. A stopped or superseded

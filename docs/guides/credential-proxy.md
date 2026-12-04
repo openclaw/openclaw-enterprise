@@ -49,7 +49,7 @@ Keep the model Source and Git Source permissions separate.
 
 ## Connect a Plugin account
 
-Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. Live Slack OAuth tool execution and an unselected-tool denial were verified in [#4673](https://github.com/openclaw/openclaw-enterprise/pull/4673); live Google OAuth and static Slack tool execution remain unverified.
+Use the [Plugin setup guide](topics/openclaw-plugins.md) to connect an OAuth account or select a static MCP Source. [Gmail checks](../testing/plugins.md#verify-google-workspace-delivery) cover list and read with each TokenService Driver. [Slack OAuth checks](https://github.com/openclaw/openclaw-enterprise/pull/4673) cover search and denial of an unselected tool. Static Slack MCP remains unverified.
 
 ## Verify use, loss, and withdrawal
 
@@ -94,17 +94,13 @@ Prepared Git uses a separate standing or finite session procedure.
 
 ## Existing legacy protected exchanges
 
-`LegacyEgressProxyDriver` and its `drivers.credential_proxy` selection are
-deprecated and pending removal. Credential Design 1.0 retires their special
-protected metadata and repository exchanges instead of migrating them. Do not
-select this Driver for new model, Git, Plugin, or metadata workflows. Use
-TokenService and native Credential Proxy for credentials.
-Sandbox network policy and ordinary Channel egress are separate capabilities.
+The legacy Driver and its `drivers.credential_proxy` setting are retired.
+Startup rejects the setting. Use TokenService with the bundled OpenShell
+Sandbox for managed credentials.
 
-For an existing qualified exchange, retain its matching release, authority,
-trust, and peer configuration. See the [historical protected-sender setup](https://github.com/openclaw/openclaw-enterprise/blob/105ffee9962176cf42fc7cfe013b8b94831435db/docs/guides/credential-proxy.md#prepare-enforcement-trust-and-custody)
-and [qualified sender prerequisites](../reference/drivers/selection.md#select-a-protected-sender).
-New local protected static-inference launches are [retired](deploy/local-openshell-images.md#select-the-protected-profile).
+Settle work accepted by an earlier release with the original owner. See the
+[historical sender setup](https://github.com/openclaw/openclaw-enterprise/blob/105ffee9962176cf42fc7cfe013b8b94831435db/docs/guides/credential-proxy.md#prepare-enforcement-trust-and-custody)
+and [release-specific prerequisites](../reference/drivers/selection.md#select-a-protected-sender).
 
 ## Diagnose before retrying
 
