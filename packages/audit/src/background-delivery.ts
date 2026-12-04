@@ -52,7 +52,10 @@ interface Incident {
   lost: number;
   unconfirmed: number;
   contentLost: number;
+  affectedEventId?: string;
 }
+const opaqueAuditEventId =
+  /^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 interface PendingEvent {
   readonly event: AuditEvent;
   readonly bytes: number;
@@ -159,7 +162,7 @@ export class BackgroundAuditDelivery {
       if (content?.length) {
         this.contentFallback(event, content.length, "AUDIT_CONTENT_INVALID");
       } else {
-        this.failure("AUDIT_EVENT_INVALID", "lost");
+        this.failure("AUDIT_EVENT_INVALID", "lost", 1, event.id);
         this.disposition(event, "lost");
       }
       return;
@@ -172,7 +175,12 @@ export class BackgroundAuditDelivery {
       if (content?.length) {
         this.contentFallback(event, content.length, "AUDIT_CONTENT_QUEUE_FULL");
       } else {
-        this.failure(this.closed ? "AUDIT_DELIVERY_CLOSED" : "AUDIT_QUEUE_FULL", "lost");
+        this.failure(
+          this.closed ? "AUDIT_DELIVERY_CLOSED" : "AUDIT_QUEUE_FULL",
+          "lost",
+          1,
+          event.id,
+        );
         this.disposition(event, "lost");
       }
       return;
@@ -259,6 +267,7 @@ export class BackgroundAuditDelivery {
     code: string,
     disposition: "failed" | "lost" | "unconfirmed" | "contentLost",
     count = 1,
+    eventId?: string,
   ): void {
     const now = new Date().toISOString();
     const reason = /^AUDIT_[A-Z0-9_]{1,58}$/.test(code) ? code : "AUDIT_WRITER_UNAVAILABLE";
@@ -272,6 +281,18 @@ export class BackgroundAuditDelivery {
     };
     this.incident.last = now;
     this.incident.reasons.add(reason);
+    if (disposition === "lost" || disposition === "unconfirmed") {
+      if (
+        this.incident.lost + this.incident.unconfirmed === 0 &&
+        count === 1 &&
+        eventId &&
+        opaqueAuditEventId.test(eventId)
+      ) {
+        this.incident.affectedEventId = eventId;
+      } else {
+        delete this.incident.affectedEventId;
+      }
+    }
     this.reasonCode = reason;
     if (disposition === "failed") {
       this.failedDeliveries++;
@@ -366,7 +387,7 @@ export class BackgroundAuditDelivery {
       } else if (item.attempts >= this.maxAttempts) {
         this.remove(item);
         const outcome = item.uncertain ? "unconfirmed" : "lost";
-        this.failure(code, outcome);
+        this.failure(code, outcome, 1, item.event.id);
         this.disposition(item.event, outcome);
       } else {
         delay = this.retryDelayMs * 2 ** (item.attempts - 1);
@@ -400,6 +421,10 @@ export class BackgroundAuditDelivery {
 
   private mergeIncident(prior: Incident): void {
     const current = this.incident;
+    const singleton =
+      current && prior.lost + prior.unconfirmed + current.lost + current.unconfirmed === 1
+        ? (prior.affectedEventId ?? current.affectedEventId)
+        : undefined;
     this.incident = current
       ? {
           first: prior.first < current.first ? prior.first : current.first,
@@ -408,6 +433,7 @@ export class BackgroundAuditDelivery {
           lost: prior.lost + current.lost,
           unconfirmed: prior.unconfirmed + current.unconfirmed,
           contentLost: prior.contentLost + current.contentLost,
+          ...(singleton ? { affectedEventId: singleton } : {}),
         }
       : prior;
   }
@@ -459,6 +485,7 @@ export class BackgroundAuditDelivery {
         ...(incident.lost ? { lostEventCount: incident.lost } : {}),
         ...(incident.unconfirmed ? { unconfirmedEventCount: incident.unconfirmed } : {}),
         ...(incident.contentLost ? { lostContentItemCount: incident.contentLost } : {}),
+        ...(incident.affectedEventId ? { affectedEventId: incident.affectedEventId } : {}),
         countAccuracy: incident.unconfirmed ? "unknown" : "exact",
         coverage: "partial",
       },
@@ -507,7 +534,7 @@ export class BackgroundAuditDelivery {
         this.mergeIncident(item.gap);
       } else {
         const outcome = item === head || item.uncertain ? "unconfirmed" : "lost";
-        this.failure("AUDIT_SHUTDOWN_TIMEOUT", outcome);
+        this.failure("AUDIT_SHUTDOWN_TIMEOUT", outcome, 1, item.event.id);
         this.disposition(item.event, outcome);
       }
     }

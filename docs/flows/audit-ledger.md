@@ -81,6 +81,8 @@ worker compositions use a separate one-connection pool for audit writes.
 `appendAuditRow` checks scope, capacity, and duplicate identity. Those checks
 apply to the writer, never to permission for the originating action. A process
 crash can lose in-memory events; health counts only losses the process observed.
+A gap for exactly one lost or unconfirmed event may name its validated opaque
+audit event ID. Aggregate gaps and arbitrary identifiers never expose that field.
 
 `packages/occ/src/audit-capture-observer.ts:AuditCaptureObserver` refreshes
 bounded Installation and Namespace snapshots in the background. It separately
@@ -165,6 +167,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 14:02: Attribute singleton delivery gaps to validated opaque event IDs. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 3eaab4a8)
 
 - 2026-12-04 13:55: Trace committed user messages and saved assistant replies. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 8480427c)
 

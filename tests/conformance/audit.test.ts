@@ -2368,19 +2368,21 @@ test("audit shutdown bounds an active writer and never retries after closure", a
 
 test("audit gaps distinguish rejected writes from uncertain acknowledgements and reset incident details", async () => {
   const written: AuditEvent[] = [];
+  const uncertainId = `aud_${randomUUID()}`;
+  const aggregatedIds = new Set([`aud_${randomUUID()}`, `aud_${randomUUID()}`]);
   const queue = new BackgroundAuditDelivery({
     maxAttempts: 1,
     write: async (event) => {
-      if (event.id === "uncertain") {
+      if (event.id === uncertainId) {
         throw new AuditWriteFailure("AUDIT_COMMIT_UNCONFIRMED", "unconfirmed");
       }
-      if (event.id === "rejected") {
+      if (event.id === "rejected" || aggregatedIds.has(event.id)) {
         throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
       }
       written.push(event);
     },
   });
-  queue.enqueue(deliveryEvent("uncertain"));
+  queue.enqueue(deliveryEvent(uncertainId));
   await waitFor("unconfirmed audit write", () =>
     queue.health().unconfirmedEvents === 1 ? true : undefined,
   );
@@ -2402,12 +2404,27 @@ test("audit gaps distinguish rejected writes from uncertain acknowledgements and
   assert.equal(first?.details?.unconfirmedEventCount, 1);
   assert.equal(first?.details?.lostEventCount, undefined);
   assert.equal(first?.details?.countAccuracy, "unknown");
+  assert.equal(first?.details?.affectedEventId, uncertainId);
   assert.deepEqual(first?.details?.reasonCodes, ["AUDIT_COMMIT_UNCONFIRMED"]);
   assert.equal(second?.details?.lostEventCount, 1);
   assert.equal(second?.details?.unconfirmedEventCount, undefined);
   assert.equal(second?.details?.countAccuracy, "exact");
+  assert.equal(second?.details?.affectedEventId, undefined, "arbitrary IDs must not be disclosed");
   assert.deepEqual(second?.details?.reasonCodes, ["AUDIT_CAPACITY_EXCEEDED"]);
   assert.ok(String(second?.details?.firstObservedAt) >= String(first?.details?.lastObservedAt));
+  for (const id of aggregatedIds) {
+    queue.enqueue(deliveryEvent(id));
+  }
+  await waitFor("two rejected writes", () => (queue.health().lostEvents === 3 ? true : undefined));
+  queue.enqueue(deliveryEvent("recovery-3"));
+  await waitFor("aggregate incident", () =>
+    written.filter((e) => e.action === "audit.collection_gap.observed").length === 3
+      ? true
+      : undefined,
+  );
+  const aggregate = written.filter((e) => e.action === "audit.collection_gap.observed")[2];
+  assert.equal(aggregate?.details?.lostEventCount, 2);
+  assert.equal(aggregate?.details?.affectedEventId, undefined);
   await queue.close();
 });
 
