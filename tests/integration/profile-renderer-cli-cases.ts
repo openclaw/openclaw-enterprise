@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 import {
   baseInput,
@@ -15,6 +16,9 @@ import {
 } from "./profile-renderer-inputs.ts";
 import {
   repository,
+  renderedProfileRouting,
+  computeConfiguration,
+  profileDriverConfiguration,
   helmSkip,
   loadYaml,
   helmTemplate,
@@ -202,7 +206,7 @@ export function registerCliCases(): void {
     // The example's placeholder proxy CIDR is the only value operators must supply.
     const compute = structuredClone(objectAt(example, "drivers", "compute", "configuration"));
     objectAt(compute, "network").gatewayTrustedProxyCidrs = ["192.0.2.10/32"];
-    requireConfiguration(KubernetesComputeDriver, compute);
+    requireConfiguration(KubernetesComputeDriver, profileDriverConfiguration(compute));
   });
 
   test("managed ChatGPT service-account wiring is optional and explicit", async () => {
@@ -292,7 +296,7 @@ export function registerCliCases(): void {
   });
 
   test(
-    "long release names keep Installation routing attached to the rendered Gateway",
+    "profile startup selects the rendered Gateway even for long release names",
     { skip: helmSkip },
     async () => {
       for (const profile of ["openclaw", "codex"]) {
@@ -302,25 +306,32 @@ export function registerCliCases(): void {
           const releaseName = "r".repeat(length);
           input.controlPlane.releaseName = releaseName;
           const output = await render(profile, input);
-          const routingName = propertyAt(
-            loadYaml(output.installation),
-            "drivers",
-            "compute",
-            "configuration",
+          assert.equal(computeConfiguration(output.installation).gatewayRouting, undefined);
+          const manifests = helmTemplate(output, [], releaseName);
+          const runtime = await loadInstallationConfiguration({
+            mode: "production",
+            environment: {
+              OCC_CONFIG_PATH: join(output.directory, "installation.yaml"),
+              OCC_CHART_GATEWAY_ROUTING: renderedProfileRouting(manifests),
+            },
+          });
+          const routingName = textAt(
+            runtime?.installation.drivers.compute.configuration,
             "gatewayRouting",
             "gatewayName",
           );
-          const gateway = helmTemplate(output, [], releaseName)
+          const gateway = manifests
             .split(/\n---\n/)
             .find(
               (document) =>
                 /\nkind: Gateway\n/.test(document) &&
                 propertyAt(loadYaml(document), "metadata", "name") === routingName,
             );
-          assert.ok(gateway, "Helm must render the Gateway referenced by Compute");
-          const gatewayName = gateway.match(/^ {2}name: "([^"]+)"$/m)?.[1];
-          assert.ok(gatewayName && gatewayName.length <= 63);
-          assert.equal(routingName, gatewayName, `${profile}: release length ${length}`);
+          assert.ok(
+            gateway,
+            `${profile}: no Gateway for ${routingName} at release length ${length}`,
+          );
+          assert.ok(routingName.length <= 63);
         }
       }
     },

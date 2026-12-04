@@ -243,7 +243,7 @@ export async function prepareHybridInstallation(f) {
     agentNativeAdminDomain: controllerEnv.OCC_AGENT_NATIVE_ADMIN_DOMAIN,
   });
   async function render() {
-    values.gatewayRouting.remoteNodeCidrs = [
+    values.gatewayRouting.private.remoteNodeCidrs = [
       `${await serviceIp("controller")}/32`,
       `${await serviceIp("worker-kubernetes")}/32`,
       `${nodeIp}/32`,

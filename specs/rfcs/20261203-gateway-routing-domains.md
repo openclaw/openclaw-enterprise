@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -9,12 +9,13 @@ author: kevinlin-openai
 - **ID:** RFC-20261203-gateway-routing-domains
 - **Created:** 2026-12-03
 - **Last updated:** 2026-12-04
+- **Delivery:** [Implementation plan and verification](../plans/20261203-gateway-routing-domains.md)
 - **RFC PR:** [#8072](https://github.com/openclaw/openclaw-enterprise/pull/8072)
 
 ## Decision
 
-Operators repeat [routing settings](../../docs/reference/gateway-routing.md)
-in Helm and the Installation. Configure them once in Helm. When routing is
+Configure [routing settings](../../docs/reference/gateway-routing.md) once
+in Helm. Omit them from the Installation under Helm. When routing is
 enabled, require one private HTTPS listener. Each listed public purpose uses
 the same optional public listener. Kubernetes Compute controls hosts, paths,
 authentication exceptions and backends.
@@ -405,6 +406,7 @@ and multiple aliases per purpose remain deferred.
 
 ## Changelog
 
+- 2026-12-04 15:37 — Link the verified routing implementation. Provider callbacks remain separate.
 - 2026-12-04 14:58 — Derive the private Pod port and separate callback delivery from listener setup.
 - 2026-12-03 15:48 — Derive chart-managed routing from Helm. Define conversion, withdrawal and replacement checks.
 - 2026-12-03 11:49 — Propose private and shared public Gateway routing against `629bfb87f3`.
