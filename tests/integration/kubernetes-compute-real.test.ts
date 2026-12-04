@@ -316,6 +316,7 @@ test(
       worker?: ReturnType<typeof createControllerWorker>;
       workerPool?: InstanceType<typeof pg.Pool>;
     } = {};
+    let sourcesRetired = true;
     context.after(async () => {
       if (lifecycle.worker !== undefined) {
         await lifecycle.worker.stop();
@@ -329,11 +330,16 @@ test(
       await deleteNamespaces(
         ...new Set([
           existingName,
-          installationSecretNamespace,
+          ...(sourcesRetired ? [installationSecretNamespace] : []),
           ...placements.values(),
           ...namespaceIds.map(kubernetesNamespaceName),
         ]),
       );
+      if (!sourcesRetired) {
+        throw new Error(
+          `Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
+        );
+      }
     });
 
     const authSecret = "kubernetes-integration-auth-secret-32-bytes";
@@ -982,6 +988,8 @@ test(
 
     const first = await createAgent(primaryNamespaceId, "first");
     const second = await createAgent(primaryNamespaceId, "second");
+    // Keep custody until both the Gateway and Embedded model Sources are gone.
+    sourcesRetired = false;
     const boundSecretAgent = await createAgent(primaryNamespaceId, "bound-secret", {
       boundSecret: true,
     });
@@ -1822,6 +1830,11 @@ test(
     for (const name of embeddedCredentialSecrets) {
       assert.equal(await missing("secret", name, embeddedPlacement), true);
     }
+    const modelDeletion = await request(
+      "DELETE",
+      `/namespaces/${secondaryNamespaceId}/credential-sources/${embeddedDelete.modelRef.id}`,
+    );
+    assert.equal(modelDeletion.status, 204, JSON.stringify(modelDeletion.error));
     await assertReadyGateway(embeddedPlacement, separateTenant.id, secondaryNamespaceId);
     const adoptedWorkspace = await assertHarnessWorkspaceClaim(
       existingName,
@@ -2158,6 +2171,29 @@ test(
     );
     assert.equal(survivingOwner.status, 200, JSON.stringify(survivingOwner.error));
     assert.equal(survivingOwner.data?.id, boundSecretAgent.gatewaySource!.id);
+
+    // A later run can reuse this database with a different private store.
+    const sourceAgentPath = `/namespaces/${primaryNamespaceId}/agents/${boundSecretAgent.id}`;
+    const sourceAgentDeletion = await request("DELETE", sourceAgentPath);
+    assert.equal(sourceAgentDeletion.status, 202, JSON.stringify(sourceAgentDeletion.error));
+    await waitFor("Source-bound fixture Agent deletion", async () =>
+      (await request("GET", sourceAgentPath)).status === 404 ? true : undefined,
+    );
+    const sourceConfigurationDeletion = await request(
+      "DELETE",
+      `/namespaces/${primaryNamespaceId}/configurations/${boundSecretAgent.configurationId}`,
+    );
+    assert.equal(
+      sourceConfigurationDeletion.status,
+      204,
+      JSON.stringify(sourceConfigurationDeletion.error),
+    );
+    const ownerDeletion = await request(
+      "DELETE",
+      `/namespaces/${primaryNamespaceId}/credential-sources/${boundSecretAgent.gatewaySource!.id}`,
+    );
+    assert.equal(ownerDeletion.status, 204, JSON.stringify(ownerDeletion.error));
+    sourcesRetired = true;
 
     if (runtimeImage === undefined) {
       // Block the fixture's native readiness using the retained workspace, then
