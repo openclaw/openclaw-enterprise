@@ -224,6 +224,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preLegacyProxySourceRetirement";
   }
   if (count === 115 && completedCount > 115) {
+    return "preGitHubIssueCreation";
+  }
+  if (count === 116 && completedCount > 116) {
     return "preServiceAccountSource";
   }
   if (count === completedCount) {

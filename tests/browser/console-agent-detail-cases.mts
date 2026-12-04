@@ -85,7 +85,7 @@ import {
   deleteRefused,
   VERSION_READ_DENIED_HEADING,
 } from "../helpers/refusal-text.mjs";
-import { SANDBOX_POLICY_READ_DENIED, NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
+import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 import { responseTo } from "./console-action-helpers.ts";
@@ -3225,64 +3225,12 @@ export function registerSharingCredentialsAndChannelsCases(
     assert.equal(await page.getByRole("button", { name: "Retry repository choices" }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Save repository access" }).count(), 0);
 
-    // Policy denials on the draft: the denials live on the deployed versions, and the policy and
-    // its suggestions are not read. The suggestions do not send the reader to the current
-    // version, which refuses them too.
-    await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
-    await page
-      .getByText(
-        "Policy denials come from deployed versions. Open the current version to see them.",
-      )
-      .waitFor();
-    const noPolicyAccess = page.getByText(SANDBOX_POLICY_READ_DENIED);
-    await noPolicyAccess.first().waitFor();
-    await expectNoText(
-      page,
-      /Deploy an Agent to load Sandbox policy decisions|include reading (?:this Agent’s policy|policy suggestions|this Agent’s Sandbox logs)|Suggestions come from|No Driver configurations/,
-      settle,
-    );
-    // The sentence names the suggestions too, so it is said once, on the network policy card: no
-    // suggestions card repeats it (finding 2522).
-    const sayOnce = async () => {
-      assert.equal(await noPolicyAccess.count(), 1);
-      assert.equal(
-        await page.getByRole("heading", { name: "Policy suggestions", exact: true }).isVisible(),
-        false,
-      );
-    };
-    await sayOnce();
-
-    // Policy denials on the current version: still no policy or suggestions read. The version
-    // runs without a Sandbox, so it has no denial log either: the tab says so instead of reading
-    // it and showing the 400 "no such runtime log source" (finding 2484).
+    // The confirmed policy denial hides the tab on both the draft and deployed version.
+    const policyTab = page.getByRole("tab", { name: "Policy denials", exact: true });
+    assert.equal(await policyTab.count(), 0);
     await page.goto(detailUrl(fixture, namespace.id, agent.id, active.revision.id, "policy").href);
-    await noPolicyAccess.first().waitFor();
-    await page
-      .getByText(
-        "This Agent version runs without a Sandbox, so no policy denials are recorded for it.",
-        { exact: true },
-      )
-      .waitFor();
-    await expectNoText(
-      page,
-      /include reading (?:this Agent’s policy|policy suggestions|this Agent’s Sandbox logs)|no such runtime log source|window: unavailable|Denials in the loaded window/,
-      settle,
-    );
-    await sayOnce();
-    // With no denial log, the window's controls could only show nothing; only the reason stays
-    // (finding 2497).
-    const policyTab = page.locator(".sandbox-policy");
-    for (const name of ["Refresh denials", "Refresh suggestions"]) {
-      assert.equal(await policyTab.getByRole("button", { name }).count(), 0, name);
-    }
-    assert.equal(
-      await policyTab.getByRole("checkbox", { name: "Follow policy denials" }).count(),
-      0,
-    );
-    assert.equal(
-      await policyTab.getByRole("searchbox", { name: "Filter loaded denials" }).count(),
-      0,
-    );
+    await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
+    assert.equal(await policyTab.count(), 0);
     assert.deepEqual(
       requests.filter(({ path }) => path.includes("/runtime/logs")),
       [],
@@ -3920,7 +3868,8 @@ export function registerSharingCredentialsAndChannelsCases(
       .locator(`.secret-reference[title="${original.id}"]`)
       .filter({ hasText: BOUND_SECRET_UNLISTED })
       .waitFor();
-    await page.getByRole("button", { name: "Open draft", exact: true }).last().click();
+    assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+    await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
     await page.getByRole("link", { name: "Draft model", exact: true }).waitFor();
   });
 

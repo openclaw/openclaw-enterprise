@@ -1860,7 +1860,8 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preServiceAccountSource"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3311,7 +3312,8 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preServiceAccountSource"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preServiceAccountSource"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4228,7 +4230,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 115 });
+    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 116 });
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
     const instanceId = randomUUID();
@@ -5963,7 +5965,8 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preServiceAccountSource"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6124,7 +6127,8 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preServiceAccountSource"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preServiceAccountSource"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6787,7 +6791,8 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preServiceAccountSource"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6820,7 +6825,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [115, "CREATE TRIGGER"],
+                [116, "CREATE TRIGGER"],
+                [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
@@ -6872,6 +6878,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubIssueCreation") {
+          // Abort the second replacement, after the new request validator is visible.
+          failAt =
+            "IF position('/issues' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =

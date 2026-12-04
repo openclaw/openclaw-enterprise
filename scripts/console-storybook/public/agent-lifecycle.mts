@@ -147,6 +147,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   latestDeploymentReadStatus?: number;
   latestDeploymentReadDelay?: number;
   revisionPageSize?: number;
+  hideAgentRevisions?: boolean;
   cleanupCompletes?: boolean;
 };
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -711,7 +712,7 @@ export function createAgentLifecycle(
       const limit = Number(url.searchParams.get("limit") ?? scenario.revisionPageSize ?? 50);
       const cursor = url.searchParams.get("cursor");
       const before = cursor ? Number(cursor.slice("v1.".length)) : Infinity;
-      const remaining = [...revisions.values()]
+      const remaining = (scenario.hideAgentRevisions ? [] : [...revisions.values()])
         .filter((item) => item.agentId === id && item.revision < before)
         .sort((left, right) => right.revision - left.revision);
       const page = remaining.slice(0, limit);
@@ -765,7 +766,7 @@ export function createAgentLifecycle(
           },
         });
       }
-      return response(revision);
+      return scenario.hideAgentRevisions ? error(403, "FORBIDDEN") : response(revision);
     }
     if (
       suffix.startsWith("/deployments/") &&
@@ -776,6 +777,9 @@ export function createAgentLifecycle(
       const deployment = deployments.get(suffix.split("/")[2] ?? "");
       if (!deployment || deployment.agentId !== id) {
         return error(404, "NOT_FOUND", "The requested platform resource was not found.");
+      }
+      if (scenario.hideAgentRevisions) {
+        return error(403, "FORBIDDEN");
       }
       if (scenario.cleanupCompletes && deployment.cleanup) {
         deployment.cleanupReads = (deployment.cleanupReads ?? 0) + 1;
