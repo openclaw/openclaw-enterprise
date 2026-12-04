@@ -1,5 +1,5 @@
 import { randomUUID, scryptSync } from "node:crypto";
-import { readFileSync, statSync, watchFile } from "node:fs";
+import { readFileSync, watchFile } from "node:fs";
 import { get as httpGet } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
@@ -509,14 +509,18 @@ const dm = "DSMOKE001";
 if (slackStandIn) {
   const file = "/fixture/smoke-slack-nonce";
   sendPendingMessage = () => {
-    if (
-      channelNonce ||
-      channelSocket?.readyState !== 1 ||
-      !statSync(file, { throwIfNoEntry: false })?.isFile()
-    ) {
+    if (channelNonce || channelSocket?.readyState !== 1) {
       return;
     }
-    const nonce = readFileSync(file, "utf8");
+    let nonce;
+    try {
+      nonce = readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        return;
+      }
+      throw error;
+    }
     if (!/^OCE_SMOKE_[a-f0-9-]{36}$/u.test(nonce)) {
       return;
     }

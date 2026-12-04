@@ -1302,6 +1302,7 @@ async function assertSavedRuntime(
     }
     assert.ok(matched, `none of the saved ${kind} items contained the expected test value`);
   }
+  return events;
 }
 
 async function assertSavedModelTurn(
@@ -1832,13 +1833,22 @@ async function savedUserMessageIds(
   assert.equal(users.length, 2, "expected two saved user messages");
   function id(message: unknown) {
     const value = wireField(wireField(message, "__openclaw"), "id");
-    assert.ok(typeof value === "string" && value.length > 0, "missing saved user message ID");
+    assert.ok(typeof value === "string" && value.length > 0, "missing saved message ID");
     return value;
   }
   const first = id(users[0]);
   const second = id(users[1]);
   assert.notEqual(first, second);
-  return { first, second };
+  const afterSecond = messages.slice(messages.indexOf(users[1]) + 1);
+  return {
+    first,
+    second,
+    secondReplyId() {
+      const replies = afterSecond.filter((message) => wireField(message, "role") === "assistant");
+      assert.equal(replies.length, 1, "expected one saved assistant reply after the second input");
+      return id(replies[0]);
+    },
+  };
 }
 
 function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: SmokeAgent) {
@@ -2009,6 +2019,22 @@ export async function checkHttpTurnAudit(
     await assertRetainedChat(reader, saved, [secondTurn.text], secondTurn.output);
     await assertRetainedChat(reader, savedStream, [...prefix, streamed.text], streamed.nonce);
     log(`${agent.label}: saved HTTP prompts and replies survived live session deletion`);
+    const committed = await assertSavedRuntime(reader, revisionId, secondTurn.turnId, [
+      ["message_input", secondTurn.nonce, "agent.message.received"],
+      ["message_output", secondTurn.nonce, "agent.message.saved"],
+    ]);
+    for (const [action, provenance, messageId] of [
+      ["agent.message.received", "committed_user_message", ids.second],
+      ["agent.message.saved", "committed_assistant_reply", ids.secondReplyId()],
+    ]) {
+      const facts = committed.filter((event) => event.action === action);
+      assert.equal(facts.length, 1, `expected one ${action} for the second turn`);
+      assert.equal(facts[0]?.details.provenance, provenance);
+      assert.equal(facts[0]?.details.messageId, messageId);
+    }
+    log(
+      `${agent.label}: saved conversation input and reply matched distinct committed history IDs`,
+    );
   }
 }
 
