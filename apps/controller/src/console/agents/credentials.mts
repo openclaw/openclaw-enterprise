@@ -281,7 +281,8 @@ export function missingChannelCredentialGroups(values: unknown, configuration: C
   if (!channelEnabled(values, "slack")) {
     return [];
   }
-  const keys = slackCredentialBindingKeys(values);
+  // Deployment also needs references edited in the general Gateway binding form.
+  const keys = [...slackBindingReferences(values).keys()].sort();
   const unbound = keys.filter(
     (key) => !slackSourceForBinding(configuration?.secretBindings?.[key]),
   );
