@@ -69,7 +69,7 @@ work on its original owner before changing the repository sender.
 Public status records `sessionId`, `state`, `deadlineWallMs` and `binding`
 (provider instance, repository and grant IDs) in an immutable snapshot.
 Configuration decoding and cleanup counters stay private. Status cannot
-regenerate Git or gh client files, which contain no signing or service modules.
+regenerate the private session files.
 
 ### Deletion and restart
 
@@ -241,10 +241,10 @@ old and cannot be future-dated. HTTP 201 returns the bearer once. If a response
 is lost, inspect the original owner. Repeating the same admission can recover
 status (HTTP 200). It cannot return another bearer. Conflicting requests fail.
 
-If you use `operator open` for recovery, supply the original `--admission-id`.
-Otherwise the CLI generates an ID that the Worker does not recognize. Pass
-`--request-json` a private file with the saved `durationSeconds`, `profile`,
-`namespaceId`, `repositoryRef`, `expectedBinding` and `deadlineWallMs`.
+For `operator open`, set `--admission-id` to the admission ID that the
+Worker saved. Use `--request-json` to specify a private file with the saved
+`durationSeconds`, `profile`, `namespaceId`, `repositoryRef`,
+`expectedBinding` and `deadlineWallMs`.
 Keep `preparedOnly: true` for a prepared attempt. Omit `durableAdmission` from
 the file. The CLI adds it to the control request.
 
@@ -319,7 +319,9 @@ can close the session earlier. Local Git commands skip the helper. Native
 settings can override these defaults and other helpers can retain
 credentials. OCE's helper ignores `store` and `erase`.
 
-Use `oce-github pr-create --draft` for the prepared broker's draft operation.
+The standalone client runs `git`. A prepared grant can also allow
+`oce-github pr-create --draft` in the Agent runtime. The broker does not
+configure stock `gh` with the session bearer.
 For `gh api` with a Credential Proxy, see
 [Source-backed pull request creation](repository-credentials/access-levels.md#pull-request-creation).
 

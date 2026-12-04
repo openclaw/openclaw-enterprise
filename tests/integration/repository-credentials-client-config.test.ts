@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmod,
   cp,
@@ -14,8 +15,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { syncBuiltinESMExports } from "node:module";
-import { describe, it, test, type TestContext } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { createServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { once } from "node:events";
@@ -25,9 +25,7 @@ import {
   writeClientConfiguration,
   encodeRepositoryCredentialSessionFiles,
   readClientConfiguration,
-  requireGhMaterial,
 } from "../../apps/controller/src/drivers/repo/github/access/client/config.ts";
-import { launchClient } from "../../apps/controller/src/drivers/repo/github/access/client/launch.ts";
 import {
   prepareNativeGitConfiguration,
   renderNativeGitConfiguration,
@@ -110,109 +108,6 @@ const gitEnvironment = (root: string, extra: NodeJS.ProcessEnv = {}) => {
 };
 const git = (root: string, args: string[], input?: string) =>
   run("/usr/bin/git", args, { env: gitEnvironment(root), input, allowFailure: true });
-
-test("gh refuses mixed and unsafe session files before starting a child", async (t) => {
-  const parent = await temporaryDirectory(t);
-  const session = join(parent, "session");
-  await writeClientConfiguration(opened, session, undefined);
-  const configuration = await readClientConfiguration(session);
-  const bearer = join(session, "bearer");
-  const hosts = join(session, "gh", "hosts.yml");
-  const originalHosts = await readFile(hosts, "utf8");
-  await requireGhMaterial(configuration, session);
-
-  const spawned: string[] = [];
-  t.mock.method(childProcess, "spawn", () => {
-    spawned.push("spawn");
-    throw new Error("unexpected-child");
-  });
-  t.mock.method(childProcess, "spawnSync", () => {
-    spawned.push("spawnSync");
-    throw new Error("unexpected-child");
-  });
-  syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  });
-  const refuses = async (reason: RegExp) => {
-    await assert.rejects(launchClient(session, "gh", ["api", "repos/example/project"]), (error) => {
-      assert.ok(error instanceof Error);
-      assert.match(error.message, reason);
-      assert.equal(error.message.includes(opened.bearer), false);
-      return true;
-    });
-    assert.deepEqual(spawned, []);
-  };
-
-  const otherBearer = "another_valid_gateway_bearer_00000000000000";
-  await writeFile(hosts, originalHosts.replace(opened.bearer, otherBearer));
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(hosts, originalHosts.replace("credentials.example.test", "other.example.test"));
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(hosts, originalHosts.replace("github.com", "other.example.test"));
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(hosts, originalHosts);
-  await writeFile(bearer, otherBearer);
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(bearer, "invalid bearer");
-  await refuses(/invalid-client-gh-material/);
-  await writeFile(bearer, opened.bearer);
-  await chmod(hosts, 0o644);
-  await refuses(/unsafe-client-file/);
-  await chmod(hosts, 0o600);
-  await rm(hosts);
-  await refuses(/ENOENT/);
-  await writeFile(hosts, "x".repeat(16 * 1024 + 1), { mode: 0o600 });
-  await refuses(/unsafe-client-file/);
-  await rm(hosts);
-  const saved = join(session, "gh", "hosts.saved");
-  await writeFile(saved, originalHosts, { mode: 0o600 });
-  await symlink(saved, hosts);
-  await refuses(/ELOOP/);
-  await rm(hosts);
-  await link(saved, hosts);
-  await refuses(/unsafe-client-file/);
-  await rm(hosts);
-  await rename(saved, hosts);
-  const savedBearer = join(session, "bearer.saved");
-  await rename(bearer, savedBearer);
-  await symlink(savedBearer, bearer);
-  await refuses(/ELOOP/);
-  await rm(bearer);
-  await link(savedBearer, bearer);
-  await refuses(/unsafe-client-file/);
-});
-
-test("gh rechecks expiry after reading private session files", async (t) => {
-  const parent = await temporaryDirectory(t);
-  const session = join(parent, "session");
-  await writeClientConfiguration(opened, session, undefined);
-  const spawned: string[] = [];
-  t.mock.method(childProcess, "spawn", () => {
-    spawned.push("spawn");
-    throw new Error("unexpected-child");
-  });
-  t.mock.method(childProcess, "spawnSync", () => {
-    spawned.push("spawnSync");
-    throw new Error("unexpected-child");
-  });
-  let checks = 0;
-  t.mock.method(Date, "now", () =>
-    checks++ === 0 ? opened.session.deadlineWallMs - 1 : opened.session.deadlineWallMs,
-  );
-  syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  });
-  await assert.rejects(
-    launchClient(session, "gh", ["api", "repos/example/project"]),
-    /repository-session-expired/,
-  );
-  assert.equal(checks, 2);
-  assert.deepEqual(spawned, []);
-});
 
 const malformedSessionIds: readonly unknown[] = [
   undefined,
@@ -586,18 +481,15 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     const parent = await temporaryDirectory(t);
     const session = join(parent, "session");
     await writeClientConfiguration(opened, session, undefined);
-    const invoke = (command: "git" | "gh", args: string[] = [], input?: string) =>
-      run(process.execPath, [launcher, session, command, ...args], {
+    const fill = () =>
+      run(process.execPath, [launcher, session, "git", "credential", "fill"], {
         env: clean({ HOME: parent }),
-        input,
+        input: protocol(),
         allowFailure: true,
       });
-    const filled = await invoke("git", ["credential", "fill"], protocol());
+    const filled = await fill();
     assert.equal(filled.code, 0, filled.stderr);
     assert.equal(filled.stdout.includes(opened.bearer), true);
-    const denied = await invoke("gh", ["api", "https://api.github.com/repos/example/project"]);
-    assert.notEqual(denied.code, 0);
-    assert.equal(denied.stdout, "");
     await assert.rejects(
       writeClientConfiguration(opened, session, undefined),
       /client-directory-exists/,
@@ -626,7 +518,7 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       },
     ]) {
       await makeUnsafe();
-      const result = await invoke("git", ["credential", "fill"], protocol());
+      const result = await fill();
       assert.notEqual(result.code, 0);
       assert.equal(result.stdout.includes(opened.bearer), false);
       await rm(bearer);
@@ -820,14 +712,24 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     const parent = await temporaryDirectory(t);
     const requestPath = join(parent, "request.json");
     const socket = join(await socketDirectory(t, "operator-control-"), "control.sock");
-    const requests: { method: string | undefined; path: string | undefined; body: unknown }[] = [];
+    const requests: {
+      method: string | undefined;
+      path: string | undefined;
+      id: string | string[] | undefined;
+      body: unknown;
+    }[] = [];
     // Observe the actual operator's HTTP boundary; this does not emulate admission.
     const server = createHttpServer(async (incoming, response) => {
       let body = "";
       for await (const chunk of incoming) {
         body += chunk;
       }
-      requests.push({ method: incoming.method, path: incoming.url, body: JSON.parse(body) });
+      requests.push({
+        method: incoming.method,
+        path: incoming.url,
+        id: incoming.headers["x-admission-id"],
+        body: JSON.parse(body),
+      });
       response.writeHead(404, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "not-found" }));
     });
@@ -835,7 +737,8 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     server.listen(socket);
     await once(server, "listening");
     const request = operatorRequest();
-    const invoke = (path: string | undefined, extra: string[] = []) =>
+    const admissionId = `${Date.now()}-${randomUUID()}`;
+    const invoke = (path: string | undefined, extra: string[] = ["--admission-id", admissionId]) =>
       run(
         process.execPath,
         [
@@ -861,9 +764,25 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
       /^credential-admission [0-9]{13}-[0-9a-f-]{36}; if the outcome is uncertain, inspect the original owner and use status for any known session\ncredential-operator-not-found\n$/,
     );
     assert.deepEqual(requests, [
-      { method: "POST", path: "/v1/sessions", body: { ...request, durableAdmission: true } },
+      {
+        method: "POST",
+        path: "/v1/sessions",
+        id: admissionId,
+        body: { ...request, durableAdmission: true },
+      },
     ]);
     requests.length = 0;
+    // Missing or malformed IDs must be diagnosed even when the file cannot be read.
+    for (const denied of [
+      await invoke(requestPath, []),
+      await invoke(join(parent, "missing.json"), []),
+      await invoke(requestPath, ["--admission-id", `${Date.now()}-${"-".repeat(36)}`]),
+    ]) {
+      assert.equal(denied.code, 1);
+      assert.equal(denied.stdout, "");
+      assert.match(denied.stderr, /--request-json.*--admission-id/);
+    }
+    assert.equal(requests.length, 0);
     const refused = (result: Awaited<ReturnType<typeof run>>) => {
       assert.equal(result.code, 1);
       assert.equal(result.stdout, "");
@@ -886,7 +805,7 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     // The retired command must fail before the broker can reserve an admission.
     const retired = await invoke(undefined, ["--duration-seconds", "60", "--profile", "git-write"]);
     assert.equal(retired.code, 1);
-    assert.match(retired.stderr, /retired.*--request-json/);
+    assert.match(retired.stderr, /retired.*--request-json.*--admission-id/);
     assert.equal(requests.length, 0);
     await chmod(requestPath, 0o644);
     refused(await invoke(requestPath));
@@ -930,6 +849,7 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
     await once(server, "listening");
     const requestPath = join(parent, "request.json");
     await writeFile(requestPath, JSON.stringify(operatorRequest()), { mode: 0o600 });
+    const admissionId = `${Date.now()}-${randomUUID()}`;
     const open = (output: string) =>
       run(
         process.execPath,
@@ -940,6 +860,8 @@ describe("repository credential client configuration", { concurrency: 2 }, () =>
           socket,
           "--output",
           output,
+          "--admission-id",
+          admissionId,
           "--request-json",
           requestPath,
         ],

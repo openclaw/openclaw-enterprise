@@ -171,7 +171,6 @@ test(
             path === "drivers/repo/access/client-contracts.js",
         ),
     );
-    assert.ok(clientModules.includes("drivers/repo/github/access/client/router.js"));
     assert.ok(clientModules.includes("drivers/repo/github/access/client/draft-pr.js"));
     assert.ok(clientModules.includes("drivers/repo/github/access/client/hook-dispatch.js"));
     assert.equal(
@@ -728,12 +727,11 @@ test(
         recursiveHook.stderr,
         "repository-hook-failed: pre-push: recursive-repository-hook\n",
       );
-      // An unsupported command must reach the router's public error boundary;
-      // a missing router or import cannot satisfy this detached-entrypoint check.
-      const rejected = await invoke("router.js", ["git", "status"]);
+      // A prepared session cannot supply general GitHub CLI credentials.
+      const rejected = await invoke("launch.js", [sessionDirectory, "gh", "repo", "view"]);
       assert.equal(rejected.code, 1);
       assert.equal(rejected.stdout, "");
-      assert.equal(rejected.stderr, "unsupported-client-command\n");
+      assert.equal(rejected.stderr, "Usage: repository-client SESSION_DIRECTORY git ARGS...\n");
       const closed = await invoke("operator.js", [
         "close",
         "--socket",
@@ -814,7 +812,6 @@ test("credential artifact builder rejects dependencies outside its emitted closu
     join(emitted, "drivers/repo/github/access/client/draft-pr.js"),
     join(emitted, "drivers/repo/github/access/client/native-git.js"),
     join(emitted, "drivers/repo/github/access/client/hook-dispatch.js"),
-    join(emitted, "drivers/repo/github/access/client/router.js"),
   ]) {
     await mkdir(join(path, ".."), { recursive: true });
     await writeFile(path, "export {};\n");

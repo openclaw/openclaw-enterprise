@@ -1,7 +1,7 @@
 ---
 created: "2026-09-17"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b"
+last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
 ---
 
 # Repository credential service flow
@@ -122,8 +122,8 @@ retains `control-request-failed`, the admission ID, and request teardown.
 `apps/controller/src/drivers/repo/github/access/client/config.ts:writeClientConfiguration`
 sets files `0600` and directories `0700` despite umask. `operator open` reads
 the [bound request](../reference/repository-credentials.md#recover-an-admission)
-from `--request-json`. It checks `--output` before admission and again when
-writing. If publication fails, it requests closure and reports the session ID.
+from `--request-json` after it validates the saved `--admission-id`. It checks
+`--output` before admission and again when writing. If publication fails, it requests closure and reports the session ID.
 
 ### 3. Authenticate the selected client
 
@@ -256,8 +256,8 @@ custody.
 entrypoints into separate service/client artifacts.
 
 The service includes startup, configuration validation, Kubernetes projection
-and health checks. The client includes the operator CLI, Git helpers, hooks,
-router and draft helper. The Dockerfiles in `deploy/runtime/repository-credentials/`
+and health checks. The client includes the operator CLI, Git helpers, hooks
+and the draft helper. The Dockerfiles in `deploy/runtime/repository-credentials/`
 use the corresponding contexts under `.build/repository-credentials/`.
 The [test guide](../testing/repository-credentials.md#record-each-evidence-boundary)
 distinguishes packaging, container, live-provider and platform proof.
@@ -288,6 +288,7 @@ client and alternate-adapter checks; qualify live providers separately.
 
 ## Changelog
 
+- 2026-12-04 22:37: Require the saved admission ID and remove the broker GitHub CLI launcher. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-12-04 19:56: Trace broker admission, requests and cleanup through the prepared GitHub App sender. (authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b - 8975bbd33f05d4b18a6c6a86b4460a25454ff94a)
 
 - 2026-12-03 13:20: Check native withdrawal endpoints. (authoring-run/85213802-995c-4d54-9338-9a11b3239fc8 - f0252bcf4718fd426064359f261b4a681a001665)

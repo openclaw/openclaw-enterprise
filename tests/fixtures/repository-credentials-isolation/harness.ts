@@ -392,18 +392,23 @@ export async function qualifyIsolation(
     async function open(repositoryRef: string) {
       const selection = { namespaceId, repositoryRef, profile: "git-write" };
       const expectedBinding = resolveGitHubRepositoryBinding(registry, selection).grant;
+      // The fixture supplies the attempt identity and deadline that the Worker normally saves.
+      const now = Date.now();
+      const admissionId = `${now}-${randomUUID()}`;
       await writeFile(
         join(sessions, "request.json"),
         JSON.stringify({
           ...selection,
           expectedBinding,
           durationSeconds: sessionSeconds,
-          deadlineWallMs: Date.now() + sessionSeconds * 1000,
+          deadlineWallMs: now + sessionSeconds * 1000,
           preparedOnly: true,
         }),
         { mode: 0o600 },
       );
       return operator("open", [
+        "--admission-id",
+        admissionId,
         "--request-json",
         "/sessions/request.json",
         "--output",

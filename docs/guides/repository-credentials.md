@@ -111,8 +111,9 @@ docker build -f deploy/runtime/Dockerfile \
   -t openclaw-enterprise-runtime:repository-credentials .
 ```
 
-The image includes Git, the client helper and pinned `gh` 2.103.2. Publish or
-import it, select its digest and configure model authentication.
+Publish or import the image, select its digest and configure model authentication.
+Use Git for repository access and `oce-github pr-create --draft` for a permitted
+draft. The prepared broker does not authenticate stock `gh`.
 
 ### Keep Git access on the same running Agent
 
