@@ -302,6 +302,8 @@ BEGIN
     IF has_reads AND (
       COALESCE(scope #>> '{permissions,issues}','') NOT IN ('read','write')
       OR COALESCE(scope #>> '{permissions,pull_requests}','') NOT IN ('read','write')
+      OR EXISTS (SELECT FROM jsonb_array_elements(NEW.admitted_spec#>'{repository_credentials,bindings}') b
+        WHERE b#>>'{grant,providerInstanceId}' IS DISTINCT FROM locked_client)
       OR jsonb_array_length(read_paths) <> jsonb_array_length(scope->'repositories') * 4
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(scope->'repositories') member
         WHERE NOT (read_paths ?& ARRAY[

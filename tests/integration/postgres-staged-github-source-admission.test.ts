@@ -1154,6 +1154,30 @@ function openShellGitCase(mode: "configured" | "live") {
             r.presentation.header === "authorization",
         ),
       );
+      // Keep the Source and its four routes per repository fixed. Change only the bound Client.
+      const insertWithClient = async (provider: string) => {
+        const db = await pool.connect();
+        try {
+          await db.query("BEGIN");
+          const inserted = await db.query(
+            `INSERT INTO occ.agent_revisions
+               (id, namespace_id, agent_id, revision_number, admitted_spec, admitted_at, backend_id, gateway_managed_mode)
+             SELECT $1, namespace_id, agent_id, revision_number + 1,
+                    jsonb_set(admitted_spec, '{repository_credentials,bindings,0,grant,providerInstanceId}', to_jsonb($3::text), false),
+                    admitted_at, backend_id, gateway_managed_mode
+             FROM occ.agent_revisions WHERE id = $2`,
+            ["rev_" + randomUUID(), revisionId, provider],
+          );
+          assert.equal(inserted.rowCount, 1);
+          await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+        } finally {
+          await db.query("ROLLBACK");
+          db.release();
+        }
+      };
+      assert.equal(revision.repositoryCredentials?.bindings[0]?.grant.providerInstanceId, clientId);
+      await insertWithClient(clientId);
+      await assert.rejects(insertWithClient("other"), { code: "23514" });
       const source = {
         sourceRef: binding.sourceRef,
         tokenServiceInstanceId: nativeController.currentTokenServiceInstanceId(),
