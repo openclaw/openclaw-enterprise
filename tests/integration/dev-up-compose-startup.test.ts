@@ -662,6 +662,18 @@ test("dev-up refuses an existing key destination before invoking Compose", async
   assert.equal((await readEngineInvocations(fixture.dockerLog)).length, 0);
 });
 
+test("dev-up keeps private inputs after handing them to Compose for mount preparation", async (t) => {
+  const fixture = await createFixture(t, { scenario: "bootstrap-prepare-failed" });
+  const result = await runDevUp(["--", ...composeOptions(fixture)], fixture.env);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /docker Compose failed: exit status 42/);
+  assert.match(result.stderr, /could not prepare private bootstrap/);
+  const bundle = result.stdout.match(/^Bootstrap input files: (.+)$/m)?.[1];
+  assert.ok(bundle);
+  assert.equal((await stat(bundle)).mode & 0o777, 0o700);
+  assert.equal((await stat(join(bundle, "mount-admin-service-key"))).mode & 0o777, 0o600);
+});
+
 test("dev-up fails closed when bootstrap exits unsuccessfully", async (t) => {
   const fixture = await createFixture(t, { scenario: "bootstrap-failed" });
   const keyOutput = join(fixture.directory, "bootstrap-failure-key.json");

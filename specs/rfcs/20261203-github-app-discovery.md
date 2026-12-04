@@ -70,6 +70,8 @@ OpenShell, an operator must set `--enable-secret-reveal true` on the Gateway.
 **This setting applies to the whole Gateway.** It lets authorized operators
 read the values of all accessible Workspace Secrets. Operators cannot limit
 it to the App key. The default is off. OCC never turns it on.
+The API checks access at deployment. The Worker checks again before activation.
+Give the Worker its own operator certificate only if you trust it with this access.
 
 OCC calls `RevealSecret` for the registered Workspace Secret over its operator
 mutual TLS connection. The long-lived private key enters OCC memory and gives
@@ -114,7 +116,9 @@ for Installation limits is future work.
 
 A saved reduction blocks new use. OCC learns about GitHub changes when it
 refreshes choices, checks a selection, deploys or activates a revision.
-It verifies omissions directly. An incomplete check blocks new use.
+A missing list entry needs a direct check. A timeout blocks new use that
+requires verification. It leaves saved grants intact. If GitHub confirms
+that it suspended `acme`, OCC acts on that result even if another check fails.
 
 The [Credential Design sharing rule](20261124-credential-design-1-0/index.md#what-can-agents-share)
 still applies. Two readers with matching scope can share a credential (Source).
@@ -143,8 +147,28 @@ Store versioned approvals, Namespace grants and optional limits in PostgreSQL.
 
 ### Driver contracts
 
-Both TokenService implementations sign inside OCC. Keys and discovery tokens
-stay private. Agent token issuance stays with the selected custodian.
+OCC’s GitHub integration calls GitHub for discovery and checks approvals.
+For a saved Client, it asks the selected TokenService to sign a short-lived
+App JWT inside OCC. The signer fixes the claims, including the registered
+App ID as issuer. The JWT gives OCC authority across the App.
+
+**Use the Client as the parent in 1.0.** A Client identifies an application
+registration and can have a private credential. A Source that needs the
+registration refers to that Client. For example, several connected OAuth
+accounts can use one Client. Several GitHub installation tokens can depend
+on the same App key. Rotating the secret keeps the Client ID.
+
+This amends the [earlier proposal for a separate Source for the application
+secret](20261124-credential-design-1-0/index.md#credential-resources-and-ownership).
+Only the account or installation Source can serve an Agent. TokenService
+issues and renews its tokens under the approved scope. The Client cannot be
+deleted while a Source depends on it.
+
+Before requesting a GitHub Source, OCC resolves the repository choices and
+permissions. TokenService receives the scope to issue and whether to retire
+the Source after deployment use ends. For Console approvals, it also carries
+the reviewed policy version into the transaction that publishes the Source.
+OCC checks that version under lock. A grant can change while GitHub responds.
 
 ## Simplifications
 

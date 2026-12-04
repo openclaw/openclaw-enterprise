@@ -47,6 +47,10 @@ expand it. Later routine polls preserve your expanded or folded choice through
 queued/running updates and transient read failures, including recovery. A final
 refusal reveals its error; an explicit refresh of a failed read also reveals the
 error, even if unchanged. Refreshing unchanged healthy evidence keeps your choice.
+If the version list reports that a completed deployment failed, the Console clears the earlier
+success and reads the record again. If the two still disagree, use **Refresh deployment**
+or **Refresh record** to check again.
+
 The viewed version retains its own result. A failed shared read clears that
 version's older result and shows the error outside the fold, with one visible
 alert for the same failure. An older in-flight success cannot restore that result.

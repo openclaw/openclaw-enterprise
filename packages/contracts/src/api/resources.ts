@@ -15,6 +15,7 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientDisplayName,
   CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
@@ -23,6 +24,8 @@ import {
   CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
+  GitHubApiLimits,
+  GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
   RevisionHarnessSchema,
@@ -39,6 +42,7 @@ import {
   RepositoryBindingSelectionSchema,
   RepositoryBindingSelectionsSchema,
   RepositoryAccessSchema,
+  RepositoryReview,
   RevisionId,
   RequestId,
   ResourceKindSchema,
@@ -891,7 +895,6 @@ export const OAuthCredentialSourceSchema = Type.Union([
   ),
 ]);
 
-const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
@@ -1382,6 +1385,20 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
+    githubSelection: Type.Optional(
+      Type.Object(
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          apiLimits: Type.Optional(GitHubApiLimits),
+          review: RepositoryReview,
+        },
+        {
+          additionalProperties: false,
+          description:
+            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+        },
+      ),
+    ),
     githubAccess: Type.Optional(
       Type.Object(
         {
@@ -1393,7 +1410,7 @@ export const RepositoryOptionSchema = Type.Object(
         {
           additionalProperties: false,
           description:
-            "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+            "Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
         },
       ),
     ),
@@ -1657,6 +1674,23 @@ export const RepositoryOptionListResponse = Type.Object(
     meta: Type.Object(
       {
         ...Meta.properties,
+        githubInstallations: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                githubAppClientId: CredentialClientId,
+                clientName: CredentialClientDisplayName,
+                githubInstallationId: GitHubNumericId,
+                accountLogin: Name,
+              },
+              { additionalProperties: false },
+            ),
+            {
+              description:
+                "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
+            },
+          ),
+        ),
         notConfigured: Type.Optional(
           Type.Literal(true, {
             description:
@@ -1693,6 +1727,11 @@ export const RepositoryRevisionStateSchema = Type.Object(
     ),
     deadlineWallMs: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     bindings: RepositoryBindingSelectionsSchema,
+    grants: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description: "Git repository names and access frozen for this Source-backed revision.",
+      }),
+    ),
   },
   { additionalProperties: false },
 );

@@ -3,7 +3,9 @@ import type {
   GitHubAppInstallationCredentialSource,
   GitHubAppInstallationScope,
   OAuthCredentialSource,
-  SourceRegistrationInput,
+  GitHubAppSourceRegistrationInput,
+  OAuthSourceRegistrationInput,
+  StaticSourceRegistrationInput,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError } from "@openclaw-enterprise/occ";
@@ -24,7 +26,7 @@ function sourceMetadata(
 
 /** Each Driver sets createdAt when it saves the Source, after preparing its credential. */
 export function buildStaticSource(
-  input: Extract<SourceRegistrationInput, { type: "static" }>,
+  input: StaticSourceRegistrationInput,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
 ): Omit<StaticCredentialSource, "createdAt"> {
@@ -41,7 +43,7 @@ export function buildStaticSource(
 
 /** Both TokenService owners record the same consent independently of where they keep the grant. */
 export function buildOAuthSource(
-  input: Extract<SourceRegistrationInput, { type: "oauth2-refresh-token" }>,
+  input: OAuthSourceRegistrationInput,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
   state: "ready" | "registering",
@@ -62,6 +64,7 @@ export function buildOAuthSource(
     }
     return {
       ...common,
+      credentialClientId: input.credentialClientId,
       connectionTemplateId: input.connectionTemplateId,
       consent: { ...input.consent, ...scopes },
     };
@@ -70,7 +73,7 @@ export function buildOAuthSource(
 }
 
 export function buildGitHubAppSource(
-  input: Extract<SourceRegistrationInput, { type: "github-app-installation" }>,
+  input: GitHubAppSourceRegistrationInput,
   ref: CredentialSourceReference,
   tokenServiceInstanceId: string,
   scope: GitHubAppInstallationScope,
@@ -80,7 +83,7 @@ export function buildGitHubAppSource(
     ...sourceMetadata(ref, input.name, tokenServiceInstanceId),
     type: "github-app-installation",
     state,
-    clientId: input.clientId,
+    credentialClientId: input.credentialClientId,
     scope,
     createdAt: new Date().toISOString(),
   };

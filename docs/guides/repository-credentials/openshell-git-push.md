@@ -20,7 +20,7 @@ with OpenShell custody remains unverified.
 
 - Use matching controller, runtime, CLI, and Helm artifacts. For OCC custody,
   [configure managed credential delivery](../integrations/drivers.md#configure-managed-credential-delivery).
-  For the OpenShell development preview, follow the
+  For OpenShell custody, follow the
   [Workspace setup](../../reference/credential-sources/openshell.md#configure-the-installation)
   and keep OpenShell selected as TokenService. In both cases the Sandbox
   supplies the Credential Proxy. Leave `drivers.credential_proxy` unset.

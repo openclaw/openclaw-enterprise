@@ -1,6 +1,7 @@
 import { constants, createPrivateKey, sign } from "node:crypto";
 import { Agent, request as sendRequest } from "undici";
 
+import type { GitHubAppRepositorySelection } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
@@ -15,7 +16,6 @@ import {
   isGitHubRepositoryPermissions,
   parseGitHubNumericId,
   validateGitHubFiniteInstallationScope,
-  type GitHubAppRepositorySelection,
 } from "../repo/github/access/repository-grant.ts";
 import { isGitHubWireCredential } from "../repo/github/access/wire-credential.ts";
 
