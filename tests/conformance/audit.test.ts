@@ -1104,6 +1104,65 @@ test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty r
   await sink.close();
 });
 
+test("an unqualified result cannot be assigned when a tool call has two native attempts", async () => {
+  const links: string[] = [];
+  for (const timing of ["before", "after"]) {
+    const completed: unknown[] = [];
+    const tracker = createToolAudit({
+      source: "openclaw",
+      revisionId: "rev_tool_retry",
+      emit(row) {
+        if (row.action === "openclaw.runtime.tool_attempt.completed") {
+          completed.push(row.attemptId);
+        }
+      },
+      prepareCapture(items) {
+        return {
+          id: items.some((item) => item.available !== false && item.value === "retry result")
+            ? "result"
+            : "empty",
+        };
+      },
+      submitCapture(row, prepared) {
+        if (prepared.id === "result") {
+          links.push(`${timing}: ${row.attemptId === first ? "first" : "other"} attempt`);
+        }
+      },
+    });
+    const scope = { sessionId: randomUUID(), runId: randomUUID(), toolCallId: randomUUID() };
+    const tool = { toolName: "read", toolCallId: scope.toolCallId };
+    const first = randomUUID();
+    const second = randomUUID();
+    const native = (attemptId: string, outcome?: "succeeded" | "failed") =>
+      tracker.observeNativeTool({
+        ...scope,
+        stream: "exec_audit",
+        ts: Date.now(),
+        data: {
+          phase: outcome ? "attempt_completed" : "attempt_started",
+          name: "read",
+          toolCallId: scope.toolCallId,
+          attemptId,
+          ...(outcome ? { outcome } : {}),
+        },
+      });
+    const result = () => tracker.afterToolCall({ ...tool, result: "retry result" }, scope);
+    assert.equal(await tracker.beforeToolCall(tool, scope), undefined);
+    native(first);
+    native(first, "failed");
+    native(second);
+    if (timing === "before") {
+      result();
+    }
+    native(second, "succeeded");
+    if (timing === "after") {
+      result();
+    }
+    assert.deepEqual(completed, [first, second]);
+  }
+  assert.deepEqual(links, [], "a call-level result has no verified attempt identity");
+});
+
 test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {
   const emitted: Record<string, unknown>[] = [];
   const sink = {

@@ -61,7 +61,7 @@ export async function checkRuntimeProtectedContent(
     await lock.query("LOCK TABLE occ.audit_events IN SHARE MODE");
     const sessionId = randomUUID();
     const runId = randomUUID();
-    const toolCallId = randomUUID();
+    const toolCallId = `call|${randomUUID()}`;
     const attemptId = randomUUID();
     const tracker = createToolAudit(sink);
     const context = { sessionId, runId };
@@ -186,6 +186,13 @@ export async function checkRuntimeProtectedContent(
             !("content" in e),
         ),
     );
+    const legacy = v5.json().data.events.find((e: { id: string }) => e.id === completed.id);
+    assert.ok(legacy);
+    for (const record of [legacy, completed]) {
+      assert.equal(record.details.toolCallId, toolCallId);
+      assert.equal(record.details.turnId, runId);
+      assert.equal(record.details.attemptId, attemptId);
+    }
     assert.equal(request.content[0].kind, "tool_arguments");
     assert.equal(completed.content[0].kind, "tool_result");
     const output = await fixture.inject(
