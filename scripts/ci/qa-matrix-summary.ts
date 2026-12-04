@@ -3,6 +3,9 @@ import { appendFile, open, readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 interface SelectionCell {
+  installation?: unknown;
+  preset?: unknown;
+  notApplicable?: unknown;
   cell: string;
   scenarios: string[];
   unselected: string[];
@@ -13,6 +16,7 @@ interface StageOutcome {
   scenario?: string | null;
   stage: string;
   outcome: string;
+  codexModelProbeExitedNonzero?: unknown;
 }
 
 interface QaReport {
@@ -154,7 +158,7 @@ const stages = new Map([
   ["ordinary Agent cleanup", "Agent cleanup"],
 ]);
 
-async function readSnapshot(): Promise<QaReport | undefined> {
+async function readSnapshot(): Promise<string | undefined> {
   // This CLI opens the file relative to the checked directory even if its
   // original path is later replaced. Refuse redirects, pipes and large inputs.
   const directory = join(await realpath(process.env.RUNNER_TEMP!), "qa-matrix-evidence");
@@ -175,16 +179,83 @@ async function readSnapshot(): Promise<QaReport | undefined> {
     if ((await file.read(bytes)).bytesRead !== stat.size) {
       return;
     }
-    return parseReport(
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size)),
-    );
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size));
   } finally {
     await file.close();
   }
 }
 
-function recordedStages(report: QaReport | undefined): string {
-  if (!report) {
+// One public observation describes all failed deployments. Never infer it
+// from the reason, or pick one worker when their results disagree.
+function allFailedDeploymentsAreProbeExits(report: QaReport, evidence: string): boolean {
+  if (!["full", "partial:selected", "partial:filtered"].includes(report.scope)) {
+    return false;
+  }
+  const selected = new Map<string, Set<string>>();
+  for (const cell of report.selection) {
+    if (selected.has(cell.cell)) {
+      return false;
+    }
+    const scenarios = new Set(cell.scenarios);
+    const excluded = cell.notApplicable === undefined ? [] : cell.notApplicable;
+    if (
+      !isStringList(excluded) ||
+      scenarios.size !== cell.scenarios.length ||
+      [...cell.unselected, ...excluded].some((name) => scenarios.has(name))
+    ) {
+      return false;
+    }
+    if (
+      cell.preset !== "Codex" ||
+      (cell.installation !== "compose" && cell.installation !== "kubernetes") ||
+      cell.cell !== cell.installation + "/Codex"
+    ) {
+      selected.set(cell.cell, new Set());
+      continue;
+    }
+    selected.set(cell.cell, scenarios);
+  }
+  const seen = new Set<string>();
+  for (const row of report.outcomes) {
+    const deployment = stages.get(row.stage) === "deployment";
+    if (
+      row.codexModelProbeExitedNonzero !== undefined &&
+      (!deployment || row.outcome !== "failed")
+    ) {
+      return false;
+    }
+    if (!deployment) {
+      continue;
+    }
+    const key = JSON.stringify([row.cell, row.scenario]);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    if (
+      row.outcome === "failed" &&
+      (row.codexModelProbeExitedNonzero !== true ||
+        !row.scenario ||
+        !selected.get(row.cell)?.has(row.scenario))
+    ) {
+      return false;
+    }
+  }
+  try {
+    // JSON.parse keeps just the last duplicate key. Confirm the snapshot
+    // round-trips without re-indenting potentially deeply nested input.
+    const compact = evidence.replace(/"(?:[^"\\]|\\.)*"|\s+/gu, (token) =>
+      token.startsWith('"') ? token : "",
+    );
+    return JSON.stringify(report) === compact;
+  } catch {
+    return false;
+  }
+}
+
+function recordedStages(evidence: string | undefined): string {
+  const report = evidence && parseReport(evidence);
+  if (!evidence || !report) {
     return "unavailable";
   }
   const failed = new Set<string>();
@@ -198,6 +269,10 @@ function recordedStages(report: QaReport | undefined): string {
       return "unavailable";
     }
   }
+  if (failed.has("deployment") && allFailedDeploymentsAreProbeExits(report, evidence)) {
+    failed.delete("deployment");
+    failed.add("deployment (Codex model probe exited nonzero)");
+  }
   const result = failed.size ? `failed ${[...failed].sort().join(", ")}` : "no failed rows";
   return blocked ? `${result} / blocked rows present` : result;
 }
@@ -206,8 +281,8 @@ if (process.argv.length === 2) {
   await summarizeAdvisory();
 } else if (process.argv.length === 3 && process.argv[2] === "--recorded-stages") {
   const output = resolve(process.env.GITHUB_OUTPUT!);
-  const report = await readSnapshot().catch(() => undefined);
-  const result = recordedStages(report);
+  const evidence = await readSnapshot().catch(() => undefined);
+  const result = recordedStages(evidence);
   await appendFile(output, `stages=${result}\n`);
 } else {
   process.exitCode = 1;
