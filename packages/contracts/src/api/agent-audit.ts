@@ -9,7 +9,16 @@ import {
   RuntimeAuditReference,
 } from "../runtime-audit.ts";
 import { AGENT_AUDIT_ACTIONS, AuditContentDescriptorSchema } from "../audit-content.ts";
-import { AuditId, Meta, RequestId, RevisionId, Timestamp } from "./common.ts";
+import {
+  AgentId,
+  AuditId,
+  Meta,
+  PermissionActionSchema,
+  RequestId,
+  ResourceKindSchema,
+  RevisionId,
+  Timestamp,
+} from "./common.ts";
 
 export const AGENT_AUDIT_PAGE_LIMIT = 100;
 /** Existing clients and unexpired cursors continue to use v5 unless they opt in. */
@@ -191,8 +200,43 @@ const genericFields = {
   outcome: Type.Optional(Type.Enum(["succeeded", "failed", "cancelled", "blocked", "unknown"])),
   reasonCode: Type.Optional(Type.String({ pattern: "^[A-Z][A-Z0-9_]{0,63}$" })),
   requestedByActorId: Type.Optional(Type.String({ pattern: "^(prn|spn)_[a-f0-9-]{36}$" })),
+  deletedAgentId: Type.Optional(AgentId),
   deletedAt: Type.Optional(Timestamp),
-  auditDisposition: Type.Optional(Type.Enum(["keep", "delete_requested"])),
+  auditDisposition: Type.Optional(Type.Enum(["keep", "delete_requested", "deleted"])),
+  accessBindingsRemoved: Type.Optional(
+    Type.Array(
+      Type.Object(
+        {
+          id: genericReference,
+          subjectKind: Type.Enum(["identity", "group"]),
+          subjectId: genericReference,
+          roleId: genericReference,
+          resourceKind: Type.Optional(ResourceKindSchema),
+          resourceId: Type.Optional(genericReference),
+        },
+        { additionalProperties: false },
+      ),
+      { maxItems: 256 },
+    ),
+  ),
+  restrictionsRemoved: Type.Optional(
+    Type.Array(
+      Type.Object(
+        {
+          id: genericReference,
+          namespaceId: Type.Optional(genericReference),
+          action: PermissionActionSchema,
+          resourceKind: ResourceKindSchema,
+          resourceId: Type.Optional(genericReference),
+          effect: Type.Literal("deny"),
+        },
+        { additionalProperties: false },
+      ),
+      { maxItems: 256 },
+    ),
+  ),
+  removedBindingCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  removedRestrictionCount: Type.Optional(Type.Integer({ minimum: 0 })),
   attemptCount: Type.Optional(Type.Integer({ minimum: 0 })),
   workId: Type.Optional(genericReference),
   auditAttemptId: Type.Optional(genericReference),
@@ -227,6 +271,11 @@ const genericFields = {
   observedBy: Type.Optional(Type.Enum(["gateway_hook", "runtime", "managed_mcp"])),
 };
 const actionSpecificFields: Record<string, readonly string[]> = {
+  deletedAgentId: ["agent.deletion.completed"],
+  accessBindingsRemoved: ["agent.deletion.completed"],
+  restrictionsRemoved: ["agent.deletion.completed"],
+  removedBindingCount: ["agent.deletion.completed"],
+  removedRestrictionCount: ["agent.deletion.completed"],
   policy: ["agent.policy.decided"],
   decision: ["agent.policy.decided", "agent.approval.resolved"],
   approvalId: [
@@ -307,6 +356,24 @@ export const AgentAuditContentResponse = Type.Object(
         descriptor: AuditContentDescriptorSchema,
         mediaType: Type.Enum(["text/plain", "application/json"]),
         content: Type.String({ maxLength: 8388608 }),
+      },
+      { additionalProperties: false },
+    ),
+    meta: Meta,
+  },
+  { additionalProperties: false },
+);
+
+export const AgentAuditDeletionResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        agentId: AgentId,
+        namespaceId: genericReference,
+        requestedBy: genericReference,
+        policyVersion: Type.String({ format: "uuid" }),
+        requestedAt: Timestamp,
+        completedAt: Type.Union([Timestamp, Type.Null()]),
       },
       { additionalProperties: false },
     ),

@@ -151,9 +151,9 @@ export const SELECT_AGENT_AUDIT = `
          CASE WHEN agent_lifecycle AND resource_kind = 'agent_revision' THEN resource_id
            WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
                                                'openclaw.agents.provision.failure') THEN (
-             SELECT revision.id FROM occ.agent_revisions AS revision
-             WHERE revision.namespace_id = $1 AND revision.agent_id = $2
-               AND revision.id = page.details->>'revisionId'
+             SELECT revision.id FROM (SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
+               UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2) revision
+             WHERE revision.id = page.details->>'revisionId'
            ) END AS "agentRevisionId",
          CASE WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
                                                   'openclaw.agents.provision.failure')
@@ -202,7 +202,8 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT lifecycle.*
-      FROM occ.agent_revisions AS revision
+      FROM (SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
+            UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revision
       CROSS JOIN LATERAL (
         SELECT ${evidenceColumns}, true AS agent_lifecycle
         FROM occ.audit_events
@@ -210,7 +211,6 @@ export const SELECT_AGENT_AUDIT = `
           AND ${lifecyclePredicate}
         ${pageOrder}
       ) AS lifecycle
-      WHERE revision.namespace_id = $1 AND revision.agent_id = $2
       ORDER BY lifecycle.occurred_at DESC, lifecycle.id DESC LIMIT $7)
     ${pageOrder}
   ) AS page

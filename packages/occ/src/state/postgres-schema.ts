@@ -1432,7 +1432,7 @@ export const iamRestrictions = occSchema.table(
   (table) => [
     check(
       "iam_restrictions_action_valid",
-      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content')`,
+      sql`${table.action} IN ('create', 'read', 'update', 'delete', 'deploy', 'operate', 'administer', 'read_logs', 'manage_policy', 'read_audit', 'publish_plugins', 'read_audit_content', 'delete_audit')`,
     ),
     check(
       "iam_restrictions_resource_kind_valid",
@@ -2025,7 +2025,51 @@ export const deletedAgents = occSchema.table(
     ),
     check(
       "deleted_agents_audit_disposition_check",
-      sql`${table.auditDisposition} IN ('keep','delete_requested')`,
+      sql`${table.auditDisposition} IN ('keep','delete_requested','deleted')`,
+    ),
+  ],
+);
+
+export const deletedAgentRevisions = occSchema.table(
+  "deleted_agent_revisions",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    revisionId: text("revision_id").primaryKey(),
+  },
+  (table) => [
+    foreignKey({
+      name: "deleted_agent_revision_owner",
+      columns: [table.agentId],
+      foreignColumns: [deletedAgents.agentId],
+    }),
+    index("deleted_agent_revisions_owner_idx").on(
+      table.namespaceId,
+      table.agentId,
+      table.revisionId,
+    ),
+    check("deleted_agent_revision_id", sql`${table.revisionId} ~ '^rev_[0-9a-f-]{36}$'`),
+  ],
+);
+
+export const agentAuditDeletionJobs = occSchema.table(
+  "agent_audit_deletion_jobs",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id")
+      .primaryKey()
+      .references(() => deletedAgents.agentId),
+    requestedBy: text("requested_by").notNull(),
+    policyVersion: uuid("policy_version").notNull(),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      "agent_audit_deletion_jobs_check",
+      sql`${table.completedAt} IS NULL OR ${table.completedAt} >= ${table.requestedAt}`,
     ),
   ],
 );

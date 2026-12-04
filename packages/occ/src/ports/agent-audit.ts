@@ -28,6 +28,15 @@ export interface AgentAuditSelection {
   readonly after?: { readonly occurredAt: string; readonly id: string };
 }
 
+export interface AgentAuditDeletionJob {
+  readonly agentId: string;
+  readonly namespaceId: string;
+  readonly requestedBy: string;
+  readonly policyVersion: string;
+  readonly requestedAt: string;
+  readonly completedAt: string | null;
+}
+
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
   reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
@@ -36,6 +45,7 @@ export interface AgentAuditState<Unit> {
   captureMaximum(namespaceId: string): number | undefined;
   prewarm(installationId: string): Promise<void>;
   stopRefresh(): void;
+  wakeLifecycle(): void;
   rememberInstallation(record: VersionedPolicy<InstallationAuditCapturePolicy>): void;
   rememberNamespace(namespaceId: string, policy: EffectiveCapturePolicy): void;
   supportsAuthorization(
@@ -92,4 +102,15 @@ export interface AgentAuditState<Unit> {
     agentId: string,
     auditEventId: string,
   ): Promise<AgentAuditMessageLink | undefined>;
+  requestDeletion(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+    actorId: string,
+  ): Promise<AgentAuditDeletionJob>;
+  deletionStatus(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<AgentAuditDeletionJob | undefined>;
 }

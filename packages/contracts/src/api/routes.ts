@@ -23,6 +23,7 @@ import {
 import { Type } from "typebox";
 import {
   AgentAuditContentResponse,
+  AgentAuditDeletionResponse,
   AgentAuditMessageResponse,
   AgentAuditQuery,
   AgentAuditResponse,
@@ -2367,6 +2368,38 @@ export const occApiRoutes = [
       params: AgentAutomationParams,
       querystring: AgentAutomationPageQuery,
       response: { 200: AgentAutomationResponse, ...readErrors },
+    },
+  },
+  {
+    operationId: "requestAgentAuditDeletion",
+    method: "POST",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-deletion",
+    action: "audit.agent.deletion.requested",
+    iamAction: "delete_audit",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Request deletion of retained audit records for one deleted Agent",
+    tags: ["Agents"],
+    schema: {
+      params: AgentParams,
+      querystring: EmptyQuery,
+      response: { 202: AgentAuditDeletionResponse, ...mutationErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditDeletion",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-deletion",
+    action: "audit.agent.deletion.status",
+    iamAction: "delete_audit",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the status of a deleted Agent audit deletion request",
+    tags: ["Agents"],
+    schema: {
+      params: AgentParams,
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditDeletionResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {

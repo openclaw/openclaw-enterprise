@@ -55,7 +55,7 @@ interface DeletionAuditRow {
 }
 
 test(
-  "Agent delete audit lists every AccessBinding and Restriction the deletion finalizer removes",
+  "Agent deletion request does not predict finalizer removals or wait for audit enrichment",
   requiresPostgres,
   async (t) => {
     const { pool, principal, inject, deployAgent } = await createPostgresAgentApp(t, {
@@ -218,10 +218,8 @@ test(
     });
     assert.equal(event.rowCount, 1);
     const details = event.rows[0]?.details;
-    assert.ok(details?.accessBindingsRemovedOnCompletion);
-    assert.ok(details.restrictionsRemovedOnCompletion);
-    assert.deepEqual([...details.accessBindingsRemovedOnCompletion].sort(byId), expected);
-    assert.deepEqual([...details.restrictionsRemovedOnCompletion].sort(byId), expectedRestrictions);
+    assert.equal(details?.accessBindingsRemovedOnCompletion, undefined);
+    assert.equal(details?.restrictionsRemovedOnCompletion, undefined);
 
     // The deleting Agent admits no new binding the list would miss.
     const deletedTarget: Refusal = [

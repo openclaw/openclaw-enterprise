@@ -820,6 +820,13 @@
       "when": 1787000000119,
       "tag": "0119_protected_audit_content",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1787000000120,
+      "tag": "0120_deleted_agent_audit",
+      "breakpoints": true
     }
   ]
 }

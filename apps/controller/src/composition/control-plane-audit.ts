@@ -68,8 +68,15 @@ export function postgresAgentAuditState(
     reportContentObservationFailure: () =>
       state.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE"),
     captureMaximum: (namespaceId) => state.captureObserver.maximum(namespaceId),
-    prewarm: (installationId) => state.captureObserver.start(installationId),
-    stopRefresh: () => state.captureObserver.stop(),
+    prewarm: async (installationId) => {
+      state.startAuditLifecycle();
+      await state.captureObserver.start(installationId);
+    },
+    stopRefresh: () => {
+      state.captureObserver.stop();
+      state.stopAuditLifecycle();
+    },
+    wakeLifecycle: () => state.wakeAuditLifecycle(),
     rememberInstallation: (record) => state.captureObserver.rememberInstallation(record),
     rememberNamespace: (namespaceId, policy) =>
       state.captureObserver.rememberNamespace(namespaceId, policy),
@@ -97,6 +104,10 @@ export function postgresAgentAuditState(
       state.findAgentAuditContent(unit, namespaceId, agentId, auditEventId, ref),
     findMessageLink: (unit, namespaceId, agentId, auditEventId) =>
       state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId),
+    requestDeletion: (unit, namespaceId, agentId, actorId) =>
+      state.requestAgentAuditDeletion(unit, namespaceId, agentId, actorId),
+    deletionStatus: (unit, namespaceId, agentId) =>
+      state.agentAuditDeletionStatus(unit, namespaceId, agentId),
   };
 }
 

@@ -5193,6 +5193,7 @@ function finalizeAgentDeletion(
   // The finalizer's three AccessBinding groups: the Agent's ServicePrincipal as subject, the
   // Agent as target, and the Agent's AgentRevisions as target. Like the SQL, the first two are
   // not Namespace-scoped. Restrictions live in the IAM driver's seed here, not in this state.
+  const removedBindings: Readonly<AccessBinding>[] = [];
   for (const [bindingKey, binding] of snapshot.bindings) {
     if (
       (binding.subjectKind === "identity" && binding.subjectId === agent.servicePrincipalId) ||
@@ -5203,6 +5204,7 @@ function finalizeAgentDeletion(
         binding.resourceId !== undefined &&
         revisionIds.has(binding.resourceId))
     ) {
+      removedBindings.push(binding);
       snapshot.bindings.delete(bindingKey);
     }
   }
@@ -5241,6 +5243,16 @@ function finalizeAgentDeletion(
         requestedByActorId: work.actorId,
         deletedAt,
         auditDisposition: "keep",
+        ...(removedBindings.length
+          ? {
+              accessBindingsRemoved: removedBindings
+                .slice(0, 256)
+                .map(({ namespaceId: _scope, ...binding }) => binding),
+            }
+          : {}),
+        ...(removedBindings.length > 256
+          ? { coverage: "partial", removedBindingCount: removedBindings.length }
+          : {}),
       },
     }),
   );

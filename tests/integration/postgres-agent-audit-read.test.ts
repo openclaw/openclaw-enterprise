@@ -19,6 +19,7 @@ import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
 import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
+import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -575,6 +576,10 @@ test(
     await t.test(
       "protected HTTP relay observations preserve v5 and never gate chat",
       async (child) => checkProtectedHttpChat(child, fixture, other, verifiedMigrationUrl),
+    );
+    await t.test(
+      "deleted Agent audit retains scope and denies without restoring operational grants",
+      async () => checkDeletedAgentAudit(fixture, verifiedMigrationUrl, databaseUrl!),
     );
   },
 );

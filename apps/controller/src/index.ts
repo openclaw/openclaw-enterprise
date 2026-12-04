@@ -8,6 +8,15 @@ function isAuditPolicyOperation(operationId: string): boolean {
     operationId === "updateNamespaceAuditCapturePolicy"
   );
 }
+function isAgentAuditOperation(operationId: string): boolean {
+  return [
+    "listAgentAuditEvents",
+    "getAgentAuditEventMessage",
+    "getAgentAuditEventContent",
+    "requestAgentAuditDeletion",
+    "getAgentAuditDeletion",
+  ].includes(operationId);
+}
 import { sandboxPolicyHandlers } from "./http/sandbox-policy.ts";
 import {
   createAgentAuditReader,
@@ -1754,9 +1763,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       request.headers[OCC_SERVICE_KEY_HEADER] !== undefined &&
       (operation === createAuthAccountOperation ||
         operation.operationId === "bootstrapInstallation" ||
-        operation.operationId === "listAgentAuditEvents" ||
-        operation.operationId === "getAgentAuditEventMessage" ||
-        operation.operationId === "getAgentAuditEventContent" ||
+        isAgentAuditOperation(operation.operationId) ||
         isAuditPolicyOperation(operation.operationId) ||
         isAgentAutomationOperation(operation.operationId))
     ) {
@@ -2719,17 +2726,50 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
-    if (
-      operation.operationId === "listAgentAuditEvents" ||
-      operation.operationId === "getAgentAuditEventMessage" ||
-      operation.operationId === "getAgentAuditEventContent"
-    ) {
+    if (isAgentAuditOperation(operation.operationId)) {
       const admitted = admissions.get(request);
       if (admitted?.method !== "session") {
         throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
       }
       if (readAgentAudit === undefined) {
         throw failure(501, "NOT_IMPLEMENTED", "Agent audit is disabled.");
+      }
+      if (
+        operation.operationId === "requestAgentAuditDeletion" ||
+        operation.operationId === "getAgentAuditDeletion"
+      ) {
+        const isRequest = operation.operationId === "requestAgentAuditDeletion";
+        const auditController = controller;
+        const data = await options.auth.withSessionAuthority(admitted.session, () =>
+          auditController.agentAuditDeletion(
+            context.actorId,
+            namespaceId,
+            agentId,
+            (unit) => options.auth.holdSession(unit, admitted.session, request),
+            isRequest,
+            isRequest
+              ? (decision, job) =>
+                  factory.create({
+                    kind: "mutation",
+                    installationId: auditController.installation.id,
+                    resource: { kind: "installation", id: auditController.installation.id },
+                    actor: { principalId: context.actorId, kind: "principal" },
+                    action: "audit.agent.deletion.requested",
+                    requestId: request.id,
+                    admissionDecisionId: admitted.decisionId,
+                    iamDriverId: decision.decision.driverId,
+                    authorization: decision.request,
+                    details: {
+                      targetAgentId: job.agentId,
+                      targetNamespaceId: job.namespaceId,
+                      policyVersion: job.policyVersion,
+                      requestedAt: job.requestedAt,
+                    },
+                  })
+              : undefined,
+          ),
+        );
+        return reply.status(isRequest ? 202 : 200).send({ data, meta: { requestId: request.id } });
       }
       const auditRead = {
         controller,
@@ -4074,9 +4114,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         tags: [...operation.tags],
         "x-openclaw-permissions": permissions,
         ...(operation.operationId === "bootstrapInstallation" ||
-        operation.operationId === "listAgentAuditEvents" ||
-        operation.operationId === "getAgentAuditEventMessage" ||
-        operation.operationId === "getAgentAuditEventContent" ||
+        isAgentAuditOperation(operation.operationId) ||
         isAuditPolicyOperation(operation.operationId) ||
         isAgentAutomationOperation(operation.operationId)
           ? { security: [{ sessionCookie: [] }] }

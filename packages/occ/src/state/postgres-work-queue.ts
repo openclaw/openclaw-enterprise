@@ -53,6 +53,26 @@ export interface PostgresQueryClient {
   ): Promise<{ rows: unknown[]; rowCount: number | null }>;
 }
 
+/** Rows returned by the deletion's business DELETE/INSERT statements. Format evidence only after commit. */
+export interface AgentDeletionResultRow {
+  readonly completed: boolean | null;
+  readonly binding_id: string | null;
+  readonly identity_subject_id: string | null;
+  readonly group_subject_id: string | null;
+  readonly role_id: string | null;
+  readonly binding_resource_kind: string | null;
+  readonly binding_resource_id: string | null;
+  readonly restriction_id: string | null;
+  readonly restriction_namespace_id: string | null;
+  readonly restriction_action: string | null;
+  readonly restriction_resource_kind: string | null;
+  readonly restriction_resource_id: string | null;
+  readonly restriction_effect: string | null;
+  readonly deleted_at: Date | null;
+  readonly deleted_by_actor_id: string | null;
+  readonly audit_disposition: string | null;
+}
+
 export interface ClaimRequest {
   readonly claimToken?: string;
   /** Assign an audit correlation identity to the claim. */
@@ -1334,12 +1354,26 @@ export class PostgresWorkQueue {
     claim: WorkClaim,
     namespaceId: string,
     agentId: string,
-  ): Promise<"completed" | "cleanup-pending"> {
+  ): Promise<
+    | "cleanup-pending"
+    | { readonly status: "completed"; readonly rows: readonly AgentDeletionResultRow[] }
+  > {
     validateClaim(claim);
     nonempty(namespaceId, "Agent deletion Namespace ID");
     nonempty(agentId, "Agent deletion Agent ID");
     const completed = await this.client.query(
-      "SELECT occ.finalize_agent_deletion($1::text, $2::text, $3::text, $4::uuid) AS completed",
+      `SELECT r.completed, (r.removed_binding).id AS binding_id,
+         (r.removed_binding).identity_subject_id, (r.removed_binding).group_subject_id,
+         (r.removed_binding).role_id, (r.removed_binding).resource_kind AS binding_resource_kind,
+         (r.removed_binding).resource_id AS binding_resource_id,
+         (r.removed_restriction).id AS restriction_id,
+         (r.removed_restriction).namespace_id AS restriction_namespace_id,
+         (r.removed_restriction).action AS restriction_action,
+         (r.removed_restriction).resource_kind AS restriction_resource_kind,
+         (r.removed_restriction).resource_id AS restriction_resource_id,
+         (r.removed_restriction).effect AS restriction_effect,
+         (r.tombstone).deleted_at, (r.tombstone).deleted_by_actor_id, (r.tombstone).audit_disposition
+       FROM occ.finalize_agent_deletion_result($1::text,$2::text,$3::text,$4::uuid) r`,
       [namespaceId, agentId, claim.idempotencyKey, claim.claimToken],
     );
     const outcome = (completed.rows[0] as { completed?: unknown } | undefined)?.completed;
@@ -1349,7 +1383,7 @@ export class PostgresWorkQueue {
     if (outcome !== true) {
       throw new WorkClaimLostError();
     }
-    return "completed";
+    return { status: "completed", rows: completed.rows as AgentDeletionResultRow[] };
   }
 
   /**

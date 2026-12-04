@@ -738,6 +738,22 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  requestAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: null,
+  },
+  getAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: time,
+  },
   getAgentAuditEventContent: {
     descriptor: {
       kind: "message_input",

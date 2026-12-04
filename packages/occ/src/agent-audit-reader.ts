@@ -188,7 +188,7 @@ export function createAgentAuditReader({
     namespaceId: string,
     agentId: string,
     holdSession: AuthorityFence,
-    access: "metadata" | "message",
+    access: "metadata" | "message" | "delete",
     read: (
       state: AgentAuditState<PlatformUnitOfWork>,
       unit: PlatformUnitOfWork,
@@ -209,6 +209,9 @@ export function createAgentAuditReader({
     }
     const target = { kind: "agent", id: agentId, namespaceId } as const;
     const check = async () => {
+      if (access === "delete") {
+        return authority.authorize(principalId, "delete_audit", target, driver, authorize);
+      }
       const metadata = await authority.authorize(
         principalId,
         "read_audit",
@@ -238,6 +241,54 @@ export function createAgentAuditReader({
       await holdSession(unit);
       return result;
     });
+  }
+
+  async function agentAuditDeletion(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+    request: boolean,
+    observation?: (
+      decision: AuthorizationSnapshot,
+      job: import("./ports/agent-audit.ts").AgentAuditDeletionJob,
+    ) => AuditEvent,
+  ) {
+    const result = await withAgentAuditAuthority(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+      "delete",
+      async (state, unit, decision) => {
+        if (request) {
+          const policy = await state.installationPolicy(unit, installationId);
+          if (!policy.policy.allowAuditDeletion) {
+            throw new ResourceStateConflictError(
+              "The Installation policy does not permit audit deletion.",
+            );
+          }
+        }
+        const job = request
+          ? await state.requestDeletion(unit, namespaceId, agentId, principalId)
+          : await state.deletionStatus(unit, namespaceId, agentId);
+        if (!job) {
+          throw new ScopeViolationError("No audit deletion request exists for this deleted Agent.");
+        }
+        if (request && observation) {
+          try {
+            await unit.audit.append(observation(decision, job));
+          } catch {
+            state.reportPolicyObservationFailure("lost");
+          }
+        }
+        return { result: job };
+      },
+    );
+    if (request) {
+      auditState?.wakeLifecycle();
+    }
+    return result;
   }
 
   async function listAgentAuditEvents(
@@ -357,6 +408,7 @@ export function createAgentAuditReader({
     }
   }
   return {
+    agentAuditDeletion,
     listAgentAuditEvents,
     selectAgentAuditMessage,
     readAgentAuditContent,

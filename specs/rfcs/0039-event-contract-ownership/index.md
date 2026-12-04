@@ -217,6 +217,15 @@ delivery. Do not remove retained evidence early to make room. Operational export
 restore behavior belong to M5. Restoring data must not silently restore access to
 deleted or expired content.
 
+After Agent deletion, remove its operational AccessBindings and preserve exact audit denies.
+Retained evidence is readable only through a new explicit human grant on the deleted Agent;
+archived revision ownership keeps historical revision rows in that exact scope. Purging retained
+evidence requires a separate exact `delete_audit` grant and an Installation policy that permits
+audit deletion. The request and its policy version are business state, and a bounded background
+job removes content, descriptors, and scoped metadata. Pending or late writes cannot restore
+purged Agent evidence. Keep the tombstone, deletion job, and independently delivered Installation
+observation after purge. The Agent deletion itself must not wait for audit writes or formatting.
+
 ## External API sources
 
 Imported records, including OpenAI Compliance records, retain their provider

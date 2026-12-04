@@ -4272,30 +4272,6 @@ export class ControllerWorker {
         );
         if (completed === "cleanup-pending") {
           await queue.defer(claim, { code: "REPOSITORY_CLEANUP_PENDING" });
-        } else if (this.installation !== undefined) {
-          await unit.audit.append({
-            id: `aud_${randomUUID()}`,
-            occurredAt: new Date().toISOString(),
-            schemaVersion: 2,
-            source: "occ",
-            installationId: this.installation.id,
-            namespaceId: claim.namespaceId,
-            actorId: "unresolved",
-            actor: { unresolved: true },
-            kind: "mutation",
-            action: "agent.deletion.completed",
-            resource: { kind: "agent", id: claim.agentId!, namespaceId: claim.namespaceId },
-            outcome: "success",
-            details: {
-              deletedAgentId: claim.agentId,
-              requestedByActorId: claim.actorId,
-              auditDisposition: "keep",
-              reasonCode: "AGENT_DELETED",
-              attemptCount: claim.attemptCount,
-              ...(claim.auditAttemptId ? { attemptId: claim.auditAttemptId } : {}),
-              workId: claim.idempotencyKey,
-            },
-          });
         }
         return completed;
       }, this.queueOptions);
@@ -4308,6 +4284,9 @@ export class ControllerWorker {
           code: "REPOSITORY_CLEANUP_PENDING",
         });
         return;
+      }
+      if (this.installation !== undefined) {
+        this.state.observeAgentDeletionCompletion(this.installation.id, claim, completed.rows);
       }
     } else {
       await this.state.transactWithQueue(async (unit, queue) => {

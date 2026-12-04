@@ -487,6 +487,27 @@ export class OpenClawController {
     );
   }
 
+  agentAuditDeletion(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+    request: boolean,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      job: import("./ports/agent-audit.ts").AgentAuditDeletionJob,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.agentAuditDeletion(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+      request,
+      observation,
+    );
+  }
+
   installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,

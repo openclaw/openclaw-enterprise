@@ -1297,13 +1297,17 @@ async function assertCompletedHistory(
       ["occ.create_agent_sandbox_policy()", false, "search_path=pg_catalog, occ"],
       ["occ.expire_audit_content(integer)", true],
       ["occ.expire_audit_metadata(integer)", true],
+      ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.hold_deleted_agent(text,text)", true],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
+      ["occ.purge_agent_audit_batch(integer)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
+      ["occ.request_agent_audit_deletion(text,text,text)", true],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
       ["occ.retry_failed_namespace_deletion(text,text,text)", true],
       // The Agent trigger keeps the credential-source join table exact; occ_app cannot write it.
@@ -1866,6 +1870,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preAsyncAuditWorkProgress"],
       [116, "preProtectedAuditContent"],
+      [117, "preDeletedAgentAudit"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3318,6 +3323,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preAsyncAuditWorkProgress"],
       [116, "preProtectedAuditContent"],
+      [117, "preDeletedAgentAudit"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5894,6 +5900,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preAsyncAuditWorkProgress"],
       [116, "preProtectedAuditContent"],
+      [117, "preDeletedAgentAudit"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6056,6 +6063,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preAsyncAuditWorkProgress"],
       [116, "preProtectedAuditContent"],
+      [117, "preDeletedAgentAudit"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6720,6 +6728,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preAsyncAuditWorkProgress"],
       [116, "preProtectedAuditContent"],
+      [117, "preDeletedAgentAudit"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6805,6 +6814,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preDeletedAgentAudit") {
+          failAt =
+            "IF to_regprocedure('occ.purge_agent_audit_batch(integer)') IS NULL THEN RETURN; END IF;";
         } else if (history === "preProtectedAuditContent") {
           failAt =
             "IF to_regprocedure('occ.expire_audit_content(integer)') IS NULL THEN RETURN; END IF;";

@@ -201,6 +201,7 @@ import {
   asWork,
   PostgresWorkQueue,
   repositoryCleanupSql,
+  type AgentDeletionResultRow,
   type PostgresQueryClient,
   type PostgresWorkQueueOptions,
   type WorkAuditObservation,
@@ -1537,9 +1538,19 @@ async function appendAuditRow(
           [values[0], ...values.slice(2)],
         );
     if (sameEvent.rowCount !== 1) {
+      const purged = await client.query(
+        `SELECT 1 FROM occ.deleted_agents d WHERE d.agent_id=occ.audit_agent_owner($1,$2,$3,$4::jsonb)
+          AND d.namespace_id=$1 AND d.audit_disposition IN ('delete_requested','deleted')
+          AND NOT EXISTS (SELECT 1 FROM occ.audit_events WHERE id=$5)`,
+        [event.namespaceId ?? null, event.resource.kind, event.resource.id, values[9], event.id],
+      );
+      if (purged.rowCount === 1) {
+        return false;
+      }
       throw new ResourceConflictError("The audit event ID already identifies different evidence.");
     }
   }
+  return true;
 }
 
 const SANDBOX_UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -1627,9 +1638,8 @@ async function appendAuditRows(client: PostgresQueryClient, events: readonly Aud
          id, occurred_at, kind, actor_id, action, namespace_id,
          resource_kind, resource_id, outcome, details
        )
-       JOIN occ.audit_events AS existing
-         ON existing.id = incoming.id
-        AND existing.occurred_at = incoming.occurred_at
+       LEFT JOIN occ.audit_events AS existing ON existing.id = incoming.id
+       WHERE (existing.id IS NOT NULL AND existing.occurred_at = incoming.occurred_at
         AND existing.kind = incoming.kind
         AND existing.actor_id = incoming.actor_id
         AND existing.action = incoming.action
@@ -1637,7 +1647,10 @@ async function appendAuditRows(client: PostgresQueryClient, events: readonly Aud
         AND existing.resource_kind = incoming.resource_kind
         AND existing.resource_id = incoming.resource_id
         AND existing.outcome = incoming.outcome
-        AND existing.details IS NOT DISTINCT FROM incoming.details`,
+        AND existing.details IS NOT DISTINCT FROM incoming.details)
+       OR (existing.id IS NULL AND EXISTS (SELECT 1 FROM occ.deleted_agents d
+          WHERE d.namespace_id=incoming.namespace_id AND d.audit_disposition IN ('delete_requested','deleted')
+            AND d.agent_id=occ.audit_agent_owner(incoming.namespace_id,incoming.resource_kind,incoming.resource_id,incoming.details)))`,
       values,
     );
     const matched = Number(decodeQueryRows(sameEvents)[0]?.matched ?? 0);
@@ -1996,6 +2009,103 @@ interface GatewayRuntimeReplayScope {
 }
 
 export class PostgresPlatformState implements PlatformStateStore {
+  private lifecycleTimer: ReturnType<typeof setTimeout> | undefined;
+  private lifecycleActive: AbortController | undefined;
+  private lifecycleWakePending = false;
+  private lifecycleUsers = 0;
+
+  startAuditLifecycle(): void {
+    this.lifecycleUsers++;
+    this.wakeAuditLifecycle();
+  }
+  stopAuditLifecycle(): void {
+    this.lifecycleUsers = Math.max(0, this.lifecycleUsers - 1);
+    if (this.lifecycleUsers === 0) {
+      clearTimeout(this.lifecycleTimer);
+      this.lifecycleTimer = undefined;
+      this.lifecycleActive?.abort();
+    }
+  }
+  wakeAuditLifecycle(): void {
+    if (!this.lifecycleUsers) {
+      return;
+    }
+    if (this.lifecycleActive) {
+      this.lifecycleWakePending = true;
+      return;
+    }
+    clearTimeout(this.lifecycleTimer);
+    this.lifecycleTimer = setTimeout(() => void this.auditLifecycleBatch(), 0);
+    this.lifecycleTimer.unref?.();
+  }
+  private async auditLifecycleBatch(): Promise<void> {
+    if (!this.lifecycleUsers || this.lifecycleActive) {
+      return;
+    }
+    this.lifecycleTimer = undefined;
+    const controller = new AbortController();
+    this.lifecycleActive = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
+    let client: PostgresClient | undefined;
+    let released = false;
+    let broken = false;
+    let more = false;
+    const release = (discard: boolean) => {
+      if (client && !released) {
+        released = true;
+        client.release(discard);
+      }
+    };
+    const onError = () => {
+      broken = true;
+    };
+    const onAbort = () => {
+      broken = true;
+      release(true);
+    };
+    try {
+      client = await checkoutAuditClient(this.auditPool, signal);
+      client.on?.("error", onError);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) {
+        throw new Error("Audit lifecycle stopped");
+      }
+      await client.query("BEGIN");
+      await capLocalTimeoutsMs(
+        (s, p) => client!.query(s, p),
+        [
+          ["statement_timeout", 500],
+          ["lock_timeout", 100],
+        ],
+      );
+      const result = await client.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
+      more = Number((result.rows[0] as { removed?: unknown })?.removed ?? 0) > 0;
+      await client.query("SELECT occ.expire_audit_content(100), occ.expire_audit_metadata(100)");
+      await client.query("COMMIT");
+    } catch {
+      if (client && !released && !broken) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          broken = true;
+        }
+      }
+      if (!controller.signal.aborted) {
+        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      release(broken);
+      client?.removeListener?.("error", onError);
+      this.lifecycleActive = undefined;
+      if (this.lifecycleUsers) {
+        const delay = this.lifecycleWakePending ? 0 : more ? 250 : 30_000;
+        this.lifecycleWakePending = false;
+        this.lifecycleTimer = setTimeout(() => void this.auditLifecycleBatch(), delay);
+        this.lifecycleTimer.unref?.();
+      }
+    }
+  }
   readonly captureObserver: AuditCaptureObserver;
   readonly auditSink: PlatformAuditSink;
   readonly auditDelivery: BackgroundAuditDelivery;
@@ -2068,29 +2178,8 @@ export class PostgresPlatformState implements PlatformStateStore {
           if (installation.rowCount !== 1 || event.resource.namespaceId !== event.namespaceId) {
             throw new ScopeViolationError("The audit event scope does not match.");
           }
-          let evidence = event;
-          if (event.action === "agent.deletion.completed" && event.resource.kind === "agent") {
-            const found = await client.query(
-              "SELECT deleted_at, deleted_by_actor_id, audit_disposition FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
-              [event.namespaceId, event.resource.id],
-            );
-            const tombstone = found.rows[0] as
-              | { deleted_at: Date; deleted_by_actor_id: string; audit_disposition: string }
-              | undefined;
-            if (tombstone === undefined) {
-              throw new ScopeViolationError("The finalized Agent tombstone is unavailable.");
-            }
-            evidence = {
-              ...event,
-              details: {
-                ...event.details,
-                deletedAt: tombstone.deleted_at.toISOString(),
-                requestedByActorId: tombstone.deleted_by_actor_id,
-                auditDisposition: tombstone.audit_disposition,
-              },
-            };
-          }
-          await appendAuditRow(client, evidence);
+          const evidence = event;
+          const retained = await appendAuditRow(client, evidence);
           if (content?.length || evidence.content?.length) {
             // A quota wait must yield its shared capture-policy locks well before
             // an administrator's policy transaction deadline. Retry only evidence.
@@ -2099,7 +2188,9 @@ export class PostgresPlatformState implements PlatformStateStore {
               [["lock_timeout", 100]],
             );
           }
-          const lostContent = await appendProtectedAuditContent(client, evidence, content);
+          const lostContent = retained
+            ? await appendProtectedAuditContent(client, evidence, content)
+            : 0;
           committing = true;
           const committed = await client.query("COMMIT");
           if ((committed as { command?: unknown }).command !== "COMMIT") {
@@ -2356,6 +2447,99 @@ export class PostgresPlatformState implements PlatformStateStore {
       { ...event, schemaVersion: 2, source, details: redacted?.details ?? {} },
       content,
     );
+  }
+
+  /** Called after the finalizer's business transaction commits. Observation failures cannot undo deletion. */
+  observeAgentDeletionCompletion(
+    installationId: string,
+    claim: {
+      namespaceId: string;
+      agentId?: string;
+      actorId: string;
+      attemptCount: number;
+      auditAttemptId?: string;
+      idempotencyKey: string;
+    },
+    rows: readonly AgentDeletionResultRow[],
+  ): void {
+    try {
+      const tombstone = rows.find((row) => row.deleted_at !== null);
+      if (
+        !tombstone ||
+        !claim.agentId ||
+        !tombstone.deleted_by_actor_id ||
+        !tombstone.audit_disposition
+      ) {
+        throw new Error("Deletion result has no tombstone");
+      }
+      const removedBindings = rows.filter((row) => row.binding_id !== null);
+      const removedRestrictions = rows.filter((row) => row.restriction_id !== null);
+      const truncated = removedBindings.length > 256 || removedRestrictions.length > 256;
+      this.auditDelivery.enqueue({
+        id: `aud_${crypto.randomUUID()}`,
+        occurredAt: tombstone.deleted_at!.toISOString(),
+        schemaVersion: 2,
+        source: "occ",
+        installationId,
+        namespaceId: claim.namespaceId,
+        actorId: "unresolved",
+        actor: { unresolved: true },
+        kind: "mutation",
+        action: "agent.deletion.completed",
+        resource: { kind: "agent", id: claim.agentId, namespaceId: claim.namespaceId },
+        outcome: "success",
+        details: {
+          deletedAgentId: claim.agentId,
+          requestedByActorId: tombstone.deleted_by_actor_id,
+          deletedAt: tombstone.deleted_at!.toISOString(),
+          auditDisposition: tombstone.audit_disposition,
+          reasonCode: "AGENT_DELETED",
+          attemptCount: claim.attemptCount,
+          ...(claim.auditAttemptId ? { attemptId: claim.auditAttemptId } : {}),
+          workId: claim.idempotencyKey,
+          ...(removedBindings.length
+            ? {
+                accessBindingsRemoved: removedBindings.slice(0, 256).map((row) => ({
+                  id: row.binding_id,
+                  subjectKind: row.identity_subject_id ? "identity" : "group",
+                  subjectId: row.identity_subject_id ?? row.group_subject_id,
+                  roleId: row.role_id,
+                  ...(row.binding_resource_kind ? { resourceKind: row.binding_resource_kind } : {}),
+                  ...(row.binding_resource_id ? { resourceId: row.binding_resource_id } : {}),
+                })),
+              }
+            : {}),
+          ...(removedRestrictions.length
+            ? {
+                restrictionsRemoved: removedRestrictions.slice(0, 256).map((row) => ({
+                  id: row.restriction_id,
+                  ...(row.restriction_namespace_id
+                    ? { namespaceId: row.restriction_namespace_id }
+                    : {}),
+                  action: row.restriction_action,
+                  resourceKind: row.restriction_resource_kind,
+                  ...(row.restriction_resource_id
+                    ? { resourceId: row.restriction_resource_id }
+                    : {}),
+                  effect: row.restriction_effect,
+                })),
+              }
+            : {}),
+          ...(truncated
+            ? {
+                coverage: "partial",
+                removedBindingCount: removedBindings.length,
+                removedRestrictionCount: removedRestrictions.length,
+              }
+            : {}),
+        },
+      });
+      if (truncated) {
+        this.auditDelivery.recordLoss("AUDIT_EVENT_TRUNCATED");
+      }
+    } catch {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+    }
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {
@@ -3283,10 +3467,50 @@ export class PostgresPlatformState implements PlatformStateStore {
       [namespaceId, agentId],
     );
     if (agent.rowCount !== 1) {
-      return false;
+      const deleted = await this.queryInTransaction(
+        unit,
+        "SELECT occ.hold_deleted_agent($1,$2) AS held",
+        [namespaceId, agentId],
+      );
+      if ((deleted.rows[0] as { held?: boolean } | undefined)?.held !== true) {
+        return false;
+      }
     }
     await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
     return true;
+  }
+
+  private deletionJob(row: PostgresRow) {
+    return {
+      agentId: text(row, "agent_id"),
+      namespaceId: text(row, "namespace_id"),
+      requestedBy: text(row, "requested_by"),
+      policyVersion: text(row, "policy_version"),
+      requestedAt: timestamp(row, "requested_at"),
+      completedAt: row.completed_at == null ? null : timestamp(row, "completed_at"),
+    };
+  }
+  async requestAgentAuditDeletion(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    actorId: string,
+  ) {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT j.* FROM occ.request_agent_audit_deletion($1,$2,$3) j",
+      [namespaceId, agentId, actorId],
+    );
+    return this.deletionJob(decodeQueryRows(result)[0]!);
+  }
+  async agentAuditDeletionStatus(unit: PlatformUnitOfWork, namespaceId: string, agentId: string) {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT * FROM occ.agent_audit_deletion_jobs WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agentId],
+    );
+    const row = decodeQueryRows(result)[0];
+    return row ? this.deletionJob(row) : undefined;
   }
 
   async listAgentAuditInTransaction(
@@ -5555,6 +5779,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         const row = await findAgentRow(namespaceId, agentId);
         return row === undefined ? undefined : agentFromRow(row);
       },
+      hasDeletedAgent: async (namespaceId, agentId) =>
+        (
+          await client.query(
+            "SELECT 1 FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+            [namespaceId, agentId],
+          )
+        ).rowCount === 1,
       findAgentForBrowsing: async (namespaceId, agentId) => {
         const row = await findAgentRow(namespaceId, agentId);
         return row === undefined ? undefined : agentForBrowsingFromRow(row);
@@ -6406,10 +6637,32 @@ export class PostgresPlatformState implements PlatformStateStore {
           );
         }
         if (!(await lockTarget(namespace.id, binding.resourceKind, binding.resourceId))) {
-          throw new IAMPolicyValidationError(
-            "/resourceId",
-            "The IAM AccessBinding target does not exist in this Namespace or is being deleted.",
-          );
+          const deleted =
+            binding.resourceKind === "agent" &&
+            (
+              await client.query("SELECT occ.hold_deleted_agent($1,$2) AS held", [
+                namespace.id,
+                binding.resourceId,
+              ])
+            ).rows.some((row) => (row as { held?: boolean }).held === true);
+          if (!deleted) {
+            throw new IAMPolicyValidationError(
+              "/resourceId",
+              "The IAM AccessBinding target does not exist in this Namespace or is being deleted.",
+            );
+          }
+          if (
+            role.permissions.some(
+              (permission) =>
+                permission.resourceKind !== "agent" ||
+                !["read_audit", "read_audit_content", "delete_audit"].includes(permission.action),
+            )
+          ) {
+            throw new IAMPolicyValidationError(
+              "/roleId",
+              "A deleted Agent binding can grant only audit permissions.",
+            );
+          }
         }
         await client.query(
           `INSERT INTO occ.iam_access_bindings

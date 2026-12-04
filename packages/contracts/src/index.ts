@@ -1618,6 +1618,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "read_audit",
   "publish_plugins",
   "read_audit_content",
+  "delete_audit",
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
@@ -1650,6 +1651,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "manage_policy",
     "read_audit",
     "read_audit_content",
+    "delete_audit",
   ] as const),
   agent_revision: Object.freeze(["read"] as const),
 });
@@ -1988,6 +1990,7 @@ export {
   AGENT_AUDIT_LATEST_PROJECTION_VERSION,
   projectGenericAgentAuditDetails,
   AgentAuditContentResponse,
+  AgentAuditDeletionResponse,
   AGENT_HTTP_CHAT_AUDIT_ACTIONS,
   AGENT_LIFECYCLE_AUDIT_ACTIONS,
   projectAgentHttpChatAuditDetails,

@@ -341,7 +341,7 @@
     {
       "path": "tests/integration/postgres-agent-deletion-audit.test.ts",
       "expectedTests": [
-        "Agent delete audit lists every AccessBinding and Restriction the deletion finalizer removes"
+        "Agent deletion request does not predict finalizer removals or wait for audit enrichment"
       ]
     },
     {

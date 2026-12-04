@@ -323,6 +323,7 @@ export async function completeAgentDeletion(): Promise<void> {
       requestedByActorId: actorId,
       deletedAt: event.occurredAt,
       auditDisposition: "keep",
+      accessBindingsRemoved: removed.map(({ namespaceId: _scope, ...binding }) => binding),
     });
   });
   assert.deepEqual(
