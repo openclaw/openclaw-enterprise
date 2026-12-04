@@ -380,7 +380,7 @@
     {
       "path": "tests/integration/postgres-agent-runtime-logs.test.ts",
       "expectedTests": [
-        "runtime log views and downloads persist audit rows before the read and fail closed without them"
+        "permitted runtime log reads and downloads survive writer failure without repeating the read"
       ]
     },
     {

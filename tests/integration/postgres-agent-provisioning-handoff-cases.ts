@@ -278,6 +278,9 @@ export function registerStopAndDeleteCases() {
         activeRevisionId: second.data.id,
         desiredRuntimeState: "stopped",
       });
+      await waitFor("stop work and audit result", async () =>
+        (await stopEffects()).rows.length >= 2 ? true : undefined,
+      );
       assert.deepEqual((await stopEffects()).rows, [{ kind: "audit" }, { kind: "work" }]);
 
       await fixture.startWorker();
@@ -795,34 +798,36 @@ export function registerTransportCases() {
         await fixture.stopWorker();
       }
 
-      // The job recorded the stopped rollout's outcome. Its failure audit commits only with the
-      // job's own row, so the job finished before deletion removed it with the Agent.
-      const outcomes = await fixture.pool.query<{
-        action: string;
-        code: string | null;
-        reason_code: string | null;
-      }>(
-        `SELECT action, details->>'code' AS code, details->>'reasonCode' AS reason_code
+      // Both outcomes remain readable after the Agent and its work are gone.
+      const outcomes = await waitFor("stopped rollout and deletion records", async () => {
+        const observed = await fixture.pool.query<{
+          action: string;
+          code: string | null;
+          reason_code: string | null;
+        }>(
+          `SELECT action, details->>'code' AS code, details->>'reasonCode' AS reason_code
          FROM occ.audit_events
          WHERE namespace_id = $1
            AND (
              (action = 'openclaw.agents.provision.failure' AND details->>'workId' = $2)
              OR (
-               action = 'openclaw.agents.lifecycle.delete'
+               action = 'agent.deletion.completed'
                AND resource_id = $3
                AND outcome = 'success'
              )
            )
          ORDER BY action`,
-        [namespace.id, workId, handoff.agentId],
-      );
+          [namespace.id, workId, handoff.agentId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(
         outcomes.rows.map(({ action, code, reason_code: reasonCode }) => [
           action,
           code ?? reasonCode,
         ]),
         [
-          ["openclaw.agents.lifecycle.delete", "AGENT_DELETED"],
+          ["agent.deletion.completed", "AGENT_DELETED"],
           ["openclaw.agents.provision.failure", "REVISION_STOPPED"],
         ],
       );
