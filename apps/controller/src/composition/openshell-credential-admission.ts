@@ -38,7 +38,10 @@ import {
   openShellHostedPluginMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
-import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
+import {
+  isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
+} from "../connections/github-app-enrollment.ts";
 
 function templateAllowsRouteMethod(
   template: ConnectionTemplateVersion,
@@ -124,7 +127,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
         return false;
       }
     }
-    // TODO(1.0 strict policy): require HTTPS and exact executable matching when native support is available.
+    // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
   } catch {
     return false;
@@ -244,6 +247,10 @@ export function prepareOpenShellRepositorySource(
           (rule) => rule.repository === repository.repository && rule.createPullRequests,
         ),
     );
+    if (publish && selected.permissions.pull_requests !== "write") {
+      // Do not request PR Write for the entire token when only a subset permits it.
+      return undefined;
+    }
     const permissions = {
       metadata: "read",
       contents: write ? "write" : "read",
@@ -251,19 +258,29 @@ export function prepareOpenShellRepositorySource(
       ...(publish && { pull_requests: "write" }),
     };
     return {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
-      permissions,
+      scope: qualifyGitHubAppSourceScopeWithCeiling(
+        {
+          appId: registry.appId,
+          installationId: registry.githubInstallationId,
+          repositories: selected.repositories,
+          permissions,
+        },
+        ceiling,
+      ),
       resolveGrants(source) {
         if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
           return undefined;
         }
-        const verified = selectedSourceRepositories(registry, {
-          namespaceId,
-          source,
-          bindings,
-          ceiling,
-        });
+        const verified = selectedSourceRepositories(
+          registry,
+          {
+            namespaceId,
+            source,
+            bindings,
+            ceiling,
+          },
+          selected,
+        );
         if (
           source.scope.repositories.length !== requested.length ||
           verified.length !== requested.length

@@ -13,12 +13,62 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-Select TokenService, the paired OpenShell Sandbox and Credential Proxy, and the
-GitHub Backend with its approved repository registry. Register an eligible GitHub
-App Client, select repositories and access levels on the Agent, then deploy. Follow
-the [native Git walkthrough](repository-credentials/openshell-git-push.md) for setup,
-verification, and renewal. The admitted Repository grant stays valid until withdrawal
-or its explicit deadline; the GitHub installation token has a separate expiry.
+Use the [native Git walkthrough](repository-credentials/openshell-git-push.md) to
+set up TokenService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
+Install the App on the GitHub accounts that own your repositories.
+
+### Register the App
+
+An Installation administrator opens **Credentials → Credential clients → Register client**.
+Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
+requires a ready Namespace.
+
+With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)
+before using Console discovery. The API and Worker each need an operator
+certificate. Enabling Secret reveal lets operators read accessible secrets
+across the Gateway. OCC reads the key into memory. Registration leaves this
+setting unchanged. File-based Git works with reveal disabled.
+
+1. Enter the numeric **GitHub App ID** and choose the private key file. Select **Verify App**.
+   If the form shows a fixed App and token URL, this Installation uses configured
+   Git. Follow the configured registration instructions in the native Git walkthrough.
+2. Check the account names, permissions and exact token URLs. Select the installations
+   to approve. You can cancel here without storing the key. The file selection expires
+   after five minutes.
+3. Select **Register client**. If the reply is lost, check **Credential clients** before
+   retrying. A pending registration can still complete.
+
+### Assign repositories
+
+From the saved Client, select **Manage repositories**. Choose a GitHub account
+if more than one is approved. To change approvals, select **All installations**
+and then **Review installations**. For a new OpenShell token URL, register another
+Client with the key file. **Rotate** replaces the key and keeps the approved URLs.
+
+1. Open a repository, such as `acme/site`. A Namespace Client shows its own
+   Namespace. For a shared Client, add each Namespace that needs access.
+2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
+   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. With **Write**,
+   enable pull request creation only if needed and available. Select
+   **Save repository access**. This changes grants through this Client and
+   GitHub account only.
+3. As an Installation administrator, open **Repositories** on a new or existing
+   Agent draft. Choose the account and Client. To let an editor pick repositories
+   later, check **Assign this account to the Agent** and save the draft. This
+   assignment alone gives the Agent no repository access.
+4. Select repositories by name or ask the authorized editor to select them.
+   Use one account and the same permissions for every repository in the version.
+   For example, if one grant allows **Write** and another allows only **Read**,
+   keep **Read-only Git** on both. To use **Write** on all selected repositories,
+   their Namespace grants must also agree on whether to allow pull request creation.
+5. Save the draft and select **Deploy new version**. If access changed, review
+   the current choices. Remove obsolete selections and explicitly select any
+   replacements. Verify Git access from the deployed Agent.
+
+To remove a grant, choose **No access** for the Namespace and save. If GitHub
+is unavailable, open **Review saved access** first. Existing access can continue
+until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
 
 ## Use the prepared repository sender
 

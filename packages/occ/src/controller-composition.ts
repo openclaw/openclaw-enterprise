@@ -484,6 +484,7 @@ function createAgentTeardownOperations(
 }
 
 function createCredentialServices({
+  liveRepositoryPolicy,
   installationId,
   stateAndAuthority: { platformState, transactions, authority, iamPolicy, resourceValues },
   secretDriver,
@@ -496,6 +497,8 @@ function createCredentialServices({
   canUseNativeAuthorization,
 }: {
   installationId: string;
+  liveRepositoryPolicy: () =>
+    import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
   secretDriver: ReturnType<typeof createSecretOperations>["secretDriver"];
   drivers: Pick<
@@ -566,6 +569,8 @@ function createCredentialServices({
     },
     refreshTokenServiceSource: (namespaceId, sourceId) =>
       publicController.refreshTokenServiceSource(namespaceId, sourceId),
+    directTemplateCapable: (state, source) =>
+      agentCredentialAccess.directTemplateCapable(state, source),
   });
   const deviceAuthorization = createDeviceAuthorizationFlow({
     holdNamespaceAuthority: iamPolicy.holdNamespaceAuthority,
@@ -582,6 +587,7 @@ function createCredentialServices({
     bindCreator: iamPolicy.bindCreator,
   });
   const managedCredentialSources: ManagedCredentialSources = createManagedCredentialSources({
+    liveRepositoryPolicy,
     installationId,
     transactions,
     authority,
@@ -630,9 +636,11 @@ function createCredentialServices({
     timestamp: resourceValues.timestamp,
   });
   const credentialClientAdministration = createCredentialClientAdministration({
+    liveGitHub: () => liveRepositoryPolicy() !== undefined,
     installationId,
     transactions,
     authority,
+    githubApp: managedCredentialSources.githubApp,
     tokenServiceDriver: managedCredentialSources.ownedTokenServiceDriver,
     tokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
     tokenServiceTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
@@ -759,6 +767,7 @@ export function createControllerComposition(
     ? deviceAuthorizationCipher(options.authenticationStateEncryptionSecret)
     : undefined;
   const credentials = createCredentialServices({
+    liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
     installationId: admittedInstallation.id,
     stateAndAuthority,
     secretDriver: secretOperations.secretDriver,
@@ -877,6 +886,9 @@ export function createControllerComposition(
   const credentialProxyCapacity: CredentialProxyCapacity = capacity.capacity;
   const backendMap: ReadonlyMap<string, BackendDefinition> = backendDefinitionMap(backends);
   const repositoryPolicy = createRepositoryPolicyOperations({
+    verifyGitHubMembership: managedCredentialSources.verifyGitHubMembership,
+    tokenServiceInstanceId: managedCredentialSources.currentTokenServiceInstanceId,
+    discoveryTimeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
     installationId: admittedInstallation.id,
     configurationDriver: configurationOperations.selectedDriver,
     selectedProxyOwner: () => drivers.selectedProxyOwner(),

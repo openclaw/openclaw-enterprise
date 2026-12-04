@@ -1,10 +1,12 @@
 import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-startup-cases.ts";
 import {
   stagedManagedMcpPolicy,
+  verifyNativeStagedGooglePolicy,
   verifyStagedHarnessActivation,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
+  verifyManagedCodexModelPolicy,
 } from "./sandbox-driver-staged-harness-cases.ts";
 import {
   registerInitialWorkspaceCases,
@@ -43,6 +45,11 @@ import {
 
 registerSandboxDriverStartupWiringCases();
 
+test(
+  "Managed Codex applies and withdraws its OpenAI route without Git or a separate Agent network grant",
+  verifyManagedCodexModelPolicy,
+);
+
 test("OpenShell observes canonical staged model and exact Repository policies", async (t) => {
   for (const mode of ["service", "legacy"] as const) {
     await t.test(mode, (t) => verifyStagedModelPolicyObservation(t, mode));
@@ -50,6 +57,10 @@ test("OpenShell observes canonical staged model and exact Repository policies", 
   await t.test("service with OpenShell TokenService", (t) =>
     verifyStagedModelPolicyObservation(t, "service", true),
   );
+});
+
+test("OpenShell applies a staged Google account policy for a natively owned Source", async () => {
+  await verifyNativeStagedGooglePolicy();
 });
 
 test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {

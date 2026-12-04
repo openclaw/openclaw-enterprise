@@ -551,6 +551,8 @@ export async function createConsoleAppFixture(t, options = {}) {
           ? {}
           : { supportsCredentialDeployment: options.supportsCredentialDeployment }),
         sandboxNetworkPolicyCeiling: options.sandboxNetworkPolicyCeiling,
+        repositoryCredentialAdmission: options.repositoryCredentialAdmission,
+        supportsStagedRepositoryRecipient: options.supportsStagedRepositoryRecipient,
         ...(options.prepareStagedRepositorySource === undefined
           ? {}
           : { prepareStagedRepositorySource: options.prepareStagedRepositorySource }),

@@ -76,12 +76,9 @@ export function mergeCredentialSourceBindings(
   ];
 }
 
+/** The server marks each listed Source whose Template a direct binding accepts. */
 export function isEligibleDirectTemplateSource(source: CredentialSourceSummary): boolean {
-  return (
-    source.state === "ready" &&
-    source.connectionTemplateId !== undefined &&
-    (source.type === "static" || source.type === "oauth2-refresh-token")
-  );
+  return source.state === "ready" && source.directCapable === true;
 }
 
 export function formatDirectSourceLabel(source: CredentialSourceSummary): string {
@@ -465,7 +462,11 @@ export function createDirectCredentialSourcesEditor(
     setStatusTone(listStatus, null);
     listStatus.textContent = eligible.length
       ? "Listing confirms read access. Saving the Agent checks Credential Source operate permission."
-      : "No ready template-associated Credential Sources are readable in this Namespace. Create one in Credentials first.";
+      : sources.some(
+            (source) => source.state === "ready" && source.connectionTemplateId !== undefined,
+          )
+        ? "None of the ready template-associated Credential Sources readable in this Namespace can be attached directly."
+        : "No ready template-associated Credential Sources are readable in this Namespace. Create one in Credentials first.";
   }
 
   async function loadSources(force = false) {
@@ -558,17 +559,26 @@ export function createDirectCredentialSourcesEditor(
   };
 }
 
+type CheckingWithdrawal = { kind: "loading" };
+type HistoricalRevision = { kind: "historical" };
+type ActiveBinding = { kind: "active" };
+type InactiveRevision = { kind: "inactive" };
+type RecordedWithdrawal = { kind: "recorded"; record: CredentialWithdrawalRecord };
+type WithdrawalCheckFailed = { kind: "error"; message: string };
+
 type RowWithdrawalState =
-  | { kind: "loading" }
-  | { kind: "historical" }
-  | { kind: "active" }
-  | { kind: "inactive" }
-  | { kind: "recorded"; record: CredentialWithdrawalRecord }
-  | { kind: "error"; message: string };
+  | CheckingWithdrawal
+  | HistoricalRevision
+  | ActiveBinding
+  | InactiveRevision
+  | RecordedWithdrawal
+  | WithdrawalCheckFailed;
+
+type WithdrawalTone = "neutral" | "info" | "warning" | "danger";
 
 function withdrawalStatusPresentation(state: RowWithdrawalState): {
   label: string;
-  tone: "neutral" | "info" | "warning" | "danger";
+  tone: WithdrawalTone;
   detail: string;
 } {
   if (state.kind === "loading") {

@@ -15,6 +15,7 @@ import { driverOperation } from "./driver-operation.ts";
 import { deploymentSandboxPolicy, type createSandboxPolicyOperations } from "./sandbox-policy.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
+  ANY_EXECUTABLE,
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
   injectionRequestMatch,
@@ -233,6 +234,9 @@ export interface DeploymentAdmissionDependencies {
     | "applyRepositoryStandingApproval"
     | "repositoryNetworkPolicyCeiling"
     | "repositoryGrantAuthority"
+    | "usesLiveGitHubPolicy"
+    | "reviewRepositoryAccess"
+    | "lockLiveReview"
     | "prepareRepositorySource"
   >;
   readonly prepareGitHubAppSource: ManagedCredentialSources["prepareDeploymentGitHubAppSource"];
@@ -695,7 +699,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
+    // Hosts whose saved exact additions lose port 443 to the direct credential routes.
     const replacedL4Port443 = new Set<string>();
+    const directNetwork = new Set<DeploymentRequestMatch>();
     const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
       const expanded = expandEnvironmentNames(name);
@@ -809,39 +815,50 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // no path overlap between bindings, the model route or Repository Access routes).
         agentCeiling.push(...allowedNetworkRequests);
       } else {
-        const resolved: DeploymentRequestMatch[] = [];
-        for (const { host, port, method, path } of destinations) {
-          const covering = additions.filter((grant) =>
-            sandboxNetworkGrantsWithinCeiling(
-              [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
-              [grant],
-            ),
-          );
-          if (covering.some((grant) => grant.host.startsWith("*."))) {
-            throw new ResourceStateConflictError(
-              "Direct credential sources require an exact host network grant and cannot overlap wildcard host additions.",
-            );
-          }
-          const exact = covering.filter((grant) => grant.host === host);
-          if (exact.length !== 1) {
-            throw new ResourceStateConflictError(
-              "Each direct credential source destination requires one exact, unambiguous network grant on port 443.",
-            );
-          }
-          const matched = exact[0]!;
-          replacedL4Port443.add(JSON.stringify([matched.binary, matched.host]));
-          resolved.push({
-            binary: matched.binary,
-            host,
-            ports: [{ from: port, to: port }],
-            requestPolicy: { type: "http", method, path },
-          });
+        // The Template is the only approval: every process in the Sandbox may use the route,
+        // so the Installation ceiling and the saved additions do not select an executable.
+        allowedNetworkRequests = dedupeMatches(
+          destinations.map(({ host, port, method, path }) => {
+            for (const grant of additions) {
+              if (
+                !sandboxNetworkGrantsWithinCeiling(
+                  [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
+                  [grant],
+                )
+              ) {
+                continue;
+              }
+              if (grant.host.startsWith("*.")) {
+                throw new ResourceStateConflictError(
+                  "A saved wildcard network rule covers a direct credential host. Make the rule exact or remove it.",
+                );
+              }
+              replacedL4Port443.add(grant.host);
+            }
+            return {
+              binary: ANY_EXECUTABLE,
+              host,
+              ports: [{ from: port, to: port }],
+              requestPolicy: { type: "http", method, path },
+            };
+          }),
+        );
+        for (const request of allowedNetworkRequests) {
+          directNetwork.add(request);
         }
-        allowedNetworkRequests = dedupeMatches(resolved);
       }
-      // Deduplicating the network policy would erase the public request's distinct role.
+      // A public request must not share a destination with a direct route. The compile would
+      // refuse the pair too, but only with its generic message; this check names the cause.
+      // Compare destinations only: a direct route names every executable, a public one names one.
       for (const { owner, request } of publicRequests) {
-        if (allowedNetworkRequests.some((direct) => isDeepStrictEqual(direct, request))) {
+        if (
+          allowedNetworkRequests.some(
+            (direct) =>
+              direct.host.toLowerCase() === request.host.toLowerCase() &&
+              isDeepStrictEqual(direct.ports, request.ports) &&
+              isDeepStrictEqual(direct.requestPolicy, request.requestPolicy),
+          )
+        ) {
           throw new ResourceStateConflictError(
             `A public ${owner} request cannot receive a direct credential.`,
           );
@@ -864,7 +881,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       });
     }
     const baseNetwork: DeploymentRequestMatch[] = additions.flatMap(({ binary, host, ports }) => {
-      if (!replacedL4Port443.has(JSON.stringify([binary, host]))) {
+      if (!replacedL4Port443.has(host)) {
         return [{ binary, host, ports }];
       }
       const remaining = stripPortFromRanges(ports, 443);
@@ -876,7 +893,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         const match = injectionRequestMatch(request);
         if (
           match.binary !== undefined &&
-          replacedL4Port443.has(JSON.stringify([match.binary, match.host])) &&
+          replacedL4Port443.has(match.host) &&
           !sandboxNetworkGrantsWithinCeiling([match], network)
         ) {
           network.push(match);
@@ -907,7 +924,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       supported =
         sandboxNetworkGrantsWithinCeiling(
-          wholeAgent ? allowedNetwork : network,
+          wholeAgent ? allowedNetwork : network.filter((request) => !directNetwork.has(request)),
           wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
@@ -1173,8 +1190,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     return admitPreparedDeployment(request);
   }
 
-  async function prepareGitHubRepository(principalId: string, input: NormalizedDeploymentInput) {
-    const agent = await dependencies.transactions.read(async (state) => {
+  function deploymentGitHubAgent(principalId: string, input: NormalizedDeploymentInput) {
+    return dependencies.transactions.read(async (state) => {
       const candidate = await state.agents.findAgent(input.namespaceId, input.agentId);
       if (
         !candidate?.repositoryAccess?.githubAppClientId ||
@@ -1247,20 +1264,40 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       dependencies.ownedTokenServiceDriver(model.tokenServiceInstanceId);
       return candidate;
     });
-    const registration = agent && dependencies.repositoryPolicy.prepareRepositorySource(agent);
-    if (!agent || !registration) {
+  }
+
+  async function prepareGitHubRepository(principalId: string, input: NormalizedDeploymentInput) {
+    const agent = await deploymentGitHubAgent(principalId, input);
+    if (!agent?.repositoryAccess) {
       return undefined;
     }
-    const access = agent.repositoryAccess!;
+    const access = agent.repositoryAccess;
+    const live = dependencies.repositoryPolicy.usesLiveGitHubPolicy()
+      ? await dependencies.repositoryPolicy.reviewRepositoryAccess(
+          principalId,
+          agent.namespaceId,
+          access,
+          async () => {
+            const current = await deploymentGitHubAgent(principalId, input);
+            if (!isDeepStrictEqual(current?.repositoryAccess, access)) {
+              throw new ResourceStateConflictError(
+                "Review the Agent's current GitHub access before deploying.",
+              );
+            }
+          },
+        )
+      : undefined;
+    const registration = dependencies.repositoryPolicy.prepareRepositorySource(agent, live);
+    if (!registration) {
+      return undefined;
+    }
     const sourceId = await dependencies.prepareGitHubAppSource(principalId, agent.namespaceId, {
-      clientId: access.githubAppClientId!,
-      appId: registration.appId,
-      installationId: registration.installationId,
-      permissions: registration.permissions,
-      repositoryRefs: access.repositories.map(({ repositoryRef }) => repositoryRef),
+      credentialClientId: access.githubAppClientId!,
+      scope: registration.scope,
+      ...(live && { policyVersion: live.version }),
       matches: (source) => registration.resolveGrants(source) !== undefined,
     });
-    return { access, resolveGrants: registration.resolveGrants, sourceId };
+    return { access, resolveGrants: registration.resolveGrants, sourceId, live };
   }
 
   type AdmissionRequest = {
@@ -1299,6 +1336,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       };
       await dependencies.authority.authorize(principalId, "deploy", target);
       const namespace = await lockNamespace(state, input.namespaceId);
+      if (repository?.live) {
+        await dependencies.repositoryPolicy.lockLiveReview(
+          state,
+          namespace.id,
+          repository.access,
+          repository.live,
+        );
+      }
       // AccessBinding deletes hold this lock: authorize again so a revocation that committed
       // while this deploy waited stops it before it writes Agent grants.
       let authorization = await dependencies.authority.authorize(principalId, "deploy", target);
@@ -1737,6 +1782,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           stagedRepositorySource && repositoryGrants
             ? { source: stagedRepositorySource, grants: repositoryGrants }
             : undefined,
+          repository?.live,
         );
       const admittedRepository = admitRepository();
       const resolvedRepositoryCredentials = admittedRepository?.credentials;

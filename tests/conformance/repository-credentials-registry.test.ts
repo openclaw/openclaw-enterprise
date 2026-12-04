@@ -15,7 +15,7 @@ import {
 import {
   admitGitHubAppSourceScope,
   isGitHubAppSourceScopeCurrent,
-} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 import { loadGitHubRepositoryRegistry } from "../../apps/controller/src/composition/repository-credentials/registry.ts";
 import { repositoryApprovalFingerprint } from "../../packages/occ/src/repository-approval.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
@@ -759,11 +759,16 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     },
   ]);
 
-  // Reachable staged policy keeps contents, approved workflows: write (with Git write), and pull_requests: write; issues/actions are dropped.
-  const writableScope = admitGitHubAppSourceScope(
-    { namespaceId: "namespace-a", repositoryRefs: ["writable"] },
+  const config = (registry: ReturnType<typeof buildRegistry>) => ({
     registry,
-  );
+    repositoryNetworkPolicyCeiling: registry.repositories.map(({ repository }) => ({
+      repository,
+      access: "write" as const,
+    })),
+  });
+
+  // Reachable staged policy keeps contents, approved workflows: write (with Git write), and pull_requests: write; issues/actions are dropped.
+  const writableScope = admitGitHubAppSourceScope(config(registry), "namespace-a", ["writable"]);
   assert.deepEqual(writableScope.permissions, {
     contents: "write",
     metadata: "read",
@@ -772,10 +777,9 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
   });
 
   // When every selected repository withholds PR creation, pull_requests is omitted while approved workflows: write stays with Git write.
-  const limitedOnlyScope = admitGitHubAppSourceScope(
-    { namespaceId: "namespace-a", repositoryRefs: ["pr-limited"] },
-    registry,
-  );
+  const limitedOnlyScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
+    "pr-limited",
+  ]);
   assert.deepEqual(limitedOnlyScope.permissions, {
     contents: "write",
     metadata: "read",
@@ -783,10 +787,10 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
   });
 
   // A shared Source spanning one PR-capable repo and one PR-limited repo retains pull_requests: write and workflows: write without issues.
-  const sharedScope = admitGitHubAppSourceScope(
-    { namespaceId: "namespace-a", repositoryRefs: ["writable", "pr-limited"] },
-    registry,
-  );
+  const sharedScope = admitGitHubAppSourceScope(config(registry), "namespace-a", [
+    "writable",
+    "pr-limited",
+  ]);
   assert.deepEqual(sharedScope.permissions, {
     contents: "write",
     metadata: "read",
@@ -811,10 +815,7 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     },
   ]);
   assert.deepEqual(
-    admitGitHubAppSourceScope(
-      { namespaceId: "namespace-a", repositoryRefs: ["readonly"] },
-      readOnlyRegistry,
-    ).permissions,
+    admitGitHubAppSourceScope(config(readOnlyRegistry), "namespace-a", ["readonly"]).permissions,
     {
       contents: "read",
       metadata: "read",
@@ -827,7 +828,7 @@ test("TokenService GitHub App Source scope drops unreachable permissions and tra
     namespaceId: "namespace-a",
     name: "Shared GitHub",
     type: "github-app-installation" as const,
-    clientId: "cli_00000000-0000-4000-8000-000000000001",
+    credentialClientId: "ccr_00000000-0000-4000-8000-000000000001",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "ts-instance",
     state: "ready" as const,

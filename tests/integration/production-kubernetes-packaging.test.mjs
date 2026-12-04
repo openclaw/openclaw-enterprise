@@ -2270,6 +2270,17 @@ test(
     ]) {
       await assert.rejects(render({ ...channelEgressValues, ...override }), /channelEgress/);
     }
+    // The Worker can read the entire channel CA Secret in Envoy's namespace.
+    const sameName = {
+      ...channelEgressValues,
+      "backend.openshell.operatorSecretName": "gateway-operator",
+      "channelEgress.proxyTrust.caSecretName": "gateway-operator",
+    };
+    await render(sameName);
+    await assert.rejects(
+      render({ ...sameName, "channelEgress.envoyNamespace": "openclaw-system" }),
+      /channelEgress.proxyTrust.caSecretName must name a dedicated Secret.*backend.openshell.operatorSecretName/,
+    );
   },
 );
 
@@ -3466,6 +3477,7 @@ test(
   async () => {
     const protectedValues = {
       "backend.openshell.clientSecretName": "dedicated-openshell-admin",
+      "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
       "egressAuthority.enabled": "true",
       "egressAuthority.tlsSecretName": "authority-server-tls",
       "egressAuthority.issuerSecretName": "gateway-jwt-keys",
@@ -3480,7 +3492,10 @@ test(
     for (const workload of defaults.filter((object) => object.kind === "Deployment")) {
       assert.ok(
         !workload.spec.template.spec.volumes?.some(
-          ({ name }) => name.startsWith("egress-authority") || name === "openshell-client",
+          ({ name }) =>
+            name.startsWith("egress-authority") ||
+            name === "openshell-client" ||
+            name === "openshell-operator",
         ),
       );
     }
@@ -3525,8 +3540,25 @@ test(
         container.volumeMounts.find(({ name }) => name === "openshell-client"),
         { name: "openshell-client", mountPath: "/etc/openclaw/openshell", readOnly: true },
       );
+      const operator = pod.volumes.find(({ name }) => name === "openshell-operator");
+      const operatorMount = container.volumeMounts.find(
+        ({ name }) => name === "openshell-operator",
+      );
       const issuer = pod.volumes.find(({ name }) => name === "egress-authority-issuer");
       if (component === "api") {
+        assert.deepEqual(operator.secret, {
+          secretName: "dedicated-openshell-operator",
+          defaultMode: 0o440,
+          items: [
+            { key: "tls.crt", path: "tls.crt" },
+            { key: "tls.key", path: "tls.key" },
+          ],
+        });
+        assert.deepEqual(operatorMount, {
+          name: "openshell-operator",
+          mountPath: "/etc/openclaw/openshell-operator",
+          readOnly: true,
+        });
         assert.deepEqual(issuer.secret.items, [{ key: "public.pem", path: "issuer.pub" }]);
         assert.equal(issuer.secret.secretName, "gateway-jwt-keys");
         assert.equal(
@@ -3539,15 +3571,20 @@ test(
           ),
         );
       } else {
+        assert.equal(operator, undefined);
+        assert.equal(operatorMount, undefined);
         assert.equal(issuer, undefined);
         assert.ok(!pod.volumes.some(({ name }) => name === "egress-authority-tls"));
       }
     }
-    // Initialization has only database/bootstrap duties; it never receives Gateway admin or issuer keys.
+    // Initialization has only database/bootstrap duties. Keep Gateway and issuer keys out.
     for (const job of objects.filter(({ kind }) => kind === "Job")) {
       assert.ok(
         !job.spec.template.spec.volumes?.some(
-          ({ name }) => name === "openshell-client" || name.startsWith("egress-authority"),
+          ({ name }) =>
+            name.startsWith("egress-authority") ||
+            name === "openshell-client" ||
+            name === "openshell-operator",
         ),
       );
     }
@@ -3568,6 +3605,10 @@ test(
       [
         { "backend.openshell.clientSecretName": "authority-server-tls" },
         /egressAuthority.tlsSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
+      ],
+      [
+        { "backend.openshell.operatorSecretName": "dedicated-openshell-admin" },
+        /backend.openshell.operatorSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
       ],
       [
         { "egressAuthority.issuerSecretName": "authority-server-tls" },

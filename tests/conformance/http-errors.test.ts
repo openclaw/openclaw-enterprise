@@ -1434,6 +1434,29 @@ test("the console shows a named denial unless the view names the grant itself", 
   assert.equal(message({ ...denial(named), refusal: "View refusal." }), "View refusal.");
 });
 
+test("driverOperation keeps the fixed static-update refusals and redacts other TokenService state conflicts", async () => {
+  const refused = (message: string) =>
+    driverOperation(async () => {
+      throw new ResourceStateConflictError(message);
+    }, "TokenService").then(
+      () => assert.fail("expected a refusal"),
+      (error: unknown) => {
+        assert.ok(error instanceof ResourceStateConflictError);
+        return error.message;
+      },
+    );
+  for (const message of [
+    "Stop the approved Agent before replacing this static credential.",
+    "Retire the target before replacing its credential.",
+  ]) {
+    assert.equal(await refused(message), message);
+  }
+  assert.equal(
+    await refused(`Stop the approved Agent before replacing this static credential. ${INTERNAL}`),
+    "The TokenService cannot complete this source operation.",
+  );
+});
+
 test("driverOperation preserves allowlisted TokenService input reasons while redacting driver text", async () => {
   await assert.rejects(
     driverOperation(async () => {

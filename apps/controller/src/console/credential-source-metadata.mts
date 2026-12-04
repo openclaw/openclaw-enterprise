@@ -1,4 +1,5 @@
 import type {
+  CredentialSource,
   CredentialSourceReference,
   CredentialSourceState,
 } from "@openclaw-enterprise/contracts";
@@ -8,7 +9,7 @@ export type CredentialSourceSummary = {
   id: string;
   namespaceId: string;
   name: string;
-  type: "static" | "oauth2-refresh-token" | "github-app-installation";
+  type: CredentialSource["type"];
   state: CredentialSourceState;
   createdAt: string;
   ref: CredentialSourceReference;
@@ -17,6 +18,8 @@ export type CredentialSourceSummary = {
   oauthConsentKind?: "builtin_codex" | "connection_template";
   oauthIssuer?: string;
   reconnectRequired?: true;
+  /** From the list: the server accepts this Source as a direct API credential. */
+  directCapable?: true;
 };
 
 /** Keep only the public fields the Console needs, and require the exact Namespace identity. */
@@ -81,5 +84,6 @@ export function readCredentialSourceMetadata(
       ? { oauthConsentKind: consentKind }
       : {}),
     ...(oauthIssuer ? { oauthIssuer } : {}),
+    ...(data.directCapable === true ? { directCapable: true as const } : {}),
   };
 }

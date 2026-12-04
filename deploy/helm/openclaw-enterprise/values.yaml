@@ -132,6 +132,9 @@ backend:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
+    # Optional separate operator mTLS Secret for the API only. Set the Backend's
+    # operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
+    operatorSecretName: ""
   chatgpt:
     enabled: false
     secretName: occ-chatgpt-admin
@@ -160,8 +163,8 @@ repositoryCredentials:
   hostname: ""
   backendId: ""
   # Mount this operator-created versioned ConfigMap in API, worker and Installation checks.
-  # Set it for selected TokenService Git even when the legacy sender is disabled; configure
-  # the GitHub Backend registryPath as /etc/openclaw/repository-registry/registry.json.
+  # Leave empty for Console-managed Git. For configured Git, set the Backend's
+  # registryPath to /etc/openclaw/repository-registry/registry.json.
   registryConfigMapName: ""
   registryKey: registry.json
   serviceConfigSecretName: ""

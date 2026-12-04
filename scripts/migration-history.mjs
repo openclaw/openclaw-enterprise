@@ -217,6 +217,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubSourceLifecycle";
   }
   if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
     return "preSandboxPolicyCapacity";
   }
   if (count === completedCount) {

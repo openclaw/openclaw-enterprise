@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-30"
-last_updated_session: authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13
+updated: "2026-12-04"
+last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
 ---
 
 # Managed OpenShell workload flow
@@ -175,7 +175,14 @@ Credential Proxy, canonical Repository binding, immutable image and managed
 Workspace route agree. A changed image or route blocks deployment. OpenClaw also
 requires service mode. The Sandbox verifies the node setup
 against that URL and checks the exact Workspace rule during policy readback.
-For staged Repository delivery, its creation digest binds the fixed baseline
+When the Proxy attaches a model Provider without Git, Compute asks the Sandbox
+to apply the admitted HTTP policy. The [managed Sandbox](../../apps/controller/src/drivers/sandbox/openshell/managed.ts)
+checks the creation digest against the fixed rules. It excludes a generated
+`oce-staged-http-` rule only when its name and contents match the revision's
+policy for the attached Providers. Compute still requires the full policy to
+match before activation.
+
+For staged Repository delivery, the creation digest binds the fixed baseline
 while excluding Proxy-owned dynamic rules; observation separately verifies the
 complete configured and loaded credential policy. While OpenShell loads an
 approved Repository policy, the Credential Proxy leaves activation pending.
@@ -273,6 +280,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 01:21: Explain how managed activation verifies model routes after attachment. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 
 - 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
 

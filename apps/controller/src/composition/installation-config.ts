@@ -157,6 +157,7 @@ import { readWorkspaceFilesApiKey } from "./workspace-files.ts";
 import { TokenService } from "../backends/token-service/service.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { loadRepositoryPolicy } from "./repository-credentials/policy.ts";
+import { composeLiveRepositoryPolicy } from "./live-repository-policy.ts";
 import type { PreparedRepositoryGitConfiguration } from "../backends/repository-credentials/prepared-git-owner.ts";
 import {
   createOpenShellBackend,
@@ -364,7 +365,10 @@ export interface InstallationRuntimeDrivers {
   readonly repositoryPolicy?: RepositoryPolicyDriver;
   readonly repositoryAdmission?: Awaited<
     ReturnType<typeof loadRepositoryPolicy>
-  >["repositoryAdmission"] & { readonly policyMode?: "built-in" };
+  >["repositoryAdmission"] & {
+    readonly policyMode?: "built-in";
+    readonly live?: ReturnType<typeof composeLiveRepositoryPolicy>["repositoryAdmission"]["live"];
+  };
   readonly nativeRepositorySender?: NativeRepositorySender;
   readonly preparedRepositoryGit?: PreparedRepositoryGitConfiguration;
   readonly repositoryTransport?: RepositoryTransportBinding;
@@ -1300,8 +1304,8 @@ async function composeInstallationConfiguration(
   );
   const sshCompute = computePackage === undefined && computeSelection.id === "compute-ssh";
   const kubernetesCompute = computePackage === undefined && !sshCompute;
-  // Select the delivery route before loading a Sandbox package. TokenService validation
-  // below enforces development mode and the matching Backend for OpenShell custody.
+  // Select the delivery route before loading a Sandbox package. We check the
+  // matching Backend and Gateway when we compose the Sandbox and TokenService.
   const tokenServiceId = asRecord(drivers.token_service)?.id;
   const stagedOpenShellGit =
     openShellBackend !== undefined &&
@@ -1394,7 +1398,7 @@ async function composeInstallationConfiguration(
         OCCTokenServiceDriver.implementation,
         OCCTokenServiceDriver,
       );
-    } else if (selection.id === "openshell" && options.mode === "development") {
+    } else if (selection.id === "openshell") {
       tokenServiceSelection = selected(
         selection,
         "token_service",
@@ -1402,7 +1406,7 @@ async function composeInstallationConfiguration(
         OpenShellTokenServiceDriver,
       );
     } else {
-      throw new Error("drivers.token_service.id must select occ, or openshell in development.");
+      throw new Error("drivers.token_service.id must select occ or openshell.");
     }
   }
   if (
@@ -1663,7 +1667,20 @@ async function composeInstallationConfiguration(
   const repositoryBackend = backends.find((backend) => backend.type === "github");
   let repositoryRuntime;
   if (repoSelection !== undefined && repositoryBackend !== undefined) {
-    if (nativeRepositorySelection !== undefined) {
+    if (repositoryBackend.configuration.registryPath === undefined) {
+      if (
+        repositoryDeliveryMode !== "token-service" ||
+        configuration.repositoryNetworkPolicyCeiling !== undefined
+      ) {
+        throw new Error(
+          "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
+        );
+      }
+      repositoryRuntime = composeLiveRepositoryPolicy({
+        backend: repositoryBackend,
+        selection: repoSelection,
+      });
+    } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
       repositoryRuntime = await composeRepositoryAccess(
         { backend: repositoryBackend, selection: repoSelection },
@@ -1928,7 +1945,7 @@ async function composeInstallationConfiguration(
       !kubernetesCompute)
   ) {
     throw new Error(
-      "The OpenShell TokenService preview requires a fixed authenticated TLS Gateway and paired Kubernetes Compute and OpenShell Sandbox and Credential Proxy.",
+      "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
     );
   }
   const repositoryGitDriver = repositoryDeliveryMode === "protected" ? protectedDriver : undefined;

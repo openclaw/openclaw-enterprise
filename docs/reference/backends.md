@@ -87,7 +87,35 @@ Missing, conflicting, or unselected members reject configuration.
 
 ### GitHub repository credentials
 
-The GitHub Backend selects one canonical nonsecret JSON registry:
+To manage GitHub Apps in the Console, select the built-in GitHub Backend on
+the API and Worker. Keep the TokenService, Sandbox, Credential Proxy and
+Sandbox network ceiling for your deployment.
+
+```yaml
+backend:
+  - id: github-primary
+    type: github
+    configuration: {}
+    drivers:
+      repo: repository-credentials
+repository:
+  id: repository-credentials
+  configuration:
+    sessionDurationSeconds: 600
+```
+
+Omit `registryPath`, `repositoryNetworkPolicyCeiling` (even an empty list)
+and prepared sender settings. In Helm, leave
+`repositoryCredentials.registryConfigMapName` empty. Start both processes
+with the same settings. An Installation administrator can now
+[register Apps and assign repositories](../guides/repository-credentials.md#register-the-app)
+without restarting either process. OCC starts with no grants. It does not
+import an existing registry. Retire its revisions before switching.
+
+#### Configured Git and the prepared sender
+
+To keep repository policy in a file, supply `registryPath` and the Installation
+repository ceiling. The following example also enables the prepared sender.
 
 ```yaml
 backend:
@@ -133,11 +161,17 @@ Driver; admitted Agents must use a supported
 
 ### OpenShell gateway
 
-The OpenShell Backend holds the connection to one OpenShell gateway deployment.
-These paths are the files Helm `backend.openshell.clientSecretName` projects
-(`ca.crt`, `tls.crt`, `tls.key` under `/etc/openclaw/openshell`). The chart
-mounts the mTLS files for the ordinary Gateway connection. If you use a bearer
-token file or separate `operatorTls` pair, mount those files separately.
+The OpenShell Backend connects to one Gateway. For the mTLS connection shown
+below, set the Helm value `backend.openshell.clientSecretName` to an existing
+Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
+`/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
+
+For operator access, set `backend.openshell.operatorSecretName` to a separate
+existing Secret. The chart mounts its `tls.crt` and `tls.key` under
+`/etc/openclaw/openshell-operator` in the API. The API image upgrade
+preflight Job inherits that mount. Set
+`operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
+configuration to the corresponding absolute paths.
 
 ```yaml
 backend:
@@ -187,7 +221,9 @@ Its closed `configuration` accepts:
   credentials. Namespace Client registration requires this identity and Workspace
   Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
-  for code exchange. Configured GitHub Apps can leave reveal disabled.
+  for code exchange. [Console-managed Git](credential-sources/openshell.md#manage-repositories-in-the-console)
+  needs reveal and separate API and Worker operator certificates to check access
+  with a stored App key. Configured GitHub Apps can leave reveal disabled.
   Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
@@ -196,16 +232,15 @@ Its closed `configuration` accepts:
   supervisors. Credential registration sends resolved values over this
   connection, and OCC cannot verify the NetworkPolicy itself.
 
-Either `endpoint` or `serviceName` is required. `drivers.sandbox` must match the
-selected bundled [OpenShell SandboxDriver](drivers/openshell-sandbox.md).
-With OCC TokenService, the Sandbox registration supplies native Credential Proxy
-delivery. The [OpenShell TokenService preview](credential-sources/openshell.md)
-also requires a matching `token_service` Backend member. One OpenShell Backend
-is supported.
+Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
+match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
+which supplies native Credential Proxy delivery with either TokenService.
+For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
+`endpoint` with authenticated management access and set the Backend's
+`drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
 
-The API and worker share the Backend connection within each process. Mount
-the configured credentials in those control-plane Pods. Restart them after
-rotating an operator certificate to replace cached TLS connections.
+Mount management credentials in both the API and Worker. After rotating a
+certificate, restart each process that uses it to replace cached TLS connections.
 
 The deprecated `drivers.credential_proxy` member identifies the paired legacy
 credential-egress adapter for qualified protected exchanges. It remains pending
@@ -235,8 +270,8 @@ Existing Driver lifecycle, controller/state injection, Compute credential
 storage, installed factory signatures, and package trust rules remain unchanged.
 
 For GitHub, the API and worker bind `GitHubRepositoryPolicy` to the configured
-Backend, validated registry and selected duration. API resolution uses local
-policy. For native delivery, the worker invokes session operations through the
+Backend and selected duration. With Console management, OCC builds the
+policy for each request from approved assignments and checks GitHub. For native delivery, the worker invokes session operations through the
 selected native sender and its private control socket.
 Only the separate service owns the App key, private TLS material, token
 acquisition, and forwarding engine.

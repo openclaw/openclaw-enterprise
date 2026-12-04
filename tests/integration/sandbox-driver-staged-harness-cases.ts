@@ -35,6 +35,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import {
   compileOpenShellCredentialPolicy,
+  openShellBindingProviderName,
   openShellCredentialProviderName,
 } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
@@ -82,13 +83,20 @@ function assertRetainedCommand(command: unknown, expected: string): void {
   assert.equal(createHash("sha256").update(JSON.stringify(command)).digest("hex"), expected);
 }
 
-export async function verifyStagedModelPolicyObservation(
-  t: TestContext,
-  mode: "service" | "legacy",
-  nativeSourceOwner = false,
-): Promise<void> {
+async function stagedModelFixture({
+  mode,
+  nativeSourceOwner,
+  harnessId,
+  agentGrant,
+  configuration = openShellWorkspaceHarnessConfiguration(),
+}: {
+  mode: "service" | "legacy";
+  nativeSourceOwner: boolean;
+  harnessId: "openclaw" | "codex";
+  agentGrant: boolean;
+  configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
+}) {
   const gateway = workspaceGatewayClient();
-  const configuration = openShellWorkspaceHarnessConfiguration();
   configuration.integrationMode = mode;
   if (mode === "service") {
     configuration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
@@ -105,9 +113,7 @@ export async function verifyStagedModelPolicyObservation(
     mode === "service"
       ? new ManagedOpenShellSandbox(configuration, selection)
       : new OpenShellSandboxDriver(configuration, selection);
-  const fixture = runtimeSandboxFixture(driver, {
-    harnessId: mode === "service" ? "openclaw" : "codex",
-  });
+  const fixture = runtimeSandboxFixture(driver, { harnessId });
   if (mode === "service") {
     fixture.requirements.workspaceMounts = [];
   }
@@ -149,7 +155,7 @@ export async function verifyStagedModelPolicyObservation(
       },
     ],
     executionAdmission: { version: 8, mode: "standalone" },
-    sandboxPolicy: driver.admitNetworkPolicy([grant], 1),
+    sandboxPolicy: driver.admitNetworkPolicy(agentGrant ? [grant] : [], 1),
     credentialDeployment: {
       driver: {
         id: driver.id,
@@ -170,22 +176,146 @@ export async function verifyStagedModelPolicyObservation(
     },
   };
   const context = { ...fixture.context, revision, requirements: fixture.requirements };
-  let loaded: Record<string, unknown> = {};
+  const live = { policy: {} as Record<string, unknown>, version: 1 };
   gateway.createSandbox = async (request) => {
     const sandbox = storedSandbox(request, {
       id: SANDBOX_FIXTURE_ID,
       resourceVersion: "1",
       phase: "SANDBOX_PHASE_READY",
     });
-    loaded = structuredClone(request.spec.policy as Record<string, unknown>);
+    live.policy = structuredClone(request.spec.policy as Record<string, unknown>);
     gateway.sandboxes.set(sandbox.name, sandbox);
     return sandbox;
   };
   gateway.getService = async (_workspace, name) =>
     harnessService(name, "", "http://codex.example.test:8080/");
+  gateway.getPolicyStatus = async () => ({
+    policy: live.policy,
+    version: live.version,
+    activeVersion: live.version,
+    state: "POLICY_STATUS_LOADED",
+  });
+  gateway.updatePolicy = async ({ policy }) => {
+    live.policy = structuredClone(policy);
+    live.version += 1;
+  };
   await driver.ensureNamespace(context);
   const modelTarget = await driver.provisionStagedHarness(context);
   const sandbox = [...gateway.sandboxes.values()][0]!;
+  return {
+    gateway,
+    driver,
+    fixture,
+    grant,
+    request,
+    binding,
+    revision,
+    context,
+    live,
+    modelTarget,
+    sandbox,
+  };
+}
+
+export async function verifyManagedCodexModelPolicy(): Promise<void> {
+  const configuration = openShellWorkspaceHarnessConfiguration();
+  // A fixed Installation rule can share the generated model rules' prefix.
+  configuration.policy.networkPolicies.push({
+    name: "oce-staged-http-fixed",
+    endpoints: [{ host: "example.org", ports: [443] }],
+    binaries: [{ path: "/app/bin/model-client" }],
+  });
+  const { gateway, driver, binding, revision, context, live, modelTarget, sandbox } =
+    await stagedModelFixture({
+      mode: "service",
+      nativeSourceOwner: true,
+      harnessId: "codex",
+      agentGrant: false,
+      configuration,
+    });
+  const snapshot = revision.sandboxPolicy!;
+  const idle = live.policy;
+  // The Proxy has attached the existing Provider. Follow Compute's observe, apply and
+  // observe sequence for a model with no Git binding or matching Agent network grant.
+  const idleProviders = sandbox.spec!.providers;
+  assert.ok(Array.isArray(idleProviders));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: {
+      ...sandbox.spec!,
+      providers: [...idleProviders, openShellProviderName(binding.sourceRef.id)],
+    },
+  });
+  const before = await driver.observeNetworkPolicy(context, snapshot);
+  assert.equal(before.matches, false);
+  const apply = () =>
+    driver.applyNetworkPolicy(context, {
+      snapshot,
+      expectedProviderVersion: before.resourceVersion,
+      operationId: revision.id,
+    });
+  await apply();
+  const active = await driver.observeNetworkPolicy(context, snapshot);
+  assert.equal(active.state, "applied");
+  assert.equal(active.matches, true);
+
+  // A different path under the same generated rule name must fail even on retry.
+  const admitted = live.policy;
+  const changed = structuredClone(admitted);
+  const rules = changed.network_policies as Record<
+    string,
+    { endpoints: { rules: { allow: { path: string } }[] }[] }
+  >;
+  const model = Object.entries(rules).find(([, rule]) =>
+    rule.endpoints.some((endpoint) => "credential_binding" in endpoint),
+  );
+  assert.ok(model);
+  const request = model[1].endpoints[0]!.rules[0]!.allow;
+  assert.equal(request.path, "/v1/responses");
+  request.path = "/v1/unadmitted";
+  live.policy = changed;
+  const version = live.version;
+  const conflict = /Live Sandbox policy differs from its admitted baseline/;
+  await assert.rejects(driver.observeNetworkPolicy(context, snapshot), conflict);
+  await assert.rejects(apply(), conflict);
+  assert.equal(live.version, version, "a conflicting policy must never be overwritten");
+
+  live.policy = admitted;
+  gateway.getSandboxConfig = async (workspace) => ({
+    workspace,
+    policy: live.policy,
+    version: live.version,
+    configuration_admitted: true,
+  });
+  await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
+  assert.deepEqual(live.policy, idle);
+  await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
+  assert.deepEqual(live.policy, idle);
+}
+
+export async function verifyStagedModelPolicyObservation(
+  t: TestContext,
+  mode: "service" | "legacy",
+  nativeSourceOwner = false,
+): Promise<void> {
+  const {
+    gateway,
+    driver,
+    fixture,
+    grant,
+    request,
+    binding,
+    revision,
+    context,
+    live,
+    modelTarget,
+    sandbox,
+  } = await stagedModelFixture({
+    mode,
+    nativeSourceOwner,
+    harnessId: mode === "service" ? "openclaw" : "codex",
+    agentGrant: true,
+  });
   if (mode === "service") {
     assertRetainedCommand(
       sandbox.spec!.command,
@@ -225,13 +355,7 @@ export async function verifyStagedModelPolicyObservation(
       },
     },
   };
-  loaded = retained;
-  gateway.getPolicyStatus = async () => ({
-    policy: loaded,
-    version: 1,
-    activeVersion: 1,
-    state: "POLICY_STATUS_LOADED",
-  });
+  live.policy = retained;
   async function assertBaselineMismatch(
     target: typeof context,
     snapshot: NonNullable<AgentRevision["sandboxPolicy"]>,
@@ -247,7 +371,7 @@ export async function verifyStagedModelPolicyObservation(
   }
   assert.equal((await driver.observeNetworkPolicy(context, revision.sandboxPolicy!)).matches, true);
   for (const name of ["oce-proxy-credential-unadmitted", "oce-staged-http-unadmitted"]) {
-    loaded = {
+    live.policy = {
       ...retained,
       network_policies: {
         ...retained.network_policies,
@@ -256,17 +380,14 @@ export async function verifyStagedModelPolicyObservation(
     };
     await assertBaselineMismatch(context, revision.sandboxPolicy!);
   }
-  loaded = retained;
+  live.policy = retained;
 
-  gateway.updatePolicy = async ({ policy }) => {
-    loaded = structuredClone(policy);
-  };
   await driver.applyNetworkPolicy(context, {
     snapshot: revision.sandboxPolicy!,
     expectedProviderVersion: "1",
     operationId: revision.id,
   });
-  assert.deepEqual(loaded, retained, "new model-only policy keeps the same canonical shape");
+  assert.deepEqual(live.policy, retained, "new model-only policy keeps the same canonical shape");
   assert.equal((await driver.observeNetworkPolicy(context, revision.sandboxPolicy!)).matches, true);
 
   // A new revision combines the model with native Git. The Proxy, rather than the
@@ -493,7 +614,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
       policy: combined,
     },
   });
-  loaded = combined;
+  live.policy = combined;
   const discoveryEntry = Object.entries(combined.network_policies).find(([, rule]) =>
     (rule.endpoints as Record<string, unknown>[]).some(
       (endpoint) => endpoint.path === "/fixture/repository.git/info/refs",
@@ -547,7 +668,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.ok(stagedEntry, "multiple model requests require staged HTTP policy rules");
   const extraStaged = structuredClone(combined);
   extraStaged.network_policies["oce-staged-http-unadmitted"] = structuredClone(stagedEntry[1]);
-  loaded = extraStaged;
+  live.policy = extraStaged;
   assert.equal(
     (await driver.observeNetworkPolicy(repositoryContext, repositoryRevision.sandboxPolicy!))
       .matches,
@@ -558,7 +679,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     alteredStaged.network_policies[stagedEntry[0]]!.endpoints as Record<string, unknown>[]
   )[0]!;
   (alteredEndpoint.rules as { allow: Record<string, unknown> }[])[0]!.allow.path = "/v1/unadmitted";
-  loaded = alteredStaged;
+  live.policy = alteredStaged;
   assert.equal(
     (await driver.observeNetworkPolicy(repositoryContext, repositoryRevision.sandboxPolicy!))
       .matches,
@@ -570,7 +691,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   unadmittedRoute.network_policies["oce-proxy-credential-unadmitted"] = structuredClone(
     discoveryEntry[1],
   );
-  loaded = unadmittedRoute;
+  live.policy = unadmittedRoute;
   assert.equal(
     (await driver.observeNetworkPolicy(repositoryContext, repositoryRevision.sandboxPolicy!))
       .matches,
@@ -580,7 +701,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   // The creation annotation still binds fixed Sandbox policy independently of dynamic rules.
   const changedBaseline = structuredClone(combined);
   changedBaseline.network_policies["unadmitted-fixed"] = structuredClone(discoveryEntry[1]);
-  loaded = changedBaseline;
+  live.policy = changedBaseline;
   await assertBaselineMismatch(repositoryContext, repositoryRevision.sandboxPolicy!);
 
   // A broad discovery query or a missing Git rule must not be accepted as ready.
@@ -589,7 +710,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     queryless.network_policies[discoveryEntry[0]]!.endpoints as Record<string, unknown>[]
   )[0]!;
   delete (querylessEndpoint.rules as { allow: Record<string, unknown> }[])[0]!.allow.query;
-  loaded = queryless;
+  live.policy = queryless;
   assert.equal(
     (await driver.observeNetworkPolicy(repositoryContext, repositoryRevision.sandboxPolicy!))
       .matches,
@@ -597,7 +718,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   );
   const missing = structuredClone(combined);
   delete missing.network_policies[discoveryEntry[0]];
-  loaded = missing;
+  live.policy = missing;
   assert.equal(
     (await driver.observeNetworkPolicy(repositoryContext, repositoryRevision.sandboxPolicy!))
       .matches,
@@ -1267,6 +1388,189 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
     credential_binding: { provider: pluginProvider },
   });
   return loaded;
+}
+
+export async function verifyNativeStagedGooglePolicy(): Promise<void> {
+  const gateway = workspaceGatewayClient();
+  const backend = backendFor(gateway);
+  // OpenShell TokenService owns the Sources, so the Proxy attaches each Source's own Provider.
+  const driver = new OpenShellSandboxDriver(openShellWorkspaceHarnessConfiguration(), {
+    id: "openshell-sandbox",
+    implementation: "openshell",
+    backend: {
+      ...backend,
+      drivers: { sandbox: "openshell-sandbox", token_service: "openshell-token-service" },
+    },
+  });
+  const fixture = runtimeSandboxFixture(driver, { harnessId: "openclaw" });
+  fixture.requirements.credentialAttachments = [];
+  const modelGrant = {
+    id: "model",
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const { binary, host, ports } = modelGrant;
+  const model: DeploymentCredentialBinding = {
+    bindingRef: "model",
+    sourceRef: {
+      kind: "credential_source",
+      namespaceId: fixture.revision.namespaceId,
+      id: "cs_model",
+    },
+    consumer: { kind: "model", providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const googleSource = { ...model.sourceRef, id: "cs_google" };
+  const selection = {
+    enabled: true,
+    driverPolicy: {
+      releaseSha256: managedGoogleInstall.releaseSha256,
+      credentials: { account: googleSource.id },
+    },
+  };
+  const description = await new OCCPluginDriver().describeDeployment({
+    plugin: { catalog: "driver", pluginId: managedGoogleInstall.id },
+    selection,
+    connections: { account: { default: googleSource } },
+  });
+  const account = description.credentials.account?.default;
+  assert.ok(account);
+  const credentialed = new Set(
+    account.requests.map(({ networkRequirementId }) => networkRequirementId),
+  );
+  // A manual Gmail Template (gmail.googleapis.com:443, /gmail/v1/**, GET) admits the Plugin's
+  // Gmail read requests for the credential; public discovery stays network-only.
+  const gmailRequests = description.networkRequirements
+    .filter(
+      ({ id, match }) =>
+        credentialed.has(id) &&
+        match.host === "gmail.googleapis.com" &&
+        match.requestPolicy?.type === "http" &&
+        match.requestPolicy.method === "GET",
+    )
+    .map(({ match }) => match);
+  const discovery = description.networkRequirements
+    .filter(({ id }) => !credentialed.has(id))
+    .map(({ match }) => match);
+  assert.ok(gmailRequests.length > 0 && discovery.length > 0);
+  const pluginBinding: DeploymentCredentialBinding = {
+    bindingRef: JSON.stringify(["plugin", managedGoogleInstall.id, "account", "default"]),
+    sourceRef: account.sourceRef,
+    consumer: {
+      kind: "plugin",
+      pluginId: managedGoogleInstall.id,
+      requirement: "account",
+      connection: "default",
+    },
+    projection: account.projection,
+  };
+  const credentialDeployment: NonNullable<AgentRevision["credentialDeployment"]> = {
+    driver: {
+      id: driver.id,
+      implementation: driver.implementation,
+      configurationId: "a".repeat(64),
+    },
+    proxyDriverId: driver.id,
+    networkAccessPolicy: { allowed: [{ binary, host, ports }, ...gmailRequests, ...discovery] },
+    bindings: [model, pluginBinding],
+    injectionPolicies: [
+      {
+        bindingRef: model.bindingRef,
+        allowedRequests: [
+          {
+            binary,
+            host,
+            ports,
+            requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+            presentation: { header: "authorization" },
+          },
+        ],
+      },
+      {
+        bindingRef: pluginBinding.bindingRef,
+        allowedRequests: gmailRequests.map((request) => ({
+          ...request,
+          presentation: { header: "authorization" },
+        })),
+      },
+    ],
+  };
+  const revision: AgentRevision = {
+    ...completeSandboxRevision(fixture.revision, {
+      method: "credential_source",
+      sourceId: model.sourceRef.id,
+      sourceType: "static",
+      tokenServiceInstanceId: "tokens",
+    }),
+    credentialSources: [
+      { sourceId: model.sourceRef.id, sourceType: "static", tokenServiceInstanceId: "tokens" },
+      {
+        sourceId: googleSource.id,
+        sourceType: "oauth2-refresh-token",
+        tokenServiceInstanceId: "tokens",
+      },
+    ],
+    plugins: {
+      driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
+      plugins: { [managedGoogleInstall.id]: selection },
+    },
+    sandboxPolicy: driver.admitNetworkPolicy([modelGrant], 1),
+    executionAdmission: { version: 8, mode: "standalone" },
+    credentialDeployment,
+  };
+  const context = { ...fixture.context, revision, requirements: fixture.requirements };
+  gateway.createSandbox = async (request) => {
+    const sandbox = storedSandbox(request, {
+      id: SANDBOX_FIXTURE_ID,
+      resourceVersion: "1",
+      serviceUrls: {},
+    });
+    gateway.sandboxes.set(sandbox.name, sandbox);
+    return sandbox;
+  };
+  await driver.ensureNamespace(context);
+  const target = await driver.provisionStagedHarness(context);
+  const sandbox = [...gateway.sandboxes.values()].find(({ id }) => id === target.sandboxId);
+  assert.ok(sandbox);
+  // The native Proxy attaches each Source's own Provider. For the Google account that name is
+  // the one a legacy guarded attachment uses, so a staged revision must not be mistaken for one.
+  const googleProvider = openShellBindingProviderName(pluginBinding, true);
+  assert.equal(googleProvider, openShellProviderName(googleSource.id));
+  gateway.sandboxes.set(sandbox.name, {
+    ...sandbox,
+    spec: {
+      ...sandbox.spec!,
+      providers: [openShellBindingProviderName(model, true), googleProvider],
+    },
+    resourceVersion: "2",
+  });
+  gateway.updatePolicy = async ({ policy, expectedResourceVersion }) => {
+    const current = gateway.sandboxes.get(sandbox.name)!;
+    assert.equal(expectedResourceVersion, current.resourceVersion);
+    gateway.sandboxes.set(sandbox.name, { ...current, spec: { ...current.spec!, policy } });
+  };
+  const snapshot = revision.sandboxPolicy!;
+  await driver.applyNetworkPolicy(context, {
+    snapshot,
+    expectedProviderVersion: "2",
+    operationId: revision.id,
+  });
+  assert.equal((await driver.observeNetworkPolicy(context, snapshot)).matches, true);
+  const loaded = gateway.sandboxes.get(sandbox.name)!.spec!.policy as {
+    network_policies: Record<string, { endpoints: Record<string, unknown>[] }>;
+  };
+  // Gmail is reachable only through the Proxy's exact credential routes for the pinned executable.
+  const gmail = Object.values(loaded.network_policies)
+    .flatMap(({ endpoints }) => endpoints)
+    .filter(
+      (endpoint) =>
+        endpoint.host === "gmail.googleapis.com" && endpoint.path !== "/$discovery/rest",
+    );
+  assert.equal(gmail.length, gmailRequests.length);
+  for (const endpoint of gmail) {
+    assert.deepEqual(endpoint.credential_binding, { provider: googleProvider });
+  }
 }
 
 export async function verifyStagedHarnessActivation(t: TestContext): Promise<void> {

@@ -40,7 +40,7 @@ import { registerQaHttpChatRoutingCases } from "./qa-http-chat-routing-cases.ts"
 import { registerQaHttpChatStreamCases } from "./qa-http-chat-stream-cases.ts";
 
 test("QA Agent reads the selected Preset in its Namespace", async (t) => {
-  const { createQaAgent } = await import("../helpers/qa-installation.mjs");
+  const { createQaAgent, loadQaPresets } = await import("../helpers/qa-installation.mjs");
   function fixture(namespaceId: string, presetNamespaceId = namespaceId) {
     const calls: { method: string; path: string }[] = [];
     const stopped = new Error("stop after Preset lookup");
@@ -49,11 +49,25 @@ test("QA Agent reads the selected Preset in its Namespace", async (t) => {
       stopped,
       installation: {
         retained: false,
+        controlPlane: namespaceId === "ns-default" ? "kubernetes" : "compose",
+        sandbox: "none",
         defaultNamespace: { id: "ns-default" },
         namespace: { id: namespaceId },
         presets: [{ id: "pre-codex", namespaceId: presetNamespaceId, name: "Standard Codex" }],
         async api(method: string, path: string) {
           calls.push({ method, path });
+          // Both Namespaces offer the same names. Only their IDs distinguish the Presets.
+          for (const id of ["ns-default", "ns-compose"]) {
+            if (method === "GET" && path === `/namespaces/${id}/presets`) {
+              return ["Standard Codex", "Standard OpenClaw", "default-codex"].map(
+                (name, index) => ({
+                  id: `pre-${id}-${index}`,
+                  namespaceId: id,
+                  name,
+                }),
+              );
+            }
+          }
           throw stopped;
         },
       },
@@ -63,10 +77,12 @@ test("QA Agent reads the selected Preset in its Namespace", async (t) => {
   for (const namespaceId of ["ns-default", "ns-compose"]) {
     await t.test(`fetches the selected Preset in ${namespaceId}`, async () => {
       const { calls, stopped, installation } = fixture(namespaceId);
-      // Stop after the lookup, before credential reads or Agent creation.
+      await loadQaPresets(installation);
+      // Stop after the detail lookup, before credential reads or Agent creation.
       await assert.rejects(createQaAgent(installation, "Codex"), (error) => error === stopped);
       assert.deepEqual(calls, [
-        { method: "GET", path: `/namespaces/${namespaceId}/presets/pre-codex` },
+        { method: "GET", path: `/namespaces/${namespaceId}/presets` },
+        { method: "GET", path: `/namespaces/${namespaceId}/presets/pre-${namespaceId}-0` },
       ]);
     });
   }
@@ -96,6 +112,11 @@ test("QA credentials require a private regular file and reject symlink substitut
   const credential = join(directory, "credential");
   await writeFile(credential, " test-only-credential\n", { mode: 0o600 });
   assert.equal(await protectedText(credential, "test credential"), "test-only-credential");
+  // Compose preserves the administrator's password exactly, including surrounding whitespace.
+  assert.equal(
+    await protectedText(credential, "bootstrap password", { trim: false }),
+    " test-only-credential\n",
+  );
 
   await runQaPrivateFileCase(directory, credential, { chmod, symlink });
 });

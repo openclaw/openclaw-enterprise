@@ -37,7 +37,12 @@ import {
   ResourceStateConflictError,
 } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
-import { credsdClient, credsdSocketPath, stagedStockFixture } from "../fixtures/strands-box.ts";
+import {
+  credsdClient,
+  credsdLease,
+  credsdSocketPath,
+  stagedStockFixture,
+} from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -1381,7 +1386,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
                   token: credential === "github_git" ? `x-access-token:${value}` : value,
                   token_type: "Bearer",
                 },
-                expires_at: sourceExpiry,
+                expires_at: credsdLease(sourceExpiry, now),
               },
             };
       assert.ok(
@@ -2762,10 +2767,10 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
       connectionTemplateId: templateId,
+      credentialClientId: oauthClientId,
       consent: {
         kind: "connection_template",
         version: 1,
-        oauthClientId,
         ownerPrincipalId: "operator",
         requestedScopes: ["read"],
         grantedScopes: ["read"],
@@ -2781,7 +2786,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       ownerCapability: "token_service",
       type: "github-app-installation",
       tokenServiceInstanceId: instanceId,
-      clientId: githubClientId,
+      credentialClientId: githubClientId,
       scope: {
         appId: "12345",
         installationId: "67890",
