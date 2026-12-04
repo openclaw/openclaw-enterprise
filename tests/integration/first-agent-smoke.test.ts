@@ -2482,6 +2482,10 @@ test("platform diagnostics identify a failed init stage even when bootstrap logs
     "kubectl",
     `
 shift 4
+if [ "$1 $2 $3" = "-n platform logs" ] && [ "$SMOKE_INIT_REPORTED" != yes ]; then
+  echo "platform logs requested before init report" >&2
+  exit 3
+fi
 case "$*" in
   "get pods -A -o wide") echo pods-ok ;;
   "get events -A -o json") echo '{"items":[]}' ;;
@@ -2511,13 +2515,18 @@ esac
     const lines: string[] = [];
     const capture = (chunk: string) => {
       lines.push(chunk);
+      // Each kubectl inherits the flag at launch, even if its output is printed later.
+      if (chunk.includes(" init stage=")) {
+        process.env.SMOKE_INIT_REPORTED = "yes";
+      }
       return true;
     };
     const stdout = t.mock.method(process.stdout, "write", capture);
     const stderr = t.mock.method(process.stderr, "write", capture);
     try {
-      await withEnvironment({ PATH: commandPath(directory), SMOKE_LIST: list }, () =>
-        diagnostics(stack),
+      await withEnvironment(
+        { PATH: commandPath(directory), SMOKE_LIST: list, SMOKE_INIT_REPORTED: "no" },
+        () => diagnostics(stack),
       );
     } finally {
       stdout.mock.restore();
@@ -2525,6 +2534,7 @@ esac
     }
     const output = lines.join("");
     assert.doesNotMatch(output, /private-sentinel/);
+    assert.doesNotMatch(output, /platform logs requested before init report/);
     return output;
   };
   const terminated = (exitCode: number | string, reason: string) => ({
@@ -2546,11 +2556,11 @@ esac
     const output = await collect(
       JSON.stringify({
         items: [
-          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
           initPod("pending", [
             { name: "installation-check", state: terminated(0, "Completed") },
             { name: "migration", state: { waiting: {} }, lastState: terminated(8, "Error") },
           ]),
+          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
           initPod("invalid", [
             { name: "private-sentinel", state: terminated(9, "Error") },
             { name: "migration", state: terminated("private-sentinel", "Error") },

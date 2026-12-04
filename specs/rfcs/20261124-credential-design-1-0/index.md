@@ -231,14 +231,19 @@ exceed those requested. TokenService renews using the original consent settings.
 **The same GitHub installation token.** Two Agents that only read `acme/site` can share a Source.
 An Agent that also pushes to that repository needs a separate token.
 
-The repository registry names one GitHub App and installation. The selected TokenService Driver
+**File-based setup.** The registry names one GitHub App and installation. The selected TokenService Driver
 exposes the App ID and exact installation token URL for Client registration. The administrator
 reviews both in the Console and supplies the signing key. OCC saves the configured URL on the
 Client. Rotation preserves that approval. Register a new Client if the installation changes.
 
+**[Proposed Console setup](../20261203-github-app-discovery.md).** OCC lists the App’s GitHub
+installations during registration and refreshes repositories on demand. An administrator can
+approve several installations for one Client. Each Agent revision uses one Client and one
+installation. All selected repositories must use the same permissions. The same sharing rules apply.
+
 At deployment, OCC selects the minimum token permissions for the approved operations. GitHub
-applies those permissions to every repository on the token. For example, an Agent can read one
-repository and write to another. Its Sandbox must still block pushes to the first repository.
+applies those permissions to every repository on the token. With file-based Git, an Agent can
+read one repository and write to another. Its Sandbox must still block pushes to the first repository.
 
 OCC can reuse a ready Source in the same Namespace and TokenService instance. The person or service
 deploying the Agent needs `operate` permission on that Source. The Client, App, installation,
@@ -327,10 +332,17 @@ withdrawal of a Git binding.
 **Enforcement.** The revision has one `NetworkAccessPolicy` and a `CredentialInjectionPolicy` per
 Proxy binding.
 
+**OpenShell selection.** An operator can select [OpenShell TokenService](../../../docs/reference/credential-sources/openshell.md)
+in either Installation mode. Both require Kubernetes Compute, the paired OpenShell Sandbox and
+Credential Proxy, and one fixed, authenticated TLS Gateway. OCC needs
+[exclusive control of its Workspaces](client-custody-receipts.md#who-can-write-to-an-openshell-workspace).
+The Gateway still accepts some writes by name. Another administrator could replace a resource
+after OCC checks its identity. Only select this configuration where you can enforce exclusive
+ownership. Production configuration validation cannot verify that guarantee.
+
 **Delivery.** With OCC TokenService, the Proxy retires its copies after the last binding detaches.
-In the OpenShell storage preview, the Proxy attaches the
-[existing Provider](../../../docs/reference/credential-sources/managed-static.md#preview-openshell-custody),
-which stays until Source deletion. Shared Git delivery can pause until a withdrawal finishes. A
+With OpenShell TokenService, the Proxy attaches the existing Provider, which stays until Source
+deletion. Shared Git delivery can pause until a withdrawal finishes. A
 [dedicated Kubernetes Gateway](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
 can receive ready static Sources from OCC TokenService. Independent Proxy selection and fetching
 credentials on each request remain future work.

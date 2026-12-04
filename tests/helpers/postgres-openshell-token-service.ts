@@ -60,7 +60,7 @@ async function prepareController(t: TestContext, options: Options) {
       },
       backend: [openShellSourceBackend(sandbox.id, options.operatorTls === true)],
     },
-    { mode: "development" },
+    { mode: "production" },
   );
   assert.ok(drivers?.openShellTokenServiceBackend);
   const backend = drivers.openShellTokenServiceBackend;

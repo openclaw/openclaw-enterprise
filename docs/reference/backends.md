@@ -133,14 +133,17 @@ Driver; admitted Agents must use a supported
 
 ### OpenShell gateway
 
-The OpenShell Backend holds the connection to one OpenShell gateway deployment.
-These paths are the files Helm `backend.openshell.clientSecretName` projects
-(`ca.crt`, `tls.crt`, `tls.key` under `/etc/openclaw/openshell`). The chart
-mounts the mTLS files for the ordinary gateway connection. Mount any bearer
-token file or `operatorTls` pair separately. For OpenShell-owned
-Gateway credentials, use the
-[development API and Worker setup](drivers/kubernetes-compute/gateway-credentials.md#configure-both-development-processes).
-The stock production chart cannot select OpenShell as TokenService.
+The OpenShell Backend connects to one Gateway. For the mTLS connection shown
+below, set the Helm value `backend.openshell.clientSecretName` to an existing
+Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
+`/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
+
+For operator access, set `backend.openshell.operatorSecretName` to a separate
+existing Secret. The chart mounts its `tls.crt` and `tls.key` under
+`/etc/openclaw/openshell-operator` in the API. The API image upgrade
+preflight Job inherits that mount. Set
+`operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
+configuration to the corresponding absolute paths.
 
 ```yaml
 backend:
@@ -187,9 +190,8 @@ Its closed `configuration` accepts:
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
   OpenShell TokenService callers use this separate mTLS identity to read Provider
-  credentials. Review [operator access across Workspaces](drivers/kubernetes-compute/gateway-credentials.md#openshell-development-preview)
-  before mounting the key. Namespace Client registration requires this identity
-  and Workspace Secrets. Confidential Template OAuth also needs
+  credentials. Namespace Client registration requires this identity and Workspace
+  Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
   for code exchange. Configured GitHub Apps can leave reveal disabled.
   Other RPCs use the configured `auth` identity.
@@ -200,16 +202,16 @@ Its closed `configuration` accepts:
   supervisors. Credential registration sends resolved values over this
   connection, and OCC cannot verify the NetworkPolicy itself.
 
-Either `endpoint` or `serviceName` is required. `drivers.sandbox` must match the
-selected bundled [OpenShell SandboxDriver](drivers/openshell-sandbox.md).
-With OCC TokenService, the Sandbox registration supplies native Credential Proxy
-delivery. The [OpenShell TokenService preview](credential-sources/openshell.md)
-also requires a matching `token_service` Backend member. One OpenShell Backend
-is supported.
+Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
+match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
+which supplies native Credential Proxy delivery with either TokenService.
+For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
+`endpoint` with authenticated management access and set the Backend's
+`drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
 
-The API and worker share the Backend connection within each process. Mount
-the configured credentials in those control-plane Pods. Restart them after
-rotating an operator certificate to replace cached TLS connections.
+Mount the management credentials in both the API and Worker. They share the
+Installation settings, but only the API needs the operator files. Restart the
+API after rotating the operator certificate to replace cached TLS connections.
 
 The deprecated `drivers.credential_proxy` member identifies the paired legacy
 credential-egress adapter for qualified protected exchanges. It remains pending
