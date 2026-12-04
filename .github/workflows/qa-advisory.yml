@@ -323,7 +323,7 @@ jobs:
       - name: Prepare native rootful Podman
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y podman python3-venv acl
+          sudo apt-get install --no-install-recommends -y podman catatonit python3-venv acl
           python3 -m venv "$RUNNER_TEMP/podman-compose"
           "$RUNNER_TEMP/podman-compose/bin/pip" install --require-hashes --only-binary=:all: -r scripts/ci/podman-compose-requirements.txt
           echo "$RUNNER_TEMP/podman-compose/bin" >> "$GITHUB_PATH"

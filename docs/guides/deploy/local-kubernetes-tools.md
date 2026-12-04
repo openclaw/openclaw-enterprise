@@ -2,7 +2,7 @@
 
 Start from the OCE checkout on a Linux AMD64 or ARM64 host with Bash, sudo access and space for the container images. Install the host tools globally so a fresh shell can resume the quickstart.
 
-Choose the [Podman](#prepare-native-rootful-podman) or [Docker](#prepare-docker-and-host-utilities) instructions. Then install the common tools below.
+The [Podman setup](#prepare-native-rootful-podman) pins Python wheels for Ubuntu 24.04 AMD64. The [Docker setup](#prepare-docker-and-host-utilities) supports AMD64 and ARM64. Then install the common tools below.
 
 ## Prepare native rootful Podman
 
@@ -10,7 +10,7 @@ From a trusted checkout on Ubuntu 24.04 AMD64, install Podman and the same stand
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y ca-certificates curl git jq openssl tar xz-utils podman python3-venv
+sudo apt-get install -y ca-certificates curl git jq openssl tar xz-utils podman catatonit python3-venv
 sudo install -d -m 755 /opt/oce-tools /usr/local/bin
 sudo python3 -m venv /opt/oce-tools/podman-compose
 sudo /opt/oce-tools/podman-compose/bin/pip install --require-hashes --only-binary=:all: \

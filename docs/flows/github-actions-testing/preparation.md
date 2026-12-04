@@ -135,8 +135,8 @@ Extraction journals IDs before removal. Cleanup removes containers and anonymous
 directory and SQL copy. It rejects existing paths and retires failed records.
 `OPENCLAW_CI_POSTGRES_INIT_SQL` selects the container-readable `migrations/init-local.sql` copy.
 
-Docker (`0`) and Podman (empty port) assign loopback ports; tests check mappings
-and Docker's request. Missing, non-loopback or `55432` mappings block connection.
+Docker requests `0`, Podman an empty port. The Docker CLI test checks mappings
+and Docker’s request. Missing, non-loopback and `55432` mappings are rejected.
 Mixed lanes start PostgreSQL before k3d; model lanes attach PostgreSQL to k3d
 before discovery (attachment can reassign ports) and remove PostgreSQL first.
 

@@ -504,6 +504,8 @@ export async function createQaInstallation(
   f.configuration = loadYaml(await readFile(join(stateDirectory, "installation.yaml"), "utf8"));
   f.namespace = f.defaultNamespace;
   if (f.useNativeRelay) {
+    // Check the default Namespace before routing switches to a new one.
+    await loadQaPresets(f);
     await prepareHybridInstallation(f);
   } else if (controlPlane === "compose") {
     // Exercise the launcher's TLS proxy and routing, not the synthetic ingress
@@ -594,7 +596,6 @@ export async function createQaInstallation(
 }
 
 export async function loadQaPresets(f) {
-  // Resolve Presets after hybrid routing selects the Namespace used for Agents.
   // Compose with OpenShell must first opt in to bundled defaults.
   f.presets =
     f.controlPlane === "compose" && f.sandbox === "openshell"

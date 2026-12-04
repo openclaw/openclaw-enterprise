@@ -154,6 +154,7 @@ for supported engines, images, and security restrictions.
 - `OCC_CONTAINER_ENGINE_SOCKET` — Podman API socket; the development helper supplies it automatically.
 - `DOCKER_HOST`, `DOCKER_CONTEXT` — Set only one. With both set, Docker probes the context but the Kubernetes launcher uses `DOCKER_HOST`. It requires a local `unix:///` socket and records the endpoint.
 - `CONTAINER_CONNECTION`, `CONTAINER_HOST` — Podman's connection selection; preserved during Docker-profile cleanup when Podman is the engine.
+- `CONTAINERS_CONF_OVERRIDE` — Optional Podman configuration file for [machine helpers outside the default search path](../../guides/deploy/local-kubernetes-development.md#start-the-profile). Keep it set through cleanup.
 
 ### First Agent and local model credentials
 

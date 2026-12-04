@@ -5,37 +5,43 @@ Run PostgreSQL, the OpenClaw Control Plane (OCC), and Agents in OpenClaw Enterpr
 
 ## Start the profile
 
-[Install Linux tools](local-kubernetes-tools.md): Node.js satisfying `engines.node` in `package.json`, repository-pinned pnpm, the Go version from `go.mod`, k3d,
-kubectl, Helm, yq v4, and Docker or Podman. Kubernetes-only mode uses the engine for
-k3d and images, not OCE services.
+[Install the tools](local-kubernetes-tools.md) for Node.js, pnpm, Go, k3d,
+kubectl, Helm, yq v4 and Docker or Podman. Kubernetes-only mode uses the engine
+for k3d and images.
 
-K3s requires the `cpuset` cgroup controller. If you use Podman, run it rootful.
-Native rootless Podman remains unsupported. See [local cgroup troubleshooting](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
+K3s needs the [cpuset controller](../operate/troubleshooting.md#local-k3s-cannot-find-the-cpuset-controller).
+If you use Podman, run it rootful. Rootless uses separate storage and is unsupported.
+For native Podman on Linux, [install the tools](local-kubernetes-tools.md#prepare-native-rootful-podman)
+and run `sudo systemctl start podman.socket`.
 
-On Linux with native Podman, follow the [Podman-only setup](local-kubernetes-tools.md#prepare-native-rootful-podman).
-Start the system socket with `sudo systemctl start podman.socket` if it is stopped.
-Rootful and rootless Podman have separate storage.
+`./scripts/dev-up` selects its own endpoint. For `./scripts/k3d` tests and demos,
+see [the system Podman socket](local-kubernetes-podman.md).
 
-`./scripts/dev-up` selects its Podman endpoint. The separate k3d test and demo
-lanes use `./scripts/k3d`; see the [system Podman socket](local-kubernetes-podman.md)
-for Podman-only Linux hosts.
-
-On macOS or Linux without root access, use a rootful Podman machine as your host user.
-Share the checkout and state with the VM. For example, keep both under `$HOME` and
-`export OCC_DEVELOPMENT_STATE_DIRECTORY="$HOME/openclaw-development"` through cleanup.
-Linux needs `/dev/kvm`, `gvproxy` and `virtiofsd`. For a new machine:
+On macOS or Linux without host root, share the checkout and state with a rootful
+Podman machine. Linux needs `/dev/kvm`, `gvproxy` and `virtiofsd`. If helpers
+are outside Podman's search path, add their directory alongside the defaults in
+`[engine] helper_binaries_dir` and export `CONTAINERS_CONF_OVERRIDE` pointing
+to that file before starting the machine.
 
 ```bash
 podman machine init --rootful --cpus 8 --memory 16384
 podman machine start
 ```
 
-To switch an existing default machine, stop its workloads. Run
+To convert an existing default machine, stop its workloads and run
 `podman machine stop`, `podman machine set --rootful` and `podman machine start`.
 
-Set `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman` to select Podman when Docker
-is also available. Startup resolves the host socket. Do not set `DOCKER_HOST` or `CONTAINER_HOST`
-from `podman info`. Its socket path is inside the VM.
+Select the rootful connection shown by `podman system connection list`, including
+on Linux with the default machine. Substitute your connection name and keep
+these settings through cleanup.
+
+```bash
+export CONTAINER_CONNECTION=podman-machine-default-root
+export OCC_DEVELOPMENT_STATE_DIRECTORY="$HOME/openclaw-development"
+```
+
+If Docker is also installed, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Startup resolves the host socket. Leave `DOCKER_HOST` and `CONTAINER_HOST` unset.
 
 Build the CLI as your user:
 
