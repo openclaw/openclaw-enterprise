@@ -13,6 +13,7 @@ import {
   CREDENTIAL_SOURCE_ID_PATTERN,
   NAME_MAX_CHARACTERS,
   PLAIN_TEXT_PATTERN,
+  SECRET_ID_PATTERN,
   UUID_V4,
 } from "./plain-text.ts";
 
@@ -38,7 +39,7 @@ export const ModelProviderId = Type.String({
 });
 export const ConfigurationId = Type.String({ pattern: `^cfg_${UUID_V4}$` });
 export const ServiceAccountId = Type.String({ pattern: `^sa_${UUID_V4}$` });
-export const SecretId = Type.String({ pattern: `^sec_${UUID_V4}$` });
+export const SecretId = Type.String({ pattern: SECRET_ID_PATTERN });
 export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
 export const CredentialSourceId = Type.String({ pattern: CREDENTIAL_SOURCE_ID_PATTERN });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
