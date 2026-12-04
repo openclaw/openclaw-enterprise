@@ -23,6 +23,8 @@ interface SchemaNode {
   default?: unknown;
   minimum?: number;
   minLength?: number;
+  pattern?: string;
+  format?: string;
 }
 
 /** How the runtime presents one setting; fields this form does not read are ignored. */
@@ -133,22 +135,28 @@ function parseConfigurationSchema(value: unknown): ConfigurationSchema | null {
 let readSchema: ConfigurationSchema | undefined;
 
 /**
- * A page's read of the Configuration schema: `read` asks the API at most once for the page. The
- * schema is optional, so a failed read answers null and leaves the JSON view only; the next page
- * reads again.
+ * A page's read of the Configuration schema. The views call the reader when a reader first
+ * selects Settings, so a reader of the JSON does not download it. The views of one page share
+ * one request. The schema is optional: a failed read answers null and leaves the JSON view, and
+ * the next call reads again.
  */
-export function configurationSchemaReader(read: () => Promise<unknown>) {
+export function configurationSchemaReader(
+  read: () => Promise<unknown>,
+): () => Promise<ConfigurationSchema | null> {
   let pending: Promise<ConfigurationSchema | null> | undefined;
   return () =>
     (pending ??= readSchema
       ? Promise.resolve(readSchema)
       : read()
-          .then((answer) => {
-            const loaded = parseConfigurationSchema(answer);
+          .then(parseConfigurationSchema)
+          .catch(() => null)
+          .then((loaded) => {
             readSchema = loaded ?? undefined;
+            if (!loaded) {
+              pending = undefined;
+            }
             return loaded;
-          })
-          .catch(() => null));
+          }));
 }
 
 const SCALARS = new Set(["string", "number", "integer", "boolean"]);
@@ -325,14 +333,42 @@ function scalarTypes(node: SchemaNode): Set<string> {
 
 // What an emptied text control writes. An empty string is a value of its own where the schema
 // admits one ("" disables the acknowledgement reaction, say), and Reset is what removes a
-// setting. Where text must have a character, or the setting takes no text, empty is unset.
+// setting. Where the schema refuses empty text (a minimum length, a format, a pattern that ""
+// does not match), or the setting takes no text, empty is unset.
 function emptyText(node: SchemaNode): "" | undefined {
   const type = typeOf(node);
   const text =
     type === "string" || (Array.isArray(type) && type.includes("string"))
       ? node
       : alts(node).find((branch) => typeOf(branch) === "string");
-  return text && !((text.minLength ?? 0) > 0) ? "" : undefined;
+  if (!text || (text.minLength ?? 0) > 0 || text.format !== undefined) {
+    return undefined;
+  }
+  return text.pattern === undefined || matchesEmpty(text.pattern) ? "" : undefined;
+}
+
+function matchesEmpty(pattern: string) {
+  try {
+    return new RegExp(pattern, "u").test("");
+  } catch {
+    return false;
+  }
+}
+
+// Whether a control of `kind` can show `value`. Another shape (a group that is not an object,
+// text that is a Secret reference or another object, a number or a switch that holds text) is
+// edited as JSON, so the control cannot replace or hide it.
+function fits(kind: Kind, value: unknown) {
+  switch (kind) {
+    case "group":
+      return isRecord(value);
+    case "number":
+      return typeof value === "number";
+    case "bool":
+      return typeof value === "boolean";
+    default:
+      return !INLINE.has(kind) || typeof value !== "object" || value === null;
+  }
 }
 
 function coerceText(node: SchemaNode, raw: string): unknown {
@@ -722,34 +758,44 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
 
   function commit(path: Path, value: unknown) {
     track(path, value);
-    redrawSoon();
-  }
-
-  function redrawSoon() {
     renderDue = true;
     if (!pointerDown) {
       setTimeout(renderIfDue);
     }
   }
 
-  // Tracks what the reader types in a text or number control. The browser sends no change event
-  // when the text ends as it began (typed, then cleared), so leaving the control draws the rows.
+  // Follows what the reader types in a text or number control. Each keystroke goes to the
+  // document at once. An emptied box that unsets its setting waits until the reader presses
+  // Enter or leaves the box: to remove the key now and add it at the next keystroke would move
+  // it in the JSON. The rows are drawn again then. The browser sends no change event when the
+  // text ends as it began (typed, then cleared), so leaving the box settles the value too.
   function trackTyping(
     input: HTMLInputElement,
     path: Path,
     typed: () => unknown,
     valid = () => true,
   ) {
-    let touched = false;
+    let typing = false;
     input.addEventListener("input", () => {
+      if (!valid()) {
+        return;
+      }
+      typing = true;
+      const value = typed();
+      if (value !== undefined) {
+        track(path, value);
+      }
+    });
+    input.addEventListener("change", () => {
       if (valid()) {
-        touched = true;
-        track(path, typed());
+        typing = false;
+        commit(path, typed());
       }
     });
     input.addEventListener("blur", () => {
-      if (touched) {
-        redrawSoon();
+      if (typing && valid()) {
+        typing = false;
+        commit(path, typed());
       }
     });
   }
@@ -1221,31 +1267,30 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         input.addEventListener("change", () => {
           if (input.validity.badInput) {
             setFieldError(input, "Enter a number.");
-            return;
           }
-          commit(path, typed());
         });
         return input;
       }
       case "string":
       case "secret":
       case "text": {
+        const secret = kind === "secret" || hintOf(field)?.sensitive === true;
         const input = textInput(
           id,
           value,
           // An empty string that is set is not the default.
           value === "" ? "Empty" : placeholder(field),
-          kind === "secret" || hintOf(field)?.sensitive ? "password" : "text",
+          secret ? "password" : "text",
         );
         const typed = () => {
-          const raw = input.value;
-          if (raw === "") {
-            return emptyText(node);
+          const text = kind === "text" ? input.value.trim() : input.value;
+          if (text === "") {
+            // No one keeps an empty credential: an emptied box removes it.
+            return secret ? undefined : emptyText(node);
           }
-          return kind === "text" ? coerceText(node, raw.trim()) : raw;
+          return kind === "text" ? coerceText(node, text) : text;
         };
         trackTyping(input, path, typed);
-        input.addEventListener("change", () => commit(path, typed()));
         return input;
       }
       default: {
@@ -1325,13 +1370,11 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         (itemType === "number" || itemType === "integer") && /^-?\d+(\.\d+)?$/.test(raw)
           ? Number(raw)
           : raw;
-      const now = listAt(path);
-      if (!now.includes(entry)) {
-        // A list that outgrows its row carries on in its opened editor.
-        toggled.set(pathKey(path), true);
-        pending = { id };
-        commit(path, [...now, entry]);
-      }
+      // A list can repeat a value (two "-e" arguments, say), so one it holds is added again.
+      // A list that outgrows its row carries on in its opened editor.
+      toggled.set(pathKey(path), true);
+      pending = { id };
+      commit(path, [...listAt(path), entry]);
     }
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
@@ -1409,13 +1452,19 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
         newNames.set(key, nameInput.value);
         setFieldError(nameInput, "");
       });
+      function refusalOf(name: string) {
+        if (!name) {
+          return "Enter a name first.";
+        }
+        if (Object.hasOwn(values, name)) {
+          return "That name already exists.";
+        }
+        // An assignment to this name sets an object's prototype, not an entry.
+        return name === "__proto__" ? "Enter another name." : "";
+      }
       function addEntry() {
         const name = nameInput.value.trim();
-        const refusal = !name
-          ? "Enter a name first."
-          : values[name] !== undefined
-            ? "That name already exists."
-            : "";
+        const refusal = refusalOf(name);
         if (refusal) {
           setFieldError(nameInput, refusal);
           return;
@@ -1545,14 +1594,7 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     const { path } = field;
     const value = getAt(current, path);
     const natural = kindOf(field.node);
-    // A value of another shape than its control (a group that is not an object, text that is a
-    // Secret reference or another object) is edited as JSON, so the control cannot replace it.
-    const structured = typeof value === "object" && value !== null;
-    const kind =
-      value !== undefined &&
-      (natural === "group" ? !isRecord(value) : structured && INLINE.has(natural))
-        ? "json"
-        : natural;
+    const kind = value === undefined || fits(natural, value) ? natural : "json";
     const id = idOf(path);
     const key = pathKey(path);
     const label = shown.title ?? shortLabel(field.label, shown.context);
@@ -1674,20 +1716,26 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
     );
   }
 
-  // The keys the document sets, through groups, that the schema has no setting for.
+  // The keys the document sets that the schema has no setting for, through groups, named
+  // entries and the items of a list of objects.
   function unknownKeys(parent: Field = root): string[] {
     const value = getAt(current, parent.path);
-    return Object.entries(isRecord(value) ? value : {})
-      .filter(([key]) => !(parent === root && excluded.has(key)))
-      .flatMap(([key, child]) => {
+    const within = (child: Field) =>
+      ["group", "map", "objlist"].includes(kindOf(child.node)) ? unknownKeys(child) : [];
+    if (Array.isArray(value)) {
+      const item = parent.node.items;
+      return item
+        ? value.flatMap((_, index) => within(childOf(parent, String(index), item, "[]")))
+        : [];
+    }
+    return Object.keys(isRecord(value) ? value : {})
+      .filter((key) => !(parent === root && excluded.has(key)))
+      .flatMap((key) => {
         const fixed = parent.node.properties?.[key];
         const node = fixed ?? entrySchema(parent.node);
-        if (!node) {
-          return [[...parent.path, key].join(".")];
-        }
-        return kindOf(node) === "group" && isRecord(child)
-          ? unknownKeys(childOf(parent, key, node, fixed ? undefined : "*"))
-          : [];
+        return node
+          ? within(childOf(parent, key, node, fixed ? undefined : "*"))
+          : [[...parent.path, key].join(".")];
       });
   }
 
@@ -1789,41 +1837,74 @@ let preferredView: ConfigurationView = "json";
 
 /**
  * The Settings card's one header row: its heading, the settings search, and the Settings | JSON
- * switch. The switch keeps its place from the start, so the row does not grow when the schema
- * arrives; it shows, and can be used, once `offer` is called. `onSelect` shows a view's content
- * and returns false to keep the current view. A host whose surroundings already name the
- * document passes `heading` false.
+ * switch. `read` gets the schema when a reader first selects Settings (about 2 MB, which a
+ * reader of the JSON does not need); a failed read says so under the row and the next press
+ * reads again. `onSelect` shows a view's content and returns false to keep the current view. A
+ * host whose surroundings already name the document passes `heading` false.
  */
-function configurationHead(onSelect: (view: ConfigurationView) => boolean, heading = true) {
+function configurationHead(
+  read: () => Promise<ConfigurationSchema | null>,
+  onSelect: (view: ConfigurationView) => boolean,
+  heading = true,
+) {
   let shown: ConfigurationView = "json";
+  let reading = false;
   const search = element("div", { className: "configuration-head-search", hidden: true });
   const buttons = {
-    settings: button("Settings", () => select("settings"), {
-      "aria-pressed": "false",
-      disabled: true,
-    }),
-    json: button("JSON", () => select("json"), { "aria-pressed": "true", disabled: true }),
+    settings: button("Settings", () => select("settings"), { "aria-pressed": "false" }),
+    json: button("JSON", () => select("json"), { "aria-pressed": "true" }),
   };
-  const views = element(
-    "div",
-    {
-      className: "configuration-view-switch is-pending",
-      role: "group",
-      "aria-label": "Configuration editor",
-    },
-    buttons.settings,
-    buttons.json,
-  );
+  const note = element("p", {
+    className: "hint configuration-head-note",
+    role: "status",
+    hidden: true,
+  });
   function show(view: ConfigurationView) {
     shown = view;
     search.hidden = view !== "settings";
     buttons.settings.setAttribute("aria-pressed", String(view === "settings"));
     buttons.json.setAttribute("aria-pressed", String(view === "json"));
   }
-  // A reader's choice: it is remembered when the view changes.
-  function select(view: ConfigurationView) {
-    if (view !== shown && onSelect(view)) {
-      preferredView = view;
+  // The schema, once this view or another has read it.
+  function schema() {
+    if (readSchema && !buttons.settings.title) {
+      buttons.settings.title = `Generated from the OpenClaw schema for runtime ${readSchema.commit.slice(0, 7)}`;
+    }
+    return readSchema ?? null;
+  }
+  // Reads the schema, then calls `then`. One read at a time: a second press waits for the first.
+  function load(then: () => void) {
+    if (reading) {
+      return;
+    }
+    reading = true;
+    buttons.settings.setAttribute("aria-busy", "true");
+    void read().then((answer) => {
+      reading = false;
+      buttons.settings.removeAttribute("aria-busy");
+      note.hidden = answer !== null;
+      note.textContent = answer
+        ? ""
+        : "The Console cannot read the runtime schema. Select Settings to try again.";
+      if (answer) {
+        then();
+      }
+    });
+  }
+  // A reader's choice, remembered when the view changes. A view that the form itself opens
+  // (Edit in JSON) passes `remember` false.
+  function select(view: ConfigurationView, remember = true) {
+    if (view === shown) {
+      return;
+    }
+    if (view === "settings" && !schema()) {
+      load(() => select(view, remember));
+      return;
+    }
+    if (onSelect(view)) {
+      if (remember) {
+        preferredView = view;
+      }
       show(view);
     }
   }
@@ -1833,27 +1914,31 @@ function configurationHead(onSelect: (view: ConfigurationView) => boolean, headi
       { className: "configuration-head" },
       heading ? element("h2", {}, "Settings") : null,
       search,
-      views,
+      element(
+        "div",
+        {
+          className: "configuration-view-switch",
+          role: "group",
+          "aria-label": "Configuration editor",
+        },
+        buttons.settings,
+        buttons.json,
+      ),
+      note,
     ),
     /** Where the host puts the form's search once it builds the form. */
     search,
+    schema,
     view: () => shown,
     select,
     /** Marks a view the host has already shown, without recording a choice. */
     show,
     focusTarget: () => buttons[shown],
-    /** Offers the Settings view, generated from the runtime at `commit`. */
-    offer(commit: string) {
-      buttons.settings.title = `Generated from the OpenClaw schema for runtime ${commit.slice(0, 7)}`;
-      buttons.settings.disabled = buttons.json.disabled = false;
-      views.classList.remove("is-pending");
-    },
   };
 }
 
 /**
- * A read-only Configuration: `json` (the native document) with a Settings view beside it once
- * `schema` resolves. A schema that cannot be read leaves the JSON alone, with no switch. The
+ * A read-only Configuration: `json` (the native document) with a Settings view beside it. The
  * host places `head` (the card's header row), `json` and `settings`. The form is built when a
  * reader first chooses Settings.
  */
@@ -1864,11 +1949,11 @@ export function readOnlyConfigurationViews({
 }: {
   value: Document;
   json: HTMLElement;
-  schema: Promise<ConfigurationSchema | null>;
+  schema: () => Promise<ConfigurationSchema | null>;
 }) {
   const settings = element("div", { hidden: true });
-  let loaded: ConfigurationSchema | null = null;
-  const head = configurationHead((view) => {
+  const head = configurationHead(schema, (view) => {
+    const loaded = head.schema();
     if (view === "settings" && loaded && !settings.hasChildNodes()) {
       const form = renderConfigurationSettings({
         schema: loaded.schema,
@@ -1876,7 +1961,7 @@ export function readOnlyConfigurationViews({
         value,
         readOnly: true,
         onRequestJson() {
-          head.select("json");
+          head.select("json", false);
           head.focusTarget().focus({ preventScroll: true });
         },
       });
@@ -1887,13 +1972,9 @@ export function readOnlyConfigurationViews({
     settings.hidden = view !== "settings";
     return true;
   });
-  void schema.then((answer) => {
-    if (answer) {
-      loaded = answer;
-      head.offer(answer.commit);
-      head.select(preferredView);
-    }
-  });
+  // The view the reader last chose. They chose Settings with the schema read, so this reads
+  // nothing.
+  head.select(preferredView);
   return { head: head.node, settings };
 }
 
@@ -1914,7 +1995,7 @@ export function editableConfigurationViews({
 }: {
   editor: HTMLTextAreaElement;
   json: HTMLElement;
-  schema: Promise<ConfigurationSchema | null>;
+  schema: () => Promise<ConfigurationSchema | null>;
   heading?: boolean;
   /** False once the host's page is gone, when a late schema is dropped. */
   isCurrent: () => boolean;
@@ -1922,7 +2003,6 @@ export function editableConfigurationViews({
   onUnreadable: () => void;
 }) {
   const settings = element("div", { hidden: true });
-  let loaded: ConfigurationSchema | null = null;
   let form: ConfigurationSettings | undefined;
   // The editor text the form shows.
   let shown: string | undefined;
@@ -1941,9 +2021,10 @@ export function editableConfigurationViews({
       return undefined;
     }
   }
-  // Shows a view's content. Settings needs JSON it can read.
+  // Shows a view's content. Settings needs the schema and JSON it can read.
   function reveal(view: ConfigurationView) {
     if (view === "settings") {
+      const loaded = head.schema();
       const parsed = parse();
       if (!loaded || parsed === undefined) {
         return false;
@@ -1963,7 +2044,8 @@ export function editableConfigurationViews({
             sync();
           },
           onRequestJson() {
-            head.select("json");
+            // The form sends the reader to the JSON for one setting: not a choice of view.
+            show("json");
             editor.focus({ preventScroll: true });
           },
         });
@@ -1976,29 +2058,26 @@ export function editableConfigurationViews({
     settings.hidden = view !== "settings";
     return true;
   }
-  const head = configurationHead((view) => {
-    const revealed = reveal(view);
-    if (!revealed) {
-      onUnreadable();
-    }
-    return revealed;
-  }, heading);
+  const head = configurationHead(
+    schema,
+    (view) => {
+      const revealed = isCurrent() && reveal(view);
+      if (!revealed && isCurrent()) {
+        onUnreadable();
+      }
+      return revealed;
+    },
+    heading,
+  );
   // A view the host chooses, not the reader: the choice is not remembered.
   function show(view: ConfigurationView) {
     if (reveal(view)) {
       head.show(view);
     }
   }
-  void schema.then((answer) => {
-    if (!answer) {
-      // Without a heading the row holds the switch alone, so it goes.
-      head.node.hidden = !heading;
-    } else if (isCurrent()) {
-      loaded = answer;
-      head.offer(answer.commit);
-      show(preferredView);
-    }
-  });
+  // The view the reader last chose. They chose Settings with the schema read, so this reads
+  // nothing.
+  show(preferredView);
   // Settings follows editor text it did not write; text it cannot read shows as JSON.
   function sync() {
     if (head.view() === "settings" && editor.value !== shown && !reveal("settings")) {

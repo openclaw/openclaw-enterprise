@@ -39,18 +39,16 @@ test(
     }
     const changed = changedEntries(committed, generated);
     const named = `${changed.slice(0, 10).join(", ")}${changed.length > 10 ? ` and ${changed.length - 10} more` : ""}`;
-    // CI keeps the regenerated file as the config-schema artifact of the failed lane.
+    // The Image Runtime Startup lane keeps the regenerated file as its config-schema artifact.
     const directory = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "config-schema");
     if (directory) {
       await mkdir(directory, { recursive: true });
       await writeFile(join(directory, "openclaw-config-schema.json"), generated);
     }
+    // Only the Image Runtime Startup lane uploads that file; the release smoke runs this case
+    // too, so the message gives both ways to get it.
     assert.fail(
-      `deploy/runtime/openclaw-config-schema.json is not what the runtime image prints. Changed: ${named}. ${
-        directory
-          ? "Download the config-schema artifact of this run and commit its file."
-          : "Run `pnpm config-schema:generate --image <reference>` and commit the file."
-      }`,
+      `deploy/runtime/openclaw-config-schema.json is not what the runtime image prints. Changed: ${named}. Commit the regenerated file: the config-schema artifact of this run when it has one, or the output of \`pnpm config-schema:generate --image <reference>\`.`,
     );
   },
 );

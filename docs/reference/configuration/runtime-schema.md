@@ -27,11 +27,12 @@ Read it one time for each session and keep it in memory.
 
 ## Console Settings view
 
-The Console reads this route to show the **Settings** view on the
+The Console reads this route, when a user first selects **Settings**, to show
+the view on the
 [Configuration tab](../../guides/console/configuration-plugins-and-files.md#configuration-tab)
 of an Agent and on the **Configuration** tab of Create Agent. It uses the hint fields `label`, `help`, `order`, `advanced`,
 `sensitive`, `placeholder`, and `docsUrl`. It does not check a value against the
-schema. When the read fails, each tab shows the JSON only.
+schema. When the read fails, the tab says so and keeps the JSON view.
 
 ## Limits
 

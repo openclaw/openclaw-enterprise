@@ -25,7 +25,8 @@ owns the create. OCC does not use the schema to check a saved Configuration.
 - A caller with `namespace:read` sends
   `GET /namespaces/{namespaceId}/agents/configuration-schema`.
   `apps/controller/src/http/agents.ts:getAgentConfigurationSchema`
-- A Console user opens the Configuration tab of an Agent, or opens Create Agent.
+- A Console user selects **Settings** on the Configuration tab of an Agent or of
+  Create Agent.
   `apps/controller/src/console/agents/configuration-settings.mts:configurationSchemaReader`
 
 ## Flow
@@ -43,10 +44,10 @@ graph TD
   Authorize -->|Allowed| Load["API reads and keeps the parsed file"]
   Controller --> Load
   Load --> Response["200 with runtime.commit, schema, uiHints"]
-  Tab["Console opens an Agent's Configuration tab or Create Agent"] --> Request
+  Tab["A reader first selects Settings on a Configuration tab"] --> Request
   Response --> Keep["Console keeps the parsed answer in memory"]
   Keep --> Form["Settings | JSON switch and the generated form"]
-  Forbidden -->|As for any failed read| JsonOnly["Console shows the JSON view only"]
+  Forbidden -->|As for any failed read| JsonOnly["Console says so and keeps the JSON view"]
   Form -->|Edit a setting| Editor["Form writes the Configuration JSON editor"]
 ```
 
@@ -112,24 +113,26 @@ does not depend on the Namespace. The caller owns any use of the schema.
 
 `apps/controller/src/console/agents/configuration-settings.mts:configurationSchemaReader`
 
-The Agent page reads the route when it draws the Configuration tab, and Create
-Agent reads it when it draws the form. Each page sends one request at most.
+The Agent page and Create Agent read the route when a reader first selects
+**Settings**. A reader of the JSON sends no request for the file, which is
+about 2 MB. The views of one page share one request.
 `parseConfigurationSchema` accepts an answer that has `runtime.commit`, a
 `schema` with `properties`, and `uiHints`. The module keeps that answer until
-the browser reloads the Console, so a later page sends no request. The read
+the browser reloads the Console, so a later view sends no request. The read
 does not decide whether the Console can keep the page for Back. A refused,
-failed, or unreadable answer is not kept. The page then shows the JSON without
-a search or a switch, and the next page reads the route again.
+failed, or unreadable answer is not kept. A line under the header row then says
+that the Console cannot read the schema, the JSON view stays, and the next
+press of **Settings** reads the route again.
 
 ### 6. Generate the Settings view
 
 `apps/controller/src/console/agents/configuration-settings.mts:renderConfigurationSettings`
 
 `configurationHead` adds the settings search and the **Settings | JSON** switch
-to the Settings card. The row keeps a place for the switch before the schema
-arrives, so it does not grow. The switch starts on JSON, and the form is built
-when Settings first shows. The Console remembers the view that the user selects
-until the browser reloads it. The form makes one section
+to the Settings card. The switch starts on JSON. The first press of
+**Settings** reads the schema, and the form is built when Settings first shows.
+The Console remembers the view that the user selects until the browser reloads
+it. The form makes one section
 for each top-level schema property that is a group, and one **General** section
 for the other top-level values. It leaves out `channels` and `plugins`, which
 have their own Agent page tabs, and `$schema`. The **Section** select lists the
@@ -137,9 +140,11 @@ sections by the `order` of their hints, then the sections without an `order`
 by label. `kindOf` selects the control from the schema shape
 of a setting: a switch, a list of allowed values, a number, text, a list of
 values, named entries, a list of objects, or a nested group. These are the
-controls of OpenClaw's own Control UI. A shape without a control, and a text
-setting that holds a Secret reference or another object, gets an **Edit in
-JSON** button and the form does not write it. The hints supply
+controls of OpenClaw's own Control UI. Some settings get an **Edit in JSON**
+button, and the form does not write them: a shape without a control, a text
+setting that holds a Secret reference or another object, and a number or a
+switch that holds a value of another type. The button shows the JSON view and
+does not change the remembered view. The hints supply
 `label`, `help`, `order`, `advanced`, `sensitive`, `placeholder`, and
 `docsUrl`; the form ignores other hint fields and shows a documentation link
 only for an `https` URL.
@@ -148,10 +153,15 @@ The saved draft and a deployed version show a read-only form. In the open
 editor, each edit calls `onChange` with a copy of the document. A text or
 number control also calls it as the reader types, without a redraw, so the
 unsaved-work guard of the page has the text before the control loses focus.
+An emptied box that removes its setting does so when the reader presses Enter
+or leaves the box, so the key keeps its place in the JSON. An emptied text box
+writes empty text when the schema accepts it. It removes the setting when the
+schema has a minimum length, a format, or a pattern that empty text does not
+match, and when the setting is a credential.
 [Step 7](#7-show-the-views-over-a-json-editor) writes the copy to the JSON
 editor. The checks, the unsaved-edit guard, and the save are thus those of a
 JSON edit. `unknownKeys` lists the document keys that the schema does not
-have. The form shows no row for them, names them above the picker, and does not
+have, in groups, named entries, and the items of a list of objects. The form shows no row for them, names them above the picker, and does not
 remove them. The form does not compare a value with the schema.
 
 ### 7. Show the views over a JSON editor

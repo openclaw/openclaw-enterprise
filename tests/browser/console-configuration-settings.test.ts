@@ -70,9 +70,10 @@ test("a setting changed in Settings shows in the JSON and saves", async (t) => {
 
   // The saved draft reads as a form. It opens on a section that sets something, and a dot marks
   // each such section: the fixture sets the default model, so Agents has one.
+  // The first press reads the schema, then shows the form.
   await viewButton(page, "Settings").click();
-  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
   await sectionSelect(page).waitFor();
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
   assert.match((await shownSection(page)) ?? "", / •$/);
   assert.equal(
     await sectionSelect(page)
@@ -186,7 +187,13 @@ test("a search with no match says so and changes nothing", async (t) => {
 test("keys the schema does not have are named, kept by a Settings edit, and saved", async (t) => {
   // OCC does not check Configuration values against the runtime schema, so a document can hold
   // a key this runtime does not know. The form has no row for it and must not drop it.
-  const unknown = { futureSection: { keep: true }, logging: { futureKnob: 7 } };
+  // The keys can sit in a group, in a named entry, or in an item of a list.
+  const unknown = {
+    futureSection: { keep: true },
+    logging: { futureKnob: 7 },
+    session: { resetByChannel: { slack: { mode: "idle", futureKnob: 1 } } },
+    transcripts: { autoStart: [{ providerId: "meet", futureKnob: 2 }] },
+  };
   const { fixture, page, values, configurationPath, saved } = await openDraft(
     t,
     "Settings unknown",
@@ -196,7 +203,7 @@ test("keys the schema does not have are named, kept by a Settings edit, and save
   await viewButton(page, "Settings").click();
   await page
     .getByText(
-      "2 settings are not in this runtime's schema: futureSection, logging.futureKnob. Edit them in JSON.",
+      "4 settings are not in this runtime's schema: futureSection, logging.futureKnob, session.resetByChannel.slack.futureKnob and 1 more. Edit them in JSON.",
     )
     .waitFor();
 
@@ -238,14 +245,31 @@ test("a refused schema read leaves the JSON editor, which still saves", async (t
   );
   const edit = page.getByRole("button", { name: "Edit Configuration", exact: true });
   await edit.waitFor();
-  assert.equal(schemaReads, 1);
-  // No switch and no search: the card shows the native document as before.
-  assert.equal(await viewSwitch(page).isVisible(), false);
-  assert.equal(await page.getByRole("combobox", { name: "Search settings" }).count(), 0);
   await page.getByText("View native Configuration", { exact: true }).waitFor();
+  // The schema is about 2 MB. A reader of the JSON does not download it.
+  assert.equal(schemaReads, 0);
+
+  // The reader selects Settings and the read fails: a line says so, and the JSON stays.
+  const unreadable = page.getByRole("status").filter({
+    hasText: "The Console cannot read the runtime schema. Select Settings to try again.",
+  });
+  await viewButton(page, "Settings").click();
+  await unreadable.waitFor();
+  assert.equal(schemaReads, 1);
+  assert.equal(await viewButton(page, "JSON").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("combobox", { name: "Search settings" }).count(), 0);
+  // The next press reads again.
+  const again = page.waitForResponse((response) =>
+    response.url().endsWith("/agents/configuration-schema"),
+  );
+  await viewButton(page, "Settings").click();
+  await again;
+  assert.equal(schemaReads, 2);
 
   await edit.click();
-  assert.equal(await viewSwitch(page).isVisible(), false);
+  await viewButton(page, "Settings").click();
+  await unreadable.waitFor();
+  assert.equal(await jsonEditor(page).isVisible(), true);
   const expected = { ...values, logging: { level: "debug" } };
   await jsonEditor(page).fill(JSON.stringify(expected));
   await saveConfiguration(page, fixture.origin, configurationPath);
@@ -345,15 +369,47 @@ test("text typed in a setting is unsaved work before the setting loses focus", a
   await image.fill("");
   await image.press("Tab");
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values);
+
+  // The same holds for text with a pattern that "" does not match (a color), and for a
+  // credential: an empty one is never a value to keep.
+  for (const [path, text] of [
+    ["ui.seamColor", "#ff0000"],
+    ["gateway.auth.token", "made-up-test-token"],
+  ] as const) {
+    await search.fill(path);
+    await search.press("Enter");
+    const box = settingRow(page, path).locator("input");
+    await box.fill(text);
+    assert.equal(await asksBeforeUnload(page), true);
+    await box.fill("");
+    await box.press("Tab");
+    assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), values, path);
+  }
 });
 
 test("Settings keeps what a reader typed when the next click changes the same list", async (t) => {
   const { page, values } = await openDraft(t, "Settings typed", {
     diagnostics: { flags: ["alpha"] },
+    // The port comes first in its group.
+    gateway: { port: 18789, ...(nativeValues("saved").gateway as object) },
   });
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const draft = await jsonEditor(page).inputValue();
   await viewButton(page, "Settings").click();
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+
+  // A number that the reader empties and types again keeps its place in the JSON. The emptied
+  // box does not remove the key while the reader types, so the draft is the same text and a
+  // reload does not ask.
+  await search.fill("gateway.port");
+  await search.press("Enter");
+  const port = settingRow(page, "gateway.port").getByRole("spinbutton");
+  await port.fill("");
+  await port.pressSequentially("18789");
+  await port.press("Tab");
+  assert.equal(await jsonEditor(page).inputValue(), draft);
+  assert.equal(await asksBeforeUnload(page), false);
+
   await search.fill("diagnostics flags");
   await search.press("Enter");
 
@@ -363,10 +419,14 @@ test("Settings keeps what a reader typed when the next click changes the same li
   await flags.locator("input").pressSequentially("beta");
   await flags.getByRole("button", { name: "Remove alpha", exact: true }).click();
   await flags.getByRole("button", { name: "Remove beta", exact: true }).waitFor();
+  // A list can repeat a value, as a list of arguments does: the same text adds a second item.
+  await flags.locator("input").fill("beta");
+  await flags.locator("input").press("Enter");
+  await flags.getByRole("button", { name: "Remove beta", exact: true }).nth(1).waitFor();
   await viewButton(page, "JSON").click();
   assert.deepEqual(JSON.parse(await jsonEditor(page).inputValue()), {
     ...values,
-    diagnostics: { flags: ["beta"] },
+    diagnostics: { flags: ["beta", "beta"] },
   });
 
   // A setting that takes text or a number keeps digits as text when a number would not read
@@ -386,6 +446,25 @@ test("Settings keeps what a reader typed when the next click changes the same li
   assert.equal(await typed("1234567890123456789"), "1234567890123456789");
   assert.equal(await typed("007"), "007");
   assert.equal(await typed("42"), 42);
+
+  // An entry can take a name that every object inherits, such as "constructor". "__proto__"
+  // cannot be a key that an assignment adds, so the form refuses it.
+  await search.fill("auth.profiles");
+  await search.press("Enter");
+  const profiles = settingRow(page, "auth.profiles");
+  const addEntry = async (name: string) => {
+    await profiles.getByRole("button", { name: /^Add to / }).click();
+    const box = profiles.getByRole("textbox", { name: /entry name$/ });
+    await box.fill(name);
+    await box.press("Enter");
+  };
+  await addEntry("constructor");
+  await settingRow(page, "auth.profiles.constructor").waitFor();
+  await addEntry("__proto__");
+  await profiles.getByText("Enter another name.", { exact: true }).waitFor();
+  assert.deepEqual(Object.keys(JSON.parse(await jsonEditor(page).inputValue()).auth.profiles), [
+    "constructor",
+  ]);
 });
 
 test("a setting with no form control sends the reader to the JSON, and the form keeps its value", async (t) => {
@@ -396,7 +475,7 @@ test("a setting with no form control sends the reader to the JSON, and the form 
   const { page, values } = await openDraft(t, "Settings structured", { tools: { github } });
   const document = {
     ...values,
-    gateway: { ...(values.gateway as object), auth: { token } },
+    gateway: { ...(values.gateway as object), auth: { token }, port: "18789" },
     tools: { github },
   };
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
@@ -410,6 +489,12 @@ test("a setting with no form control sends the reader to the JSON, and the form 
   const tokenRow = settingRow(page, "gateway.auth.token");
   await tokenRow.getByRole("button", { name: "Edit in JSON: Token", exact: true }).waitFor();
   assert.equal(await tokenRow.getByRole("textbox").count(), 0);
+  // Nor does a number that holds text offer a number box, which would show it as empty.
+  await search.fill("gateway.port");
+  await search.press("Enter");
+  const portRow = settingRow(page, "gateway.port");
+  await portRow.getByRole("button", { name: /^Edit in JSON: / }).waitFor();
+  assert.equal(await portRow.getByRole("spinbutton").count(), 0);
 
   // Another change in the form keeps both values.
   await search.fill("log level");
@@ -430,6 +515,11 @@ test("a setting with no form control sends the reader to the JSON, and the form 
     ...document,
     logging: { level: "debug" },
   });
+  // The form sent the reader to the JSON for one setting. That is no choice of view: the next
+  // view, here the saved document after Cancel, shows Settings again.
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await sectionSelect(page).waitFor();
+  assert.equal(await viewButton(page, "Settings").getAttribute("aria-pressed"), "true");
 });
 
 // Create Agent shows the same views over its Configuration JSON, inside the form. Each test
@@ -462,8 +552,9 @@ test("Create Agent saves a setting from Settings, and Enter in a setting does no
   assert.ok(typeof template === "object" && template !== null);
 
   await viewButton(page, "Settings").click();
-  assert.equal(await jsonEditor(page).isVisible(), false);
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  await search.waitFor();
+  assert.equal(await jsonEditor(page).isVisible(), false);
   await search.fill("ack reaction emoji");
   await search.press("Enter");
   const reaction = settingRow(page, "messages.ackReaction").getByRole("textbox");

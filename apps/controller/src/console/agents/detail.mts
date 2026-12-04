@@ -775,8 +775,8 @@ export async function renderAgentDetail(
     return result;
   }
 
-  // The schema is optional: neither its answer nor a failure decides whether the page can be
-  // kept for Back.
+  // The schema is optional, and read when a reader first selects Settings: neither its answer
+  // nor a failure decides whether the page can be kept for Back.
   const readConfigurationSchema = configurationSchemaReader(() =>
     request(`${namespacePath(namespaceId)}/agents/configuration-schema`, {
       revalidate: false,
@@ -790,7 +790,7 @@ export async function renderAgentDetail(
     const json = nativeDocument(values, label);
     return {
       json,
-      ...readOnlyConfigurationViews({ value: values, json, schema: readConfigurationSchema() }),
+      ...readOnlyConfigurationViews({ value: values, json, schema: readConfigurationSchema }),
     };
   }
 
@@ -8355,7 +8355,7 @@ export async function renderAgentDetail(
     );
     let feedbackLocked = false;
     // The Settings view edits the same JSON as the editor: each change writes the editor's text
-    // and goes through its input checks. Its switch appears once the runtime schema is read.
+    // and goes through its input checks.
     const jsonField = element(
       "div",
       { className: "form-field" },
@@ -8371,7 +8371,7 @@ export async function renderAgentDetail(
     const editorViews = editableConfigurationViews({
       editor,
       json: jsonField,
-      schema: readConfigurationSchema(),
+      schema: readConfigurationSchema,
       isCurrent: () => context.isCurrent(),
       onUnreadable: () =>
         editorError.show("Correct the Configuration JSON before you switch to Settings."),
