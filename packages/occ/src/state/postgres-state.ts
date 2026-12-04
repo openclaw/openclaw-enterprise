@@ -50,7 +50,8 @@ import { postgresConnectionTemplates } from "./postgres-connection-templates.ts"
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
 import {
-  projectAgentAuditRow,
+  postgresRuntimeEvidenceStore,
+  projectAgentAuditRows,
   SELECT_AGENT_AUDIT,
   SELECT_LINKED_AUDIT_MESSAGE,
 } from "./postgres-agent-audit.ts";
@@ -2869,6 +2870,20 @@ export class PostgresPlatformState implements PlatformStateStore {
     return true;
   }
 
+  private async projectAuditSelection(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    rows: PostgresRow[],
+  ) {
+    const installation = await unit.installations.getInstallation();
+    if (installation === undefined) {
+      throw new ScopeViolationError("The server-owned Installation has not been initialized.");
+    }
+    const scope = { installationId: installation.id, namespaceId, agentId };
+    return projectAgentAuditRows(scope, rows, postgresRuntimeEvidenceStore(scope, rows));
+  }
+
   async listAgentAuditInTransaction(
     unit: PlatformUnitOfWork,
     namespaceId: string,
@@ -2884,7 +2899,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.after?.id ?? null,
       selection.limit + 1,
     ]);
-    return decodeQueryRows(result).map(projectAgentAuditRow);
+    return this.projectAuditSelection(unit, namespaceId, agentId, decodeQueryRows(result));
   }
 
   async findAgentAuditMessageLink(
@@ -2898,11 +2913,15 @@ export class PostgresPlatformState implements PlatformStateStore {
       agentId,
       auditEventId,
     ]);
-    const [row] = decodeQueryRows(result);
-    if (row === undefined) {
+    const [event] = await this.projectAuditSelection(
+      unit,
+      namespaceId,
+      agentId,
+      decodeQueryRows(result),
+    );
+    if (event === undefined) {
       return undefined;
     }
-    const event = projectAgentAuditRow(row);
     if (!isAgentAuditMessageLink(event)) {
       throw new PersistedStateInvalidError("The saved audit message reference is invalid.");
     }
