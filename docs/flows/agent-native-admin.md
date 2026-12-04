@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-03
-last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
+updated: 2026-12-04
+last_updated_session: authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c
 ---
 
 # Agent Native Admin UI Flow
@@ -69,9 +69,12 @@ graph TD
   R -->|yes| T["Resolve current version, native config and Compute owner"]
   T -->|owner mismatch| RF["Refuse before key lookup or gateway connection"]
   T -->|matching owner| U["Replace browser identity and credentials;<br/>send delegated subject and scope"]
-  U --> NP["Gateway verifies delegation<br/>and resolves native profile"]
+  U --> EN{"Envoy matches delegated subject<br/>and accepts service key?"}
+  EN -->|no| DEN["No browser access"]
+  EN -->|yes, protected HTTP| NP["Gateway checks revision credential,<br/>scope and native profile"]
   T -->|WebSocket client reset| VB["Stop before gateway connection"]
-  T -->|WebSocket client connected with matching owner and exact Origin| VC["Proxy 101 upgrade with version lease"]
+  EN -->|yes, WebSocket with exact Origin| VC["Proxy 101 upgrade with version lease"]
+  VC -->|Native connect| NP
   NP -->|Authenticated HTML| AA["Render in isolated iframe"]
   NP -->|Dedicated preview| W["Browser loads separate origin"]
   W -->|GET or HEAD| Z["Public listener routes exact host<br/>to preview server"]
@@ -110,12 +113,14 @@ Delegation neither enrolls devices nor issues reusable device tokens. Existing h
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:browserDelegationCredential`
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayConfiguration`
-`apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayRouteHeaderFilter`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayRewriteRouteRule`
 
 Compute mounts the immutable browser Secret only in the revision's Gateway.
 Inspected Repository deployments start from the read-only revision configuration.
-`/native-browser/` preserves delegated headers. Machine and node routes remove
-the credential. Retirement deletes the Secret and retains native profiles.
+Both `/native-browser/` rules preserve delegation and match `x-occ-identity` against
+`^oce:v1:[0-9a-f]{64}$`. Machine identities need the machine route even
+with a service key. Machine and node routes strip the credential.
+Retirement deletes the Secret and retains profiles.
 
 ### 1. Console renders native admin availability
 
@@ -250,9 +255,9 @@ identity, and scope headers. Over private HTTPS it preserves surviving
 `Content-Length`; otherwise, it uses chunked framing only when inbound headers
 specify framing.
 
-Compute supplies the human subject, revision credential and scope. Gateway profile
-resolution precedes access. Native roles can narrow authority; static/device grants
-cannot widen it. Profile or credential failure refuses access without machine fallback.
+Envoy requires the service key and delegated subject format. OpenClaw
+verifies the revision credential and scope before profile access.
+Native roles can narrow authority. Static and device grants cannot widen it.
 
 The proxy blocks service-worker scripts, adds CSP `worker-src 'none'`, rewrites
 same-upstream redirects to the Agent origin, and strips upstream `Set-Cookie`
@@ -290,12 +295,9 @@ durable delivery; process exit can interrupt attempts.
 
 For Dedicated previews, Compute sets the origin and port. After rollout,
 it checks Deployment readiness, Service ports and ownership.
-`reconcileGatewayException` verifies the exact-host route before creating
-the service-key exception owned by that route's UID. Compute then grants
-ingress to the serving revision.
-`withdrawGatewayException` checks revision, UID and resource version.
-It waits for route removal before revoking grants. Helm retains
-shared Envoy egress while `sandbox` remains configured.
+After the [shared exception checks](workspace-files.md#6-compute-resolves-a-route-and-occ-loads-the-current-key),
+Compute grants ingress to this revision. `withdrawGatewayException` removes
+the route before its grants. Helm retains shared egress while `sandbox` remains.
 
 In shared-cookie mode, the authenticated UI delivers private HTML to the
 isolated iframe. The [public listener](../reference/gateway-routing.md#public-preview-routing)
@@ -318,10 +320,12 @@ admin Configuration remains Pod-local.
 - For startup failures, check the [configuration error codes](../reference/agent-native-admin.md#failure-behavior) against the selected session mode.
 - Use the [availability definitions](../reference/agent-native-admin.md#authorization-and-availability). A failed replacement can leave the previous version selected without a workload.
 - For unknown hosts check Agent state and `agentNativeAdmin.domain`.
+- A machine subject on the browser path should miss the route. A matching
+  subject with a forged revision credential must fail native authentication.
 - Shared-cookie mode opens the Agent directly. Host-only exchange uses launch, challenge and redemption requests; verify the Console cookie is absent from Agent-host requests and both cookies are absent upstream.
-- IAM denial audits should appear for attributable denied status checks, proxy admission, and WebSocket lease renewal, with the human principal and exact Agent target preserved.
-- A TCP reset during WebSocket admission leaves the API running and preserves a later authorization-denial audit without opening an upstream connection.
-- WebSocket connect and close audits share `connectionId`; close audits add a `closeReason` category from step 7.
+- Check Principal and Agent on attributable status, proxy and lease denial audits.
+- WebSocket admission resets preserve later denial audits without connecting upstream.
+- Match connect and close audits by `connectionId`. Inspect `closeReason`.
 - Service-worker registration failure is expected: the HTTP proxy rejects `Service-Worker: script` requests and adds `worker-src 'none'` to proxied responses.
 - [Native browser tests](../testing/native-agent-browser.md) check profiles, attribution, reconnect, regrant, restart and delegated scopes. Verify [preview rendering](../guides/deploy/native-admin.md#enable-html-previews) separately.
 
@@ -339,6 +343,7 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-04 00:56: Trace delegated subject matching before native authentication. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-03 16:46: Trace public preview publication and withdrawal. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-12-03 13:59: Header Refresh recovery. (authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854 - b93ecdfeef719f29eda4a4228518322c907a74b2)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)

@@ -296,11 +296,12 @@ Both browser modes use the private Compute browser endpoint:
 wss://<private-host>/native-browser/namespaces/<namespaceId>/agents/<agentId>
 ```
 
-OCC converts this endpoint to HTTPS for browser HTTP traffic. Workspace files
-retain their machine WSS endpoint. The browser route preserves
-OCC's delegated identity, revision credential, and selected scope under the same
-service-key and exact-peer protections. Machine and node routes strip the
-delegation credential. Native-host admission resolves the exact Agent and selected version before proxying.
+OCC resolves the exact Agent and selected revision before proxying. It uses
+HTTPS for browser HTTP traffic. Both browser rules
+require a [delegated subject](drivers/kubernetes-compute/gateway-authentication.md#occ-browser-delegation)
+and the service key. A machine identity must use its own route, even with
+a valid key. OpenClaw checks the revision credential and scope. Machine and
+node routes strip the delegation credential.
 
 ## Public preview routing
 
@@ -318,13 +319,23 @@ enforces iframe isolation and delivers private content through authenticated
 native UI access.
 
 Helm grants shared Envoy egress to the preview port only for `sandbox`.
-Compute manages each Agent's Service and grants ingress only to its serving
-revision. It publishes the preview after Gateway rollout and readiness.
-During withdrawal, Compute checks ownership and revision, then deletes by
-UID and resource version. It confirms route removal before removing policies.
-A finalizer can delay cleanup. Retry after resolving it. Stop preserves other
-Agents' access. See
-[replacement and withdrawal](../guides/deploy/gateway-routing-upgrade.md#reconcile-and-verify).
+Compute owns each Agent's Service. After rollout and readiness it publishes
+the route and grants ingress only to the serving revision. Stopping one Agent preserves other
+Agents' access.
+
+## Route-specific exceptions
+
+Node and preview SecurityPolicies exempt an HTTPRoute by name. Compute
+withdraws stale owned exceptions before repair and preserves newer revisions.
+It verifies the owned route, Service UID, revision and rules before granting
+an exception. It records the route UID as policy owner and checks both
+resources again. Reserve writes for trusted controllers. Verify attachment
+and enforcement
+[before admitting traffic](../guides/deploy/gateway-routing-upgrade.md#reconcile-and-verify).
+
+On withdrawal, Compute checks ownership and revision and deletes by UID
+and resource version. It confirms route removal before deleting associated
+policies. A finalizer can delay cleanup. Retry after resolving it.
 
 ## Source and verification
 

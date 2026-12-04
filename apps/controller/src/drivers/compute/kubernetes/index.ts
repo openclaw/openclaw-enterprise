@@ -16075,16 +16075,24 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       return rules;
     }
 
+    return this.gatewayNodeRules(path, serviceName, revision.harness.id === "codex");
+  }
+
+  private gatewayNodeRules(
+    path: string,
+    serviceName: string,
+    nativeHook: boolean,
+  ): KubernetesRecord[] {
     const nodePath = `${path}/node`;
     const rules = [
-      this.gatewayRewriteRouteRule(serviceName, { access, path: nodePath }),
+      this.gatewayRewriteRouteRule(serviceName, { access: "node", path: nodePath }),
       this.gatewayRewriteRouteRule(serviceName, {
-        access,
+        access: "node",
         path: `${nodePath}/__openclaw__/worker`,
         target: "/__openclaw__/worker",
       }),
     ];
-    if (revision.harness.id === "codex") {
+    if (nativeHook) {
       rules.push(
         this.gatewayRewriteRouteRule(serviceName, {
           access: "node-transfer",
@@ -16326,20 +16334,24 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         [AGENT_REVISION_ANNOTATION]: String(serving.revision),
       };
       const node = this.gatewayRoute(revision, ownership, namespace, service, "node")!;
-      if (
-        !preparingSuccessor ||
-        !(await this.readExceptionTarget(
-          node.metadata.name,
+      node.metadata.annotations = { ...node.metadata.annotations, ...owner };
+      if (preparingSuccessor) {
+        // The candidate cannot tell us which Harness the predecessor runs.
+        // Restore only common enrollment paths when the route is missing.
+        // Keep the native hook only on an exact existing route that has it.
+        const servingNode = (nativeHook: boolean) => ({
+          ...node,
+          spec: {
+            ...node.spec,
+            rules: this.gatewayNodeRules(this.gatewayRoutePath(revision), name, nativeHook),
+          },
+        });
+        await this.reconcileGatewayException(
+          servingNode(false),
           ownership,
           namespace,
-          (policy) =>
-            policy.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === serving.revisionId,
-        ))
-      ) {
-        node.metadata.annotations = { ...node.metadata.annotations, ...owner };
-        await this.reconcileGatewayException(node, ownership, namespace);
-      }
-      if (preparingSuccessor) {
+          servingNode(true),
+        );
         // Recover a missing machine endpoint for enrollment without publishing
         // the candidate's browser or audit rules over the serving revision.
         if (!(await this.getOwned("HTTPRoute", name, namespace, ownership))) {
@@ -16356,6 +16368,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }
         return;
       }
+      await this.reconcileGatewayException(node, ownership, namespace);
     }
     const publishedRoute = this.gatewayRoute(revision, ownership, namespace, service);
     const currentRoute = publishUserRoutes
@@ -16459,12 +16472,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   }
 
   private async reconcileGatewayException(
-    route: ManagedKubernetesObject<"HTTPRoute">,
+    requested: ManagedKubernetesObject<"HTTPRoute">,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
+    servingNodeWithHook?: ManagedKubernetesObject<"HTTPRoute">,
   ): Promise<void> {
-    const { name } = route.metadata;
-    const desired = gatewayRevision(name, route.metadata.annotations ?? {});
+    const { name } = requested.metadata;
+    const desired = gatewayRevision(name, requested.metadata.annotations ?? {});
     const mayReplace = (resource: ManagedKubernetesObject) => {
       const current = gatewayRevision(name, resource.metadata.annotations ?? {});
       return (
@@ -16486,31 +16500,41 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
     const current = await this.readExceptionTarget(name, ownership, namespace, mayReplace);
     const previous = await this.getOwned("SecurityPolicy", name, namespace, ownership);
-    if (previous !== undefined) {
-      if (current && matchesExceptionRoute(current, route) && bound(previous, current)) {
-        return;
-      }
-      // An orphaned or mismatched exception would apply during the route
-      // write. Revoke it before any repair, including a retry after interruption.
-      if (!(await this.deleteObservedRoutingResource(previous, ownership, namespace, mayReplace))) {
-        throw new OwnershipFailure("Refusing to replace a newer Gateway policy.");
+    const route =
+      current && servingNodeWithHook && matchesExceptionRoute(current, servingNodeWithHook)
+        ? servingNodeWithHook
+        : requested;
+    const retain = current !== undefined && matchesExceptionRoute(current, route);
+    if (previous && retain && bound(previous, current)) {
+      return;
+    }
+    if (servingNodeWithHook && current && !retain) {
+      throw new OwnershipFailure("Refusing to change the serving predecessor's node route.");
+    }
+    if ((current && !mayReplace(current)) || (previous && !mayReplace(previous))) {
+      throw new OwnershipFailure("Refusing to replace a newer Gateway route or policy.");
+    }
+    // POST records Update ownership. A later apply can conflict with that
+    // owner even under the same field manager. Withdraw a changed target,
+    // then its policy, before creating the replacement under default auth.
+    if (current && !retain) {
+      await this.deleteObservedRoutingResource(current, ownership, namespace, mayReplace);
+    }
+    if (previous) {
+      // Garbage collection can remove the old policy with its route.
+      const cleared = await this.deleteGatewayRoutingResource(
+        "SecurityPolicy",
+        name,
+        ownership,
+        namespace,
+        (policy) => policy.metadata.uid === previous.metadata.uid && mayReplace(policy),
+      );
+      if (!cleared) {
+        throw new OwnershipFailure("The Gateway policy changed during withdrawal.");
       }
     }
     const clients = await this.clients(namespace.plane);
-    if (current !== undefined) {
-      if (!mayReplace(current) || current.metadata.deletionTimestamp) {
-        throw new OwnershipFailure("Refusing to replace a newer or terminating Gateway route.");
-      }
-      const resourceVersion = required(
-        current.metadata.resourceVersion,
-        "HTTPRoute resourceVersion",
-      );
-      await this.reconcile(
-        { ...route, metadata: { ...route.metadata, resourceVersion } },
-        ownership,
-        namespace,
-      );
-    } else {
+    if (!retain) {
       await this.request(() => clients.objects.create(route, undefined, undefined, FIELD_MANAGER), {
         mutating: true,
       });
@@ -16533,39 +16557,38 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       },
       spec,
     };
+    let createError: unknown;
     try {
       await this.request(
         () => clients.objects.create(policy, undefined, undefined, FIELD_MANAGER),
-        {
-          mutating: true,
-        },
+        { mutating: true },
       );
-      const applied = await this.getOwned("SecurityPolicy", name, namespace, ownership);
-      const attached = await this.getOwned("HTTPRoute", name, namespace, ownership);
-      if (
-        !applied ||
-        !attached ||
-        attached.metadata.uid !== target.metadata.uid ||
-        !matchesExceptionRoute(attached, route) ||
-        !bound(applied, attached)
-      ) {
-        throw new OwnershipFailure("The Gateway exception target changed during publication.");
-      }
     } catch (error) {
-      // A lost create response can still leave a policy. Revoke only this
-      // revision's binding to this route UID, never a replacement's grant.
-      await this.deleteGatewayRoutingResource(
-        "SecurityPolicy",
+      createError = error;
+    }
+    // A conflict or lost reply can mean another pass already installed the
+    // exact binding. Read the policy first so any later replacement fails
+    // the UID and resource-version preconditions on withdrawal.
+    const applied = await this.getOwned("SecurityPolicy", name, namespace, ownership);
+    if (applied) {
+      const attached = await this.readExceptionTarget(
         name,
         ownership,
         namespace,
-        (resource) =>
-          resource.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === desired.revisionId &&
-          resource.metadata.ownerReferences?.some((owner) => owner.uid === target.metadata.uid) ===
-            true,
+        (policy) =>
+          policy.metadata.uid === applied.metadata.uid &&
+          policy.metadata.resourceVersion === applied.metadata.resourceVersion &&
+          mayReplace(policy),
       );
-      throw error;
+      if (attached && matchesExceptionRoute(attached, route) && bound(applied, attached)) {
+        return;
+      }
+      await this.deleteObservedRoutingResource(applied, ownership, namespace, mayReplace);
     }
+    throw (
+      createError ??
+      new OwnershipFailure("The Gateway exception target changed during publication.")
+    );
   }
 
   /** The shared Envoy grant can reach only this serving revision's preview port. */

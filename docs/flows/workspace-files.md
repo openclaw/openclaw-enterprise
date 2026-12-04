@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
 updated: 2026-12-04
-last_updated_session: authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0
+last_updated_session: authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c
 ---
 
 # Agent Workspace Files Flow
@@ -152,9 +152,8 @@ PostgreSQL development composition bind the selected Compute Driver to
 API and worker Pods load [public CA trust](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
 through `NODE_EXTRA_CA_CERTS` at startup. They never receive the CA signing key.
 
-Kubernetes derives endpoints from admitted IDs and
-[effective routing](production-startup.md). Drivers without endpoint support
-cannot serve workspace files.
+Kubernetes derives endpoints from admitted IDs and [effective routing](production-startup.md).
+Drivers without endpoint support cannot serve workspace files.
 
 ### 5. OCC admits one exact-Agent file operation
 
@@ -176,10 +175,15 @@ uses `ComputeDriver.getGatewayEndpoint(revision)` to resolve
 `wss://<hostname>[:<endpointPort>]/namespaces/<namespaceId>/agents/<agentId>`.
 The default is Helm Service DNS on port `443`. Check readiness separately.
 
-`kubernetes/index.ts:reconcileGatewayRoute` provisions operator routing plus an
-exact `/node` HTTPRoute and SecurityPolicy for dedicated runtimes.
-Only operator routes allow admin UI subpaths. Both strip authorization and cookies.
-See [route ownership throughout the lifecycle](../reference/gateway-routing.md#native-node-endpoint).
+`apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`
+provisions operator and Dedicated node routes. For node and preview exceptions,
+`reconcileGatewayException` revokes stale owned policies before repair.
+It applies the route, verifies ownership, revision, Service UID and rules,
+then creates the policy with the HTTPRoute UID as owner. It rechecks both
+objects and attempts revocation on mismatch. A foreign route blocks repair.
+Compute preserves newer revisions. Check
+[live enforcement](../reference/gateway-routing.md#route-specific-exceptions)
+separately.
 
 `prepareWorkspaceNode` calls
 `gateway/node-enrollment-client.ts:createGatewayNodeEnrollment` after Gateway
@@ -287,17 +291,15 @@ comes from the caller.
 
 ### 7. Envoy authenticates and routes the native connection
 
-`apps/controller/src/gateway/workspace-files-client.ts:requestNativeWorkspaceFile` opens WSS with only the
-service key in `x-api-key`. The client verifies the server hostname and CA;
-there is no leaf pin, device enrollment, native token, or client-certificate
-option. It connects as a backend operator with `deviceIdentity: null` and no
-self-asserted scopes.
+`apps/controller/src/gateway/workspace-files-client.ts:requestNativeWorkspaceFile`
+uses WSS with `x-api-key`, hostname and CA verification, no leaf pin, native
+token or client certificate, `deviceIdentity: null` and no self-asserted scopes.
 
-The Gateway-level Envoy SecurityPolicy verifies and strips the key. The exact
-Agent HTTPRoute overwrites `x-occ-identity`, removes forwarded and native-scope
-headers, and sets `X-Real-IP` to Envoy's direct downstream socket address. It
-rewrites the upgrade path to `/` for the same-namespace Agent gateway Service. Namespace attachment labels, route ownership checks, and
-restricted Kubernetes RBAC protect this mapping.
+Envoy verifies and strips the key. Only the machine route supplies
+`occ-workspace-files` for workspace access. It sets `operator.admin` and the
+direct peer's `X-Real-IP`, strips forwarding headers and rewrites to `/`
+on the local Agent Service. Labels, ownership and RBAC protect this mapping.
+The [browser route](agent-native-admin.md) excludes machine identities.
 
 Kubernetes Compute renders
 [native trust](../reference/gateway-routing.md#service-key-and-native-identity)
@@ -363,6 +365,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-04 00:48: Use effective Gateway routing. (authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-29 00:48: Document Codex workspace startup. (authoring-run/df0338fb-82b4-4046-bb41-db73b1341680 - 838bb8d67c3dd765727a1a47a0f68a9458e7ebd5)
 - 2026-11-23 00:59: Clarify browser checks. (authoring-run/49bec6dd-1c1d-4c16-932a-ea8c0ccfdae0 - fc352442c5ac75f023ec877deeb93636e238dd33)

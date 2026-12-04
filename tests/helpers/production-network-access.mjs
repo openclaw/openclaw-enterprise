@@ -329,6 +329,55 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     apiEndpointSlice = updated;
   }
   return {
+    async setGatewayPurposes(purposes) {
+      // Keep both TCP listeners running throughout withdrawal. A failed connection
+      // must reflect the chart policy, independent of Envoy configuration changes.
+      if (!targets.preview) {
+        sources.envoy = { namespace: envoyNamespace };
+        targets.publicEnvoy = { ...targets.envoy, port: 10444 };
+        await kubectl(
+          "label",
+          "namespace",
+          destinations,
+          `openclaw-enterprise.io/gateway=${kubernetesHash(`${namespace}/access`)}`,
+        );
+        const host = await pod(
+          "preview",
+          destinations,
+          { "openclaw.dev/workload-role": "gateway" },
+          8080,
+        );
+        targets.gateway = { host, port: 8080 };
+        targets.preview = { host, port: 8081 };
+      }
+      const peer = "gatewayRouting.public.ingressPeers[0]";
+      const domains = Object.fromEntries(
+        purposes.flatMap((purpose, index) => [
+          [`gatewayRouting.public.domains[${index}].purpose`, purpose],
+          [
+            `gatewayRouting.public.domains[${index}].hostname`,
+            purpose === "sandbox" ? "*.preview.test" : "channels.preview.test",
+          ],
+        ]),
+      );
+      const rendered = await chart({
+        "gatewayRouting.enabled": true,
+        "gatewayRouting.public.listenerPort": 10444,
+        "gatewayRouting.public.tlsSecretName": "public-tls",
+        [`${peer}.namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name`]: namespace,
+        [`${peer}.podSelector.matchLabels.app`]: "operator",
+        ...domains,
+      });
+      const policy = rendered.find(
+        (object) =>
+          object.kind === "NetworkPolicy" &&
+          object.metadata.namespace === envoyNamespace &&
+          object.spec.podSelector.matchLabels["gateway.envoyproxy.io/owning-gateway-name"] ===
+            "access",
+      );
+      assert.ok(policy, "the existing Gateway must retain a chart-owned policy");
+      await apply([policy]);
+    },
     async installOpenShellManagement(tenantIndex) {
       if (!managementTenants) {
         const api = baseline.find(

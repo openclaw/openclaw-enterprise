@@ -46,7 +46,10 @@ def convert(values, installation, namespace, release):
         return values, installation
 
     enabled = chart.get("enabled", True)
-    require(type(enabled) is bool and enabled == has_routing,
+    # Composition treats a package-free selection other than compute-ssh as
+    # bundled Kubernetes, even if the operator chose a different Driver ID.
+    kubernetes = "package" not in driver and driver.get("id") != "compute-ssh"
+    require(type(enabled) is bool and (enabled and kubernetes) == has_routing,
             "old chart and Installation disagree on Gateway ownership. Choose direct access, "
             "Helm routing or external management outside Helm before upgrading")
     require("private" not in chart and "public" not in chart,
@@ -64,10 +67,12 @@ def convert(values, installation, namespace, release):
         require(not sandbox.get("enabled"), "disabled Gateway cannot have enabled previews")
         return values, installation
 
-    # Match composition: operators may name their bundled Kubernetes selection.
-    require(isinstance(driver.get("id"), str) and driver["id"] and driver["id"] != "compute-ssh"
-            and "package" not in driver,
-            "only the bundled Kubernetes Compute Driver supports conversion")
+    if not kubernetes:
+        # Other Drivers can coexist with a private chart Gateway. They have no
+        # Compute routing to migrate and cannot enable public domains.
+        require(not sandbox.get("enabled"), "preview conversion requires bundled Kubernetes Compute")
+        return values, installation
+
     routing = mapping(configuration.pop("gatewayRouting"))
     require(set(routing) <= {"gatewayName", "gatewayNamespace", "envoyNamespace", "hostname",
                              "endpointPort", "envoyHttpsTargetPort", "sandbox"},

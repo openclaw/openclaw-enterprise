@@ -244,6 +244,20 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
   await save(originalValues, { gatewayRouting: old });
   await save(originalInstallation, { drivers: drivers({ network }) });
   assert.match(plan().stderr, /disagree on Gateway ownership/);
+
+  // An independently selected Driver does not consume the private chart Gateway.
+  // Its own configuration must survive a chart-only move, and it cannot host previews.
+  const ssh = { drivers: { compute: { id: "compute-ssh", configuration: {} } } };
+  await save(originalInstallation, ssh);
+  await save(installation, ssh);
+  assert.match(plan().stderr, /requires bundled Kubernetes Compute/);
+  await save(originalValues, {
+    gatewayRouting: { gatewayClassName: "eg", apiKeySecretName: "key" },
+  });
+  await save(values, {
+    gatewayRouting: { gatewayClassName: "eg", private: { apiKeySecretName: "key" } },
+  });
+  assert.equal(plan().status, 0);
 });
 
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {

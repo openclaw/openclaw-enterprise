@@ -253,10 +253,27 @@ export function providerEndpointFixture({
       async read(object) {
         return readRequired(object.kind, object.metadata.name, object.metadata.namespace);
       },
+      async create(object) {
+        if (read(object.kind, object.metadata.name, object.metadata.namespace)) {
+          throw Object.assign(new Error("already exists"), { statusCode: 409 });
+        }
+        return this.patch(object);
+      },
       async patch(object) {
         writes.push(structuredClone(object));
-        save(object);
-        return object;
+        const stored = {
+          ...object,
+          metadata: {
+            ...object.metadata,
+            uid: `${object.kind}-${object.metadata.name}-uid`,
+            resourceVersion: "1",
+          },
+        };
+        save(stored);
+        return stored;
+      },
+      async delete(object) {
+        objects.delete(key(object.kind, object.metadata.name, object.metadata.namespace));
       },
     },
     discovery: {
@@ -323,7 +340,16 @@ export function providerEndpointFixture({
         assert.equal(requestedNamespace, body.metadata.namespace);
         writes.push(structuredClone(body));
         const previous = read(kind, body.metadata.name, body.metadata.namespace);
-        save({ ...previous, ...body, metadata: { ...previous?.metadata, ...body.metadata } });
+        save({
+          ...previous,
+          ...body,
+          metadata: {
+            uid: `${body.metadata.name}-uid`,
+            resourceVersion: "1",
+            ...previous?.metadata,
+            ...body.metadata,
+          },
+        });
       };
     }
   }

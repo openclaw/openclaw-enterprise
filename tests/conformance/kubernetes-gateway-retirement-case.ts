@@ -436,7 +436,10 @@ export async function checkGatewayRetirement() {
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
   // Cutover revokes the old revision's exception before publishing the
   // replacement under the same route name.
-  assert.deepEqual(deletions.map(([kind]) => kind), ["SecurityPolicy"]);
+  assert.deepEqual(
+    deletions.map(([kind]) => kind),
+    ["SecurityPolicy"],
+  );
   deletions.length = 0;
   const candidateNodes = fixture.nodeResources();
   for (const resource of candidateNodes.values()) {
