@@ -84,10 +84,10 @@ interface DeploymentChannelDependencies {
     | "ownsChannelDriverSet"
     | "channelDriver"
   >;
-  readonly selectedCompute: () => ComputeDriver | undefined;
-  readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string) => {
+    owner: TokenServiceDriver;
+    compute: ComputeDriver;
+  };
   readonly configurationDriver: () => ConfigurationDriver;
   readonly requireBundledChannelBindings: (
     values: OpenClawConfigurationDocument,
@@ -238,20 +238,6 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       }
       return current;
     };
-    const qualify = (instanceId: string) => {
-      const owner = dependencies.ownedTokenServiceDriver(instanceId);
-      const compute = dependencies.selectedCompute();
-      if (
-        compute === undefined ||
-        dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true
-      ) {
-        throw new ResourceStateConflictError(
-          "The selected Compute and TokenService do not support Gateway Source delivery.",
-        );
-      }
-      return { compute, owner };
-    };
-
     await authorizeUse();
     await authorizeOperate();
     const selected = readySource(
@@ -260,10 +246,12 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         return find(state);
       }),
     );
-    const { owner, compute } = qualify(selected.tokenServiceInstanceId);
+    const { owner, compute } = dependencies.requireGatewaySourceDelivery(
+      selected.tokenServiceInstanceId,
+    );
     const currentSource = (current: Readonly<StoredCredentialSource> | undefined) => {
       const active = readySource(current);
-      const qualified = qualify(active.tokenServiceInstanceId);
+      const qualified = dependencies.requireGatewaySourceDelivery(active.tokenServiceInstanceId);
       if (
         active.tokenServiceInstanceId !== selected.tokenServiceInstanceId ||
         qualified.owner !== owner ||

@@ -596,6 +596,64 @@ export function registerFirstAgentLockAndRecordCases({
     },
   );
 
+  test("first-Agent explains an invalid saved Secret reference without changing the run", async (t) => {
+    const requests: string[] = [];
+    const reads: Record<string, unknown> = {
+      "/installation": { id: "ins_test" },
+      "/namespaces": [{ id: "ns_test", name: "default" }],
+      "/namespaces/ns_test": { id: "ns_test", status: "ready" },
+      "/namespaces/ns_test/agents": [],
+    };
+    const { directory, engineLog, env } = await k3dFixture(t, "none", (request, response) => {
+      const url = request.url ?? "";
+      requests.push(`${request.method} ${url}`);
+      const data = reads[url];
+      response.writeHead(data === undefined ? 400 : 200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify(data === undefined ? { error: { code: "INVALID_REQUEST" } } : { data }),
+      );
+    });
+    const name = "state-contract-test";
+    const recordPath = join(
+      directory,
+      `first-agent-${createHash("sha256").update(name).digest("hex").slice(0, 32)}.json`,
+    );
+
+    for (const [secretId, ...args] of [
+      ["sec_abcd", "--prompt", "hello"],
+      ["sec_abcd", "--replace-key"],
+      ["placeholder/../fixture-private-marker"],
+    ]) {
+      const saved = `${JSON.stringify({
+        version: 3,
+        authMethod: "api_key",
+        name,
+        namespaceId: "ns_test",
+        model: "gpt-test",
+        harness: "openclaw",
+        sandboxDriver: "none",
+        controlUi: false,
+        secretName: "fixture-secret-name",
+        secretId,
+      })}\n`;
+      await writeFile(recordPath, saved, { mode: 0o600 });
+
+      const output = await runFirstAgentAsync(env, ...args);
+      assert.match(output, /invalid saved Secret reference/);
+      assert.match(output, /Keep the record.*occ namespace list/);
+      assert.match(output, /occ --namespace <namespace-id> secret list/);
+      assert.doesNotMatch(output, /sec_abcd|fixture-private-marker|fixture-secret-name/);
+      assert.deepEqual(requests.splice(0), [
+        "GET /installation",
+        "GET /namespaces",
+        "GET /namespaces/ns_test",
+      ]);
+      assert.equal(await readFile(recordPath, "utf8"), saved);
+      await assert.rejects(lstat(`${recordPath}.lock`), { code: "ENOENT" });
+      await assert.rejects(lstat(engineLog), { code: "ENOENT" });
+    }
+  });
+
   test("first-Agent refuses an unrecognized saved record without calling it old", async (t) => {
     const { directory, engineLog, env } = await k3dFixture(t);
     const recordPath = join(
