@@ -85,7 +85,7 @@ interface SecretValues {
   repositoryCredentials: RepositoryValues;
   backend?: { chatgpt: ChatGptValues };
   logging: { collector: { enabled: boolean } };
-  gatewayRouting: { apiKeySecretName: string };
+  gatewayRouting: { private: { apiKeySecretName: string } };
   auth: ExternalSignInValues;
 }
 interface Driver {
@@ -118,7 +118,7 @@ interface ProfileValues extends SecretValues {
   gatewayRouting: {
     enabled: boolean;
     gatewayClassName: string;
-    apiKeySecretName: string;
+    private: { apiKeySecretName: string };
     envoyNamespace: string;
   };
   metrics: {
@@ -155,7 +155,6 @@ interface ComputeConfiguration {
     repositoryCredentials?: NetworkPeer;
     publicGithubRead?: NetworkPeer & { address: string };
   };
-  gatewayRouting: { gatewayName: string; gatewayNamespace: string; envoyNamespace: string };
   servicePrincipalCredentials: { mode: string; audience: string; expirationSeconds: number };
   runtime: {
     gatewayStorageClassName: string;
@@ -1502,16 +1501,10 @@ const signInSecretDefaults = {
   google: "occ-google-login",
   oidc: "occ-oidc-login",
 };
-// The chart's default Gateway name (openclaw.gatewayRouting.gatewayName): the profile
-// never sets gatewayRouting.gatewayName, so Compute's routing must use this exact name.
-function chartGatewayName(releaseName: string) {
-  return `${releaseName}-agent-gateways`.slice(0, 63).replace(/-$/, "");
-}
-// The Secrets the chart generates for gateway routing when gatewayRouting.tlsSecretName is
-// unset, as the profile leaves it: the leaf certificate (openclaw.gatewayRouting.tlsSecretName)
-// and the root CA (openclaw.gatewayRouting.rootSecretName, named after the hashed Gateway).
+// The profile leaves private TLS to Helm. Reserve both generated Secret names
+// so a credential cannot overwrite the leaf certificate or its root CA.
 function chartGatewaySecretNames(releaseName: string, namespace: string) {
-  const gatewayName = chartGatewayName(releaseName);
+  const gatewayName = `${releaseName}-agent-gateways`.slice(0, 63).replace(/-$/, "");
   const routeLabel = sha256Hex(`${namespace}/${gatewayName}`).slice(0, 12);
   return {
     tls: `${gatewayName}-tls`.slice(0, 63).replace(/-$/, ""),
@@ -1554,7 +1547,7 @@ function dedicatedSecrets(
         ]
       : []),
     ["controlPlane.databaseCa.secretName", values.database.caSecretName, "ca"],
-    ["controlPlane.gatewayApiKeySecretName", values.gatewayRouting.apiKeySecretName],
+    ["controlPlane.gatewayApiKeySecretName", values.gatewayRouting.private.apiKeySecretName],
     ...Object.entries(signInSecretDefaults)
       .filter(([name]) => values.auth[name as "google" | "oidc"] !== undefined)
       .map(
@@ -2042,12 +2035,14 @@ function buildRendered(
         diagnostics,
         resourceNameRule,
       ),
-      apiKeySecretName: asString(
-        controlPlane,
-        ["controlPlane", "gatewayApiKeySecretName"],
-        diagnostics,
-        resourceNameRule,
-      ),
+      private: {
+        apiKeySecretName: asString(
+          controlPlane,
+          ["controlPlane", "gatewayApiKeySecretName"],
+          diagnostics,
+          resourceNameRule,
+        ),
+      },
       envoyNamespace,
     },
     metrics: {
@@ -2177,11 +2172,6 @@ function buildRendered(
               diagnostics,
               { warnWide: true },
             ),
-          },
-          gatewayRouting: {
-            gatewayName: chartGatewayName(releaseName),
-            gatewayNamespace: namespace,
-            envoyNamespace,
           },
           servicePrincipalCredentials: {
             mode: "projectedServiceAccountToken",
