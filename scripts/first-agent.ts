@@ -11,11 +11,17 @@ import { isDeepStrictEqual } from "node:util";
 
 import { defaultAgentModel } from "../apps/controller/src/console/agents/starter-model.mts";
 import { deriveNativeAdminHost } from "../apps/controller/src/gateway/native-admin-host.ts";
-import { isName, isSecretId, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
+import {
+  isName,
+  isSecretId,
+  NAME_RULE,
+  UUID_V4,
+} from "../packages/contracts/src/api/plain-text.ts";
 import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
 import { findFirstAgentSecret } from "./first-agent-database.ts";
 import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
 import {
+  FIRST_AGENT_REPLACING_KEY_VERSION,
   FirstAgentModelError,
   firstAgentPriorPatPolicy,
   firstAgentPriorPatPolicyWarning,
@@ -54,6 +60,18 @@ function text(value: unknown): string {
 }
 
 const invalidDatabaseInput = "Invalid local database input.";
+const credentialSourceId = new RegExp(`^cs_${UUID_V4}$`, "u");
+const agentRevisionId = new RegExp(`^rev_${UUID_V4}$`, "u");
+const replaceKeyAgain =
+  "Keep the saved record. Resolve any reported controller error first. Then run the same First Agent command with --replace-key and supply the same intended model credential. This submits another update.";
+
+function isModelCredentialId(id: unknown, usesSource: boolean): id is string {
+  return usesSource ? typeof id === "string" && credentialSourceId.test(id) : isSecretId(id);
+}
+
+function isAgentRevisionId(id: unknown): id is string {
+  return typeof id === "string" && agentRevisionId.test(id);
+}
 
 function databaseInput(value: unknown): string {
   if (typeof value !== "string") {
@@ -98,13 +116,38 @@ function findFields(
   return undefined;
 }
 
-function firstValue(value: unknown): unknown {
-  if (Array.isArray(value) || typeof value === "string") {
-    const values: Iterable<unknown> = value;
-    const [first] = values;
-    return first;
+// Revisions list as summaries, newest first. Read the exact revision to check its snapshot.
+async function newestRevisionId(api: FirstAgentApi, agentPath: string) {
+  const revisions = await api("GET", `${agentPath}/revisions?limit=1`);
+  if (!Array.isArray(revisions)) {
+    throw new Error("The controller returned an invalid revision list.");
   }
-  throw new TypeError("(intermediate value) is not iterable");
+  const [newest]: unknown[] = revisions;
+  if (newest === undefined) {
+    return;
+  }
+  const id =
+    typeof newest === "object" && newest !== null && "id" in newest ? newest.id : undefined;
+  if (!isAgentRevisionId(id)) {
+    throw new Error("The controller returned an invalid newest Agent revision ID.");
+  }
+  return id;
+}
+
+async function readExactRevision(api: FirstAgentApi, agentPath: string, revisionId: unknown) {
+  if (!isAgentRevisionId(revisionId)) {
+    throw new Error("The Agent has an invalid recorded revision ID.");
+  }
+  const revision = await objectResponse(
+    api,
+    "configuration",
+    "GET",
+    `${agentPath}/revisions/${revisionId}`,
+  );
+  if (revision.id !== revisionId) {
+    throw new Error("The controller did not return the requested Agent revision.");
+  }
+  return revision;
 }
 
 function modelTarget(value: unknown): string {
@@ -1071,6 +1114,7 @@ async function main(options: Options) {
 
   await withRecord(local.directory, options.name, async (existing, save) => {
     const configuredModel = process.env.OPENCLAW_FIRST_AGENT_MODEL;
+    const usesSource = local.sandboxDriver === "openshell";
     // Validate every saved record before the model check reads it.
     const reused =
       existing === undefined
@@ -1119,14 +1163,31 @@ async function main(options: Options) {
     ) {
       throw new Error("Select only one model authentication method.");
     }
-    if (
-      record.sandboxDriver !== "openshell" &&
-      record.secretId !== undefined &&
-      !isSecretId(record.secretId)
-    ) {
+    if (!usesSource && record.secretId !== undefined && !isSecretId(record.secretId)) {
       throw new Error(
         "The local first-Agent record has an invalid saved Secret reference. Keep the record. Ask the Local Setup operator to find the default Namespace ID with occ namespace list, then check the recorded Secret name with occ --namespace <namespace-id> secret list. A new Agent name starts a separate run.",
       );
+    }
+    const replacementPending = record.version === FIRST_AGENT_REPLACING_KEY_VERSION;
+    let replacementKey: string | undefined;
+    if (replacementPending) {
+      const savedId = usesSource ? record.credentialSourceId : record.secretId;
+      const savedName = usesSource ? record.credentialSourceName : record.secretName;
+      if (
+        !isModelCredentialId(savedId, usesSource) ||
+        record.pendingKeyReplacement !== savedId ||
+        !isName(savedName) ||
+        (record.revisionId !== undefined &&
+          (record.agentId === undefined || !isAgentRevisionId(record.revisionId)))
+      ) {
+        throw new Error(
+          "The saved key replacement is invalid. Keep the First Agent record for recovery.",
+        );
+      }
+      if (!options.replaceKey) {
+        throw new Error(`The previous model key replacement is unconfirmed. ${replaceKeyAgain}`);
+      }
+      replacementKey = await modelKey(authMethod);
     }
     // A repeat turn on an existing revision does not need the provisioning controller.
     if (!record.agentId || options.replaceKey) {
@@ -1140,15 +1201,22 @@ async function main(options: Options) {
     if (
       agent &&
       agent.id !== record.agentId &&
-      (!record.configurationId || agent.configurationId !== record.configurationId)
+      (replacementPending ||
+        record.agentId !== undefined ||
+        !record.configurationId ||
+        agent.configurationId !== record.configurationId)
     ) {
       throw new Error(
-        "An Agent with this name already exists outside this helper. Choose another name; the existing Agent was not changed.",
+        replacementPending
+          ? "An Agent with this name already exists outside this helper. This retry made no changes. Keep the record and ask the Local Setup operator to reconcile the pending credential update and the other Agent."
+          : "An Agent with this name already exists outside this helper. Choose another name; the existing Agent was not changed.",
       );
     }
-    if (record.agentId && !agent) {
+    if (record.agentId !== undefined && !agent) {
       throw new Error(
-        "This Agent was removed after the helper created it. Choose a new name; its recorded resources were not changed.",
+        replacementPending
+          ? "The recorded Agent is missing. This retry made no changes. Keep the record and ask the Local Setup operator to reconcile the pending credential update."
+          : "This Agent was removed after the helper created it. Choose a new name; its recorded resources were not changed.",
       );
     }
 
@@ -1207,29 +1275,30 @@ async function main(options: Options) {
     }
 
     let expectedConfiguration: ReturnType<typeof nativeConfiguration> | undefined;
+    let beforeReplacement: string | undefined;
     // Saved revisions frozen with the former PAT policy: reported if this run verifies one.
     const priorPatRevisions = new Set<unknown>();
     if (agent) {
       assertManagedAgent(agent, record);
       record.agentId = agent.id;
+      const agentPath = `${base}/agents/${agent.id}`;
+      if (options.replaceKey) {
+        beforeReplacement = await newestRevisionId(api, agentPath);
+      }
       expectedConfiguration = await ensureManagedConfiguration(agent);
       for (const revisionId of new Set(
-        [agent.activeRevisionId, record.revisionId].filter(Boolean),
+        [agent.activeRevisionId, record.revisionId, beforeReplacement].filter(Boolean),
       )) {
-        const storedRevision = await objectResponse(
-          api,
-          "configuration",
-          "GET",
-          `${base}/agents/${agent.id}/revisions/${revisionId}`,
-        );
+        const storedRevision = await readExactRevision(api, agentPath, revisionId);
         if (assertManagedRevision(storedRevision, record, expectedConfiguration, revisionId)) {
           priorPatRevisions.add(revisionId);
         }
       }
     }
 
-    const resourceKind = record.sandboxDriver === "openshell" ? "credential_source" : "secret";
+    const resourceKind = usesSource ? "credential_source" : "secret";
     let enrolled = false;
+    let replaced = false;
     let modelCredential: Fields;
     let directModelKey: string | undefined;
     if (resourceKind === "credential_source") {
@@ -1287,30 +1356,60 @@ async function main(options: Options) {
         "GET",
         `${base}/secrets/${record.secretId}`,
       );
-      if (modelCredential.name !== record.secretName) {
+      if (modelCredential.id !== record.secretId || modelCredential.name !== record.secretName) {
         throw new Error("The recorded Secret does not belong to this local first-agent run.");
       }
     }
 
     if (options.replaceKey && !enrolled) {
-      const value = await modelKey(authMethod);
+      const value = replacementKey ?? (await modelKey(authMethod));
+      const id = modelCredential.id;
+      if (!isModelCredentialId(id, usesSource)) {
+        throw new Error(
+          "The model credential has an invalid saved reference. Keep the First Agent record for recovery.",
+        );
+      }
+      // Older helpers must refuse this record while the PATCH may have taken effect.
+      record.version = FIRST_AGENT_REPLACING_KEY_VERSION;
+      record.pendingKeyReplacement = id;
+      await save(record);
       progress("Replacing the saved model credential...");
-      if (resourceKind === "credential_source") {
-        modelCredential = await objectResponse(
+      let previousRevisionId: string | undefined;
+      try {
+        const replacement = await objectResponse(
           api,
           "name",
           "PATCH",
-          `${base}/credential-sources/${modelCredential.id}`,
-          { secret: value },
+          `${base}/${usesSource ? "credential-sources" : "secrets"}/${id}`,
+          usesSource ? { secret: value } : { value },
         );
-        assertManagedCredentialSource(modelCredential, record);
-      } else {
-        directModelKey = value;
-        await api("PATCH", `${base}/secrets/${modelCredential.id}`, { value });
+        if (replacement.id !== id || replacement.name !== modelCredential.name) {
+          throw new Error("The controller did not confirm the same model credential.");
+        }
+        if (usesSource) {
+          assertManagedCredentialSource(replacement, record);
+        } else {
+          directModelKey = value;
+        }
+        // A deployment admitted while PATCH was in flight might still use the old value.
+        if (agent) {
+          previousRevisionId = await newestRevisionId(api, `${base}/agents/${agent.id}`);
+          if (previousRevisionId === undefined && beforeReplacement !== undefined) {
+            throw new Error("The controller returned no Agent revisions after PATCH.");
+          }
+        }
+      } catch (cause) {
+        const reason = cause instanceof Error ? `${cause.message}\n` : "";
+        throw new Error(
+          `${reason}Could not confirm the model key replacement. ${replaceKeyAgain}`,
+          {
+            cause,
+          },
+        );
       }
-      record.previousRevisionId = record.revisionId ?? agent?.activeRevisionId;
+      record.previousRevisionId = previousRevisionId;
       delete record.revisionId;
-      await save(record);
+      replaced = true;
     }
 
     if (!record.configurationId) {
@@ -1339,6 +1438,20 @@ async function main(options: Options) {
       });
     }
     assertManagedAgent(agent, record);
+    if (replaced) {
+      if (
+        typeof agent.id !== "string" ||
+        !new RegExp(`^agt_${UUID_V4}$`, "u").test(agent.id) ||
+        agent.name !== options.name ||
+        agent.namespaceId !== namespace.id
+      ) {
+        throw new Error("The controller did not confirm the Agent for the model key replacement.");
+      }
+      // For a partial run, a competing same-name Agent can appear before creation.
+      // Keep the recovery record pending until this command knows its exact Agent.
+      record.version = 3;
+      delete record.pendingKeyReplacement;
+    }
     record.agentId = agent.id;
     await save(record);
     if (expectedConfiguration === undefined) {
@@ -1359,13 +1472,8 @@ async function main(options: Options) {
     }
 
     if (!record.revisionId) {
-      // Revisions list as summaries, newest first; the exact read carries the saved snapshot.
-      const newestValue = firstValue(await api("GET", `${agentPath}/revisions?limit=1`));
-      const newest = newestValue ? fields(newestValue, "id") : undefined;
-      const latestValue = newest
-        ? await api("GET", `${agentPath}/revisions/${encodeURIComponent(String(newest.id))}`)
-        : undefined;
-      const latest = latestValue ? fields(latestValue, "configuration") : undefined;
+      const newest = await newestRevisionId(api, agentPath);
+      const latest = newest ? await readExactRevision(api, agentPath, newest) : undefined;
       if (latest) {
         assertManagedRevision(latest, record, expectedConfiguration, record.previousRevisionId);
       }
@@ -1385,6 +1493,9 @@ async function main(options: Options) {
         }
         progress("Deploying the Agent to local Kubernetes...");
         const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`);
+        if (!isAgentRevisionId(revision.id)) {
+          throw new Error("The controller returned an invalid deployed Agent revision ID.");
+        }
         assertManagedRevision(revision, record, expectedConfiguration);
         record.revisionId = revision.id;
       }
@@ -1395,17 +1506,11 @@ async function main(options: Options) {
     // newest revision when it passes the same drift check.
     const managedConfiguration = expectedConfiguration;
     async function followNewestRevision() {
-      const newestValue = firstValue(await api("GET", `${agentPath}/revisions?limit=1`));
-      const newest = newestValue === undefined ? undefined : fields(newestValue, "id");
-      if (newest === undefined || newest.id === record.revisionId) {
+      const newest = await newestRevisionId(api, agentPath);
+      if (newest === undefined || newest === record.revisionId) {
         return false;
       }
-      const revision = await objectResponse(
-        api,
-        "id",
-        "GET",
-        `${agentPath}/revisions/${encodeURIComponent(String(newest.id))}`,
-      );
+      const revision = await readExactRevision(api, agentPath, newest);
       if (assertManagedRevision(revision, record, managedConfiguration, revision.id)) {
         priorPatRevisions.add(revision.id);
       }
