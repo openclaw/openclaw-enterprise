@@ -83,22 +83,21 @@ export function registerAdmissionCases() {
       assert.equal(status.status, 200, JSON.stringify(status.body));
       assert.deepEqual(status.data, admitted.data.provisioning);
       assert.equal(JSON.stringify(admitted.body).includes("model-api-key"), false);
-      const settle = () =>
-        waitUntil(
-          "provisioning audit delivery to settle",
-          () => fixture.state.auditDelivery.health().queuedEvents === 0,
-        );
-      await settle();
-      const audit = await fixture.pool.query<{ action: string; outcome: string; details: unknown }>(
-        `SELECT action, outcome, details
-         FROM occ.audit_events
-         WHERE namespace_id = $1
-           AND resource_kind = 'agent'
-           AND resource_id = $1
-         ORDER BY occurred_at, id`,
-        [namespace.id],
-      );
-      assert.ok((audit.rowCount ?? 0) > 0, "healthy delivery must record provisioning admission");
+      // The app and fixture have independent delivery queues. Wait for the
+      // actual request records, including the replay before counting jobs.
+      const expectProvisionRecord = (resourceId: string, id?: string) =>
+        waitUntil("provisioning request audit record", async () => {
+          const result = await fixture.pool.query(
+            `SELECT 1 FROM occ.audit_events WHERE namespace_id = $1
+              AND action = 'openclaw.agents.provision'
+              AND resource_kind = 'agent' AND resource_id = $2
+              AND ($3::text IS NULL OR details->'__occAuditMetadata'->>'requestId' = $3)`,
+            [namespace.id, resourceId, id ?? null],
+          );
+          return result.rows.length > 0;
+        });
+      await expectProvisionRecord(namespace.id);
+      await expectProvisionRecord(admitted.data.provisioning.workId, admitted.body.meta.requestId);
       // The HTTP request is audited too, keyed by the accepted work item.
       const requestAudit = await fixture.pool.query<{ action: string; outcome: string }>(
         `SELECT action, outcome
@@ -149,17 +148,20 @@ export function registerAdmissionCases() {
 
       // Replaying the caller's provisioning key does not enqueue or audit a second job.
       // The queue record identifies the original HTTP request, not the caller's key.
-      await settle();
-      const queueAudit = await fixture.pool.query<{
-        resource_kind: string | null;
-        resource_id: string | null;
-        request_id: string | null;
-      }>(
-        `SELECT resource_kind, resource_id, details->'__occAuditMetadata'->>'requestId' AS request_id
+      await expectProvisionRecord(replay.data.provisioning.workId, replay.body.meta.requestId);
+      const queueAudit = await waitFor("original queued job audit record", async () => {
+        const current = await fixture.pool.query<{
+          resource_kind: string | null;
+          resource_id: string | null;
+          request_id: string | null;
+        }>(
+          `SELECT resource_kind, resource_id, details->'__occAuditMetadata'->>'requestId' AS request_id
          FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
            AND details->>'workId' = $1`,
-        [admitted.data.provisioning.workId],
-      );
+          [admitted.data.provisioning.workId],
+        );
+        return current.rows.length ? current : undefined;
+      });
       assert.notEqual(admitted.body.meta.requestId, body.requestId);
       assert.deepEqual(queueAudit.rows, [
         {
