@@ -175,7 +175,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   );
   const resources = new Map<string, KubernetesObject>();
   const key = (ref: KubernetesObject) => ref.kind + "/" + ref.metadata!.name;
+  let pairedWrites = 0;
   const create = (ref: KubernetesObject) => {
+    pairedWrites += 1;
     assert.equal(resources.has(key(ref)), false);
     const stored =
       ref.kind === "NetworkPolicy"
@@ -207,7 +209,10 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
           ? pods
           : [...resources.values()].filter((resource) => resource.kind === kind),
     }),
-    delete: (ref: KubernetesObject) => resources.delete(key(ref)),
+    delete: (ref: KubernetesObject) => {
+      pairedWrites += 1;
+      return resources.delete(key(ref));
+    },
   });
   const serviceAddress = Reflect.get(driver, "harnessServiceAddress").bind(driver);
   Object.assign(driver, {
@@ -860,6 +865,23 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         sandboxId,
       );
       const writes = fixture.writes.length;
+      const writesOnPairedClient = pairedWrites;
+      // Ready-status read reuses the maintenance verdict and performs zero writes through either client.
+      assert.deepEqual(
+        await compute.observeCredentialDeployment(revision, new AbortController().signal),
+        { state: "ready" },
+      );
+      assert.equal(fixture.writes.length, writes);
+      assert.equal(pairedWrites, writesOnPairedClient);
+      await assert.rejects(
+        compute.observeCredentialDeployment(
+          { ...revision, compute: { ...revision.compute, id: "other-compute" } },
+          new AbortController().signal,
+        ),
+        /another Compute Driver/,
+      );
+      assert.equal(fixture.writes.length, writes);
+      assert.equal(pairedWrites, writesOnPairedClient);
       assert.equal((await fixture.prepare(revision, maintenance)).ready, true);
       await fixture.activate(revision, maintenance);
       const diagnosticKey = "Service/" + name + "-status";
