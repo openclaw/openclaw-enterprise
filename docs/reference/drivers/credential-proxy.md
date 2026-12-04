@@ -7,8 +7,15 @@ kind: reference/driver
 **Interface contents**
 
 - [Properties](#properties)
+  - [`id`](#property-id)
+  - [`implementation`](#property-implementation)
+  - [`capability`](#property-capability)
 - [Methods](#methods)
-- [Historical protected egress](#historical-protected-egress)
+  - [`deployProxy`](#method-deployproxy)
+  - [`configureDeployment`](#method-configuredeployment)
+  - [`getDeploymentStatus`](#method-getdeploymentstatus)
+  - [`removeDeployment`](#method-removedeployment)
+  - [`notifyCredentialUpdated`](#method-notifycredentialupdated)
 
 ## Overview
 
@@ -18,8 +25,9 @@ credential delivery and enables injection only for bindings and requests admitte
 in the Agent revision. `SandboxDriver` enforces network policy and routing;
 it does not delegate network authorization to the Proxy.
 
-The native Driver owns the `credential_proxy` capability. The historical protected
-exchanges used a separate Driver that is retired.
+See [Credential Proxy architecture](../../design/credential-proxy-architecture.md)
+for the policy decisions and [Driver development](../../contributing/credential-proxy-driver.md)
+to trace a change from admission to enforcement.
 
 ## Interface
 
@@ -29,14 +37,14 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
 
-| Property                                     | Requirement | Value and meaning                                    |
-| -------------------------------------------- | ----------- | ---------------------------------------------------- |
-| `id`, `implementation`                       | Required    | Identify the selected Driver and its implementation. |
-| <a id="property-capability"></a>`capability` | Required    | `credential_proxy`; native managed delivery.         |
+| Property                                                                           | Requirement | Value and meaning                                    |
+| ---------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------- |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation` | Required    | Identify the selected Driver and its implementation. |
+| <a id="property-capability"></a>`capability`                                       | Required    | `credential_proxy`; native managed delivery.         |
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
-Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
+Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) requires whole-Agent grants because it cannot distinguish executables on a request.
 
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
@@ -64,10 +72,6 @@ an exact scheme or username.
 | <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                          |
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
-
-OCC currently registers native delivery with Sandbox; independent composition is
-planned. OpenShell prepares admitted HTTP and managed MCP projections with a
-Provider per projection. See [current support and limits](../credential-sources.md#implementation-status).
 
 <a id="legacy-protected-egress"></a>
 <a id="delivery-profiles"></a>
@@ -117,9 +121,12 @@ projections and checks `getDeploymentStatus` before the Worker releases the Agen
 For OCC custody, the Proxy resolves the
 Source to initialize or update existing delivery copies. For native OpenShell
 custody, it attaches the authoritative Provider. TokenService commits a
-replacement before notification; a failed delivery retries the committed value
-without minting another token. Removal or withdrawal detaches the exact binding;
-TokenService retains Source custody until Source deletion.
+replacement before notification. Retry failed delivery with the committed
+value without minting another token.
+
+For [withdrawal](../credential-sources/withdrawal.md), OpenShell can detach a
+binding in place. Stock Strands Box requires retirement to remove a running
+Agent's copies. TokenService retains Source custody until Source deletion.
 
 OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
 configuration change when the Driver identity and implementation match. If a new
@@ -128,9 +135,9 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService and the bundled OpenShell Sandbox. Its registration supplies
-`credential_proxy` automatically. Startup rejects the old
-`drivers.credential_proxy` setting. See [supported selections](selection.md#supported-selections).
+Select TokenService and a compatible Sandbox. OCC takes `credential_proxy`
+from the Sandbox registration. Independent selection is planned. Startup rejects
+the old `drivers.credential_proxy` setting. See [supported selections](selection.md#supported-selections).
 
 ## Limits
 
@@ -143,19 +150,21 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-- If deployment remains unready, inspect the exact target, policy, binding, and
-  expected credential version. Do not treat desired configuration as receipt.
-- If update delivery fails after commit, retry the committed version through the
-  [Source API](../credential-sources.md#retry-credential-delivery).
+| Symptom                             | Check                                                                      | Recovery and expected result                                                                                                  |
+| ----------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Deployment remains unready          | Inspect the exact target, policy, binding and expected credential version. | Resolve the mismatch and confirm readiness with `getDeploymentStatus`. Desired configuration alone cannot confirm delivery.   |
+| Update delivery failed after commit | Check the current committed version.                                       | Retry that version through the [Source API](../credential-sources.md#retry-credential-delivery) and check each Source result. |
 
 ## Implementations
 
-The bundled OpenShell Sandbox supplies native managed delivery. Its
-[Sandbox reference](openshell-sandbox.md) and the [Source lifecycle flow](../../flows/credential-source-lifecycle.md)
-state the current scope and evidence limits.
+- [OpenShell](openshell-sandbox.md) attaches Providers for admitted HTTP and
+  managed MCP requests. See the [Source lifecycle](../../flows/credential-source-lifecycle.md).
+- [Stock Strands Box](strands-box.md#use-a-managed-openai-source) uses OCC
+  TokenService and whole-Agent grants. See [launcher startup and renewal](../../flows/strands-box-companion.md#managed-source-startup).
 
 ## Related
 
+- [Historical protected egress](#historical-protected-egress)
 - [Credential design](../../design/credential-proxy.md)
 - [Credential Sources](../credential-sources.md)
 - [Sandbox Driver](sandbox.md)

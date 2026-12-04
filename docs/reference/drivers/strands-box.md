@@ -235,7 +235,11 @@ agentGrants:
     allowRepositoryAccess: true # optional: GitHub App repository access
 ```
 
-Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
+This grant covers the named Agent and Source under `v8` `standalone` admission.
+Leave `sandboxNetworkPolicyCeiling` empty. Managed plugins remain unavailable.
+Every process in that Agent can use the model route. Support for
+[other model destinations and renewable model credentials](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
+is proposed.
 
 #### Repository access and direct API Sources
 

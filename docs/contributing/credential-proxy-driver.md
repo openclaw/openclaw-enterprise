@@ -2,11 +2,25 @@
 
 # Develop a Credential Proxy Driver
 
-For changes to native credential delivery, start with the
-[CredentialProxyDriver contract](../reference/drivers/credential-proxy.md#interface).
-When OCC selects TokenService with the bundled OpenShell Sandbox, both Sandbox
-and `credential_proxy` come from one registration. TokenService owns the
-credential lifecycle, and Sandbox enforces network policy.
+Start with [who decides which requests may carry a credential](../design/credential-proxy-architecture.md).
+Compare the [Driver contract](../reference/drivers/credential-proxy.md) with
+[current support](../reference/credential-sources.md#implementation-status).
+
+Follow one binding through [admission](../flows/credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision).
+Inspect the [policy OCC saves](../../packages/contracts/src/deployment-policy.ts)
+before changing a [Driver implementation](../../apps/controller/src/drivers/credential-proxy/README.md).
+For a model request, check the [preset or Template](../../apps/controller/src/composition/model-credential-presets.ts)
+and the [Harness settings](../reference/drivers/kubernetes-compute/model-provider.md).
+If the saved rule is correct, check whether the runtime can express it and what
+the launcher actually installs. A launcher that verifies the installed route
+against the saved rule can detect a mismatch. Comparing both to a built-in
+default would also reject an approved override.
+
+The [Credential Design 1.0 RFC](../../specs/rfcs/20261124-credential-design-1-0/index.md)
+records the design. Check amendments for the selected Driver, including
+[proposed Strands changes](../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime).
+Follow the [Driver RFC requirements](../../AGENTS.md#submit-an-rfc-before-changing-a-driver-contract)
+before changing the contract.
 
 <a id="1-choose-the-enforcement-boundary"></a>
 <a id="2-return-one-registration"></a>
@@ -17,8 +31,10 @@ credential lifecycle, and Sandbox enforces network policy.
 
 Exercise [the Agent deployment lifecycle](../reference/drivers/credential-proxy.md#lifecycle)
 through the selected Sandbox. Check that the Proxy refuses a mismatched target
-before resolving a credential, reports readiness for the expected bindings, and
-removes the bindings for the specified target. Follow the
+before resolving a credential, reports readiness for the expected bindings and
+removes access on the specified target. Compare an approved substitution with
+a network-only request that must receive no credential. For rotating Sources,
+check what the next request uses after renewal and after delivery fails. Follow the
 [Driver verification guide](driver-development.md#3-verify-and-document-the-change).
 
 The `LegacyEgressProxyDriver` and its protected exchanges were removed. The
