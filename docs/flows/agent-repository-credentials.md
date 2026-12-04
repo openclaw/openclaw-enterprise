@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30"
+last_updated_session: "authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37"
 ---
 
 # Agent repository credential flow
@@ -126,11 +126,12 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-Token permissions must match. Before discovery,
-`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the Agent's
-assignment version. `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
-authority and compares the version under the Agent lock. A mismatch returns
-`409 RESOURCE_CONFLICT` without saving the selection.
+Token permissions must match. For an existing versioned GitHub assignment, the Console offers
+**Reload draft** if its preflight finds a change. Otherwise it submits the saved version.
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the server's version
+before discovery. With session and IAM authority, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
+checks the prepared and any submitted versions under the Agent lock. A mismatch returns
+`409 RESOURCE_CONFLICT`. An unassigned Agent has no saved version to submit.
 Deployment rechecks IDs, names and permissions on every attempt.
 The [Worker](../../apps/controller/src/worker.ts) rechecks membership before activation.
 OpenShell custody requires [Worker operator access](../reference/credential-sources/openshell.md#github-app-custody).
@@ -376,6 +377,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
 
 - 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
 

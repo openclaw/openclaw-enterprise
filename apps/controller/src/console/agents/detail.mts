@@ -8026,13 +8026,9 @@ export async function renderAgentDetail(
           );
           return;
         }
-        // The saved assignment version also fences Clear if it changes after this read.
-        // Other draft writes still use the existing preflight.
+        // Fence repository saves against changes after the preflight read.
         const repositoryAccess = fields.access();
-        const expectedRepositoryAssignmentVersion =
-          agent.repositoryAccess?.githubInstallationId && !repositoryAccess?.githubInstallationId
-            ? agent.repositoryAssignmentVersion
-            : undefined;
+        const expectedRepositoryAssignmentVersion = agent.repositoryAssignmentVersion;
         mutationStarted = true;
         const savedAgent = agentForPage(
           await request(path, {
