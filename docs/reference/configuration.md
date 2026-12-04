@@ -245,7 +245,8 @@ OCE isolates the Agent and has no Gateway approval screen. Unless `tools.exec`
 sets `security` or `ask`, OCC defaults `tools.exec.mode` to `"full"` and, in that
 mode, `tools.exec.strictInlineEval` to `false`. With a channel enabled, OCC
 also sets an unset [`session.dmScope`](configuration/secrets.md#direct-message-sessions)
-to `"per-account-channel-peer"`.
+to `"per-account-channel-peer"`. Kubernetes Compute also derives an unset
+[session disk budget](drivers/kubernetes-compute/configuration.md#gateway-session-retention).
 Later Configuration updates change no running gateway or existing version
 until the next deployment. Deleting a Configuration still referenced by an Agent
 returns `409`.

@@ -111,6 +111,7 @@ test("Kubernetes projects the repository client into native exec paths without c
   expected.models = {
     providers: { openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
   };
+  expected.session = { maintenance: { maxDiskBytes: "5120mb" } };
   recordField(recordField(expected, "tools"), "exec").pathPrepend = [
     shim,
     "/operator/bin",
@@ -144,6 +145,7 @@ test("Kubernetes supplies a native repository exec prefix when no tools configur
         models: {
           providers: { openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
         },
+        session: { maintenance: { maxDiskBytes: "5120mb" } },
         tools: { exec: { pathPrepend: ["/opt/oce/repository-credentials/bin"] } },
       });
       assert.deepEqual(f.revision.configuration, original);
@@ -168,6 +170,7 @@ test("Kubernetes preserves native exec settings without repository bindings", as
         models: {
           providers: { openai: { api: "openai-responses", baseUrl: "https://api.openai.com/v1" } },
         },
+        session: { maintenance: { maxDiskBytes: "5120mb" } },
       });
       assert.equal(JSON.stringify(f.revision.configuration), document);
     });
