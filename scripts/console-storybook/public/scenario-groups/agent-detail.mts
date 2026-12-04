@@ -1535,6 +1535,22 @@ export function createAgentDetailScenarios({
           "The Configuration denies every tool of the selected plugin, so the API refuses the save. The refusal shows as an error and takes focus; editing the selections clears it.",
         gap: "The refusal is simulated; the in-memory API's plugin check is covered by tests/browser/console-agent-plugin-refusals.test.mjs.",
       },
+      pluginsSetupFocus: {
+        group: "Pages/Agent detail",
+        name: "Keep keyboard focus in view as plugin setup loads",
+        path: draft,
+        deployed: true,
+        ...savedChatGPTPluginCatalog,
+        agentPlugins: structuredClone(pluginSelectionState),
+        rules: [{ suffix: "/plugins", method: "POST", delayMs: 10_000, once: true }],
+        description:
+          "The first catalog response adds setup guidance above the controls in the saved Agent’s Plugins tab.",
+        steps: [
+          "Use a short window. Select Plugins and tab to Save plugin selections before the catalog returns. When the setup guidance appears, the focused button stays in place.",
+          "Reset and repeat. This time, scroll to the top after focusing Save. The page stays where you scrolled when the guidance appears.",
+        ],
+        gap: "The Agent and catalog are simulated. No save is required.",
+      },
       pluginsPrefetchReturn: {
         group: "Pages/Agent detail",
         name: "Return before plugin prefetch starts",

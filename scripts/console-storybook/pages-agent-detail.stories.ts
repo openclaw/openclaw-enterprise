@@ -109,6 +109,7 @@ export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClie
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
+export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
 export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
 export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
