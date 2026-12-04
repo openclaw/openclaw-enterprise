@@ -91,7 +91,8 @@ checks permissions and branch rules.
 
 ### Example 2. A Slack connection at startup
 
-For Slack Socket Mode, select two ready static Sources held by OCC TokenService.
+For Slack Socket Mode, select two ready static Sources. With OpenShell custody,
+[configure operator access](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access).
 Kubernetes gives the dedicated Gateway the app token to connect and the bot token
 to reply. To let the Harness call Slack tools, configure the Slack Plugin
 separately.
