@@ -23,7 +23,7 @@ import {
   IAMAccessBindingListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
@@ -1338,9 +1338,10 @@ test("A refused harness grant read leaves an administrator's Deploy alone", asyn
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
 });
 
+const configurationFocusApp = fileConsoleApp();
+
 test("Returning from Plugins preserves the reading position of a Configuration selection", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await configurationFocusApp(t);
   const namespace = await fixture.createNamespace("Reading position", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
@@ -1454,8 +1455,7 @@ test("Returning from Plugins preserves the reading position of a Configuration s
 });
 
 test("Returning from v1 resumes typing at the active end of an unsaved Configuration selection", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await configurationFocusApp(t);
   const namespace = await fixture.createNamespace("Draft caret", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Draft caret Agent", nativeValues("v1"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -1553,9 +1553,8 @@ for (const [focus, refocus] of [
 ] as const) {
   const when = refocus ? " during a tab return" : "";
   test(`Configuration save conflict preserves ${focus} focus${when}`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Conflict focus", { ready: true });
+    const fixture = await configurationFocusApp(t);
+    const namespace = await fixture.createNamespace(`Conflict ${focus}${when}`, { ready: true });
     const agent = await fixture.createAgent(
       namespace.id,
       "Conflict focus Agent",
