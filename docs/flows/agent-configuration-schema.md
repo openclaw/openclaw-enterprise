@@ -125,7 +125,11 @@ for the other top-level values. It leaves out `channels` and `plugins`, which
 have their own Agent page tabs, and `$schema`. The **Section** select lists the
 sections by the `order` of their hints, then the sections without an `order`
 by label. `kindOf` selects the control from the schema shape
-of a setting. A shape without a control gets a JSON text box. The hints supply
+of a setting: a switch, a list of allowed values, a number, text, a list of
+values, named entries, a list of objects, or a nested group. These are the
+controls of OpenClaw's own Control UI. A shape without a control, and a text
+setting that holds a Secret reference or another object, gets an **Edit in
+JSON** button and the form does not write it. The hints supply
 `label`, `help`, `order`, `advanced`, `sensitive`, `placeholder`, and
 `docsUrl`; the form ignores other hint fields and shows a documentation link
 only for an `https` URL.
