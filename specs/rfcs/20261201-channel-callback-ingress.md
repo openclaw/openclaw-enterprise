@@ -20,8 +20,8 @@ author: miguelbranco80
 Some channel providers deliver messages by calling a public HTTPS address.
 Microsoft Teams is the first one that OCE supports. This RFC adds an optional
 method, `enablePublicListener()`, to the Channel Driver contract. A Driver that
-needs a callback declares the Gateway handler path and the native settings that
-the callback depends on. Kubernetes Compute publishes one exact route for
+needs a callback declares where its handler listens inside the Agent's Gateway
+and returns the Gateway configuration that the callback requires. Kubernetes Compute publishes one exact route for
 each Agent that enables such a provider, and contains no provider-specific
 callback code. The public listener, its hostname, certificate and peers come
 from the [Gateway routing domains RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072).
@@ -64,56 +64,49 @@ outbound traffic.
 
 ```ts
 interface ChannelPublicListener {
-  /** Path of the provider's handler on the Agent Gateway's main HTTP port. */
+  /** Gateway port of the provider's handler. Omitted: the main HTTP port. */
+  readonly port?: number;
+  /** Path of the provider's handler on that port. */
   readonly path: `/${string}`;
-  /** True when the provider authenticates with the Authorization header. */
-  readonly forwardAuthorization: boolean;
-  /** Native settings under channels.<provider> that Compute owns. */
-  readonly configuration: Readonly<Record<string, unknown>>;
+  /** The Agent's Configuration with the callback's settings applied. */
+  readonly configuration: OpenClawConfigurationDocument;
 }
 
 interface ChannelDriver {
-  enablePublicListener?(): ChannelPublicListener;
+  enablePublicListener?(
+    configuration: Readonly<OpenClawConfigurationDocument>,
+  ): ChannelPublicListener;
 }
 ```
 
-The method follows the rules of `enableRouting()`: it is deterministic, reads
-no credentials, and changes no infrastructure. Kubernetes Compute calls it at
-Configuration save, deployment admission, and preparation.
+The listener properties describe the provider's handler inside the Agent's
+Gateway, not the public address. The operator owns the public hostname and
+port, in Helm, so a Driver cannot know them. Kubernetes Compute reaches the
+Gateway through its Service, so the declaration carries no bind host.
 
-`configuration` lists the native settings that the callback depends on. Compute
-applies one rule to each declared setting, at any depth:
+The method is deterministic, reads no credentials, and changes no
+infrastructure, as `enableRouting()`. Kubernetes Compute calls it at
+Configuration save, deployment admission, and preparation, for each enabled
+provider whose Driver has the method.
 
-- When the Agent's Configuration omits the setting, Compute sets the declared
-  value in the deployed revision.
-- When the Configuration sets a different value, Compute refuses it at save and
-  at deployment.
-- A declared `null` means that the setting must be absent.
+The Driver returns the Agent's Configuration with its callback settings
+applied, as the Sandbox Driver's `configureAgent()` does. OCC validates the
+result and stores it in the Agent revision. The Driver throws
+`ConfigurationHarnessError`, which names the setting and never its value, for
+a Configuration that it cannot serve.
 
-Compute already owns native settings in this way for HTML previews.
+The Teams Driver omits `port` and returns `path: "/api/messages"`. It sets
+`channels.msteams.webhook.path` to that path and `legacyWebhook` to `false`,
+so that the handler stays on the main port. It refuses:
 
-The Teams Driver returns `path: "/api/messages"`, `forwardAuthorization: true`,
-and this configuration:
+- `channels.msteams.accounts` and `defaultAccount`, because the native runtime
+  applies an account's settings over the channel's and serves a named account
+  on another path;
+- a `cloud` other than `Public`, which selects another token issuer;
+- app and tenant IDs that are not literal GUIDs, because the Driver uses them
+  as written.
 
-```json
-{
-  "webhook": { "path": "/api/messages" },
-  "legacyWebhook": false,
-  "cloud": "Public",
-  "accounts": null,
-  "defaultAccount": null
-}
-```
-
-`webhook.path` and `legacyWebhook` keep the handler on the declared path and
-port. `cloud` selects the token issuer that the SDK trusts. The native Teams
-runtime applies an account's settings over the channel's, and serves a named
-account on another path, so the two `null` entries keep one bot on the declared
-path.
-
-Kubernetes Compute keeps no other Teams rule. The Teams Driver uses the app and
-tenant IDs as written, so its credential check refuses IDs that are not literal
-GUIDs before deployment starts.
+Kubernetes Compute keeps no Teams rule.
 
 ### Route
 
@@ -126,10 +119,10 @@ requires. Compute derives the rest:
 - It matches only `POST` at
   `/namespaces/<namespace-id>/agents/<agent-id>/channels/<provider>`.
 - It replaces the full path with the Driver's `path` and forwards to that
-  Agent's Gateway Service on its main HTTP port.
+  Agent's Gateway Service on the declared port.
 - It removes `cookie`, `forwarded`, `x-forwarded-for`, `x-api-key`, OCC trusted
-  identity and scope headers, and Tailscale identity headers. It removes
-  `authorization` unless the Driver declares `forwardAuthorization`.
+  identity and scope headers, and Tailscale identity headers. It keeps
+  `authorization`, which carries the provider's signed token.
 - It attaches a route-level SecurityPolicy without authentication fields, as
   the node and preview routes do, so that the OCC service key is not required
   on this route only.
@@ -145,13 +138,13 @@ token for the configured app, and refuses the request before Agent work
 starts. The full-path rewrite means that every admitted request reaches the
 Gateway on the declared path, whatever the caller sent.
 
-That holds only while the declared handler owns the path. In the pinned
-Gateway, the native hooks handler runs before plugin routes. It claims its
+That holds only while the declared handler owns the path. On the main port of
+the pinned Gateway, the native hooks handler runs before plugin routes. It claims its
 configured base path and every path under it, and authenticates with the hook
 token. Compute therefore refuses a Configuration with enabled native hooks
 whose base path is a declared callback path or a parent of it.
 
-Compute sets the declared values at each deployment. With Gateway managed mode
+The Driver's settings apply at each deployment. With Gateway managed mode
 off, a native administrator can edit the Gateway's writable configuration
 after deployment, as for Slack access settings. This RFC does not prevent that
 edit.
@@ -188,9 +181,9 @@ No changes.
   `ChannelPublicListener` type to the
   [shared interface](../../packages/contracts/src/drivers/channel/index.ts).
   Existing Drivers need no change.
-- **Kubernetes Compute required behavior:** publish and remove the callback
-  route, apply the declared configuration, and refuse the conflicts described
-  above, for every installed Channel Driver that declares a callback.
+- **Kubernetes Compute required behavior:** for every installed Channel Driver
+  that declares a callback, publish and remove the route, deploy the returned
+  configuration, and refuse an overlapping native hook path.
 - **Kubernetes Compute configuration:** no changes in this RFC. The `channels`
   hostname comes from the Gateway routing domains RFC.
 
@@ -212,9 +205,9 @@ adds no listener, Helm values, or Compute setting.
 - **AC-3 — Provider neutrality:** A Slack Agent gets no public route. The Teams
   route comes only from the Teams Driver's declaration. Verify with Slack-only,
   Teams-only, and combined Agents on a real cluster.
-- **AC-4 — Owned settings:** Compute sets an omitted declared setting, and
-  refuses a conflicting one, a forbidden key, and an overlapping native hook
-  path, at save and at deployment. Verify through the Configuration API and
+- **AC-4 — Configuration:** The deployed revision has the Driver's callback
+  settings. A Configuration that the Driver refuses, or one with an overlapping
+  native hook path, is refused at save and at deployment. Verify through the Configuration API and
   Kubernetes Compute integration tests.
 - **AC-5 — Lifecycle:** Disabling the provider, stopping, or deleting the Agent
   removes the route. Verify with the real Compute worker on a cluster.
@@ -231,12 +224,11 @@ A token from another tenant is not yet tested against the Teams SDK check.
   knowledge in the Driver, and keeps Compute provider-neutral.
 - **Provider code in Kubernetes Compute.** Each provider with a callback adds
   Compute code. Rejected.
-- **The Driver returns the public hostname or listener port.** The operator
-  owns both, in Helm. A Driver that returned them could not be correct for
-  every installation. Not proposed.
-- **A port in the declaration.** The pinned Teams plugin serves its callback
-  on the Gateway's main HTTP port, and its separate-port listener is a legacy
-  mode. No supported provider needs its own port. Not proposed.
+- **The Driver returns the public hostname or port.** The operator owns both,
+  in Helm. A Driver cannot be correct for every installation. Rejected.
+- **A table of settings that Compute enforces.** Compute would need a new
+  generic rule. Drivers already transform and refuse configuration through
+  methods. Rejected.
 - **A separate `channels` listener.** It adds a second certificate and peer
   list beside the preview listener. Rejected.
 
