@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
 updated: 2026-12-03
-last_updated_session: authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f
+last_updated_session: authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719
 ---
 
 # How OCC saves a connection template
@@ -12,7 +12,7 @@ An Installation administrator saves a Static or OAuth template. When a user conn
 
 ## Entry Points
 
-- An Installation administrator manages templates in **Credentials → Connection templates** or through the Connection Template API, and registers clients and their allowed token URLs in **Credential clients**. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
+- Installation administrators manage templates under **Credentials → Connection templates** or through the API. `apps/controller/src/console/connection-templates.mts:renderConnectionTemplates` and `apps/controller/src/http/connection-templates.ts:connectionTemplateHandlers`
 - A signed-in user with `credential_source:create` in the Namespace starts consent with an available OAuth template. The provider redirects to the saved callback. `packages/occ/src/oauth-consent.ts:startNamespaceConnection`
 
 ## Flow
@@ -82,14 +82,17 @@ distinct path. OCC rejects collisions between different endpoint combinations.
 `apps/controller/src/http/connection-templates.ts:withConnectionCallback`
 returns `current.redirectUri` when the OAuth version is configured and OCC
 has a public origin. **Setup required** means `current.configured` is false.
-Review and save the full settings, including for the installed Google starter.
-**Public origin required** means settings are saved and the operator must
-configure the origin. If the Console cannot confirm the saved version, close
-the editor and check the catalog before continuing registration.
+Review and save the template. **Public origin required** means the operator
+must configure the origin. If the save is uncertain, check the catalog.
 
 <a id="2-register-and-maintain-the-oauth-client"></a>
 
 ### 2. Register and maintain a credential client
+
+**Register client** copies the issuer and token URL from any OAuth template,
+including the Google starter before setup. Administrators can also enter
+these values under **Credential clients**. The Console sends no template ID.
+Registration leaves the template unchanged.
 
 `packages/occ/src/credential-client-administration.ts:createCredentialClient` and `packages/occ/src/state/postgres-credential-clients.ts:postgresCredentialClients`
 
@@ -235,6 +238,10 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-03 23:10: Explain how an OAuth template can supply client settings before its callback is available. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - ebbe548d4d22620251cc2ed45d4e88c20ab607df)
+
+- 2026-12-03 20:43: Move OAuth client registration to the saved template row. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - b206e5f876e875be91186b0f9afd6b0134dcb260)
 
 - 2026-12-03 05:08: Shorten the template and client setup trace. (authoring-run/d2fa93b2-ea46-4229-a35b-9e2937bedc9f - 7059d4f6eb5f5099bcab798e863b2bbb54b1fd0d)
 
