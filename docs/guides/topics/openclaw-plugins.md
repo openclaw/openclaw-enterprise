@@ -53,6 +53,18 @@ the Agent access transactionally when saving an eligible selection.
 
 On a saved Agent, **Try again**, changing the account, or saving the selection stops an earlier attachment if Console hasn't sent the update yet. The account itself may already be in the list. If Console couldn't confirm an update it sent, check the Agent's saved selection before trying again.
 
+For Gmail list access only, use a manual Google OAuth Template with
+`https://www.googleapis.com/auth/gmail.readonly`. Restrict the destination to
+`gmail.googleapis.com`, port `443`, method `GET` and exact path
+`/gmail/v1/users/me/messages`. To also read messages by ID, use
+`/gmail/v1/users/me/messages/**`. This permits all GET descendants, including
+attachments. Set the method to `GET` explicitly. Omitting methods can also
+admit writes such as sending a message. With OpenShell TokenService, configure
+[operator access for confidential OAuth](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+before you register a Client and connect the account.
+Review [what the proxy enforces](../../reference/drivers/openclaw-plugin.md#google-workspace-requests)
+before granting access.
+
 Google Workspace executes `gog` on the dedicated worker. Slack connects to its reviewed MCP endpoint. Neither Plugin needs its account's real token in Gateway configuration.
 
 ## Select MCP tools
@@ -71,13 +83,13 @@ If an active revision exists and either it or the saved draft uses managed crede
 <a id="attach-to-the-agent"></a>
 <a id="verify-google-workspace-cli"></a>
 
-For Google Workspace, ask the Agent to run `gog --version`, then list one Gmail message ID with the reviewed `gmail.users.messages.list` operation:
+For Google Workspace, ask the Agent to run `gog --version`, then request only the size estimate from Gmail:
 
 ```sh
-gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1}'
+gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1,"fields":"resultSizeEstimate"}'
 ```
 
-The version check proves CLI installation; a successful API result proves credentialed access. The Source must permit the Gmail messages-list endpoint and have a compatible Gmail scope.
+Check the tool result for a successful list response. An empty mailbox is valid. The version check alone only verifies installation. If you granted the subtree, verify a separate read with `gmail.users.messages.get` on a test message. Request only the fields you need.
 
 <a id="verify-slack-mcp"></a>
 

@@ -119,7 +119,10 @@ Create a Template with `POST /connection-templates`. Choose a setup method.
   issuer's endpoints and records the issuer, resource and exact server URL.
   Register the Client separately even if discovery reports a registration endpoint.
 
-OpenShell treats GET as also allowing HEAD. On OpenShell, a Static Template or a manual OAuth Template with `methods` that permits GET for a Plugin must also permit HEAD for the same host, port and path, or deployment is refused.
+OpenShell normally includes HEAD in a GET rule. For a GET-only Plugin credential
+route, OCC adds an explicit HEAD denial and checks the effective policy. You can
+limit the Template to GET. A Template cannot add a method to the Plugin's
+reviewed requests.
 
 Use `GET /connection-templates` to list Templates and
 `GET /connection-templates/{connectionTemplateId}` to read one. Use

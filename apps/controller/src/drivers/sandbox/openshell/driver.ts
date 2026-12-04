@@ -3,7 +3,10 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
-import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
+import {
+  reduceStagedCredentialPolicy,
+  stagedCredentialPolicies,
+} from "./staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
@@ -13,7 +16,6 @@ import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellBindingProviderName,
-  openShellNetworksOverlappingCredentialPath,
 } from "./credential-policy.ts";
 
 import { compileOpenShellBoundGitRule } from "./git-network-policy.ts";
@@ -27,10 +29,7 @@ import {
   ensureNamespaceGatewayIdentity,
   namespaceGatewayExists,
 } from "./namespace-gateway.ts";
-import {
-  managedCredentialAliasesEnvironment,
-  managedCredentialEnvironment,
-} from "./plugin-runtime.ts";
+import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
@@ -63,26 +62,17 @@ import {
   type ErrorDetail,
 } from "@openclaw-enterprise/contracts";
 import {
-  assertPluginNetworkInspection,
-  assertPluginRequestPolicy,
-  googleRequestPolicyFromSandbox,
-  openShellPluginPolicy,
-  verifyPluginRequestGuard,
-  verifyManagedPluginRegistration,
-} from "./plugin-policy.ts";
-import {
   assertNoManagedMcpRouteOverlap,
   managedMcpNetwork,
   openShellManagedMcpPolicies,
   verifyManagedMcpPolicy,
 } from "./managed-mcp-policy.ts";
 import {
-  managedCredentialBinding,
+  managedCliCredentialBindings,
   managedMcpCredentialBinding,
   managedMcpInstalls,
   managedInstallsForReleases,
 } from "../../plugin/managed-catalog.ts";
-import { managedGoogleInstall } from "../../plugin/google-workspace/install.ts";
 import { openShellLogDecisions } from "./log-decisions.ts";
 import { qualifyOpenShellCodexArtifactRules } from "./codex-artifacts.ts";
 import {
@@ -94,7 +84,6 @@ import {
 import {
   AGENT_POLICY_PREFIX,
   openShellAgentNetworkRules,
-  openShellNetworkRouteMayOverlap,
   openShellPolicyCandidate,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -261,8 +250,6 @@ export interface OpenShellSandboxDriverOptions {
   readonly integrationMode?: "service" | "legacy";
   /** Legacy workspace resources and readiness policy; the `openshell` Backend owns the gateway connection. */
   readonly gateway: {
-    /** Exact HTTPS endpoint of the registered OCE request guard. */
-    readonly managedPluginMiddleware?: string;
     readonly operatorNamespaceLabels?: Readonly<Record<string, string>>;
     readonly readiness?: {
       readonly serviceName: string;
@@ -2482,7 +2469,6 @@ function sandboxSpec(
   providerEnvironment: ReadonlySet<string> = new Set(),
   workspaceNodeBinding?: WorkspaceNodeBinding,
   egressPolicy?: Readonly<Record<string, unknown>>,
-  plugin?: ReturnType<typeof openShellPluginPolicy>,
   mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
 ) {
   const dataMount = sandboxDataMount(options, requirements);
@@ -2525,7 +2511,6 @@ function sandboxSpec(
     providerEnvironment,
     workspaceNodeBinding,
     egressPolicy,
-    plugin,
     mcpPolicies,
   );
 }
@@ -2551,20 +2536,10 @@ function sandboxLaunchSpec(
   providerEnvironment: ReadonlySet<string> = new Set(),
   workspaceNodeBinding?: WorkspaceNodeBinding,
   egressPolicy?: Readonly<Record<string, unknown>>,
-  plugin?: ReturnType<typeof openShellPluginPolicy>,
   mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
 ) {
   const defaults = revision.sandboxPolicy?.defaults ?? networkPolicies(options);
   const additions = openShellAgentNetworkRules(revision.sandboxPolicy?.additions ?? []);
-  if (plugin) {
-    assertPluginNetworkInspection(defaults, plugin.hosts);
-    assertPluginNetworkInspection(additions, plugin.hosts);
-    if (Object.hasOwn(defaults, "oce-google-requests")) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "The Google plugin network rule name is reserved.",
-      );
-    }
-  }
   for (const { install } of mcpPolicies) {
     assertNoManagedMcpRouteOverlap(defaults, install);
     assertNoManagedMcpRouteOverlap(additions, install);
@@ -2580,7 +2555,6 @@ function sandboxLaunchSpec(
         layout.harnessHome,
       ),
       ...layout.environment,
-      ...(plugin && { [managedCredentialEnvironment]: plugin.environment }),
     },
     template: {
       image: requirements.image,
@@ -2601,15 +2575,11 @@ function sandboxLaunchSpec(
         run_as_user: options.policy.process.runAsUser,
         run_as_group: options.policy.process.runAsGroup,
       },
-      // Never both: openShellPluginPolicy refuses a managed plugin with repository credentials,
-      // proxy wiring or an egress plan, so these two maps never meet.
       ...(egressPolicy && { network_middlewares: egressPolicy.network_middlewares }),
-      ...(plugin && { network_middlewares: plugin.middlewares }),
       network_policies: {
         // A protected execution keeps the exact policy and model attachment verified before provisioning.
         ...(egressPolicy ? asRecord(egressPolicy.network_policies) : defaults),
         ...(egressPolicy ? {} : additions),
-        ...plugin?.networks,
         ...Object.fromEntries(mcpPolicies.map(({ network }) => [network.name, network])),
         ...(runtimeProvider === undefined || workspaceNodeBinding === undefined
           ? {}
@@ -2681,7 +2651,6 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
   for (const key of Object.keys(options.gateway)) {
     if (
       ![
-        "managedPluginMiddleware",
         "operatorNamespaceLabels",
         "readiness",
         "operatorWorkspaceResources",
@@ -2691,22 +2660,6 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
     ) {
       throw new OpenShellSandboxConfigurationFailure(
         `OpenShell gateway option ${key} belongs to the openshell Backend or is unsupported.`,
-      );
-    }
-  }
-  if (options.gateway.managedPluginMiddleware !== undefined) {
-    const endpoint = URL.parse(options.gateway.managedPluginMiddleware);
-    if (
-      !endpoint ||
-      endpoint.protocol !== "https:" ||
-      endpoint.username ||
-      endpoint.password ||
-      endpoint.pathname !== "/" ||
-      endpoint.search ||
-      endpoint.hash
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "OpenShell managedPluginMiddleware must be the HTTPS origin of the registered OCE plugin request guard.",
       );
     }
   }
@@ -2845,7 +2798,6 @@ export const configurationSchema = Object.freeze({
       type: "object",
       additionalProperties: false,
       properties: {
-        managedPluginMiddleware: { type: "string", pattern: "^https://" },
         operatorNamespaceLabels: { type: "object", writeOnly: true },
         operatorWorkspaceResources: { type: "array", writeOnly: true },
         namespaceGatewayResources: { type: "array", writeOnly: true },
@@ -3712,26 +3664,28 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const preparedProjections = projections.map(
       ({ bindingRef, environment, placeholder, account }) => {
         const binding = bindings.find((candidate) => candidate.bindingRef === bindingRef)!;
-        const runtimeEnvironment =
+        const nativeEnvironment =
           this.nativeSourceOwner &&
           binding.consumer.kind !== "repository" &&
           placeholder.kind === "runtime"
             ? openShellSourceCredentialEnvironment(binding.sourceRef.id)
             : undefined;
-        if (runtimeEnvironment !== undefined && projectionEnvironments.has(runtimeEnvironment)) {
+        if (nativeEnvironment !== undefined && projectionEnvironments.has(nativeEnvironment)) {
           throw new OpenShellSandboxConfigurationFailure(
             "The staged Harness projection conflicts with native custody.",
           );
         }
+        // The supervisor records the admitted Plugin key even when the Provider uses
+        // the Plugin's own environment name. The worker checks this map before forwarding.
+        const plugin = binding.consumer.kind === "plugin";
+        const runtimeEnvironment = nativeEnvironment ?? (plugin ? environment : undefined);
         return {
           bindingRef,
           environment,
           placeholder,
           ...(account === undefined ? {} : { account }),
           ...(runtimeEnvironment === undefined ? {} : { runtimeEnvironment }),
-          ...(runtimeEnvironment !== undefined && binding.consumer.kind === "plugin"
-            ? { plugin: true }
-            : {}),
+          ...(plugin && { plugin: true }),
           ...(binding.consumer.kind === "credential_source" ? { direct: true } : {}),
         };
       },
@@ -3920,16 +3874,11 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     if (staged && context.requirements.credentialAttachments.length > 0) {
       credentialPolicyFailure();
     }
-    const plugin = staged
-      ? undefined
-      : openShellPluginPolicy(
-          context.revision,
-          context.requirements,
-          this.options.gateway.managedPluginMiddleware,
-          this.options.providers ?? [],
-        );
-    if (plugin) {
-      await verifyManagedPluginRegistration(client, context.signal);
+    if (!staged && managedCliCredentialBindings(context.revision.plugins?.plugins).length) {
+      throw new SandboxRevisionUnsupportedError(
+        "SANDBOX_HARNESS_UNSUPPORTED",
+        "A managed CLI account requires staged Credential Proxy delivery.",
+      );
     }
     const mcpPolicies = staged
       ? []
@@ -3989,18 +3938,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "OpenShell Git cannot share the protected execution proxy profile.",
       );
     }
-    const checkEffectivePolicy = async () => {
-      const config =
-        plugin || mcpPolicies.length
-          ? await client.getSandboxConfig?.(workspace, sandbox.resourceName, context.signal)
-          : undefined;
-      if (plugin) {
-        verifyPluginRequestGuard(config, plugin, workspace);
-      }
-      for (const policy of mcpPolicies) {
-        verifyManagedMcpPolicy(config, policy, workspace);
-      }
-    };
     const exposed = exposesHarnessPort(context.requirements, codex);
     if (exposed) {
       harnessTransportVerifier(context.requirements);
@@ -4046,7 +3983,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       WORKSPACE_NODE_SETUP_ENVIRONMENT,
       WORKSPACE_NODE_CA_ENVIRONMENT,
       CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
-      managedCredentialEnvironment,
       managedCredentialAliasesEnvironment,
       ...(!codex
         ? managedInstallsForReleases(context.revision.plugins?.importedReleases).flatMap(
@@ -4069,7 +4005,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       providerEnvironment,
       runtimeCredentialMaterial.binding,
       egressPolicy,
-      plugin,
       mcpPolicies,
     );
     let spec = launchSpec;
@@ -4100,7 +4035,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         providerEnvironment,
         runtimeCredentialMaterial.binding,
         egressPolicy,
-        plugin,
         mcpPolicies,
       );
       spec = {
@@ -4238,10 +4172,18 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       result,
       create,
       git?.existingSandboxId,
-      plugin,
       mcpPolicies,
     );
-    await checkEffectivePolicy();
+    if (mcpPolicies.length) {
+      const config = await client.getSandboxConfig?.(
+        workspace,
+        sandbox.resourceName,
+        context.signal,
+      );
+      for (const policy of mcpPolicies) {
+        verifyManagedMcpPolicy(config, policy, workspace);
+      }
+    }
     if (!staged) {
       await this.initializeWorkspace(context, reconciled, client);
     }
@@ -4254,7 +4196,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     providerEnvironment: ReadonlySet<string>,
     binding?: WorkspaceNodeBinding,
     egressPolicy?: Readonly<Record<string, unknown>>,
-    plugin?: ReturnType<typeof openShellPluginPolicy>,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
   ) {
     return sandboxSpec(
@@ -4265,7 +4206,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       providerEnvironment,
       binding,
       egressPolicy,
-      plugin,
       mcpPolicies,
     );
   }
@@ -4276,7 +4216,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     providerEnvironment: ReadonlySet<string>,
     binding: WorkspaceNodeBinding | undefined,
     layout: OpenShellHarnessLayout,
-    plugin?: ReturnType<typeof openShellPluginPolicy>,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
   ) {
     return sandboxLaunchSpec(
@@ -4290,7 +4229,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       context.revision.egressPlan === undefined
         ? undefined
         : protectedEgressPolicy(this.options, context.requirements, context.revision),
-      plugin,
       mcpPolicies,
     );
   }
@@ -4329,7 +4267,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       readonly spec: ReturnType<OpenShellSandboxDriver["harnessSpec"]>;
     },
     existingSandboxId?: string,
-    plugin?: ReturnType<typeof openShellPluginPolicy>,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
   ): Promise<SandboxResourceRef> {
     const client = this.gatewayClientForNamespace(sandbox.namespaceName);
@@ -4432,29 +4369,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         );
       }
     }
-    // DetachSandboxProvider removes the provider, but keeps the Sandbox's original launch
-    // environment and policy. A replacement is created above without either plugin setting.
     let expectedSpec = create.spec;
-    if (
-      !plugin &&
-      managedCredentialBinding(context.revision.plugins?.plugins, managedGoogleInstall)
-    ) {
-      const previous = googleRequestPolicyFromSandbox(existing.spec?.policy);
-      if (previous) {
-        expectedSpec = {
-          ...expectedSpec,
-          environment: {
-            ...expectedSpec.environment,
-            [managedCredentialEnvironment]: previous.environment,
-          },
-          policy: {
-            ...expectedSpec.policy,
-            network_middlewares: previous.middlewares,
-            network_policies: { ...expectedSpec.policy.network_policies, ...previous.networks },
-          },
-        };
-      }
-    }
     const previousMcpRules = asRecord(asRecord(existing.spec?.policy)?.network_policies);
     for (const install of managedMcpInstalls) {
       // Native detach preserves the original launch policy. Reconstruct it from the revision.
@@ -5625,10 +5540,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       undefined,
       this.nativeSourceOwner,
     ).credentialRoutes;
-    const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
-    if (selected.length === 0) {
-      throw new OpenShellSandboxConfigurationFailure("The staged credential binding has no route.");
-    }
     const { client, request, sandbox } = await this.policyTarget(context);
     if (sandbox.id !== sandboxId) {
       throw new OpenShellSandboxConfigurationFailure(
@@ -5652,76 +5563,16 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       undefined,
       this.nativeSourceOwner,
     ).admitted;
-    const admittedNetworks = asRecord(admitted.network_policies);
     const current = await client.getPolicyStatus(request, context.signal);
-    const currentNetworks = asRecord(asRecord(current.policy)?.network_policies);
-    if (!admittedNetworks || !currentNetworks) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The current staged Sandbox policy is unavailable.",
-      );
-    }
     if (current.state !== "POLICY_STATUS_LOADED" || current.activeVersion !== current.version) {
       throw new DependencyUnavailableError("The current staged Sandbox policy is not loaded.");
     }
-    const removable = new Map<string, string>();
-    for (const [name, value] of Object.entries(admittedNetworks)) {
-      const rule = asRecord(value);
-      const endpoints = rule?.endpoints;
-      if (!Array.isArray(endpoints) || endpoints.length !== 1) {
-        continue;
-      }
-      const provider = asRecord(asRecord(endpoints[0])?.credential_binding)?.provider;
-      const route = routes.find(
-        (candidate) =>
-          candidate.provider === provider &&
-          candidate.endpointPath === asRecord(endpoints[0])?.path &&
-          candidate.host === asRecord(endpoints[0])?.host &&
-          sameOpenShellPolicy(rule?.binaries, [{ path: candidate.binary }]) &&
-          sameOpenShellPolicy(asRecord(endpoints[0])?.ports, [candidate.port]),
-      );
-      if (route) {
-        removable.set(name, route.binding.bindingRef);
-      }
-    }
-    if (
-      removable.size !== routes.length ||
-      [...removable.values()].filter((ref) => ref === bindingRef).length !== selected.length
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The admitted staged credential routes differ from the revision.",
-      );
-    }
-    const retained = Object.fromEntries(
-      Object.entries(admittedNetworks).filter(([name]) => Object.hasOwn(currentNetworks, name)),
+    const { reduced, overlapsSelected } = reduceStagedCredentialPolicy(
+      admitted,
+      current.policy,
+      routes,
+      bindingRef,
     );
-    if (
-      Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !removable.has(name),
-      ) ||
-      !sameOpenShellPolicy(current.policy, { ...admitted, network_policies: retained })
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The current Sandbox policy differs from the admitted credential routes.",
-      );
-    }
-    const reduced = {
-      ...admitted,
-      network_policies: Object.fromEntries(
-        Object.entries(currentNetworks).filter(([name]) => removable.get(name) !== bindingRef),
-      ),
-    };
-    const overlapsSelected = (networks: Record<string, unknown>) =>
-      selected.some((route) =>
-        openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
-          route,
-        ),
-      );
-    if (overlapsSelected(reduced.network_policies)) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The reduced Sandbox policy still permits the selected credential path.",
-      );
-    }
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!sandbox.resourceVersion) {
         throw new DependencyUnavailableError("The staged Sandbox resource version is unavailable.");
@@ -5768,7 +5619,18 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     baseline: Readonly<Record<string, unknown>>,
     snapshot: SandboxPolicySnapshot,
   ) {
+    // A retained Sandbox can still carry the retired middleware. Never extend that policy.
+    if (Object.hasOwn(asRecord(baseline.network_middlewares) ?? {}, "oce-plugin-requests")) {
+      throw new SandboxNetworkPolicyConflictError(
+        "This Sandbox uses the retired Plugin request guard. Deploy a new revision.",
+      );
+    }
     if (revision.executionAdmission.mode !== "standalone" || !revision.credentialDeployment) {
+      if (managedCliCredentialBindings(revision.plugins?.plugins).length) {
+        throw new SandboxNetworkPolicyConflictError(
+          "A managed CLI account requires staged Credential Proxy delivery.",
+        );
+      }
       return undefined;
     }
     const attached = stagedAttachedBindings(revision, sandbox, this.nativeSourceOwner);
@@ -5894,24 +5756,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure("A required staged model Provider is absent.");
     }
     const candidate = attached?.admitted ?? openShellPolicyCandidate(baseline, input.snapshot);
-    const plugin = googleRequestPolicyFromSandbox(baseline);
-    if (plugin) {
-      assertPluginRequestPolicy(candidate, plugin);
-    } else {
-      const binding = managedCredentialBinding(
-        context.revision.plugins?.plugins,
-        managedGoogleInstall,
-      );
-      if (
-        binding &&
-        Array.isArray(sandbox.spec?.providers) &&
-        sandbox.spec.providers.includes(openShellProviderName(binding.sourceId))
-      ) {
-        throw new SandboxNetworkPolicyConflictError(
-          "The attached Google account requires its admitted request guard.",
-        );
-      }
-    }
     const baselineRules = asRecord(baseline.network_policies);
     for (const install of managedMcpInstalls) {
       const binding = managedMcpCredentialBinding(context.revision.plugins?.plugins, install);

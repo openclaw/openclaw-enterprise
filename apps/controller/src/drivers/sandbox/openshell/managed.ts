@@ -41,7 +41,6 @@ import {
   type OpenShellPolicyRequest,
 } from "../../../backends/openshell/gateway-client.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
-import type { openShellPluginPolicy } from "./plugin-policy.ts";
 import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
@@ -178,7 +177,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     providerEnvironment: ReadonlySet<string>,
     binding?: WorkspaceNodeBinding,
     _egressPolicy?: Readonly<Record<string, unknown>>,
-    plugin?: ReturnType<typeof openShellPluginPolicy>,
     mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
   ) {
     if (
@@ -271,7 +269,6 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
           ],
         },
       },
-      plugin,
       mcpPolicies,
     );
   }

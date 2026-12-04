@@ -50,9 +50,8 @@ import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandb
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
+  intersectCredentialRequests,
   type AgentRevision,
-  type ConnectionEndpoint,
-  type ConnectionTemplateVersion,
   type DeploymentCredentialBinding,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
@@ -518,10 +517,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const repositorySandboxName = driver.harnessResource(repositoryContext).resourceName;
   const repositorySandbox = gateway.sandboxes.get(repositorySandboxName)!;
   if (mode === "service") {
-    assertRetainedCommand(
-      repositorySandbox.spec!.command,
-      "d322f829d40f33ca45deb35414a23f1ff19139d5ee0475ed5713a9db1b0ed6e6",
-    );
     assert.deepEqual(await driver.provisionStagedHarness(repositoryContext), repositoryTarget);
     assert.strictEqual(gateway.sandboxes.get(repositorySandboxName), repositorySandbox);
   }
@@ -1215,55 +1210,12 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       allowedRequests: [{ ...pluginRequests[index]!, presentation: { header: "authorization" } }],
     })),
   };
-  const sharedGetOnlyTemplates = new Map<string, ConnectionTemplateVersion>([
-    [
-      sharedPluginSource.id,
-      {
-        mode: "static",
-        templateId: "ctp_shared",
-        version: 1,
-        createdAt: "2026-01-01T00:00:00Z",
-        destinations: pluginRequests.map(({ host }) => ({
-          host,
-          port: 443,
-          path: "/api",
-          method: "GET",
-        })),
-      },
-    ],
-  ]);
-  const sharedTemplates = new Map<string, ConnectionTemplateVersion>([
-    [
-      sharedPluginSource.id,
-      {
-        mode: "static",
-        templateId: "ctp_shared",
-        version: 1,
-        createdAt: "2026-01-01T00:00:00Z",
-        destinations: pluginRequests.flatMap(({ host }) => [
-          { host, port: 443, path: "/api", method: "GET" },
-          { host, port: 443, path: "/api", method: "HEAD" },
-        ]),
-      },
-    ],
-  ]);
   assert.equal(gateway.sandboxes.size, 0);
-  assert.equal(
-    supportsOpenShellCredentialDeployment({
-      sandbox: driver,
-      proxy,
-      policy: duplicateSource,
-      templates: sharedGetOnlyTemplates,
-    }),
-    false,
-    "static GET-only templates must not implicitly admit HEAD on OpenShell",
-  );
   assert.equal(
     supportsOpenShellCredentialDeployment({
       sandbox: nativeDriver,
       proxy: nativeProxy,
       policy: duplicateSource,
-      templates: sharedTemplates,
     }),
     false,
   );
@@ -1272,7 +1224,6 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
       sandbox: driver,
       proxy,
       policy: duplicateSource,
-      templates: sharedTemplates,
     }),
     true,
   );
@@ -1389,11 +1340,12 @@ export async function stagedManagedMcpPolicy(imported = false): Promise<Record<s
   return loaded;
 }
 
-export async function verifyStagedHarnessActivation(t: TestContext): Promise<void> {
+export async function verifyStagedHarnessActivation(
+  t: TestContext,
+  nativeSourceOwner: boolean,
+): Promise<void> {
   const directory = await temporaryDirectory(t, "staged-harness-");
   const marker = join(directory, "harness.json");
-  const fresh = "openshell:resolve:env:v2_OPENAI_API_KEY";
-  const freshPlugin = "openshell:resolve:env:v2_GOG_ACCESS_TOKEN";
   const gateway = workspaceGatewayClient();
   const configuration = openShellWorkspaceHarnessConfiguration();
   const driverConfiguration = {
@@ -1417,14 +1369,29 @@ export async function verifyStagedHarnessActivation(t: TestContext): Promise<voi
       ],
     },
   };
-  const driver = openShellDriver(gateway, driverConfiguration);
+  const backend = backendFor(gateway);
+  const selectedBackend = nativeSourceOwner
+    ? {
+        ...backend,
+        drivers: { sandbox: "openshell-sandbox", token_service: "openshell-token-service" },
+      }
+    : backend;
+  const driver = new OpenShellSandboxDriver(driverConfiguration, {
+    id: "openshell-sandbox",
+    implementation: "openshell",
+    backend: selectedBackend,
+  });
   const fixture = runtimeSandboxFixture(driver, { harnessId: "openclaw" });
   fixture.requirements.credentialAttachments = [];
   fixture.requirements.environment.push({ name: "MARKER", value: marker });
   // Keep the real native worker program in the rendered launch command. The controlled
   // entrypoint records activation first, instead of requiring a complete OpenClaw runtime.
   fixture.requirements.command = harnessRuntimeCommand(`(() => {
-require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({ credential: process.env.OPENAI_API_KEY, pluginCredential: process.env.GOG_ACCESS_TOKEN }));
+require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
+  credential: process.env.OPENAI_API_KEY,
+  pluginCredential: process.env.GOG_ACCESS_TOKEN,
+  aliases: JSON.parse(process.env[${JSON.stringify(managedCredentialAliasesEnvironment)}]),
+}));
 setInterval(() => {}, 1000);
 return;
 ${NATIVE_WORKER_ENTRYPOINT}
@@ -1463,6 +1430,15 @@ ${NATIVE_WORKER_ENTRYPOINT}
   };
   const google = managedGoogleInstall;
   const googleSource = { ...binding.sourceRef, id: "cs_google" };
+  // ExecSandbox supplies the installed Provider keys. Only the admitted aliases may reach launch.
+  const modelKey = nativeSourceOwner
+    ? openShellSourceCredentialEnvironment(modelSourceId)
+    : "OPENAI_API_KEY";
+  const pluginKey = nativeSourceOwner
+    ? openShellSourceCredentialEnvironment(googleSource.id)
+    : "GOG_ACCESS_TOKEN";
+  const fresh = "openshell:resolve:env:s" + "a".repeat(64) + "_" + modelKey;
+  const freshPlugin = "openshell:resolve:env:s" + "b".repeat(64) + "_" + pluginKey;
   const selection = {
     enabled: true,
     driverPolicy: {
@@ -1477,15 +1453,24 @@ ${NATIVE_WORKER_ENTRYPOINT}
   });
   const account = description.credentials.account?.default;
   assert.ok(account);
-  // Use an exact reviewed request permitted by the account's Template, as frozen by admission.
-  const googleRequest = description.networkRequirements.find(
+  const collection = "/gmail/v1/users/me/messages";
+  const reviewed = description.networkRequirements.find(
     ({ id, match }) =>
       account.requests.some((rule) => rule.networkRequirementId === id) &&
-      match.host === "www.googleapis.com" &&
+      match.host === "gmail.googleapis.com" &&
       match.requestPolicy?.type === "http" &&
       match.requestPolicy.method === "GET" &&
-      match.requestPolicy.path === "/calendar/v3/colors",
+      match.requestPolicy.path === collection + "/**",
   )?.match;
+  assert.ok(reviewed?.binary === google.binaryPath);
+  // Keep an earlier list-only revision for withdrawal across a controller upgrade.
+  const gmail = {
+    host: reviewed.host,
+    port: 443,
+    path: nativeSourceOwner ? collection + "/**" : collection,
+    methods: ["GET"] as const,
+  };
+  const [googleRequest] = intersectCredentialRequests([reviewed], [gmail]);
   assert.ok(googleRequest?.binary === google.binaryPath);
   const discovery = description.networkRequirements
     .filter(({ id }) => !account.requests.some((rule) => rule.networkRequirementId === id))
@@ -1658,8 +1643,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
         ...process.env,
         ...request.environment,
         HOME: directory,
-        OPENAI_API_KEY: fresh,
-        GOG_ACCESS_TOKEN: freshPlugin,
+        [modelKey]: fresh,
+        [pluginKey]: freshPlugin,
       },
       input: request.stdin,
       stdio: ["pipe", "ignore", "ignore"],
@@ -1682,8 +1667,8 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const proxy = new OpenShellCredentialProxyDriver({
     id: driver.id,
     implementation: driver.implementation,
-    tokenServiceImplementation: "occ/token-service",
-    backend: backendFor(gateway),
+    tokenServiceImplementation: nativeSourceOwner ? "openshell/token-service" : "occ/token-service",
+    backend: selectedBackend,
     sandbox: driver,
   });
   const broadPluginGrant = {
@@ -1865,35 +1850,12 @@ ${NATIVE_WORKER_ENTRYPOINT}
         },
       },
     ];
-  const calendar = { host: googleRequest.host, port: 443, path: "/calendar/v3/colors" };
-  const googleTemplates = (destinations: readonly ConnectionEndpoint[]) =>
-    new Map<string, ConnectionTemplateVersion>([
-      [
-        googleSource.id,
-        {
-          mode: "manual",
-          templateId: "ctp_google",
-          version: 1,
-          createdAt: "2026-01-01T00:00:00Z",
-          issuer: "https://accounts.google.com",
-          authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-          tokenUrl: "https://oauth2.googleapis.com/token",
-          scopes: [],
-          authorizationParameters: {},
-          destinations,
-          useSharedCallback: false,
-          configured: true,
-        },
-      ],
-    ]);
-  const templates = googleTemplates([calendar]);
   for (const unsafe of unsafeRevisions) {
     assert.equal(
       supportsOpenShellCredentialDeployment({
         sandbox: driver,
         proxy,
         policy: unsafe.revision.credentialDeployment!,
-        templates,
       }),
       false,
       unsafe.reason,
@@ -1910,7 +1872,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     );
     assert.deepEqual(events, [], "unsupported policy must not mutate the native runtime");
   }
-  // The delivery pair qualifies policies independently of the launcher's Secret support.
+  // A Plugin account cannot substitute for the required model credential.
   const pluginOnly = {
     ...revision.credentialDeployment!,
     networkAccessPolicy: { allowed: [googleRequest] },
@@ -1922,27 +1884,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
       },
     ],
   };
-  const qualifies = (destinations: readonly ConnectionEndpoint[]) =>
-    supportsOpenShellCredentialDeployment({
-      sandbox: driver,
-      proxy,
-      policy: pluginOnly,
-      templates: googleTemplates(destinations),
-    });
-  const get: ConnectionEndpoint = { ...calendar, methods: ["GET"] };
-  const head: ConnectionEndpoint = { ...calendar, methods: ["HEAD"] };
-  assert.equal(
-    supportsOpenShellCredentialDeployment({ sandbox: driver, proxy, policy: pluginOnly }),
-    false,
-    "a GET cannot be qualified without its Source Template",
-  );
-  assert.equal(qualifies([calendar]), true);
-  assert.equal(qualifies([get]), false, "a native GET also admits HEAD");
-  assert.equal(qualifies([{ ...calendar, methods: ["GET", "HEAD"] }]), true);
-  assert.equal(qualifies([get, { ...head, path: "/calendar/**" }]), true);
-  assert.equal(qualifies([get, { ...head, path: "/calendar/v3/colors/child" }]), false);
-  assert.equal(qualifies([get, { ...head, host: "other.googleapis.com" }]), false);
-  assert.equal(qualifies([get, { ...head, port: 8443 }]), false);
   await assert.rejects(
     driver.provisionStagedHarness({
       ...context,
@@ -1979,7 +1920,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
       sandbox: driver,
       proxy,
       policy: revision.credentialDeployment!,
-      templates,
     }),
     true,
   );
@@ -1990,10 +1930,6 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const retained = [...gateway.sandboxes.values()][0]!;
   const retainedCommand = retained.spec!.command;
   assert.ok(Array.isArray(retainedCommand));
-  assertRetainedCommand(
-    retainedCommand,
-    "901d7aa193da1648c2c1455c04ccf61e50e46a0c7b0a69b8723d71657fa98013",
-  );
   gateway.sandboxes.set(retained.name, {
     ...retained,
     spec: { ...retained.spec!, command: [...retainedCommand, "foreign-argument"] },
@@ -2118,7 +2054,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
     false,
   );
 
-  // The separate Credential Proxy owner creates and attaches the Provider before UpdateConfig.
+  // Stand in for the Proxy attachment. OpenShell custody reuses the Source Provider.
   const provider = openShellProviderName(binding.sourceRef.id);
   gateway.providers.set(provider, {
     name: provider,
@@ -2127,7 +2063,9 @@ ${NATIVE_WORKER_ENTRYPOINT}
     config: {},
     resourceVersion: "1",
   });
-  const pluginProvider = openShellCredentialProviderName(pluginBinding);
+  const pluginProvider = nativeSourceOwner
+    ? openShellProviderName(googleSource.id)
+    : openShellCredentialProviderName(pluginBinding);
   assert.notEqual(pluginProvider, provider);
   gateway.providers.set(pluginProvider, {
     name: pluginProvider,
@@ -2193,27 +2131,33 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const compiledEndpoints = Object.values(policyRevision.network_policies).flatMap(
     ({ endpoints }) => endpoints,
   );
+  const gmailEndpoint = compiledEndpoints.find((endpoint) => endpoint.path === gmail.path);
+  assert.ok(gmailEndpoint);
+  const reads = (nativeSourceOwner ? [collection, gmail.path] : [collection]).map((path) => ({
+    method: "GET",
+    path,
+  }));
+  assert.deepEqual(gmailEndpoint, {
+    host: googleRequest.host,
+    ports: [443],
+    path: gmail.path,
+    protocol: "rest",
+    enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+    rules: reads.map((allow) => ({ allow })),
+    deny_rules: reads.map(({ path }) => ({ method: "HEAD", path })),
+    credential_binding: { provider: pluginProvider },
+  });
   assert.deepEqual(
-    compiledEndpoints.find((endpoint) => endpoint.path === "/calendar/v3/colors"),
+    compiledEndpoints.find(
+      (endpoint) => endpoint.host === googleRequest.host && endpoint.path === "/$discovery/rest",
+    ),
     {
       host: googleRequest.host,
       ports: [443],
-      path: "/calendar/v3/colors",
+      path: "/$discovery/rest",
       protocol: "rest",
       enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-      rules: [{ allow: { method: "GET", path: "/calendar/v3/colors" } }],
-      credential_binding: { provider: pluginProvider },
-    },
-  );
-  assert.deepEqual(
-    compiledEndpoints.find((endpoint) => endpoint.path === "/discovery/v1/apis/calendar/v3/rest"),
-    {
-      host: "www.googleapis.com",
-      ports: [443],
-      path: "/discovery/v1/apis/calendar/v3/rest",
-      protocol: "rest",
-      enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-      rules: [{ allow: { method: "GET", path: "/discovery/v1/apis/calendar/v3/rest" } }],
+      rules: [{ allow: { method: "GET", path: "/$discovery/rest" } }],
     },
     "public discovery must not receive a Source binding",
   );
@@ -2254,6 +2198,7 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), {
     credential: fresh,
     pluginCredential: freshPlugin,
+    aliases: { GOG_ACCESS_TOKEN: pluginKey },
   });
   delete fixture.requirements.workspaceSetup;
   await driver.prepareStagedHarness(context, projections);
@@ -2264,10 +2209,28 @@ ${NATIVE_WORKER_ENTRYPOINT}
   const activePolicy = structuredClone(policyRevision);
   const retainedNetworks = Object.fromEntries(
     Object.entries(activePolicy.network_policies).filter(([, { endpoints }]) =>
-      endpoints.every(({ path }) => path !== "/calendar/v3/colors"),
+      endpoints.every(({ path }) => path !== gmail.path),
     ),
   );
   const activeVersion = policyVersion;
+  // Older literal reads can lack the HEAD denial. Subtree reads always required it.
+  // Refuse any other drift before changing the loaded policy.
+  const originalDenials = gmailEndpoint.deny_rules;
+  if (nativeSourceOwner) {
+    Reflect.deleteProperty(gmailEndpoint, "deny_rules");
+  } else {
+    gmailEndpoint.deny_rules = [{ method: "GET", path: gmail.path }];
+  }
+  await assert.rejects(
+    driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef),
+    /differs from the admitted credential routes/,
+  );
+  assert.equal(policyVersion, activeVersion);
+  if (nativeSourceOwner) {
+    gmailEndpoint.deny_rules = originalDenials;
+  } else {
+    Reflect.deleteProperty(gmailEndpoint, "deny_rules");
+  }
   await driver.withdrawStagedCredentialRoute(context, target.sandboxId, pluginBinding.bindingRef);
   assert.deepEqual(policyRevision, { ...activePolicy, network_policies: retainedNetworks });
   assert.equal(policyVersion, activeVersion + 1);

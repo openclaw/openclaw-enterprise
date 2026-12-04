@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-24
-last_updated_session: authoring-run/b90389a6-2971-47ba-96d9-576c6f384595
+updated: 2026-12-04
+last_updated_session: authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d
 ---
 
 # Installation Driver Package Loading Flow
@@ -62,9 +62,9 @@ graph TD
 The API, worker, and Helm Installation check validate and construct the bundled
 OpenShell Drivers only when selected. Kubernetes Compute also imports managed
 OpenShell classes to select the Harness runtime. These imports do not load gRPC.
-`apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts:startListener`
-and `apps/controller/src/backends/openshell/supervisor-middleware/binding.ts:bindOpenShellMiddleware`
-load the authority transport when starting their selected listeners. An
+The [Git egress proxy](../../apps/controller/src/drivers/egress-proxy/openshell.ts)
+uses [supervisor middleware](../../apps/controller/src/backends/openshell/supervisor-middleware/binding.ts)
+when the selected listener starts. An
 Installation without OpenShell can therefore pass startup and the Helm upgrade
 check when the OpenShell transport is unavailable.
 
@@ -246,6 +246,7 @@ their existing Harness-owned runtime topology.
 
 ## Changelog
 
+- 2026-12-04 03:21: Identify the Git listener that still uses supervisor middleware. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
 - 2026-11-24 02:40: Trace external Sandbox and credential-delivery package admission in the accompanying implementation. (authoring-run/b90389a6-2971-47ba-96d9-576c6f384595 - 09e5b0f9886e8aa07e8c8d573414638ac3b5cdf8)
 
 - 2026-11-20 16:36: Point discovery to the setup catalog module. (authoring-run/81560d43-8d6a-40f6-8c1a-fa669ed36e0d - d7da2d9c7716128fb51147656fec44d22b896cc2)
