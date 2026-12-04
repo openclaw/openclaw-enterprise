@@ -1109,6 +1109,8 @@ function openShellGitCase(mode: "configured" | "live") {
         assert.equal(denied.statusCode, 409, denied.body);
       }
       const read = selection(["read", "read"]);
+      // An editor can select the second repository first. Admission uses canonical names.
+      read.repositories.reverse();
       const created = await create(read);
       assert.equal(created.statusCode, 201, created.body);
       const agentId: string = created.json().data.id;

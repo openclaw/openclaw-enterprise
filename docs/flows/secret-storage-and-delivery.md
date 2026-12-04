@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-11-30
-last_updated_session: authoring-run/eecdf67e-f323-49aa-970b-30933b04d342
+updated: 2026-12-04
+last_updated_session: authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -151,24 +151,23 @@ execution topology.
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
-The [tool](../../scripts/first-agent.ts) requires the same checkout's v3
-Kubernetes state and marker. Both Sandbox Drivers require the recorded HTTPS
-Console origin, browser port, and Agent domain; OCC uses recorded loopback HTTP.
-Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell requires `--harness codex`;
-`--control-ui` requires OpenShell.
-`loadLocalInstallation` uses the recorded Unix socket and clears inherited Docker
-TLS settings before Compose queries the controller port and PostgreSQL service.
-First Agent verifies the recorded Installation ID and reads `data.key` from
-the service-key file. It enrolls the credential and creates the Configuration
-and Agent through OCC. The default is `openai/gpt-6-astra`. Set
-`OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
-run. Reruns reject conflicts with the recorded choice.
+The [tool](../../scripts/first-agent.ts) requires its checkout's v3 Kubernetes
+state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
+OCC HTTP endpoint. Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell
+requires `--harness codex`. Only OpenShell supports `--control-ui`.
+`loadLocalInstallation` uses the recorded Unix socket and clears inherited
+Docker TLS settings before Compose queries the controller port and PostgreSQL.
+First Agent checks the recorded Installation ID and reads `data.key` from its
+service-key file. It creates the Configuration and Agent through OCC.
+Set `OPENCLAW_FIRST_AGENT_MODEL` to an authorized plain model ID before the first
+run. The default is `openai/gpt-6-astra`. Reruns reject conflicting model choices.
 
-Without OpenShell, the tool grants the Agent's returned `servicePrincipalId`
-exact `secret:operate` through Namespace IAM operations. The server resolves the
-caller from its key, authorizes through IAM, and audits mutations. Reruns reuse
-exact bindings and verify Role permissions, including a Role left by a failed
-binding. Database access only reads existing Secret metadata.
+Without OpenShell, First Agent enrolls only when the PostgreSQL Secret lookup
+returns `[]`. If output is missing or invalid, check Local Setup and retry the
+same Agent name. Namespace IAM authorizes exact `secret:operate` grants to the
+Agent's `servicePrincipalId`. The server identifies callers by key and audits
+mutations. Reruns reuse exact bindings and check permissions even on Roles left
+by failed bindings.
 
 With OpenShell, it registers a static TokenService Source using the `openai`
 or `codex-pat` preset and grants exact `credential_source:operate`. The
@@ -335,6 +334,7 @@ credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 - 2026-11-30 11:04: Clarify first-Agent authentication failure. (authoring-run/eecdf67e-f323-49aa-970b-30933b04d342 - 66bd721e1c291dc60b1a38e21c2cec70773a28d9)
 - 2026-11-26 10:21: Describe Slack Source delivery separately from remaining Namespace Secret bindings. (authoring-run/289d45aa-7fc1-43db-bc12-472d3ac827c5 - 3733308f3a1a47555563c351f97f5113c8993091)
 - 2026-11-21 16:05: Allow simple formatting in assistant nonce proof. (authoring-run/1065fff4-04fa-4b9e-b140-4ed9dbdde80f - ff770f5bef21b30cc12018e776add31a606d6f0d)
