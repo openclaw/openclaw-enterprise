@@ -15,6 +15,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import type { RemovedAccessBinding } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { BINDING_SUBJECT_INELIGIBLE } from "../helpers/refusal-text.mjs";
 
@@ -207,11 +208,14 @@ test(
 
     const deleting = await inject("DELETE", `/namespaces/${namespace.id}/agents/${agent.id}`);
     assert.equal(deleting.statusCode, 202, deleting.body);
-    const event = await pool.query<DeletionAuditRow>(
-      `SELECT details FROM occ.audit_events
+    const event = await waitFor("Agent deletion request record", async () => {
+      const observed = await pool.query<DeletionAuditRow>(
+        `SELECT details FROM occ.audit_events
        WHERE action = 'openclaw.agents.delete' AND resource_id = $1`,
-      [agent.id],
-    );
+        [agent.id],
+      );
+      return observed.rows.length >= 1 ? observed : undefined;
+    });
     assert.equal(event.rowCount, 1);
     const details = event.rows[0]?.details;
     assert.ok(details?.accessBindingsRemovedOnCompletion);
