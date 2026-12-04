@@ -99,11 +99,11 @@ flowchart TB
 
 `scripts/render-installation-profile.ts:renderInstallationProfile` writes matching channel
 settings into Helm and the external Installation. Explicit false remains off.
-`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` uses chart
-defaults and discovered cluster exclusions for local Kubernetes installations.
-`occ dev up` runs the local prerequisite check and temporary patch-delivery probe
-in Go (`internal/occdev/channel_egress.go:verifyDevelopmentChannelEgress`) instead
-of invoking `scripts/setup-channel-egress` (`python3`/`yq`).
+`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` is opt-in for
+local `occ dev up` via `OCC_DEVELOPMENT_CHANNEL_EGRESS=1` (disabled by default
+for minimal local startup). When opted in, it uses chart defaults, discovered
+cluster exclusions, and the pinned Envoy Gateway that `gateway_k3d.go` installs,
+without calling `scripts/setup-channel-egress` (`python3`/`yq`).
 `scripts/setup-channel-egress:main` checks the pinned controller, CRDs and
 GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain

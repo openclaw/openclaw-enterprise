@@ -191,9 +191,10 @@ PostgreSQL, and reauthorizes the actor before Compute. Only it has engine access
 Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
 chars); cleanup accepts longer historical names after checking ownership.
 `upK3d` preflights `k3d`, `kubectl`, `helm`, `git`, and (Sandbox `none`, unless
-`OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`) `node`. Channel
-egress verification runs in Go (`internal/occdev/channel_egress.go:verifyDevelopmentChannelEgress`),
-so `occ dev up` does not require `python3` or `yq`.
+`OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`) `node`. Local
+managed channel egress is disabled by default (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1`
+opts in using the pinned Envoy Gateway `gateway_k3d.go` installs), so `occ dev up`
+does not call `scripts/setup-channel-egress` and requires neither `python3` nor `yq`.
 
 Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/iptables_k3d.go:checkLegacyNATTable` checks legacy iptables and

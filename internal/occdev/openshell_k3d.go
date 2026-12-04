@@ -66,6 +66,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if err := r.protectedEgressSelection(); err != nil {
 		return err
 	}
+	if _, err := r.channelEgressEnabled(); err != nil {
+		return err
+	}
 	databaseName, err := r.selectedDevelopmentDatabase("kubernetes")
 	if err != nil {
 		return err
@@ -827,8 +830,12 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	if err := r.applyDevelopmentRestartEgress(ctx, state, string(clusterIP), clusterPort); err != nil {
 		return err
 	}
+	channelEgressSelected, err := r.channelEgressEnabled()
+	if err != nil {
+		return err
+	}
 	channelEgress := map[string]any{"enabled": false}
-	if routing {
+	if routing && channelEgressSelected {
 		channelEgress, err = r.prepareDevelopmentChannelEgress(ctx, state)
 		if err != nil {
 			return err
@@ -904,11 +911,6 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	valuesPath := filepath.Join(state.directory, "helm-values.json")
 	if err := exclusiveWrite(valuesPath, valuesData, 0600); err != nil {
 		return err
-	}
-	if routing {
-		if err := r.verifyDevelopmentChannelEgress(ctx, state, values, timeout); err != nil {
-			return err
-		}
 	}
 	if err := r.helmUpgrade(ctx, state, valuesPath, timeout, "--install"); err != nil {
 		return err
