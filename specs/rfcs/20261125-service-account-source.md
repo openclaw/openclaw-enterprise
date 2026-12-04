@@ -47,4 +47,5 @@ Remove the duplicate credential kind, manual Secret association API, JSON repres
 
 ## Implementation
 
+[#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) implements this change.
 The [ServiceAccount reference](../../docs/reference/service-accounts.md) describes the supported account and Source lifecycle.

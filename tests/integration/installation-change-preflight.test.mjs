@@ -159,6 +159,7 @@ test(
       assert.deepEqual(check.env, [
         environment(server, "NODE_ENV"),
         environment(server, "OCC_CONFIG_PATH"),
+        environment(server, "OCC_CHART_OPENSHELL_OPERATOR_DIR"),
         environment(server, "OCC_CHART_STRANDS_BOX_WORKER_READINESS"),
         ...("gatewayRouting.enabled" in values
           ? [environment(server, "OCC_CHART_GATEWAY_ROUTING")]
