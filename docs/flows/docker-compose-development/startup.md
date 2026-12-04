@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 02:52"
-last_updated_session: "authoring-run/d345bd8b-c063-47b6-8b47-a0fb3818c9db"
+updated: "2026-12-04 04:02"
+last_updated_session: "authoring-run/db3efdc1-4018-4959-8902-219133c88880"
 ---
 
 # Compose development startup
@@ -310,8 +310,10 @@ names, defaults to `:latest` and requires one match. `importDevelopmentImage`
 pulls recognized digest-pinned references directly from the development registry. Otherwise,
 `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild` prefers the
 platform child. Only Docker filters exports without a distinct child.
-`prepareDevelopmentImageArchive` names the image privately. Import preserves
-host tags, records node digests and reports cleanup failures.
+`prepareDevelopmentImageArchive` names the image in a private archive and
+checks cancellation between payload reads. If copying is cancelled, the caller
+skips import and tries to remove its files. Import preserves host tags, records
+node digests and reports cleanup failures.
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` reads node
 inventory with caller context before `writeInstallation`.
 
@@ -426,6 +428,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-04 04:02: Stop copying an image layer on cancellation. (authoring-run/db3efdc1-4018-4959-8902-219133c88880 - 4bbd39d76d36febafdcb9c2fff1f07d4412e73f6)
+
 - 2026-12-04 02:52: Reconcile image import after native Podman startup. (authoring-run/d345bd8b-c063-47b6-8b47-a0fb3818c9db - 1e2afefd84b5afaaf4ac446af6d754cde275e25a)
 
 - 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
@@ -435,9 +439,5 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 - 2026-12-03 22:33: Document image import. (authoring-run/a5a19d86-8bee-4795-b3e5-16933b789cb1 - 79d08140e11ca72b7593159d024ee2bef31c3533)
 
 - 2026-12-03 17:25: Enable both plugin catalogs. (authoring-run/dff1341c-df11-468e-bb2f-52c6f7b20524 - 2666246547)
-
-- 2026-12-03 03:40: Point the worker configuration step at its TypeScript implementation. (authoring-run/a33b2bb3-8234-4e17-9506-f133cabc4b1e - 56d550f5bb6c5fbf39eb87b8134467b390cb0d33)
-
-- 2026-11-28 23:24: Isolate k3d cleanup. (authoring-run/eb2cee4a-6969-409f-867c-481c54948d22 - 4a42825e8e)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

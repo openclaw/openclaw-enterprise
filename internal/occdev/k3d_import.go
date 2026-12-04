@@ -56,6 +56,18 @@ type developmentArchiveEntry struct {
 	link string
 }
 
+type developmentArchiveReader struct {
+	*tar.Reader
+	ctx context.Context
+}
+
+func (r developmentArchiveReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p[:min(len(p), 32<<10)])
+}
+
 // prepareDevelopmentImageArchive assigns one import name without touching the
 // daemon's mutable tags. Docker's containerd-backed exporter can include both
 // Docker and OCI metadata; containerd prefers OCI when oci-layout is present.
@@ -73,10 +85,14 @@ func prepareDevelopmentImageArchive(ctx context.Context, source, destination, na
 	}
 	writer := tar.NewWriter(output)
 	defer func() {
-		resultErr = joinStartupCleanup(resultErr, writer.Close())
+		// A canceled copy deliberately leaves the entry short. Its incomplete
+		// tar record is not a cleanup failure. Always close the underlying file.
+		if !errors.Is(resultErr, context.Canceled) && !errors.Is(resultErr, context.DeadlineExceeded) {
+			resultErr = joinStartupCleanup(resultErr, writer.Close())
+		}
 		resultErr = joinStartupCleanup(resultErr, output.Close())
 	}()
-	reader := tar.NewReader(input)
+	reader := developmentArchiveReader{Reader: tar.NewReader(input), ctx: ctx}
 	entries := make(map[string]developmentArchiveEntry)
 	var required []string
 	foundManifest := false

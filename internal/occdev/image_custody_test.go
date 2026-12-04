@@ -385,6 +385,43 @@ func TestDevelopmentImageImportPreservesDockerArchiveContents(t *testing.T) {
 	}
 }
 
+// Cancel as soon as a context check observes payload bytes in the destination.
+// This synchronizes cancellation with real archive progress without a timer.
+type cancelAfterArchivePayload struct {
+	context.Context
+	cancel      context.CancelFunc
+	destination string
+}
+
+func (c cancelAfterArchivePayload) Err() error {
+	if info, err := os.Stat(c.destination); err == nil && info.Size() > 512 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestPrepareDevelopmentImageArchiveCancelsMidLayer(t *testing.T) {
+	layer := make([]byte, 128<<10)
+	source := writeDevelopmentArchiveFixture(t, []developmentArchiveTestEntry{{name: "layer.tar", data: layer}})
+	destination := filepath.Join(t.TempDir(), "import.tar")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := prepareDevelopmentImageArchive(cancelAfterArchivePayload{ctx, cancel, destination}, source, destination, "example.invalid/import:tag")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("archive preparation returned %v, want cancellation", err)
+	}
+	if stage, cleanup := startupFailureDetails(err); stage != "canceled" || cleanup {
+		t.Fatalf("mid-layer cancellation reported primary_stage=%s cleanup_failed=%t: %v", stage, cleanup, err)
+	}
+	info, err := os.Stat(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := info.Size(); size <= 512 || size >= 512+int64(len(layer)) {
+		t.Fatalf("expected a partially copied layer, got a %d-byte archive for a %d-byte layer", size, len(layer))
+	}
+}
+
 func TestPrepareDevelopmentImageArchiveFailureAttribution(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
