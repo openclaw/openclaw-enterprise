@@ -87,7 +87,7 @@ import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
 import { WITHDRAWAL_SOURCE_NOT_USED } from "../helpers/refusal-credential-admission.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
@@ -124,6 +124,31 @@ const liveDeploymentPermissions = [
   { action: "read", resourceKind: "agent" },
   { action: "create", resourceKind: "credential_source" },
 ];
+
+// All tests in this file share one disposable PostgreSQL database and its
+// occ.controller_work queue. Retire each test's unfinished work on teardown so
+// a later test's ControllerWorker never claims an earlier test's orphaned items.
+async function settleNamespaceWork(namespaceIds: readonly string[]): Promise<void> {
+  if (!databaseUrl || namespaceIds.length === 0) {
+    return;
+  }
+  await withPool(
+    databaseUrl,
+    (cleanupPool) =>
+      cleanupPool.query(
+        `UPDATE occ.controller_work
+         SET state = 'failed_permanent',
+             completed_at = clock_timestamp(),
+             reason_code = 'TEST_FIXTURE_CLEANUP',
+             claim_token = NULL,
+             lease_expires_at = NULL,
+             updated_at = clock_timestamp()
+         WHERE namespace_id = ANY($1::text[]) AND state IN ('queued', 'claimed')`,
+        [namespaceIds],
+      ),
+    { max: 1 },
+  );
+}
 
 type MemberFixture = Pick<
   Awaited<ReturnType<typeof createPostgresAgentApp>>,
@@ -242,6 +267,8 @@ function openShellGitCase(mode: "configured" | "live") {
     });
     // Keep the transport open until the fixture's PostgreSQL pool shuts down.
     t.after(() => commitProxy.close());
+    const createdNamespaces: string[] = [];
+    t.after(() => settleNamespaceWork(createdNamespaces));
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -252,12 +279,14 @@ function openShellGitCase(mode: "configured" | "live") {
     });
     assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
     const namespaceId: string = createdNamespace.json().data.id;
+    createdNamespaces.push(namespaceId);
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const otherNamespace = await inject("POST", "/namespaces", {
       name: `Other repository ${randomUUID()}`,
     });
     assert.equal(otherNamespace.statusCode, 201, otherNamespace.body);
     const otherNamespaceId: string = otherNamespace.json().data.id;
+    createdNamespaces.push(otherNamespaceId);
     await controller.handleNamespaceLifecycle(principal.id, otherNamespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
@@ -3770,6 +3799,7 @@ test(
     });
     assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
     const namespaceId: string = createdNamespace.json().data.id;
+    t.after(() => settleNamespaceWork([namespaceId]));
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
@@ -4637,6 +4667,14 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
     const namespaceId: string = createdNamespace.json().data.id;
+    let stopLiveWorker: (() => Promise<void>) | undefined;
+    t.after(async () => {
+      try {
+        await stopLiveWorker?.();
+      } finally {
+        await settleNamespaceWork([namespaceId]);
+      }
+    });
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
@@ -5113,10 +5151,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     let liveClient: string | undefined;
     if (scenario.kind === "discovery") {
       assert.ok(liveWorker);
-      t.after(async () => {
+      stopLiveWorker = async () => {
         resume.resolve();
         await liveWorker.stop();
-      });
+      };
       await liveWorker.start();
       await within(ready.promise, "the running Worker to report healthy");
       const preview = await active.request("POST", "/credential-clients/github-app/preview", {
@@ -7384,6 +7422,7 @@ test(
     });
     assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
     const namespaceId: string = createdNamespace.json().data.id;
+    t.after(() => settleNamespaceWork([namespaceId]));
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
