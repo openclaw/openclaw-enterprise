@@ -24,10 +24,7 @@ export function stagedCredentialPolicies(
   snapshot: SandboxPolicySnapshot,
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
-): {
-  readonly idle: Readonly<Record<string, unknown>>;
-  readonly admitted: Readonly<Record<string, unknown>>;
-} {
+) {
   const deployment = revision.credentialDeployment;
   if (!deployment) {
     credentialPolicyFailure();

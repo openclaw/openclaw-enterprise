@@ -446,6 +446,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.openshell.clientSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
 {{- end -}}
+{{- if .Values.backend.openshell.operatorSecretName -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-operator" -}}
+{{- end -}}
 {{- if .Values.egressAuthority.enabled -}}
 {{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/egress/tls" "/etc/openclaw/egress/issuer") -}}
 {{- end -}}
@@ -711,6 +714,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $routing := .Values.gatewayRouting -}}
 {{- $roles := list -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
+{{- $roles = append $roles (list "backend.openshell.operatorSecretName" .Values.backend.openshell.operatorSecretName) -}}
 {{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
 {{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
 {{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
@@ -730,6 +734,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if $routing.enabled -}}{{- $roles = append $roles (list "gatewayRouting.tlsSecretName" (include "openclaw.gatewayRouting.tlsSecretName" .)) -}}{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}{{- $roles = append $roles (list "backend.chatgpt.secretName" .Values.backend.chatgpt.secretName) -}}{{- end -}}
 {{- $roles = append $roles (list "database.caSecretName" .Values.database.caSecretName "ca") -}}
+{{- /* Channel egress grants the Worker read access to the whole CA Secret in Envoy's namespace. */ -}}
+{{- if and .Values.channelEgress.enabled (eq .Values.channelEgress.envoyNamespace .Release.Namespace) -}}
+{{- $roles = append $roles (list "channelEgress.proxyTrust.caSecretName" .Values.channelEgress.proxyTrust.caSecretName "ca") -}}
+{{- end -}}
 {{- if $routing.enabled -}}
 {{- if $routing.sandbox.enabled -}}{{- $roles = append $roles (list "gatewayRouting.sandbox.tlsSecretName" $routing.sandbox.tlsSecretName) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "gatewayRouting.apiKeySecretName" $routing.apiKeySecretName) (list "gatewayRouting.caSecretName" $routing.caSecretName "ca")) -}}

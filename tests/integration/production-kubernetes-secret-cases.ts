@@ -221,7 +221,11 @@ export function registerDatabaseCaCases({
       for (const features of [
         {},
         optionalFeatures,
-        { ...authorityValues, "backend.openshell.clientSecretName": "dedicated-openshell-admin" },
+        {
+          ...authorityValues,
+          "backend.openshell.clientSecretName": "dedicated-openshell-admin",
+          "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
+        },
       ]) {
         const objects = await resources((await render(features)).stdout);
         // Derive the existing mounts from shipped workloads, independently of the validation list.
@@ -273,6 +277,7 @@ export function registerDatabaseCaCases({
       // Paths reserved by optional features remain available when those features are disabled.
       for (const mountPath of [
         "/etc/openclaw/openshell",
+        "/etc/openclaw/openshell-operator",
         "/etc/openclaw/egress/tls",
         "/etc/openclaw/egress/issuer",
         "/etc/openclaw/execution",
