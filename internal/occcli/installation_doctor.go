@@ -404,7 +404,7 @@ func initializationEvidence(data []byte, namespace, name, release, expectedUID, 
 // Recognize only this release's chart program. The real-chart CLI tests require
 // this digest to move with deploy/helm/openclaw-enterprise/files/check-installation.mjs.
 func supportedInstallationCheck(script string) bool {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(script))) == "c7af073c69b22fb132011d0167e65725f8b29182588e519ef812f035fe15fdde"
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(script))) == "97aa996f8a12849316b306be19a5f7cfed31cc43a1d7ef602401cf0c4bc64ede"
 }
 
 func (status initializationJobStatus) state() initializationState {

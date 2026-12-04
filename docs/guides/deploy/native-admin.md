@@ -255,11 +255,15 @@ and enabled MCP Apps without a `sandboxPort` when `network.gatewayPort` is
 `18790`. With that Gateway port, set `sandboxPort` for canvas and board
 previews too.
 
-Open a generated HTML file from the native chat. Verify it renders on the preview
-domain, the request carries no OCE session cookie, and the preview host cannot
-serve `/console/`, Gateway RPCs or workspace data. Check the content inside
-the iframe. After replacing the Gateway Pod, reopen
-the same file and verify its contents are retained.
+Open an HTML file in the authenticated native chat before probing a new
+Gateway Pod. The runtime can start its preview listener on the first request
+from chat. Until then an attached route can return `503`.
+
+Check the rendered iframe and its origin. No OCE session cookie should reach
+that origin. Verify that the preview host refuses `/console/`, Gateway RPCs
+and another Agent's asset URLs. Preview URLs can contain temporary grants.
+Redact paths and query strings in ingress logs and shared evidence.
+After replacing the Gateway Pod, reopen the file and verify its contents.
 
 ## Tests
 

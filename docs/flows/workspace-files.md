@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
 updated: 2026-12-04
-last_updated_session: authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c
+last_updated_session: authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc
 ---
 
 # Agent Workspace Files Flow
@@ -23,7 +23,6 @@ Envoy endpoint. See [two-cluster routing](../testing/kubernetes.md#two-cluster-v
   `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` rechecks even completed
   setup before each revision.
 
-Live access requires a private HTTPRoute and native Gateway.
 [Configure Envoy, trust and network restrictions](../guides/deploy/workspace-routing.md#agent-workspace-files).
 The [routing contract](../reference/gateway-routing.md) defines credentials, hostnames and CAs.
 
@@ -365,6 +364,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-04 01:20: Explain exception recovery. (authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc - 53b38f4d2686d0c333d73c8d863c165e8a6efad3)
 - 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-04 00:48: Use effective Gateway routing. (authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-29 00:48: Document Codex workspace startup. (authoring-run/df0338fb-82b4-4046-bb41-db73b1341680 - 838bb8d67c3dd765727a1a47a0f68a9458e7ebd5)

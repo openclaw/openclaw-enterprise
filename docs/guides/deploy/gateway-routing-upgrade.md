@@ -171,10 +171,11 @@ with matching settings. Direct access omits the entire routing block.
 
 3. From authorized test peers, verify DNS, Service forwarding and the served
    TLS chain and names. If routing remains enabled, verify [private access](workspace-routing.md#verify-routing-and-file-access).
-   If previews remain, fetch an asset through ingress without a service key.
+   If previews remain, [open a file in native chat](native-admin.md#enable-html-previews)
+   to start the preview listener. Verify the iframe destination and content.
+   Fetch a preview asset through ingress without a service key.
    Check denial from other peers, unknown hosts, wrong methods, retired URLs
-   and public requests for private routes. For surviving previews, inspect
-   the [browser destination and rendered content](native-admin.md#enable-html-previews).
+   and public requests for private routes.
    Update external registrations. Keep callback delivery disabled because no
    bundled provider accepts public callbacks.
 4. Reopen only verified destinations. On failure keep ingress closed and use
