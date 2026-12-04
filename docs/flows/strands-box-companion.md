@@ -1,6 +1,6 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-03"
+updated: "2026-12-04"
 last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
 ---
 
@@ -169,6 +169,15 @@ TokenService saves the replacement before the Proxy writes the refresh Secret.
 The Worker checks custody before and after reading it. Version, value and effective
 expiry must match. The local issuer checks the clock before serving the token.
 
+Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+runs `renewalAuthorizer` (bound in
+[`apps/controller/src/composition/token-service.ts:installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)).
+It verifies driver selection, active revision state, binding snapshots, Git routes, and
+revision-wide pending credential or finite repository withdrawal guards (removal,
+retirement, or expiry cleanup). Live IAM `credential_source:operate` authorization is
+checked only for the pushed Source, so losing `operate` permission on an unrelated bound
+Source does not block another Source's renewal while no revision-wide withdrawal is pending.
+
 If delivery was pending or the version changed during the read, the Worker retries
 a stale version on the next pass. Pending delays DNS refresh without retiring the
 revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
@@ -260,9 +269,5 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 ## Changelog
 
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
-- 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
-- 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
-- 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
-- 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).
