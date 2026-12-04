@@ -532,6 +532,12 @@ export class OpenClawController {
   ): boolean {
     return this.composition.agentAuditReader.observeContent(event, items, secret);
   }
+  prewarmAgentAuditCapturePolicy(): Promise<void> {
+    return this.composition.agentAuditReader.prewarm();
+  }
+  stopAgentAuditCapturePolicyRefresh(): void {
+    this.composition.agentAuditReader.stopRefresh();
+  }
   agentAuditCaptureMaximum(namespaceId: string): number | undefined {
     return this.composition.agentAuditReader.captureMaximum(namespaceId);
   }

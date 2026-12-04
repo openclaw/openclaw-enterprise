@@ -1,3 +1,15 @@
+interface Choice {
+  readonly index: number;
+  readonly parts: unknown[];
+  unsupported: boolean;
+}
+export interface ObservedChatOutput {
+  readonly available: boolean;
+  readonly value: unknown;
+  readonly partial?: boolean;
+}
+const unavailable = (): ObservedChatOutput => ({ available: false, value: undefined });
+
 /** Bounded, transient observation of bytes actually seen by OCC's HTTP relay. */
 export class ProtectedChatOutput {
   private readonly chunks: Buffer[] = [];
@@ -8,7 +20,9 @@ export class ProtectedChatOutput {
     this.limit = Math.min(8_388_608, maxItemBytes + 65_536);
   }
   push(chunk: Uint8Array): void {
-    if (this.exceeded) {return;}
+    if (this.exceeded) {
+      return;
+    }
     if (chunk.byteLength > this.limit - this.bytes || this.chunks.length >= 4096) {
       this.exceeded = true;
       this.chunks.length = 0;
@@ -17,46 +31,135 @@ export class ProtectedChatOutput {
     this.bytes += chunk.byteLength;
     this.chunks.push(Buffer.from(chunk));
   }
-  finish(streaming: boolean): { available: boolean; value: unknown } {
-    if (this.exceeded) {return { available: false, value: undefined };}
+  finish(streaming: boolean): ObservedChatOutput {
+    if (this.exceeded) {
+      return unavailable();
+    }
     try {
       const text = Buffer.concat(this.chunks, this.bytes).toString("utf8");
+      const outputs = new Map<number, Choice>();
+      const add = (index: unknown, content: unknown, unsupported: boolean): boolean => {
+        if (
+          typeof index !== "number" ||
+          !Number.isSafeInteger(index) ||
+          index < 0 ||
+          (outputs.size >= 32 && !outputs.has(index))
+        ) {
+          return false;
+        }
+        const choice = outputs.get(index) ?? { index, parts: [], unsupported: false };
+        if (content !== undefined && content !== null) {
+          choice.parts.push(content);
+        }
+        choice.unsupported ||= unsupported;
+        outputs.set(index, choice);
+        return true;
+      };
       if (!streaming) {
-        const body = JSON.parse(text) as { choices?: { message?: { content?: unknown } }[] };
-        const values = body.choices?.map((choice) => choice.message?.content);
-        if (!values?.length || values.some((v) => v === undefined))
-          {return { available: false, value: undefined };}
-        return { available: true, value: values.length === 1 ? values[0] : values };
-      }
-      const outputs = new Map<number, unknown[]>();
-      for (const line of text.split(/\r?\n/u)) {
-        if (!line.startsWith("data:")) {continue;}
-        const data = line.slice(5).trim();
-        if (data === "[DONE]") {continue;}
-        const body = JSON.parse(data) as {
-          choices?: { index?: number; delta?: { content?: unknown } }[];
+        const body = JSON.parse(text) as {
+          choices?: {
+            index?: number;
+            message?: {
+              content?: unknown;
+              tool_calls?: unknown;
+              function_call?: unknown;
+              refusal?: unknown;
+            };
+            finish_reason?: unknown;
+          }[];
         };
-        for (const choice of body.choices ?? []) {
-          if (choice.delta?.content === undefined || choice.delta.content === null) {continue;}
-          const index = choice.index ?? 0;
+        if (!Array.isArray(body.choices) || body.choices.length > 32) {
+          return unavailable();
+        }
+        for (const [position, choice] of body.choices.entries()) {
+          const message = choice.message;
           if (
-            !Number.isSafeInteger(index) ||
-            index < 0 ||
-            (outputs.size >= 32 && !outputs.has(index))
-          )
-            {return { available: false, value: undefined };}
-          const values = outputs.get(index) ?? [];
-          values.push(choice.delta.content);
-          outputs.set(index, values);
+            !add(
+              choice.index ?? position,
+              message?.content,
+              !!(
+                message?.tool_calls ||
+                message?.function_call ||
+                message?.refusal ||
+                (choice.finish_reason != null && choice.finish_reason !== "stop")
+              ),
+            )
+          ) {
+            return unavailable();
+          }
+        }
+      } else {
+        let lines = 0;
+        for (const line of text.split(/\r?\n/u)) {
+          if (++lines > 10000) {
+            return unavailable();
+          }
+          if (!line.startsWith("data:")) {
+            continue;
+          }
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            continue;
+          }
+          const frame = JSON.parse(data) as {
+            choices?: {
+              index?: number;
+              delta?: {
+                content?: unknown;
+                tool_calls?: unknown;
+                function_call?: unknown;
+                refusal?: unknown;
+              };
+              finish_reason?: unknown;
+            }[];
+          };
+          if (!Array.isArray(frame.choices) || frame.choices.length > 32) {
+            return unavailable();
+          }
+          for (const [position, choice] of frame.choices.entries()) {
+            const delta = choice.delta;
+            if (
+              !add(
+                choice.index ?? position,
+                delta?.content,
+                !!(
+                  delta?.tool_calls ||
+                  delta?.function_call ||
+                  delta?.refusal ||
+                  (choice.finish_reason != null && choice.finish_reason !== "stop")
+                ),
+              )
+            ) {
+              return unavailable();
+            }
+          }
         }
       }
-      if (!outputs.size) {return { available: false, value: undefined };}
-      const values = [...outputs.entries()]
-        .sort(([a], [b]) => a - b)
-        .map(([, parts]) => (parts.every((p) => typeof p === "string") ? parts.join("") : parts));
-      return { available: true, value: values.length === 1 ? values[0] : values };
+      if (!outputs.size) {
+        return unavailable();
+      }
+      const choices = [...outputs.values()]
+        .sort((a, b) => a.index - b.index)
+        .map((choice) => {
+          const value = choice.parts.every((part) => typeof part === "string")
+            ? choice.parts.join("")
+            : choice.parts;
+          return {
+            index: choice.index,
+            ...(choice.parts.length ? { content: value } : {}),
+            status:
+              choice.unsupported || !choice.parts.length
+                ? ("unavailable" as const)
+                : ("available" as const),
+          };
+        });
+      const partial = choices.some((choice) => choice.status === "unavailable");
+      if (choices.length === 1 && choices[0]!.index === 0 && !partial) {
+        return { available: true, value: choices[0]!.content };
+      }
+      return { available: true, value: { choices }, ...(partial ? { partial: true } : {}) };
     } catch {
-      return { available: false, value: undefined };
+      return unavailable();
     } finally {
       this.chunks.length = 0;
     }

@@ -187,6 +187,10 @@ completed relay to the existing chat-completed observation, with explicit HTTP
 provenance. Neither record proves runtime turn start or channel delivery. A real
 PostgreSQL test holds the ledger lock through a successful chat and checks that
 recovery delivers each same-event descriptor without repeating the Gateway call.
+A bounded startup lookup and periodic refresh keep sparse and long-running relays
+warm. Expired or unknown policy is unavailable, and background delivery rechecks
+disabled descriptors against authoritative policy. Mixed choices retain their
+indexes and carry a partial status; interrupted or unsupported output is unavailable.
 Deleted-Agent access and runtime capture remain required before enablement.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.

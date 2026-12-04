@@ -68,6 +68,8 @@ export function postgresAgentAuditState(
     reportContentObservationFailure: () =>
       state.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE"),
     captureMaximum: (namespaceId) => state.captureObserver.maximum(namespaceId),
+    prewarm: (installationId) => state.captureObserver.start(installationId),
+    stopRefresh: () => state.captureObserver.stop(),
     rememberInstallation: (record) => state.captureObserver.rememberInstallation(record),
     rememberNamespace: (namespaceId, policy) =>
       state.captureObserver.rememberNamespace(namespaceId, policy),

@@ -341,7 +341,9 @@ export function createAgentAuditReader({
     items: readonly CaptureItem[],
     secret: string,
   ): boolean {
-    if (!auditState) {return false;}
+    if (!auditState) {
+      return false;
+    }
     try {
       auditState.observeContent(event, items, secret);
       return true;
@@ -361,6 +363,8 @@ export function createAgentAuditReader({
     installationCapturePolicy,
     namespaceCapturePolicy,
     observeContent,
+    prewarm: () => auditState?.prewarm(installationId) ?? Promise.resolve(),
+    stopRefresh: () => auditState?.stopRefresh(),
     captureMaximum: (namespaceId: string) => {
       try {
         return auditState?.captureMaximum(namespaceId);

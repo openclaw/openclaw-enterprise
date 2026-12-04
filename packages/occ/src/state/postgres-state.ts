@@ -2091,7 +2091,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             };
           }
           await appendAuditRow(client, evidence);
-          if (content?.length) {
+          if (content?.length || evidence.content?.length) {
             // A quota wait must yield its shared capture-policy locks well before
             // an administrator's policy transaction deadline. Retry only evidence.
             await capLocalTimeoutsMs(
@@ -2142,10 +2142,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.captureObserver = new AuditCaptureObserver({
       load: (installationId, namespaceId, signal) =>
         this.loadEffectiveCapturePolicy(installationId, namespaceId, signal),
+      startup: (installationId, signal) => this.loadCaptureStartup(installationId, signal),
+      failure: (reason) => this.auditDelivery.recordFailure(reason),
       deliver: (event, content) => {
         if (
           event.action === "openclaw.agents.chat.admitted" ||
-          event.action === "openclaw.agents.chat.completed"
+          event.action === "openclaw.agents.chat.completed" ||
+          event.action === "openclaw.agents.chat.failed" ||
+          event.action === "openclaw.agents.chat.interrupted"
         ) {
           const details = event.details ?? {};
           if (
@@ -2208,7 +2212,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         [installationId, namespaceId],
       );
       const row = result.rows[0] as Record<string, unknown> | undefined;
-      if (!row) {return effectiveCapturePolicy();}
+      if (!row) {
+        return effectiveCapturePolicy();
+      }
       const controls = {
         allowNamespaceOverride: row.allow_namespace_override === true,
         allowAuditDeletion: row.allow_audit_deletion === true,
@@ -2229,6 +2235,95 @@ export class PostgresPlatformState implements PlatformStateStore {
           ? { version: row.namespace_version, policy: { enabled: row.namespace_enabled === true } }
           : undefined,
       );
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      release(broken);
+      client.removeListener?.("error", onError);
+    }
+  }
+
+  private async loadCaptureStartup(
+    installationId: string,
+    signal: AbortSignal,
+  ): Promise<import("../audit-capture-observer.ts").CaptureStartupSnapshot> {
+    const client = await checkoutAuditClient(this.auditPool, signal);
+    let released = false;
+    let broken = false;
+    const release = (discard: boolean) => {
+      if (!released) {
+        released = true;
+        client.release(discard);
+      }
+    };
+    const onError = () => {
+      broken = true;
+    };
+    const onAbort = () => {
+      broken = true;
+      release(true);
+    };
+    client.on?.("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (signal.aborted) {
+        onAbort();
+        throw new Error("Audit policy startup expired");
+      }
+      const result = await client.query(
+        `SELECT p.version,p.enabled,p.allow_namespace_override,p.allow_audit_deletion,
+        p.content_retention_days,p.max_item_bytes,p.capacity_bytes,o.namespace_id,
+        o.version AS namespace_version,o.enabled AS namespace_enabled
+        FROM occ.installation i LEFT JOIN occ.installation_audit_capture_policy p ON p.installation_id=i.id
+        LEFT JOIN LATERAL (SELECT namespace_id,version,enabled FROM occ.namespace_audit_capture_policy
+          WHERE installation_id=i.id AND p.enabled AND p.allow_namespace_override ORDER BY namespace_id LIMIT 1025) o ON true
+        WHERE i.id=$1`,
+        [installationId],
+      );
+      const first = result.rows[0] as Record<string, unknown> | undefined;
+      if (!first) {
+        throw new Error("The Installation is unavailable");
+      }
+      const controls = {
+        allowNamespaceOverride: first.allow_namespace_override === true,
+        allowAuditDeletion: first.allow_audit_deletion === true,
+      };
+      const policy: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy =
+        first.enabled === true
+          ? {
+              enabled: true,
+              ...controls,
+              contentRetentionDays: Number(first.content_retention_days),
+              maxItemBytes: Number(first.max_item_bytes),
+              capacityBytes: Number(first.capacity_bytes),
+            }
+          : { enabled: false, ...controls };
+      const installation = {
+        version: typeof first.version === "string" ? first.version : "off",
+        policy,
+      };
+      const namespaces = (result.rows as Record<string, unknown>[]).flatMap((row) =>
+        typeof row.namespace_id === "string"
+          ? [
+              {
+                id: row.namespace_id,
+                policy: effectiveCapturePolicy(
+                  installation,
+                  typeof row.namespace_version === "string"
+                    ? {
+                        version: row.namespace_version,
+                        policy: { enabled: row.namespace_enabled === true },
+                      }
+                    : undefined,
+                ),
+              },
+            ]
+          : [],
+      );
+      return {
+        installation,
+        namespaces: namespaces.slice(0, 1024),
+        completeOverrides: namespaces.length <= 1024,
+      };
     } finally {
       signal.removeEventListener("abort", onAbort);
       release(broken);

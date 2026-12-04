@@ -34,6 +34,8 @@ export interface AgentAuditState<Unit> {
   observeContent(event: AuditEvent, items: readonly CaptureItem[], secret: string): void;
   reportContentObservationFailure(): void;
   captureMaximum(namespaceId: string): number | undefined;
+  prewarm(installationId: string): Promise<void>;
+  stopRefresh(): void;
   rememberInstallation(record: VersionedPolicy<InstallationAuditCapturePolicy>): void;
   rememberNamespace(namespaceId: string, policy: EffectiveCapturePolicy): void;
   supportsAuthorization(

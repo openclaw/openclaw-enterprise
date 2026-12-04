@@ -15,74 +15,169 @@ export interface CaptureItem {
   readonly kind: AuditContentKind;
   readonly value: unknown;
   readonly available?: boolean;
+  readonly partial?: boolean;
+}
+export interface CaptureStartupSnapshot {
+  readonly installation: VersionedPolicy<InstallationAuditCapturePolicy>;
+  readonly namespaces: readonly { readonly id: string; readonly policy: EffectiveCapturePolicy }[];
+  readonly completeOverrides: boolean;
 }
 interface Snapshot {
   readonly policy: EffectiveCapturePolicy;
   readonly refreshedAt: number;
 }
+const MAX_AGE_MS = 3000;
+const REFRESH_MS = 1000;
 
-/** No policy lookup or delivery wait executes on the caller's operation. Only sealed
- * content is handed to the bounded delivery queue. A missing snapshot is honest. */
+/** Bounded policy cache and ciphertext-only delivery; callers never wait on a lookup. */
 export class AuditCaptureObserver {
   private installation: VersionedPolicy<InstallationAuditCapturePolicy> | undefined;
+  private installationRefreshedAt = 0;
   private readonly snapshots = new Map<string, Snapshot>();
   private readonly refreshing = new Map<string, AbortController>();
   private closed = false;
   private generation = 0;
+  private completeOverrides = false;
+  private prewarming = false;
+  private owners = 0;
+  private timer: ReturnType<typeof setInterval> | undefined;
   private readonly options: {
-    readonly load: (installationId: string, namespaceId: string, signal: AbortSignal) => Promise<EffectiveCapturePolicy>;
+    readonly load: (
+      installationId: string,
+      namespaceId: string,
+      signal: AbortSignal,
+    ) => Promise<EffectiveCapturePolicy>;
+    readonly startup: (
+      installationId: string,
+      signal: AbortSignal,
+    ) => Promise<CaptureStartupSnapshot>;
     readonly deliver: (event: AuditEvent, content: readonly SealedAuditContent[]) => void;
     readonly loss: (reason: string) => void;
+    readonly failure: (reason: string) => void;
   };
   constructor(options: AuditCaptureObserver["options"]) {
     this.options = options;
   }
 
+  async start(installationId: string): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    this.owners++;
+    this.timer ??= setInterval(() => {
+      void this.prewarm(installationId);
+    }, REFRESH_MS).unref();
+    await this.prewarm(installationId);
+  }
+  stop(): void {
+    this.owners = Math.max(0, this.owners - 1);
+    if (!this.owners) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+  private async prewarm(installationId: string): Promise<void> {
+    if (this.closed || this.prewarming) {
+      return;
+    }
+    this.prewarming = true;
+    const generation = this.generation;
+    try {
+      const loaded = await this.options.startup(installationId, AbortSignal.timeout(250));
+      if (this.closed || generation !== this.generation) {
+        return;
+      }
+      this.rememberInstallation(loaded.installation);
+      this.snapshots.clear();
+      for (const namespace of loaded.namespaces.slice(0, 1024)) {
+        this.save(namespace.id, namespace.policy);
+      }
+      this.completeOverrides = loaded.completeOverrides;
+    } catch {
+      this.options.failure("AUDIT_POLICY_LOOKUP_UNAVAILABLE");
+    } finally {
+      this.prewarming = false;
+    }
+  }
   rememberInstallation(record: VersionedPolicy<InstallationAuditCapturePolicy>): void {
     if (this.installation?.version !== record.version) {
       this.snapshots.clear();
+      for (const abort of this.refreshing.values()) {
+        abort.abort();
+      }
+      this.refreshing.clear();
       this.generation++;
+      this.completeOverrides = false;
     }
     this.installation = record;
+    this.installationRefreshedAt = Date.now();
   }
   rememberNamespace(namespaceId: string, policy: EffectiveCapturePolicy): void {
+    this.generation++;
+    this.refreshing.get(namespaceId)?.abort();
+    this.refreshing.delete(namespaceId);
     this.save(namespaceId, policy);
   }
   private current(namespaceId: string): EffectiveCapturePolicy | undefined {
+    const now = Date.now();
+    const snapshot = this.snapshots.get(namespaceId);
+    if (snapshot) {
+      return now - snapshot.refreshedAt <= MAX_AGE_MS ? snapshot.policy : undefined;
+    }
     const installation = this.installation;
-    return (
-      this.snapshots.get(namespaceId)?.policy ??
-      (installation && (!installation.policy.enabled || !installation.policy.allowNamespaceOverride)
-        ? effectiveCapturePolicy(installation)
-        : undefined)
-    );
+    if (
+      installation &&
+      now - this.installationRefreshedAt <= MAX_AGE_MS &&
+      (!installation.policy.enabled ||
+        !installation.policy.allowNamespaceOverride ||
+        this.completeOverrides)
+    ) {
+      return effectiveCapturePolicy(installation);
+    }
+    return undefined;
   }
   maximum(namespaceId: string): number | undefined {
     const policy = this.current(namespaceId);
     return policy?.enabled ? policy.maxItemBytes : undefined;
   }
-  private save(namespaceId: string, policy: EffectiveCapturePolicy) {
+  private save(namespaceId: string, policy: EffectiveCapturePolicy): void {
     if (this.snapshots.size >= 1024 && !this.snapshots.has(namespaceId)) {
       this.snapshots.delete(this.snapshots.keys().next().value!);
     }
     this.snapshots.set(namespaceId, { policy, refreshedAt: Date.now() });
   }
-  private warm(installationId: string, namespaceId: string) {
-    if (this.closed || this.refreshing.has(namespaceId) || this.refreshing.size >= 32) {return;}
+  private warm(installationId: string, namespaceId: string): void {
+    if (this.closed || this.refreshing.has(namespaceId) || this.refreshing.size >= 32) {
+      return;
+    }
     const generation = this.generation;
     const abort = new AbortController();
     this.refreshing.set(namespaceId, abort);
     void this.options
       .load(installationId, namespaceId, abort.signal)
       .then((policy) => {
-        if (!this.closed && generation === this.generation) {this.save(namespaceId, policy);}
+        if (
+          !this.closed &&
+          !abort.signal.aborted &&
+          generation === this.generation &&
+          this.refreshing.get(namespaceId) === abort
+        ) {
+          this.save(namespaceId, policy);
+        }
       })
       .catch(() => {})
-      .finally(() => this.refreshing.delete(namespaceId));
+      .finally(() => {
+        if (this.refreshing.get(namespaceId) === abort) {
+          this.refreshing.delete(namespaceId);
+        }
+      });
   }
   close(): void {
     this.closed = true;
-    for (const abort of this.refreshing.values()) {abort.abort();}
+    clearInterval(this.timer);
+    for (const abort of this.refreshing.values()) {
+      abort.abort();
+    }
     this.refreshing.clear();
   }
   observe(event: AuditEvent, items: readonly CaptureItem[], secret: string): void {
@@ -92,20 +187,15 @@ export class AuditCaptureObserver {
       this.options.deliver(event, []);
       return;
     }
-    const snapshot = this.snapshots.get(namespaceId);
-    if (!snapshot || Date.now() - snapshot.refreshedAt > 1000)
-      {this.warm(event.installationId, namespaceId);}
-    const installation = this.installation;
     const policy = this.current(namespaceId);
+    if (!policy) {
+      this.warm(event.installationId, namespaceId);
+    }
     const content: SealedAuditContent[] = [];
-    const descriptors = items.map(({ kind, value, available }) => {
+    const descriptors = items.map(({ kind, value, available, partial }) => {
       if (!policy) {
-        if (installation?.policy.enabled) {this.options.loss("AUDIT_CONTENT_POLICY_UNAVAILABLE");}
-        return {
-          kind,
-          status: "unavailable" as const,
-          capturePolicyVersion: installation?.version ?? "unknown",
-        };
+        this.options.loss("AUDIT_CONTENT_POLICY_UNAVAILABLE");
+        return { kind, status: "unavailable" as const, capturePolicyVersion: "unknown" };
       }
       if (policy.enabled && available === false) {
         this.options.loss("AUDIT_CONTENT_UNAVAILABLE");
@@ -122,9 +212,22 @@ export class AuditCaptureObserver {
         value,
         policy,
       );
-      if (item.payload) {content.push(item.payload);}
-      else if (item.descriptor.status === "unavailable")
-        {this.options.loss("AUDIT_CONTENT_UNAVAILABLE");}
+      if (item.payload && partial && "ref" in item.descriptor && item.descriptor.ref) {
+        const descriptor = {
+          kind,
+          capturePolicyVersion: policy.version,
+          status: "truncated" as const,
+          ref: item.descriptor.ref,
+        };
+        content.push({ ...item.payload, descriptor });
+        this.options.loss("AUDIT_CONTENT_PARTIAL");
+        return descriptor;
+      }
+      if (item.payload) {
+        content.push(item.payload);
+      } else if (item.descriptor.status === "unavailable") {
+        this.options.loss("AUDIT_CONTENT_UNAVAILABLE");
+      }
       return item.descriptor;
     });
     this.options.deliver({ ...event, content: descriptors }, content);

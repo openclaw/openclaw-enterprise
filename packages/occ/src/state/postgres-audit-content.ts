@@ -42,6 +42,36 @@ async function matchingTerminalDescriptor(
   return result.rowCount === 1;
 }
 
+async function effectivePolicy(
+  client: PostgresQueryClient,
+  event: AuditEvent,
+): Promise<{ version: string; enabled: boolean }> {
+  const installation = await client.query(
+    `SELECT version,enabled,allow_namespace_override FROM occ.installation_audit_capture_policy WHERE installation_id=$1 FOR SHARE`,
+    [event.installationId],
+  );
+  const row = installation.rows[0] as
+    { version: string; enabled: boolean; allow_namespace_override: boolean } | undefined;
+  if (!row) {
+    return { version: "off", enabled: false };
+  }
+  await client.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))", [
+    `occ.audit-content-policy:${event.installationId}:${event.namespaceId}`,
+  ]);
+  const override = row.allow_namespace_override
+    ? ((
+        await client.query(
+          "SELECT version,enabled FROM occ.namespace_audit_capture_policy WHERE installation_id=$1 AND namespace_id=$2",
+          [event.installationId, event.namespaceId],
+        )
+      ).rows[0] as { version: string; enabled: boolean } | undefined)
+    : undefined;
+  return {
+    version: override ? `${row.version}.${override.version}` : row.version,
+    enabled: row.enabled && override?.enabled !== false,
+  };
+}
+
 /** Called only by the independent writer, in the same transaction as metadata. */
 export async function appendProtectedAuditContent(
   client: PostgresQueryClient,
@@ -69,8 +99,25 @@ export async function appendProtectedAuditContent(
     payloads.set(ref, payload);
   }
   let lost = 0;
+  const current = descriptors.some((descriptor) => descriptor.status === "disabled")
+    ? await effectivePolicy(client, event)
+    : undefined;
   for (let ordinal = 0; ordinal < descriptors.length; ordinal++) {
-    const descriptor = descriptors[ordinal]!;
+    const original = descriptors[ordinal]!;
+    const staleDisabled =
+      original.status === "disabled" &&
+      current &&
+      (current.enabled || current.version !== original.capturePolicyVersion);
+    const descriptor: AuditContentDescriptor = staleDisabled
+      ? {
+          kind: original.kind,
+          status: "unavailable",
+          capturePolicyVersion: original.capturePolicyVersion,
+        }
+      : original;
+    if (staleDisabled) {
+      lost++;
+    }
     const ref = reference(descriptor);
     const payload = ref ? payloads.get(ref) : undefined;
     if (
@@ -187,7 +234,9 @@ export async function appendProtectedAuditContent(
         await client.query("RELEASE SAVEPOINT audit_content_item");
         continue;
       }
-      lost++;
+      if (!staleDisabled) {
+        lost++;
+      }
       try {
         await client.query(
           `INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version)

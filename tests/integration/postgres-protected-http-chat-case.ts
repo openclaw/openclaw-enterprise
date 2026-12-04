@@ -3,6 +3,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
 import pg from "pg";
+import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { postgresAgentAuditState } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import type { AgentAuditPage, ComputeDriver } from "../../packages/contracts/src/index.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -22,13 +25,22 @@ export async function checkProtectedHttpChat(
   );
   assert.ok(active, "the admitted revision must be active for the real chat route");
   let calls = 0;
+  let slow = false;
+  let interrupt = false;
   const gateway = createServer((request, response) => {
     calls++;
     request.resume();
     response.writeHead(200, { "content-type": "text/event-stream" });
-    response.end(
-      'data: {"id":"completion-http","choices":[{"index":0,"delta":{"content":"observed reply"}}]}\n\ndata: [DONE]\n\n',
+    response.write(
+      'data: {"id":"completion-http","choices":[{"index":0,"delta":{"content":"observed reply"}}]}\n\n',
     );
+    if (interrupt) {
+      setTimeout(() => response.destroy(), 30);
+    } else if (slow) {
+      setTimeout(() => response.end("data: [DONE]\n\n"), 3500);
+    } else {
+      response.end("data: [DONE]\n\n");
+    }
   });
   await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
   t.after(
@@ -61,13 +73,37 @@ export async function checkProtectedHttpChat(
     capacityBytes: 32768,
   });
   assert.equal(policy.statusCode, 200, policy.body);
+  const auditPool = new pg.Pool({ connectionString: process.env.OCC_TEST_DATABASE_URL, max: 1 });
+  const restartedState = new PostgresPlatformState(pool, { auditPool });
+  const restarted = new OpenClawController(fixture.controller.installation, {
+    state: restartedState,
+    agentAuditState: postgresAgentAuditState(restartedState),
+  });
+  const iam = new NativeIAMDriver(restartedState, { id: "restarted-audit-iam" });
+  for (const driver of [
+    iam,
+    computeDriver,
+    fixture.controller.selectedDriver("configuration"),
+    fixture.controller.selectedDriver("secret"),
+  ]) {
+    restarted.registerDriver(driver);
+    restarted.selectDriver(driver.capability, driver.id);
+  }
+  const restartedApp = fixture.createApp(restarted);
+  t.after(async () => {
+    await restartedApp.close();
+    restartedState.captureObserver.close();
+    await restartedState.auditDelivery.close();
+    await auditPool.end();
+  });
+  const post = (body: unknown) => inject("POST", `/agents/${agent.id}/chat`, body, restartedApp);
   const lock = new pg.Client({ connectionString: migrationUrl });
   await lock.connect();
   let requestId: string;
   try {
     await lock.query("BEGIN");
     await lock.query("LOCK TABLE occ.audit_events IN SHARE MODE");
-    const result = await inject("POST", `/agents/${agent.id}/chat`, {
+    const result = await post({
       stream: true,
       messages: [
         {
@@ -159,4 +195,78 @@ export async function checkProtectedHttpChat(
   }
   assert.ok(!v6.body.includes("protected-name.txt") && !v6.body.includes("observed request"));
   assert.equal(calls, 1);
+  // A sparse controller stays warm without any preceding policy or chat request.
+  await new Promise<void>((resolve) => setTimeout(resolve, 10_100));
+  slow = true;
+  const longResult = await post({
+    stream: true,
+    messages: [{ role: "user", content: "idle request" }],
+  });
+  assert.equal(longResult.statusCode, 200, longResult.body);
+  const longId = String(longResult.headers["x-request-id"]);
+  await waitUntil(
+    "the long relay output arrives after the policy TTL",
+    async () =>
+      (
+        await pool.query(
+          "SELECT 1 FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.action='openclaw.agents.chat.completed' AND e.details->'__occAuditMetadata'->>'requestId'=$1 AND d.kind='message_output' AND d.original_status='captured'",
+          [longId],
+        )
+      ).rowCount === 1,
+  );
+  assert.equal(calls, 2);
+  slow = false;
+  const off = await inject("PUT", "/installation/audit-capture-policy", {
+    enabled: false,
+    allowNamespaceOverride: false,
+    allowAuditDeletion: false,
+  });
+  assert.equal(off.statusCode, 200, off.body);
+  state.captureObserver.stop();
+  const previousLosses = state.auditDelivery.health().lostContentItems;
+  const onAnotherController = await inject(
+    "PUT",
+    "/installation/audit-capture-policy",
+    policy.json().data.policy,
+    restartedApp,
+  );
+  assert.equal(onAnotherController.statusCode, 200, onAnotherController.body);
+  const stale = await inject("POST", `/agents/${agent.id}/chat`, {
+    stream: true,
+    messages: [{ role: "user", content: "changed elsewhere" }],
+  });
+  assert.equal(stale.statusCode, 200, stale.body);
+  const staleId = String(stale.headers["x-request-id"]);
+  await waitUntil(
+    "a stale disabled policy is corrected by the independent writer",
+    async () =>
+      (
+        await pool.query(
+          "SELECT 1 FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.details->'__occAuditMetadata'->>'requestId'=$1 AND d.original_status='unavailable' AND d.kind IN ('http_message_list','message_output')",
+          [staleId],
+        )
+      ).rowCount === 2,
+  );
+  await waitUntil(
+    "both stale descriptors are counted as lost content",
+    async () => state.auditDelivery.health().lostContentItems === previousLosses + 2,
+  );
+  interrupt = true;
+  const before = new Date().toISOString();
+  try {
+    await post({ stream: true, messages: [{ role: "user", content: "interrupt after delta" }] });
+  } catch {
+    /* The native relay was interrupted after forwarding a delta. */
+  }
+  await waitUntil(
+    "the interrupted relay records unavailable output",
+    async () =>
+      (
+        await pool.query(
+          "SELECT 1 FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id WHERE e.resource_id=$1 AND e.action='openclaw.agents.chat.interrupted' AND e.occurred_at >= $2::timestamptz AND d.kind='message_output' AND d.original_status='unavailable'",
+          [agent.id, before],
+        )
+      ).rowCount === 1,
+  );
+  assert.equal(calls, 4);
 }

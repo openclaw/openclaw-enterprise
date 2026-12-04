@@ -79,7 +79,12 @@ interface AgentChatOptions {
   readonly auditFailure: (error: unknown) => void;
   readonly observeContent?: (
     event: AuditEvent,
-    items: readonly { kind: AuditContentKind; value: unknown; available?: boolean }[],
+    items: readonly {
+      kind: AuditContentKind;
+      value: unknown;
+      available?: boolean;
+      partial?: boolean;
+    }[],
   ) => boolean;
   readonly captureMaximum?: (namespaceId: string) => number | undefined;
   readonly abort?: AbortController;
@@ -220,7 +225,7 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     let completionIdHash: string | undefined;
     const maximum = options.captureMaximum?.(agent.namespaceId);
     const output = maximum === undefined ? undefined : new ProtectedChatOutput(maximum);
-    let observedOutput: { available: boolean; value: unknown } = {
+    let observedOutput: { available: boolean; value: unknown; partial?: boolean } = {
       available: false,
       value: undefined,
     };
@@ -264,10 +269,15 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       const item =
         outcome === "admitted"
           ? { kind: "http_message_list" as const, value: body.messages }
-          : outcome === "completed"
-            ? { kind: "message_output" as const, ...observedOutput }
-            : undefined;
-      if (item && options.observeContent?.(event, [item])) {return;}
+          : {
+              kind: "message_output" as const,
+              ...(outcome === "completed"
+                ? observedOutput
+                : { available: false, value: undefined }),
+            };
+      if (item && options.observeContent?.(event, [item])) {
+        return;
+      }
       await options.auditSink.append(event);
     };
     if (abort.signal.aborted) {
@@ -420,7 +430,9 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       await verifyCurrentAdmission();
       finished = true;
       result = response.statusCode === 200 && !nativeStreamError ? "completed" : "failed";
-      if (result === "completed") {observedOutput = output?.finish(streaming) ?? observedOutput;}
+      if (result === "completed") {
+        observedOutput = output?.finish(streaming) ?? observedOutput;
+      }
       await recordTerminalAudit();
       reply.raw.end(pending);
     } catch {

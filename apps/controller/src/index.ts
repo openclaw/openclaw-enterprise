@@ -1099,6 +1099,24 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   let bootstrapping = false;
   const installationId =
     development.installationId ?? controller?.installation.id ?? `ins_${randomUUID()}`;
+  app.addHook("onClose", async () => {
+    if (options.agentAuditCursorSecret !== undefined) {
+      try {
+        controller?.stopAgentAuditCapturePolicyRefresh();
+      } catch {
+        /* Refresh shutdown is independent of work. */
+      }
+    }
+  });
+  app.addHook("onReady", async () => {
+    if (options.agentAuditCursorSecret !== undefined) {
+      try {
+        await controller?.prewarmAgentAuditCapturePolicy();
+      } catch {
+        /* Startup remains available if audit policy cannot be loaded. */
+      }
+    }
+  });
   const admissions = new WeakMap<FastifyRequest, AdmittedCaller>();
   const contexts = new WeakMap<FastifyRequest, RequestContext>();
   const requestStartedAt = new WeakMap<FastifyRequest, bigint>();
