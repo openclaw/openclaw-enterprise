@@ -15289,7 +15289,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       return undefined;
     }
     const port = this.options.gatewayRouting?.public?.externalPort ?? 443;
-    return `https://${hostname.replace("*", `agent-${agentHash}`)}${port === 443 ? "" : `:${port}`}`;
+    const suffix = hostname.slice("*.".length);
+    return `https://agent-${agentHash}.${suffix}${port === 443 ? "" : `:${port}`}`;
   }
 
   // Compute renders mcp.apps.sandboxOrigin and sandboxPort for a dedicated Agent's sandbox route
