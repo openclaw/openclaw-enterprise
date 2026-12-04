@@ -322,8 +322,8 @@ selected images skip building.
 name (default `:latest`). `importDevelopmentImage` pulls recognized development
 registry digests directly. Otherwise, `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild`
 prefers the platform child. Only Docker filters exports without a distinct child.
-`prepareDevelopmentImageArchive` assigns a private name and checks cancellation
-between payload reads. Cancellation during copying skips import and triggers
+`prepareDevelopmentImageArchive` sets the import name inside the private archive
+and checks cancellation between payload reads. Cancellation during copying skips import and triggers
 cleanup. Import preserves host tags, records node digests and reports cleanup failures.
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` reads node
 inventory with caller context before `writeInstallation`.
