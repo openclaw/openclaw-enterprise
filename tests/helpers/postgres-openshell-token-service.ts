@@ -110,7 +110,7 @@ export async function createPostgresOpenShellTokenService(
     const path = join(directory, name);
     await writeFile(path, startup(operator), { mode: 0o600 });
     return loadInstallationConfiguration({
-      mode: "development",
+      mode: "production",
       environment: { OCC_CONFIG_PATH: path },
     });
   }

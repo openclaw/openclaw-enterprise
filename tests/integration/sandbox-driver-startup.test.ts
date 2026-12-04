@@ -5,6 +5,7 @@ import {
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
+  verifyManagedCodexModelPolicy,
 } from "./sandbox-driver-staged-harness-cases.ts";
 import {
   registerInitialWorkspaceCases,
@@ -42,6 +43,11 @@ import {
 } from "./sandbox-driver-startup-orchestration.ts";
 
 registerSandboxDriverStartupWiringCases();
+
+test(
+  "Managed Codex applies and withdraws its OpenAI route without Git or a separate Agent network grant",
+  verifyManagedCodexModelPolicy,
+);
 
 test("OpenShell observes canonical staged model and exact Repository policies", async (t) => {
   for (const mode of ["service", "legacy"] as const) {

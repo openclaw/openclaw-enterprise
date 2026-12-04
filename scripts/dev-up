@@ -728,6 +728,10 @@ bootstrap_mount_args=(--directory "$credential_directory")
 if [ "$browser_proxy_active" -eq 1 ]; then
   bootstrap_mount_args+=(--browser-tls)
 fi
+# Preparation can create containers that reference these files. Retain them
+# even if the provider cannot confirm that its process group has stopped.
+retain_credentials=1
+printf 'Bootstrap input files: %s\n' "$credential_directory"
 if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare-bootstrap-mounts "${bootstrap_mount_args[@]}" -- "${compose_args[@]}"; then
   if [ "$browser_proxy_active" -eq 1 ]; then
     fail "configuration" "could not prepare private bootstrap or browser-proxy TLS mount copies"
@@ -735,9 +739,6 @@ if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare
   fail "configuration" "could not prepare private bootstrap mount copies"
 fi
 
-# Retain private source files outside the checkout once Compose startup begins.
-retain_credentials=1
-printf 'Bootstrap input files: %s\n' "$credential_directory"
 if [ "$container_engine" = "podman" ]; then
   if ! compose up --no-build -d; then
     fail "startup" "Podman Compose up failed" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"

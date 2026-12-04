@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-03
-last_updated_session: authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331
+updated: 2026-12-04
+last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
 ---
 
 # Credential source lifecycle flow
@@ -61,14 +61,14 @@ graph TD
 
 OCC checks `credential_source:create`, validates any Static Template, grants access, audits creation and returns nonsecret metadata. TokenService [stores the credential](token-service-static-custody.md).
 
-OpenShell TokenService enforces the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
+[Production startup](production-startup.md) accepts OpenShell TokenService, which checks the [size limit](../reference/credential-sources/openshell.md#static-sources) before importing profiles or changing Providers.
 
 Ordinary metadata reads need a Sandbox network rule; the [protected metadata Source](../reference/credential-sources/protected-repository-metadata.md) is deprecated.
 
 For confidential OAuth or GitHub App Clients in OpenShell custody, [`OpenShellClientSecrets.prepare`](../../apps/controller/src/drivers/token-service/openshell/workspace-secret.ts) identifies the Workspace. OCC locks the Client through publication and records the Secret ID. The Driver checks both IDs before use. Worker removes matching orphans without reading values; possible late writes retain reservations until cleanup or confirmed Workspace removal.
 
 For Template consent, OCC checks the selected owner’s renewal support before
-offering a Client. The OpenShell preview uses
+offering a Client. OpenShell uses
 `apps/controller/src/drivers/token-service/openshell/refresh.ts:supportsOpenShellRenewal`.
 [Source metadata](../reference/credential-sources.md#read-and-list-sources)
 retains the original Template version and Client.
@@ -240,6 +240,8 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 00:56: Link OpenShell custody to production startup. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
 
 - 2026-12-03 18:59: Reconcile OpenShell issuance with OCC Box renewal and rejected-grant recovery. (authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331 - 8f970020a1e93918b279bfdf16b479d36dd1a69a)
 
