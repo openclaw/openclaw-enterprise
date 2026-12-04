@@ -22,10 +22,12 @@ If OCC runs outside Helm, follow [external routing](#outside-helm).
    entirely, stop routed Agents and verify cleanup while Compute still has
    access to the old Gateway.
 3. **Before preflight**, inspect saved Configuration drafts, including shared
-   drafts and those of stopped Agents. Under `mcp.apps`, delete explicit copies
-   of retiring `sandboxOrigin` and `sandboxPort`. Check overrides that could
-   restore them. Save the draft. Keep independent settings and immutable
-   revisions intact. A stale value can block a rename or direct browsers to
+   drafts and those of stopped Agents. In the Console
+   [Configuration tab](../console/configuration-plugins-and-files.md#configuration-tab),
+   select **Edit Configuration**. Under `mcp.apps`, delete explicit copies of
+   retiring `sandboxOrigin` and `sandboxPort`. Check overrides that could restore
+   them. Keep independent settings and select **Save Configuration**. Leave
+   immutable revisions intact. A stale value can block a rename or direct browsers to
    an old origin after removal. Review other pending draft changes before deployment.
 4. Check [domain, certificate and peer requirements](../../reference/gateway-routing.md#public-domains).
    Stage DNS and trust without admitting public traffic. Keep private access
@@ -114,13 +116,15 @@ with matching settings. Direct access omits the entire routing block.
 
 ## Reconcile and verify
 
-1. Confirm the API and worker use the new settings. Deploy a new revision
+1. Confirm the API and worker use the new settings.
+   [Deploy a new revision](../topics/agent-revisions.md#update-and-deploy)
    for every affected serving Agent, even with unchanged files, unless the
-   upgrade already did so. Leave stopped Agents stopped. If Dedicated
+   upgrade already did so. Preserve the intended Harness overrides. Verify
+   each deployment succeeds. Leave stopped Agents stopped. If Dedicated
    replacement fails after stopping the predecessor, deploy a valid revision
    to recover. See the [replacement boundary](../../reference/agents/planned-replacement.md).
 2. Inspect the Gateway, Envoy Service and each Agent's physical namespace.
-   Use the reviewed cluster context. Set `GATEWAY_NS`, `GATEWAY`,
+   Use the reviewed cluster context. For routed Agents set `GATEWAY_NS`, `GATEWAY`,
    `ENVOY_NS`, `SERVICE` and `AGENT_NS` from the selected deployment.
 
    ```sh
@@ -131,8 +135,9 @@ with matching settings. Direct access omits the entire routing block.
    kubectl -n "$AGENT_NS" get httproute,securitypolicy -o yaml
    ```
 
-   Check Gateway ports, `Accepted=True` and `Programmed=True`. Repeat the Agent
-   checks in **every namespace allowed to attach routes**, including stopped
+   If routing is disabled, verify removal instead. Otherwise check Gateway ports,
+   `Accepted=True` and `Programmed=True`. Repeat the Agent checks in
+   **every namespace allowed to attach routes**, including stopped
    Agents' namespaces. Reserve label, route and policy writes for trusted
    controllers. The worker cannot detect all competing writes across namespaces.
    Reject wildcard or conflicting routes, unspecified listener sections and
@@ -140,22 +145,32 @@ with matching settings. Direct access omits the entire routing block.
 
    For the current resource generations, require `Accepted=True` and
    `ResolvedRefs=True` under the HTTPRoute's intended `status.parents` entry.
-   Check the route SecurityPolicy's `status.ancestors` for the same Gateway.
+   Check the route SecurityPolicy's `status.ancestors` for the same Gateway and listener.
    Require `Accepted=True` and no `Overridden=True` for that policy.
 
-   Remove stale attachments, including the former `sandbox` section. Confirm ownership, revision and UID before
-   cleanup. Remove obsolete routes before their policies. On conflict or
-   interruption, reread resources and reconcile again. Preserve newer routes.
+   Remove stale attachments, including the former `sandbox` section.
+   Confirm ownership, revision, UID and resource version before cleanup.
+   Wait for obsolete routes to disappear before removing policies.
+   If cleanup stalls, check finalizers, reread resources and reconcile again.
+   Preserve newer routes.
    With the last domain removed, verify the public listener and peer grant
-   are gone. Also check stale Service ports and Agent grants.
+   are gone. Check for stale Service ports and Agent grants.
+
+   If Compute reports `Gateway Service ports do not match the selected routing`,
+   set `AGENT_SERVICE` to the Agent Service name and run
+   `kubectl -n "$AGENT_NS" get service "$AGENT_SERVICE" --show-managed-fields -o yaml`.
+   Check `metadata.managedFields`. Another manager can retain an obsolete port.
+   Have its owner remove that port from the manager's desired settings and
+   relinquish the field. Keep ingress closed, retry and verify the live ports.
 
 3. From authorized test peers, verify DNS, Service forwarding and the served
-   TLS chain and names. Verify [private access](workspace-routing.md#verify-routing-and-file-access).
-   If previews remain, fetch an asset without the service key through the intended ingress.
+   TLS chain and names. If routing remains enabled, verify [private access](workspace-routing.md#verify-routing-and-file-access).
+   If previews remain, fetch an asset through ingress without a service key.
    Check denial from other peers, unknown hosts, wrong methods, retired URLs
    and public requests for private routes. For surviving previews, inspect
    the [browser destination and rendered content](native-admin.md#enable-html-previews).
-   Update external registrations. No bundled provider accepts public callbacks.
+   Update external registrations. Keep callback delivery disabled because no
+   bundled provider accepts public callbacks.
 4. Reopen only verified destinations. On failure keep ingress closed and use
    [upgrade recovery](production-upgrade-recovery.md) to check the installed
    state and database compatibility. For rollback, restore matching chart,

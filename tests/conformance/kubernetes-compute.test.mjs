@@ -8223,6 +8223,80 @@ test(
   checkActivationPolicyNamespace,
 );
 
+test("a service-key exception requires the exact stored route and cannot survive a foreign replacement", async () => {
+  const { driver, revision, namespace, objects, state, context, clients } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    {
+      gatewayRouting: {
+        ...gatewayRouting,
+        public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+      },
+    },
+  );
+  const name = `gateway-${digest(revision.agentId)}-sandbox`;
+  const get = (kind) => objects.get(`${kind}:${namespace}:${name}`);
+  const activate = () => driver.activateRevision(revision, context);
+  state.ready = true;
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+
+  // The API server can store a different rule than Compute submitted. A
+  // preview that points at the administrative port must never get an exemption.
+  const create = clients.objects.create;
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "HTTPRoute" && body.metadata.name === name) {
+      get("HTTPRoute").spec.rules[0].backendRefs[0].port = 8080;
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /does not match its service-key exception/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.equal(get("NetworkPolicy"), undefined);
+
+  // Losing the create response must not leave a policy that the controller
+  // never verified. The exact route can remain under inherited authentication.
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+      throw Object.assign(new Error("policy creation interrupted"), { statusCode: 503 });
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /Kubernetes API answered HTTP 503/);
+  assert.ok(get("HTTPRoute"));
+  assert.equal(get("SecurityPolicy"), undefined);
+
+  // A route replaced under the same name during policy creation cannot
+  // inherit the exception. Kubernetes may also default the backend weight.
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+      get("HTTPRoute").metadata.uid = "changed-during-publication";
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /target changed during publication/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  clients.objects.create = create;
+  await activate();
+  const route = get("HTTPRoute");
+  assert.equal(get("SecurityPolicy").metadata.ownerReferences[0].uid, route.metadata.uid);
+  route.spec.rules[0].backendRefs[0].weight = 1;
+  await driver.prepareRevision(revision, context);
+  assert.ok(get("SecurityPolicy"), "the API server's default weight preserves a valid exception");
+
+  // A stale, name-based policy cannot follow a replacement owned by another
+  // Agent. Revoke our grant, reject reconciliation and leave that route intact.
+  route.metadata.uid = "replacement-uid";
+  route.metadata.labels["openclaw.dev/agent"] = "foreign-agent";
+  route.metadata.annotations["openclaw.dev/agent-id"] = "foreign-agent";
+  await assert.rejects(activate(), /Refusing unowned Kubernetes HTTPRoute/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.equal(get("HTTPRoute").metadata.uid, "replacement-uid");
+});
+
 test("preview publication follows activation and withdrawal survives a partial stop", async () => {
   const routing = {
     ...gatewayRouting,

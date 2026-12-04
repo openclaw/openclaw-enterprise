@@ -289,9 +289,12 @@ durable delivery; process exit can interrupt attempts.
 `apps/controller/src/drivers/compute/kubernetes/index.ts:publishGatewayPreview`
 
 For Dedicated previews, Compute sets the origin and port. After rollout,
-it checks Deployment and Service ownership, grants ingress and applies the
-route policy before the exact-host HTTPRoute. `withdrawGatewayException`
-checks revision and UID, removing the route before its grants. Helm retains
+it checks Deployment readiness, Service ports and ownership.
+`reconcileGatewayException` verifies the exact-host route before creating
+the service-key exception owned by that route's UID. Compute then grants
+ingress to the serving revision.
+`withdrawGatewayException` checks revision, UID and resource version.
+It waits for route removal before revoking grants. Helm retains
 shared Envoy egress while `sandbox` remains configured.
 
 In shared-cookie mode, the authenticated UI delivers private HTML to the

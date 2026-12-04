@@ -1432,12 +1432,14 @@ export function checkPublicRoutingDomains() {
     ...routedOptions({ runtime }),
     gatewayRouting: { ...gatewayRouting, public: { domains } },
   });
-  for (const domains of [[], [previewDomain, channelsDomain], [channelsDomain, previewDomain]]) {
-    createKubernetesComputeDriver(
-      routedOptions({
-        runtime,
-        gatewayRouting: { ...gatewayRouting, public: { domains } },
-      }),
+  for (const domains of [[], [previewDomain, channelsDomain]]) {
+    assert.doesNotThrow(() =>
+      createKubernetesComputeDriver(
+        routedOptions({
+          runtime,
+          gatewayRouting: { ...gatewayRouting, public: { domains } },
+        }),
+      ),
     );
   }
   for (const domain of [

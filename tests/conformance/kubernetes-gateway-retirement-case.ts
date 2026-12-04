@@ -158,6 +158,9 @@ function retirementFixture(
         async read({ kind, metadata }: Parameters<Clients["objects"]["read"]>[0]) {
           return read(kind, metadata.namespace, metadata.name);
         },
+        async create(body: Parameters<Clients["objects"]["create"]>[0]) {
+          return this.patch(body);
+        },
         async patch(body: Parameters<Clients["objects"]["patch"]>[0]) {
           const { kind, metadata } = body;
           assert.ok(metadata?.name);
@@ -431,6 +434,10 @@ export async function checkGatewayRetirement() {
   // revision. Retiring the predecessor must leave it usable by the new node.
   observeGateway(candidate);
   await driver["reconcileGatewayRoute"](candidate, ownership, target);
+  // Cutover revokes the old revision's exception before publishing the
+  // replacement under the same route name.
+  assert.deepEqual(deletions.map(([kind]) => kind), ["SecurityPolicy"]);
+  deletions.length = 0;
   const candidateNodes = fixture.nodeResources();
   for (const resource of candidateNodes.values()) {
     assert.equal(resource.metadata.annotations?.["openclaw.dev/agent-revision-id"], candidate.id);

@@ -1626,6 +1626,58 @@ exec "$0.fixture" "$@"
     );
   });
 
+  test("upgrade startup checks both writers for direct access and shared public routing", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const channels = { purpose: "channels", hostname: "channels.preview.example.net" };
+    const sandbox = { purpose: "sandbox", hostname: "*.preview.example.net" };
+    // Private-only and converted preview-only releases have separate coverage below.
+    for (const domains of [[], [channels], [sandbox, channels]]) {
+      const enabled = domains.length > 0;
+      await t.test(
+        enabled ? domains.map((domain) => domain.purpose).join(" and ") : "direct",
+        async (t) => {
+          const f = await fixture(t, {
+            controllerOnly: true,
+            chart: {
+              values: (values) => ({
+                ...values,
+                agentNativeAdmin: { ...asRecord(values.agentNativeAdmin), enabled },
+                gatewayRouting: enabled
+                  ? {
+                      ...values.gatewayRouting,
+                      public: {
+                        domains,
+                        tlsSecretName: "public-tls",
+                        ingressPeers: [{ namespaceSelector: { matchLabels: { team: "ingress" } } }],
+                      },
+                    }
+                  : { enabled: false },
+              }),
+              installation: (installation) => {
+                if (!enabled) {
+                  installation.drivers.compute.configuration.network.gatewayClients = [
+                    { namespace: "system", podLabels: { app: "operator" } },
+                  ];
+                }
+                return installation;
+              },
+            },
+          });
+          await f.run("--preflight-only");
+          for (const component of ["api", "worker"]) {
+            assert.match(
+              await f.readEvidence(`preflight-${component}.log`),
+              /installation-startup-ready/,
+            );
+          }
+          await assertStoppedBeforeWriters(f);
+        },
+      );
+    }
+  });
+
   test("a preview conversion survives a lost Helm response and preserves Installation identity", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -1649,6 +1701,8 @@ exec "$0.fixture" "$@"
           },
         }),
         installation: (installation) => {
+          // A package-free selection can name its Kubernetes Driver locally.
+          installation.drivers.compute.id = "regional-compute";
           installation.drivers.compute.configuration.gatewayRouting = {
             gatewayNamespace: "system",
             gatewayName: "oce-agent-gateways",
@@ -2914,6 +2968,7 @@ exec "$0.fixture" "$@"
       agent: true,
       chart: {
         installation: (installation) => {
+          installation.drivers.compute.id = "regional-compute";
           delete installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs;
           return installation;
         },

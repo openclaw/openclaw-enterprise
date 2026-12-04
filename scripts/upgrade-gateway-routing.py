@@ -64,7 +64,9 @@ def convert(values, installation, namespace, release):
         require(not sandbox.get("enabled"), "disabled Gateway cannot have enabled previews")
         return values, installation
 
-    require(driver.get("id") == "compute-kubernetes" and "package" not in driver,
+    # Match composition: operators may name their bundled Kubernetes selection.
+    require(isinstance(driver.get("id"), str) and driver["id"] and driver["id"] != "compute-ssh"
+            and "package" not in driver,
             "only the bundled Kubernetes Compute Driver supports conversion")
     routing = mapping(configuration.pop("gatewayRouting"))
     require(set(routing) <= {"gatewayName", "gatewayNamespace", "envoyNamespace", "hostname",

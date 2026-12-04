@@ -63,7 +63,7 @@ to the Agent Service in the same namespace. The exact Agent path rewrites to
 TLS ends at Envoy. From there, plaintext HTTP and WebSocket traffic to the
 gateway is restricted by NetworkPolicy.
 
-The endpoint stays stable across Pod changes. Compute reconciles the private
+The URL stays stable across Pod changes. Compute reconciles the private
 route and Service under the serving revision. A Dedicated replacement can
 interrupt access at the [stop boundary](agents/planned-replacement.md). Runtime audit adds a private path per revision for
 [message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
@@ -119,7 +119,7 @@ The Compute enrollment path also admits Harness egress to this installation's
 Envoy Pods on the configured HTTPS target port. File, Memory and Skills access
 use the enrolled node. Dedicated Gateway does not mount the Harness workspace
 or generated-image directories; sessions stay in Gateway private storage.
-Native runtime and Envoy integration verification remain incomplete; see the
+For verification, see the
 [enrollment trace](../flows/workspace-files.md#6-compute-resolves-a-route-and-occ-loads-the-current-key)
 and [routing tests](../testing/kubernetes.md#private-gateway-routing).
 
@@ -246,10 +246,11 @@ that the namespace name label exists admits every namespace. Both selectors
 in one peer must match. Each peer can reach both purposes. Enforce finer
 restrictions at ingress.
 
-Each entry takes only `hostname` and `purpose`. Use each purpose at most once.
+Each domain entry takes only `hostname` and `purpose`. Use each purpose at most once.
 
-- `sandbox` requires `*.` and a suffix with at least two labels and at most 214 characters. Keep it disjoint
-  from the session cookie domain in both directions. Host-only exchange refuses previews.
+- `sandbox` requires `*.` and a suffix with at least two labels and at most
+  214 characters. Keep it disjoint from the session cookie domain in both
+  directions. Host-only exchange refuses previews.
 - `channels` requires an exact name. It can share the wildcard suffix except
   for reserved `agent-<32 lowercase hex digits>` names. **No bundled transport
   publishes an inbound callback.** A domain alone cannot guarantee provider
@@ -310,15 +311,19 @@ For Dedicated Agents with a compatible runtime, Compute replaces `*` with
 conflicting values. Embedded Agents retain native settings.
 
 Only GET and HEAD for that exact host attach to `public`. The route strips cookies,
-Authorization, API keys, delegation, identity, scope, Tailscale and forwarding
-headers. It sets `x-real-ip` from the direct peer. Its SecurityPolicy overrides the service key
-for the preview server alone. OpenClaw serves shell and renderer assets,
+`Authorization`, API keys, delegation, identity, scope, Tailscale and untrusted
+forwarding headers. It sets `x-real-ip` from the direct peer. Its SecurityPolicy
+overrides the service key for the preview server alone. OpenClaw serves shell and renderer assets,
 enforces iframe isolation and delivers private content through authenticated
 native UI access.
 
 Helm grants shared Envoy egress to the preview port only for `sandbox`.
-Compute manages each Agent's Service and ingress. Stop removes its route
-before its policy and preserves other Agents' access. See
+Compute manages each Agent's Service and grants ingress only to its serving
+revision. It publishes the preview after Gateway rollout and readiness.
+During withdrawal, Compute checks ownership and revision, then deletes by
+UID and resource version. It confirms route removal before removing policies.
+A finalizer can delay cleanup. Retry after resolving it. Stop preserves other
+Agents' access. See
 [replacement and withdrawal](../guides/deploy/gateway-routing-upgrade.md#reconcile-and-verify).
 
 ## Source and verification

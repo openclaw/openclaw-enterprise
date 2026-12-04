@@ -365,6 +365,12 @@ export function workspaceSetupFixture(
     objects: {
       read: async (object: FixtureObject) =>
         read(object.kind)({ name: object.metadata.name, namespace: object.metadata.namespace }),
+      create: async (body: FixtureObject) => {
+        if (objects.has(key(body.kind, body.metadata.name, body.metadata.namespace))) {
+          throw Object.assign(new Error("Already exists"), { statusCode: 409 });
+        }
+        return write({ body });
+      },
       patch: async (body: FixtureObject) => write({ body }),
       delete: async (
         object: FixtureObject,

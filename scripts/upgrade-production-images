@@ -3033,10 +3033,10 @@ if [[ -n "$runtime_image" ]] && yaml_json "$candidate_installation" 2>/dev/null 
     any($job[0].spec.template.spec.containers[].env[]?;
       .name == "OCC_CHART_GATEWAY_ROUTING" and (.value | fromjson | .enabled == true)) and
     (.drivers.compute |
-    .id == "compute-kubernetes" and (has("package") | not) and
-    (.configuration |
-      (.runtime | type == "object") and
-      (.network.pluginStatusProxySourceCidrs | . == null or . == [])))
+      .id != "compute-ssh" and (has("package") | not) and
+      (.configuration |
+        (.runtime | type == "object") and
+        (.network.pluginStatusProxySourceCidrs | . == null or . == [])))
   ' >/dev/null 2>&1 <<<"$yaml_text"; then
   progress "No API server proxy sources are configured for private status (network.pluginStatusProxySourceCidrs). A dedicated Codex Gateway may start twice on first deploy. To check access, see docs/guides/operate/network-isolation.md#check-the-status-port."
 fi

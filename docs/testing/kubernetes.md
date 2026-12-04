@@ -257,8 +257,11 @@ recovery and rollback. It uses its own CA and does not edit `/etc/hosts`.
 
 This k3d suite checks private file access through Envoy Gateway, model reads
 after Gateway replacement, authentication denial, key rotation, certificate
-renewal, and dedicated node routing. It excludes full Helm installation and
-Harness node credential persistence.
+renewal and dedicated node routing. The
+[routing case](../../tests/integration/harness-topology-k3d-routing-real.test.mjs)
+checks two public preview origins over TLS, route policies, denied callbacks
+and continued access after an interrupted Stop. It excludes iframe rendering,
+full Helm installation and Harness node credential persistence.
 
 ### Run private gateway routing
 

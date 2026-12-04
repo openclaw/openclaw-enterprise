@@ -1792,6 +1792,39 @@ function gatewayRevision(
   return { revision, revisionId };
 }
 
+function matchesExceptionRoute(
+  observed: ManagedKubernetesObject,
+  desired: ManagedKubernetesObject<"HTTPRoute">,
+): boolean {
+  // Gateway API defaults an omitted backend weight to one. Compare every
+  // other field so a second writer cannot retain a match, filter or backend.
+  const spec = structuredClone(observed.spec);
+  for (const rule of Array.isArray(spec?.rules) ? spec.rules : []) {
+    const refs = asRecord(rule)?.backendRefs;
+    for (const ref of Array.isArray(refs) ? refs : []) {
+      const backend = asRecord(ref);
+      if (backend?.weight === 1) {
+        delete backend.weight;
+      }
+    }
+  }
+  const service = desired.metadata.ownerReferences?.[0];
+  return (
+    !observed.metadata.deletionTimestamp &&
+    isNonEmptyString(observed.metadata.uid) &&
+    service !== undefined &&
+    observed.metadata.ownerReferences?.length === 1 &&
+    observed.metadata.ownerReferences[0]?.kind === "Service" &&
+    observed.metadata.ownerReferences[0]?.name === service.name &&
+    observed.metadata.ownerReferences[0]?.uid === service.uid &&
+    observed.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] ===
+      desired.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] &&
+    observed.metadata.annotations?.[AGENT_REVISION_ANNOTATION] ===
+      desired.metadata.annotations?.[AGENT_REVISION_ANNOTATION] &&
+    isDeepStrictEqual(spec, desired.spec)
+  );
+}
+
 function observeGatewayPreparation(
   gateway: ManagedKubernetesObject<"Deployment">,
   {
@@ -10666,17 +10699,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           return true;
         }
         const desired = this.gatewayRoute(revision, ownership, namespace, service, "sandbox");
-        return (
-          desired === undefined ||
-          !isDeepStrictEqual(existing.spec?.hostnames, desired.spec?.hostnames) ||
-          !isDeepStrictEqual(existing.spec?.parentRefs, desired.spec?.parentRefs) ||
-          !existing.metadata.ownerReferences?.some(
-            (owner) =>
-              owner.kind === "Service" &&
-              owner.name === service.metadata.name &&
-              owner.uid === service.metadata.uid,
-          )
-        );
+        return desired === undefined || !matchesExceptionRoute(existing, desired);
       },
     );
   }
@@ -10688,11 +10711,21 @@ export class KubernetesComputeDriver implements ComputeDriver {
     namespace: KubernetesNamespaceAddress,
     shouldWithdraw: GatewayWithdrawal,
   ): Promise<boolean> {
+    if (this.options.gatewayRouting === undefined) {
+      return true;
+    }
     const name = `${gatewayName}-${suffix}`;
+    const target = await this.readExceptionTarget(name, ownership, namespace, shouldWithdraw);
+    if (
+      target !== undefined &&
+      !(await this.deleteObservedRoutingResource(target, ownership, namespace, shouldWithdraw))
+    ) {
+      return false;
+    }
     const kinds =
       suffix === "node"
-        ? (["HTTPRoute", "SecurityPolicy"] as const)
-        : (["HTTPRoute", "SecurityPolicy", "NetworkPolicy"] as const);
+        ? (["SecurityPolicy"] as const)
+        : (["SecurityPolicy", "NetworkPolicy"] as const);
     for (const kind of kinds) {
       if (
         !(await this.deleteGatewayRoutingResource(kind, name, ownership, namespace, shouldWithdraw))
@@ -10718,6 +10751,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (existing === undefined) {
       return true;
     }
+    return this.deleteObservedRoutingResource(existing, ownership, namespace, shouldWithdraw);
+  }
+
+  private async deleteObservedRoutingResource(
+    existing: ManagedKubernetesObject<"HTTPRoute" | "SecurityPolicy" | "NetworkPolicy">,
+    ownership: Ownership,
+    namespace: KubernetesNamespaceAddress,
+    shouldWithdraw: GatewayWithdrawal,
+  ): Promise<boolean> {
+    const {
+      kind,
+      metadata: { name },
+    } = existing;
     if (!(await shouldWithdraw(existing))) {
       return false;
     }
@@ -15943,6 +15989,18 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         {
           ...(method === undefined ? {} : { method }),
           path: { type: match, value: path },
+          // Only delegated subjects enter the browser path. Otherwise a caller
+          // with the service key can select a machine identity here and skip
+          // the native Gateway's revision credential check for delegated users.
+          ...(access === "browser" && {
+            headers: [
+              {
+                type: "RegularExpression",
+                name: TRUSTED_PROXY_HEADER,
+                value: `^${BROWSER_SUBJECT_PREFIX}[0-9a-f]{64}$`,
+              },
+            ],
+          }),
         },
       ],
       filters: [
@@ -16270,7 +16328,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       const node = this.gatewayRoute(revision, ownership, namespace, service, "node")!;
       if (
         !preparingSuccessor ||
-        !(await this.getOwned("HTTPRoute", node.metadata.name, namespace, ownership))
+        !(await this.readExceptionTarget(
+          node.metadata.name,
+          ownership,
+          namespace,
+          (policy) =>
+            policy.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === serving.revisionId,
+        ))
       ) {
         node.metadata.annotations = { ...node.metadata.annotations, ...owner };
         await this.reconcileGatewayException(node, ownership, namespace);
@@ -16360,12 +16424,38 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     this.requireGatewayServicePorts(service, revision);
     const route = this.gatewayRoute(revision, ownership, namespace, service, "sandbox")!;
+    await this.reconcileGatewayException(route, ownership, namespace);
     await this.reconcile(
       this.gatewaySandboxNetworkPolicy(revision, route.metadata, routing),
       ownership,
       namespace,
     );
-    await this.reconcileGatewayException(route, ownership, namespace);
+  }
+
+  private async readExceptionTarget(
+    name: string,
+    ownership: Ownership,
+    namespace: KubernetesNamespaceAddress,
+    mayRevoke: GatewayWithdrawal,
+  ): Promise<ManagedKubernetesObject<"HTTPRoute"> | undefined> {
+    const route = await this.get("HTTPRoute", name, namespace);
+    if (route !== undefined) {
+      try {
+        this.verifyOwnership(route, ownership);
+      } catch (error) {
+        // Envoy targets a name. A foreign replacement must not inherit our
+        // exception while we refuse to touch its route.
+        await this.deleteGatewayRoutingResource(
+          "SecurityPolicy",
+          name,
+          ownership,
+          namespace,
+          mayRevoke,
+        );
+        throw error;
+      }
+    }
+    return route;
   }
 
   private async reconcileGatewayException(
@@ -16373,24 +16463,109 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
   ): Promise<void> {
-    // Envoy Gateway replaces the inherited service-key policy at route
-    // scope. Only device-authenticated nodes and isolated previews opt out.
+    const { name } = route.metadata;
+    const desired = gatewayRevision(name, route.metadata.annotations ?? {});
+    const mayReplace = (resource: ManagedKubernetesObject) => {
+      const current = gatewayRevision(name, resource.metadata.annotations ?? {});
+      return (
+        current.revision < desired.revision ||
+        (current.revision === desired.revision && current.revisionId === desired.revisionId)
+      );
+    };
+    const spec = {
+      targetRefs: [{ group: "gateway.networking.k8s.io", kind: "HTTPRoute", name }],
+    };
+    const bound = (policy: ManagedKubernetesObject, target: ManagedKubernetesObject) =>
+      !policy.metadata.deletionTimestamp &&
+      policy.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === desired.revisionId &&
+      policy.metadata.ownerReferences?.length === 1 &&
+      policy.metadata.ownerReferences[0]?.kind === "HTTPRoute" &&
+      policy.metadata.ownerReferences[0]?.name === name &&
+      policy.metadata.ownerReferences[0]?.uid === target.metadata.uid &&
+      isDeepStrictEqual(policy.spec, spec);
+
+    const current = await this.readExceptionTarget(name, ownership, namespace, mayReplace);
+    const previous = await this.getOwned("SecurityPolicy", name, namespace, ownership);
+    if (previous !== undefined) {
+      if (current && matchesExceptionRoute(current, route) && bound(previous, current)) {
+        return;
+      }
+      // An orphaned or mismatched exception would apply during the route
+      // write. Revoke it before any repair, including a retry after interruption.
+      if (!(await this.deleteObservedRoutingResource(previous, ownership, namespace, mayReplace))) {
+        throw new OwnershipFailure("Refusing to replace a newer Gateway policy.");
+      }
+    }
+    const clients = await this.clients(namespace.plane);
+    if (current !== undefined) {
+      if (!mayReplace(current) || current.metadata.deletionTimestamp) {
+        throw new OwnershipFailure("Refusing to replace a newer or terminating Gateway route.");
+      }
+      const resourceVersion = required(
+        current.metadata.resourceVersion,
+        "HTTPRoute resourceVersion",
+      );
+      await this.reconcile(
+        { ...route, metadata: { ...route.metadata, resourceVersion } },
+        ownership,
+        namespace,
+      );
+    } else {
+      await this.request(() => clients.objects.create(route, undefined, undefined, FIELD_MANAGER), {
+        mutating: true,
+      });
+    }
+    const target = await this.getOwned("HTTPRoute", name, namespace, ownership);
+    if (!target || !matchesExceptionRoute(target, route)) {
+      throw new OwnershipFailure("The Gateway route does not match its service-key exception.");
+    }
+
+    // Create only. Applying over a concurrently created policy could retain
+    // another target. The owner UID ties garbage collection to this route.
     const policy: ManagedKubernetesObject<"SecurityPolicy"> = {
       apiVersion: GATEWAY_SECURITY_POLICY_API_VERSION,
       kind: "SecurityPolicy",
-      metadata: { ...route.metadata },
-      spec: {
-        targetRefs: [
-          {
-            group: "gateway.networking.k8s.io",
-            kind: "HTTPRoute",
-            name: route.metadata.name,
-          },
+      metadata: {
+        ...route.metadata,
+        ownerReferences: [
+          { apiVersion: GATEWAY_API_VERSION, kind: "HTTPRoute", name, uid: target.metadata.uid! },
         ],
       },
+      spec,
     };
-    await this.reconcile(policy, ownership, namespace);
-    await this.reconcile(route, ownership, namespace);
+    try {
+      await this.request(
+        () => clients.objects.create(policy, undefined, undefined, FIELD_MANAGER),
+        {
+          mutating: true,
+        },
+      );
+      const applied = await this.getOwned("SecurityPolicy", name, namespace, ownership);
+      const attached = await this.getOwned("HTTPRoute", name, namespace, ownership);
+      if (
+        !applied ||
+        !attached ||
+        attached.metadata.uid !== target.metadata.uid ||
+        !matchesExceptionRoute(attached, route) ||
+        !bound(applied, attached)
+      ) {
+        throw new OwnershipFailure("The Gateway exception target changed during publication.");
+      }
+    } catch (error) {
+      // A lost create response can still leave a policy. Revoke only this
+      // revision's binding to this route UID, never a replacement's grant.
+      await this.deleteGatewayRoutingResource(
+        "SecurityPolicy",
+        name,
+        ownership,
+        namespace,
+        (resource) =>
+          resource.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === desired.revisionId &&
+          resource.metadata.ownerReferences?.some((owner) => owner.uid === target.metadata.uid) ===
+            true,
+      );
+      throw error;
+    }
   }
 
   /** The shared Envoy grant can reach only this serving revision's preview port. */
