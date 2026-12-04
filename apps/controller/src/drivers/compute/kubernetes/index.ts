@@ -7757,14 +7757,18 @@ export class KubernetesComputeDriver implements ComputeDriver {
           ),
         );
       }
-      await this.prepareRevisionStage("gateway_route", () =>
-        this.reconcileGatewayRoute(
-          revision,
-          gatewayOwnership,
-          gatewayNamespace,
-          revision.credentialDeployment === undefined,
-        ),
-      );
+      // Only Dedicated preparation needs enrollment through a predecessor.
+      // Keep the Embedded candidate off the serving revision's private route.
+      if (!embedded || predecessor === undefined) {
+        await this.prepareRevisionStage("gateway_route", () =>
+          this.reconcileGatewayRoute(
+            revision,
+            gatewayOwnership,
+            gatewayNamespace,
+            revision.credentialDeployment === undefined,
+          ),
+        );
+      }
       if (inactiveEmbeddedGateway) {
         const gateway = await this.getOwned(
           "Deployment",
@@ -9654,7 +9658,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const ownership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
     const withdrawn = await this.withdrawGatewayRoutes(name, ownership, namespace, revision.id);
     await this.deleteNamedRuntimeResources(name, ownership, namespace, {
-      revisionId: revision.id,
+      revision,
       stop: true,
       preserveShared: !withdrawn,
     });
@@ -9792,7 +9796,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       gatewayName,
       ownership,
       gatewayNamespace,
-      { revisionId: revision.id, stop: false, preserveShared },
+      { revision, stop: false, preserveShared },
     );
     await this.waitForRevisionPodsToTerminate(revision, gatewayNamespace, "gateway");
     if (!removed) {
@@ -10095,31 +10099,49 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return withdrawn && removed;
   }
 
-  private async withdrawObsoletePreview(
+  private async withdrawObsoleteGatewayRoutes(
     revision: AgentRevision,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
   ): Promise<void> {
+    if (this.options.gatewayRouting === undefined) {
+      return;
+    }
     const name = this.gatewayRouteName(revision.agentId);
-    // Do this before changing the shared backend. A retry can find only the
-    // policy or ingress grant left by an interrupted withdrawal.
-    await this.withdrawGatewayException(name, "sandbox", ownership, namespace, async (existing) => {
-      const current = gatewayRevision(existing);
+    const superseded = (resource: ManagedKubernetesObject) => {
+      const current = gatewayRevision(resource);
       if (!mayReplaceGatewayRevision(current, revision)) {
-        throw new OwnershipFailure("Refusing to replace a newer or conflicting preview route.");
+        throw new OwnershipFailure("Refusing to replace a newer or conflicting Gateway route.");
       }
-      // Only a still-attached route for this exact Service can keep the
-      // exception. With no route, remove either surviving policy on retry.
-      if (existing.kind !== "HTTPRoute" || !isLiveGatewayRevision(existing, revision.id)) {
-        return true;
-      }
-      const service = await this.getOwned("Service", name, namespace, ownership);
-      if (!service?.metadata.uid || service.metadata.deletionTimestamp) {
-        return true;
-      }
-      const desired = this.gatewayRoute(revision, ownership, namespace, service, "sandbox");
-      return desired === undefined || !matchesExceptionRoute(existing, desired);
-    });
+      return current.id !== revision.id;
+    };
+    // Neither a predecessor's private routes nor its authentication exceptions
+    // may follow the shared Service to a replacement Gateway. An interrupted
+    // withdrawal can leave only a policy or ingress grant for the retry.
+    for (const access of ["node", "sandbox"] as const) {
+      await this.withdrawGatewayException(name, access, ownership, namespace, async (existing) => {
+        if (
+          superseded(existing) ||
+          existing.kind !== "HTTPRoute" ||
+          existing.metadata.deletionTimestamp
+        ) {
+          return true;
+        }
+        if (
+          access === "node" &&
+          (this.options.runtime === undefined || revision.harness.mode !== "dedicated")
+        ) {
+          return true;
+        }
+        const service = await this.getOwned("Service", name, namespace, ownership);
+        if (!service?.metadata.uid || service.metadata.deletionTimestamp) {
+          return true;
+        }
+        const desired = this.gatewayRoute(revision, ownership, namespace, service, access);
+        return desired === undefined || !matchesExceptionRoute(existing, desired);
+      });
+    }
+    await this.deleteGatewayRoutingResource("HTTPRoute", name, ownership, namespace, superseded);
   }
 
   private async withdrawGatewayException(
@@ -10241,7 +10263,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
     gateway?: {
-      readonly revisionId: string;
+      readonly revision: GatewayRevision;
       readonly stop: boolean;
       readonly preserveShared: boolean;
     },
@@ -10264,15 +10286,21 @@ export class KubernetesComputeDriver implements ComputeDriver {
       if (
         gateway &&
         (kind === "Deployment" || owner !== undefined) &&
-        owner !== gateway.revisionId
+        owner !== gateway.revision.id
       ) {
         if (kind === "Deployment") {
           return false;
         }
-        // A failed cutover can leave a Service from a different revision.
-        // Its presence must not prevent stopping this revision's Deployment.
-        preserveShared = true;
-        continue;
+        // A cutover can stop after replacing the Deployment but before
+        // updating its Service. Clean up that older Service only if no route
+        // or other Deployment survives. A newer or conflicting owner wins.
+        if (
+          kind !== "Service" ||
+          !mayReplaceGatewayRevision(gatewayRevision(existing), gateway.revision)
+        ) {
+          preserveShared = true;
+          continue;
+        }
       }
       const uid = required(existing.metadata.uid, `${kind} UID`);
       const { resourceVersion } = existing.metadata;
@@ -18542,7 +18570,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       images: this.workloadImages(revision, "gateway"),
       loggingLevel: input.configuration.loggingLevel,
     });
-    await this.withdrawObsoletePreview(revision, ownership, namespace);
+    await this.withdrawObsoleteGatewayRoutes(revision, ownership, namespace);
     await this.reconcile(deployment, ownership, namespace, {
       gatewayStartupCredentials: context?.gatewayStartupCredentials,
     });

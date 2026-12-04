@@ -1,7 +1,7 @@
 ---
 created: 2026-08-31
 updated: 2026-12-04
-last_updated_session: authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc
+last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
 ---
 
 # Agent Workspace Files Flow
@@ -170,17 +170,16 @@ The deadline and disconnect signal cover admission and native access.
 ### 6. Compute resolves a route and OCC loads the current key
 
 `apps/controller/src/composition/workspace-files.ts:createWorkspaceFilesAccess`
-uses `ComputeDriver.getGatewayEndpoint(revision)` to resolve
+resolves
 `wss://<hostname>[:<endpointPort>]/namespaces/<namespaceId>/agents/<agentId>`.
-The default is Helm Service DNS on port `443`. Check readiness separately.
+Helm defaults to Service DNS and port `443`. Check readiness separately.
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute`
-provisions operator and Dedicated node routes. For node and preview exceptions,
-`reconcileGatewayException` withdraws changed routes before their policies.
-It verifies ownership, revision, Service UID and rules before binding the
-policy to the HTTPRoute UID. After an uncertain write it checks both objects.
-Retries repair missing grants without replacing a serving predecessor's node
-rules. Foreign routes block repair. Check
+provisions operator and Dedicated node routes. `writeGatewayDeployment`
+withdraws obsolete routes before replacement. `reconcileGatewayException`
+verifies ownership, revision, Service UID and rules before granting an
+exception. It rechecks uncertain writes. Retries preserve predecessor node
+rules. Foreign routes block repair. Verify
 [live enforcement](../reference/gateway-routing.md#route-specific-exceptions)
 separately.
 
@@ -364,6 +363,7 @@ replays it. Cleanup closes the native client.
 
 ## Changelog
 
+- 2026-12-04 15:13: Trace withdrawal before replacement. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - 0f6d773fe6a8585e130985c97b363345ba0c1cbe)
 - 2026-12-04 01:20: Explain exception recovery. (authoring-run/a9eaa5bf-543f-4366-8b81-2931daf9a3bc - 53b38f4d2686d0c333d73c8d863c165e8a6efad3)
 - 2026-12-04 00:56: Verify routes before granting exceptions. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-04 00:48: Use effective Gateway routing. (authoring-run/26c46b6d-817a-4661-b9d5-1b263cdbcbf0 - fce5826eed04134aa78562459aac4635bbd83cdd)

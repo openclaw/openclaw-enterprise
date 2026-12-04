@@ -1861,6 +1861,7 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
   save(gatewayService);
   const activeRoute = driver.gatewayRoute(oldRevision, gatewayOwnership, execution, gatewayService);
   activeRoute.metadata.uid = "route-uid";
+  activeRoute.metadata.resourceVersion = "1";
   save(activeRoute);
 
   driver.apiClients = Promise.resolve(clients);
@@ -6412,6 +6413,7 @@ async function exerciseEmbeddedReplacement(scenario) {
     gatewayService,
   );
   activeRoute.metadata.uid = "route-uid";
+  activeRoute.metadata.resourceVersion = "1";
   save(activeRoute);
   const predecessor = structuredClone(objects.get(gatewayDeploymentKey));
 
@@ -8272,6 +8274,82 @@ test("preview publication follows activation and withdrawal survives a partial s
   assert.equal(preview("NetworkPolicy"), undefined);
   assert.equal(get("Service"), undefined);
 });
+
+for (const cleanup of ["stopRevision", "retireRevision"]) {
+  test(`${cleanup} removes the shared Gateway after an Embedded candidate only prepares`, async () => {
+    const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(true);
+    const name = `gateway-${digest(revision.agentId)}`;
+    const get = (kind) => objects.get(`${kind}:${namespace}:${name}`);
+    state.ready = true;
+    await driver.prepareRevision(revision, context);
+    await driver.activateRevision(revision, context);
+    const serving = structuredClone(get("HTTPRoute"));
+    assert.ok(serving);
+    const candidate = admitRevisionHarness(driver, {
+      ...revision,
+      id: "revision-routed-2",
+      revision: revision.revision + 1,
+    });
+    await driver.prepareRevision(candidate, context);
+    assert.deepEqual(get("HTTPRoute"), serving);
+    await driver[cleanup](revision);
+    await driver[cleanup](candidate);
+    for (const kind of ["Deployment", "Service", "HTTPRoute"]) {
+      assert.equal(get(kind), undefined, kind);
+    }
+  });
+}
+
+for (const interrupted of ["Service", "HTTPRoute"]) {
+  test(`an interrupted Embedded cutover at the ${interrupted} closes Dedicated enrollment and permits cleanup`, async () => {
+    const { driver, revision, namespace, objects, state, context, clients } =
+      workspaceSetupFixture(false);
+    const name = `gateway-${digest(revision.agentId)}`;
+    const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+    state.ready = true;
+    await driver.prepareRevision(revision, context);
+    await driver.activateRevision(revision, context);
+    const embedded = workspaceSetupFixture(true);
+    const candidate = admitRevisionHarness(driver, {
+      ...embedded.revision,
+      id: "revision-routed-2",
+      revision: revision.revision + 1,
+    });
+    await driver.prepareRevision(candidate, embedded.context);
+    assert.ok(get("SecurityPolicy", "-node"));
+    const patch = clients.objects.patch;
+    const update = clients.core.patchNamespacedService;
+    const interrupt = () => {
+      throw new Error("cutover interrupted");
+    };
+    if (interrupted === "Service") {
+      clients.core.patchNamespacedService = (request) =>
+        request.name === name ? interrupt() : update(request);
+    } else {
+      clients.objects.patch = (body) =>
+        body.kind === "HTTPRoute" && body.metadata.name === name ? interrupt() : patch(body);
+    }
+    await assert.rejects(
+      driver.activateRevision(candidate, embedded.context),
+      /cutover interrupted/,
+    );
+    assert.equal(
+      get("Deployment").metadata.annotations["openclaw.dev/agent-revision-id"],
+      candidate.id,
+    );
+    assert.equal(get("HTTPRoute", "-node"), undefined);
+    assert.equal(get("SecurityPolicy", "-node"), undefined);
+    assert.equal(get("HTTPRoute"), undefined);
+    // Exercise both sides of the Service handoff. Neither cleanup may
+    // depend on the other revision getting another turn.
+    const order = interrupted === "Service" ? [revision, candidate] : [candidate, revision];
+    for (const stopped of order) {
+      await driver.stopRevision(stopped);
+    }
+    assert.equal(get("Service"), undefined);
+    assert.equal(get("Deployment"), undefined);
+  });
+}
 
 test("removing previews preserves the serving revision until cutover and fences stale stops", async () => {
   const before = workspaceSetupFixture(false, true, undefined, {

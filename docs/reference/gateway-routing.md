@@ -52,20 +52,21 @@ For Helm, use lowercase DNS names covered by the certificate that resolve
 to Envoy. The chart requests DNS subject alternative names (SANs) and
 refuses addresses, including shorthand IPv4.
 
-`getGatewayEndpoint(revision)` computes the URL without a Kubernetes lookup;
-it does not check whether the gateway is ready, reads no per-Agent endpoint
-file, and persists no URL in Agent Configuration. When preparing and activating a
-version, Compute creates or updates an HTTPRoute attached to the shared
-Gateway's `https` listener. The route matches the exact hostname and forwards
-to the Agent Service in the same namespace. The exact Agent path rewrites to
-`/`; a prefix rule for that Agent path preserves native UI suffixes. See the
+`getGatewayEndpoint(revision)` derives the URL without reading Kubernetes,
+checking readiness or storing an endpoint. Compute attaches an HTTPRoute
+to the shared `https` listener. It matches the exact hostname and targets
+the local Agent Service. The exact Agent path rewrites to `/`. A prefix
+rule preserves native UI suffixes. See the
 [Kubernetes route rules](drivers/kubernetes-compute/networking-and-isolation.md#private-agent-gateway-routes).
 TLS ends at Envoy. From there, plaintext HTTP and WebSocket traffic to the
 gateway is restricted by NetworkPolicy.
 
-The URL stays stable across Pod changes. Compute reconciles the private
-route and Service under the serving revision. A Dedicated replacement can
-interrupt access at the [stop boundary](agents/planned-replacement.md). Runtime audit adds a private path per revision for
+The URL stays stable across Pod changes. Preparing an Embedded replacement
+leaves the serving revision's routes intact. Dedicated replacement has a
+[stop boundary](agents/planned-replacement.md). Before changing the shared
+backend, Compute withdraws obsolete routes and their authentication exceptions.
+If the write fails after withdrawal, access can stay closed until retry even
+if the old Pod still runs. Runtime audit adds a private path per revision for
 [message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
 
 ### Native node endpoint
@@ -111,10 +112,8 @@ capability to this Agent's live provider/relay and exact generation; it grants
 neither another Agent's callbacks nor node or operator access. Native hooks use the installation's public CA bundle
 (the node's CA) with normal HTTPS certificate verification.
 
-While the predecessor serves, its revision owns the routes. After a Dedicated
-stop, failed preparation leaves them withdrawn. Deploy a valid revision to recover.
-Stop and retirement remove that Agent revision's node route before
-its policy, checking ownership and deletion UIDs; newer versions remain.
+After a Dedicated stop, failed preparation leaves routes withdrawn.
+Deploy a valid revision to recover.
 The Compute enrollment path also admits Harness egress to this installation's
 Envoy Pods on the configured HTTPS target port. File, Memory and Skills access
 use the enrolled node. Dedicated Gateway does not mount the Harness workspace
