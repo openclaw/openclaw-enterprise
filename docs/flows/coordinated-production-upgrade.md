@@ -125,7 +125,7 @@ Runtime upgrades record replacements and check draft images, sizes, baseline ver
 and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 
 `deploymentInventorySnapshot` reads work in one State snapshot and refuses
-missing or mismatched work. Credential withdrawal is separate.
+missing or mismatched work. Credential withdrawal is separate. It skips finished work.
 `findRevisionForBrowsing` returns `unknown` for unreadable snapshots and
 propagates database or identity errors. `readDeploymentInventory` gives Compute
 ten seconds outside State transactions, then checks fleet authorization and
