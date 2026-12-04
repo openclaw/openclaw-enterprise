@@ -10,7 +10,39 @@ import {
   keycloakUserClient,
   realmDocument,
 } from "./keycloak-issuer-material.ts";
-import { temporaryDirectory } from "./temporary-directory.mjs";
+import type { CleanupRegistrar } from "./cleanup-registrar.ts";
+import type { createRealKubernetesFixture } from "./kubernetes-real.ts";
+import { temporaryDirectory } from "./temporary-directory.ts";
+
+type StartPortForward = ReturnType<typeof createRealKubernetesFixture>["startPortForwardTarget"];
+
+type StartKeycloakOptions = {
+  context: CleanupRegistrar;
+  kubectl: (...args: string[]) => Promise<unknown>;
+  waitFor: (
+    description: string,
+    check: () => Promise<true | undefined>,
+    timeoutMs: number,
+  ) => Promise<unknown>;
+  startPortForwardTarget: StartPortForward;
+  image?: string;
+  accessTokenLifespan?: number;
+  scopedClients?: Readonly<Record<string, readonly string[]>>;
+};
+
+type RequestOptions = {
+  form?: Record<string, string>;
+  json?: unknown;
+  bearer?: unknown;
+};
+
+type ResponseFields = Record<string, unknown> | null | undefined;
+type KeycloakResponse = { status: number | undefined; body: ResponseFields };
+
+function responseFields(value: unknown): ResponseFields {
+  // Property access boxes primitives and distinguishes a null body from a missing one.
+  return value === null || value === undefined ? value : Object(value);
+}
 
 /**
  * Keycloak's own release, pinned by digest in tests/fixtures/keycloak/image.json and shared
@@ -32,7 +64,7 @@ export async function startKeycloak({
   image = defaultKeycloakImage,
   accessTokenLifespan = 360,
   scopedClients = {},
-}) {
+}: StartKeycloakOptions) {
   const namespace = `oce-keycloak-${randomUUID().slice(0, 8)}`;
   const host = `keycloak.${namespace}.svc.cluster.local`;
   const port = 8443;
@@ -42,9 +74,9 @@ export async function startKeycloak({
   const adminPassword = randomBytes(24).toString("base64url");
   const directory = await temporaryDirectory(context, "oce-keycloak-");
   await kubectl("create", "namespace", namespace);
-  context.after(() =>
-    kubectl("delete", "namespace", namespace, "--ignore-not-found=true", "--wait=false"),
-  );
+  context.after(async () => {
+    await kubectl("delete", "namespace", namespace, "--ignore-not-found=true", "--wait=false");
+  });
   const { caPem } = await issueServingCertificate(directory, host);
   await kubectl(
     "create",
@@ -148,7 +180,7 @@ export async function startKeycloak({
   );
   await kubectl("apply", "-f", manifest);
 
-  let forward;
+  let forward: Awaited<ReturnType<StartPortForward>> | undefined;
   const ensureForward = async () => {
     forward ??= await startPortForwardTarget(namespace, "service/keycloak", `0:${port}`);
     return forward;
@@ -156,7 +188,11 @@ export async function startKeycloak({
   context.after(() => forward?.stop());
 
   /** One HTTPS request that verifies the private CA and the issuer's DNS name. */
-  const call = async (method, path, { form, json, bearer } = {}) => {
+  const call = async (
+    method: string,
+    path: string,
+    { form, json, bearer }: RequestOptions = {},
+  ): Promise<KeycloakResponse> => {
     const target = new URL((await ensureForward()).url);
     const body =
       form === undefined
@@ -164,7 +200,7 @@ export async function startKeycloak({
           ? undefined
           : JSON.stringify(json)
         : new URLSearchParams(form).toString();
-    return await new Promise((resolve, reject) => {
+    return await new Promise<KeycloakResponse>((resolve, reject) => {
       const outgoing = httpsRequest(
         {
           host: "127.0.0.1",
@@ -183,17 +219,17 @@ export async function startKeycloak({
         (response) => {
           let text = "";
           response.setEncoding("utf8");
-          response.on("data", (chunk) => {
+          response.on("data", (chunk: string) => {
             text += chunk;
           });
           response.on("end", () => {
-            let parsed;
+            let parsed: unknown;
             try {
               parsed = text.length === 0 ? undefined : JSON.parse(text);
             } catch {
               parsed = undefined;
             }
-            resolve({ status: response.statusCode, body: parsed });
+            resolve({ status: response.statusCode, body: responseFields(parsed) });
           });
         },
       );
@@ -202,7 +238,7 @@ export async function startKeycloak({
       outgoing.end(body);
     });
   };
-  const tokenPath = (realm) => `/realms/${realm}/protocol/openid-connect/token`;
+  const tokenPath = (realm: string) => `/realms/${realm}/protocol/openid-connect/token`;
 
   // Keycloak imports the realm during startup; discovery answers only once it is serving.
   await waitFor(
@@ -228,7 +264,9 @@ export async function startKeycloak({
     throw new Error(`Keycloak returned no signing keys (HTTP ${certs.status}).`);
   }
 
-  const adminToken = async () => {
+  const signingKeys: unknown[] = certs.body.keys;
+
+  const adminToken = async (): Promise<unknown> => {
     const response = await call("POST", tokenPath("master"), {
       form: {
         grant_type: "password",
@@ -240,7 +278,8 @@ export async function startKeycloak({
     if (response.status !== 200) {
       throw new Error(`Keycloak admin sign-in failed (HTTP ${response.status}).`);
     }
-    return response.body.access_token;
+    // Admin sign-in deliberately lets property access throw on a null or missing body.
+    return response.body!.access_token;
   };
 
   return Object.freeze({
@@ -251,10 +290,10 @@ export async function startKeycloak({
     caPem,
     tokenUrl: `https://${host}:${port}${tokenPath(keycloakRealm)}`,
     /** Public signing keys only; the echo service verifies tokens with them. */
-    jwks: Object.freeze({ keys: certs.body.keys }),
+    jwks: Object.freeze({ keys: signingKeys }),
     clientSecret,
     /** A real signed token with the audience and scopes declared by the test realm. */
-    async scopedClientToken(clientId) {
+    async scopedClientToken(clientId: string) {
       if (!Object.hasOwn(scopedClients, clientId)) {
         throw new Error("The scoped client was not provisioned in the test realm.");
       }
@@ -293,7 +332,7 @@ export async function startKeycloak({
         `/admin/realms/${keycloakRealm}/users?exact=true&username=${keycloakUser}`,
         { bearer },
       );
-      const id = users.body?.[0]?.id;
+      const id = responseFields(users.body?.[0])?.id;
       if (users.status !== 200 || typeof id !== "string") {
         throw new Error(`Keycloak user lookup failed (HTTP ${users.status}).`);
       }

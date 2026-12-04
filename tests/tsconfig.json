@@ -250,6 +250,7 @@
     "helpers/fixture-command-server.ts",
     "helpers/keycloak-enrollment-wait.ts",
     "helpers/keycloak-issuer-material.ts",
+    "helpers/keycloak-real.ts",
     "integration/keycloak-session-lifecycle-cases.ts",
     "integration/skipper-private-git-replacement-cases.ts",
     "integration/skipper-private-git-model-adapter.test.ts",
