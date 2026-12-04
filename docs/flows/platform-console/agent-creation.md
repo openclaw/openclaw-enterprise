@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-03
-last_updated_session: authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac
+updated: 2026-12-04
+last_updated_session: authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150
 ---
 
 # Console Agent creation
@@ -42,7 +42,7 @@ flowchart TB
   Form["<b>Create Agent</b><br/>Model, Plugins, Git"] --> Gate{"<b>Check selections</b>"}
   Gate -->|Required Git missing| Refused["<b>Explain missing access</b>"]
   Gate -->|Enroll a model Source| Source["<b>TokenService</b><br/>Enroll credential"]
-  Gate -->|Source already saved,<br/>scoped Git, or other draft| Config["<b>Save Configuration</b>"]
+  Gate -->|Pick model Source,<br/>scoped Git, or other draft| Config["<b>Save Configuration</b>"]
   Gate -->|Eligible guided setup| Queue["<b>Queue provisioning</b><br/>Inline Configuration"]
   Source --> Config
   Source -->|Unknown| Locked["<b>Creation locked</b><br/>Check original save"]
@@ -171,18 +171,19 @@ With eligible scoped choices but none selected, **Create Agent** warns before de
 without repository policy: adding per-repository access later can require a new Agent.
 Selecting a repository changes the action to **Save Agent draft**.
 
-Guided provisioning needs a ready Namespace, Dedicated support, and no scoped Git or managed
-Source binding/enrollment. It submits inline Configuration and Secret references. After uncertainty, **Retry
-provisioning request** resumes the accepted job via `/retry` when its URL is known, or resubmits the saved
-body and request ID. On recovery `409`, **Create Agent** resends that ID to open the result.
-A `409` retrying a known failed job instead allocates a new ID.
+Dedicated provisioning requires a ready Namespace. The Console sends inline Configuration
+and credential references, including fixed Preset model Sources. Interactive model Source selection,
+explicit `agent.credentialSources` and scoped Git require drafts.
 
-The **Model credential** picker (`create.mts`, `createCredentialSourcePicker`) lists
-readable, ready Namespace Sources compatible with API-key/PAT presets or built-in Codex OAuth
-(`builtin_codex`, no Template). Reuse skips enrollment/login. Save checks exact Source
-`operate` and records its ID in `harnessAuth.sourceId` and `credentialSources`. **Add new
-credential…** enrolls through TokenService and clears input; **Sign in with OAuth** starts
-device login. Both bind the Source.
+**Retry provisioning request** uses `/retry` for a known job or resends the saved request
+and ID. On recovery `409`, **Create Agent** reuses that ID. A `409` when retrying a
+failed job triggers a new ID.
+
+The **Model credential** picker (`createCredentialSourcePicker`) lists readable, ready
+Namespace Sources for API-key/PAT presets or built-in Codex OAuth (`builtin_codex`, no
+Template). **Add new credential…** enrolls through TokenService
+and clears input. **Sign in with OAuth** starts device login. Save checks exact Source
+`operate` and records the ID in `harnessAuth.sourceId` and `credentialSources`.
 
 Capabilities do not report whether Compute supplies a Preset's fixed `runtime` binding. `checkRuntimeBinding` preflights it; a `harnessAuth.method` refusal disables **Create Agent** and names the required administrator action.
 
@@ -290,6 +291,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)
 - 2026-12-03 12:46: Trace catalog refusal and reload. (authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac - 0f7b19331790b5e487fb1b1917283b555a5603f1)
 - 2026-11-25 18:02: Trace the Model credential picker. (authoring-run/8e16452d-53c6-4819-8002-1f5cbb5601bc - e80a503b866e06351b5557ef874183d96ab1f6b8)
 - 2026-11-25 17:02: Trace reuse of a saved built-in Codex OAuth Source in the accompanying Console changes. (authoring-run/8b9726b9-2263-4930-b132-f170f536f67e - 3b195612619556d60097c9fbd0fbfbbd3ba9b0e7)

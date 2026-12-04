@@ -143,7 +143,7 @@ For a Codex PAT, register the token through the same Source request with `config
 
 ## 2. Create the Configuration and Agent
 
-Use the Agent API to create a draft with the managed Source. Guided Create Agent with a managed Source returns `409`. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
+Use the Agent API to create a draft with the managed Source. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
 
 ```bash
 read -r -p "Codex model ID: " MODEL

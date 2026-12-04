@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: 2026-11-25
-last_updated_session: authoring-run/45279767-5ec8-49ae-a32f-464aab2a86dc
+updated: 2026-12-04
+last_updated_session: authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150
 ---
 
 # Agent Presets flow
@@ -243,9 +243,9 @@ rendered settings into editable fields and checks their representation.
 A method-only Preset default selects API key or Service Accounts without binding a
 credential. Secrets must belong to the same Namespace. **Create new Secret...** saves
 and stages its reference without reading bytes. Admission requires a complete binding.
-For a model Credential Source, OCC validates the Agent and the Console submits
-the Source ID in Harness auth and draft bindings.
-Rendered `agent.pluginApprovers` and `agent.credentialSources` stay ordinary draft data. Direct `{ sourceId, environment }` entries fill the direct API credentials editor and save via `POST /agents` instead of guided provisioning. Agent API and Plugin Driver validate rendered approvers and bindings at create.
+The Console binds the model Source for drafts. The Worker binds it for
+[guided provisioning](agent-provisioning.md).
+Drafts retain `agent.pluginApprovers` and `agent.credentialSources`. Direct `{ sourceId, environment }` entries populate the API credentials editor and require `POST /agents`. The Agent API and Plugin Driver validate approvers and bindings at creation.
 The approver finder uses the selected Slack bot Source; OCC authorizes
 Agent create and exact Source `operate` per lookup, returning workspace-qualified IDs.
 Preset `agent.initialWorkspaceFiles` override workspace defaults,
@@ -268,7 +268,7 @@ Console IAM grants require grant-management permission. Console verifies the sav
 and creates or reuses eligible exact `operate` AccessBindings. Copied Configuration
 bindings alone trigger no grant; deployment rechecks authorization, and deny
 Restrictions can block use. See [credential access](platform-console/agent-creation.md#5-grant-secret-access-and-edit-authentication).
-Dedicated provisioning uses `harnessAuth.source`.
+Model Secrets use `harnessAuth.source`.
 
 After a Secret-name conflict, pick an existing Secret or choose a new name;
 other fields stay. Picking clears the key without reading or deleting the Secret.
@@ -328,6 +328,7 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
 ## Changelog
 
+- 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)
 - 2026-11-25 06:43: Trace authorization and locking for direct Preset deletion. (authoring-run/45279767-5ec8-49ae-a32f-464aab2a86dc - 738d973508be39f8c8f426d7e4688d209d094404)
 - 2026-11-22 12:08: Explain how Preset PATCH rechecks the update grant under the Namespace lock. (authoring-run/fa04a724-f976-4d2d-8880-441c38f9f34d - ec37f064957a64fb8b8f4185ae17de6ca86f0b7a)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
