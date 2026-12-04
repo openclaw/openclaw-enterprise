@@ -15,7 +15,7 @@ import { provisioningProgress } from "../../packages/occ/src/agent-provisioning.
 import { assertApiError } from "../helpers/api-error.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 import {
@@ -83,6 +83,12 @@ export function registerAdmissionCases() {
       assert.equal(status.status, 200, JSON.stringify(status.body));
       assert.deepEqual(status.data, admitted.data.provisioning);
       assert.equal(JSON.stringify(admitted.body).includes("model-api-key"), false);
+      const settle = () =>
+        waitUntil(
+          "provisioning audit delivery to settle",
+          () => fixture.state.auditDelivery.health().queuedEvents === 0,
+        );
+      await settle();
       const audit = await fixture.pool.query<{ action: string; outcome: string; details: unknown }>(
         `SELECT action, outcome, details
          FROM occ.audit_events
@@ -92,10 +98,7 @@ export function registerAdmissionCases() {
          ORDER BY occurred_at, id`,
         [namespace.id],
       );
-      assert.ok(
-        (audit.rowCount ?? 0) > 0,
-        "provisioning admission must append durable audit evidence",
-      );
+      assert.ok((audit.rowCount ?? 0) > 0, "healthy delivery must record provisioning admission");
       // The HTTP request is audited too, keyed by the accepted work item.
       const requestAudit = await fixture.pool.query<{ action: string; outcome: string }>(
         `SELECT action, outcome
@@ -146,6 +149,7 @@ export function registerAdmissionCases() {
 
       // Replaying the caller's provisioning key does not enqueue or audit a second job.
       // The queue record identifies the original HTTP request, not the caller's key.
+      await settle();
       const queueAudit = await fixture.pool.query<{
         resource_kind: string | null;
         resource_id: string | null;

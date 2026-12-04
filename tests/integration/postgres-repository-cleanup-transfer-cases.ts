@@ -731,7 +731,13 @@ export function registerRepositoryCleanupTransferCases(): void {
       assert.equal(registered.agentId, agentId);
       assert.equal(registered.revisionId, owner.revisionId);
 
-      assert.equal(await queue.completeAgentDeletion(deletion, namespaceId, agentId), "completed");
+      const finalized = await queue.completeAgentDeletion(deletion, namespaceId, agentId);
+      assert.ok(finalized !== "cleanup-pending");
+      assert.equal(finalized.status, "completed");
+      const tombstones = finalized.rows.filter((row) => row.deleted_at !== null);
+      assert.equal(tombstones.length, 1);
+      assert.equal(tombstones[0]?.deleted_by_actor_id, actorId);
+      assert.equal(tombstones[0]?.audit_disposition, "keep");
       const removedOwner = await pool.query<{ agent_exists: boolean; revision_exists: boolean }>(
         `SELECT
          EXISTS (SELECT 1 FROM occ.agents WHERE namespace_id = $1 AND id = $2) AS agent_exists,
