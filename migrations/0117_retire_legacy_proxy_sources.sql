@@ -24,6 +24,25 @@ BEGIN
     -- The legacy Proxy can own a protected execution even without Sources or routes.
     SELECT 1 FROM referenced_revisions r WHERE r.admitted_spec ? 'egress_plan'
     UNION ALL
+    -- Protected Git uses a synthetic family ID, independent of Credential Sources.
+    -- Stop can retire the Sandbox before the old issuer finishes retiring its token.
+    SELECT 1 FROM occ.prepared_github_families f
+    WHERE f.source->>'adoption' IN (
+      'credential_proxy_repository_git',
+      'credential_proxy_github_repository',
+      'credential_proxy_github_installation'
+    ) AND (f.enabled OR EXISTS (
+      SELECT FROM occ.prepared_github_attempts a
+      WHERE a.source_id = f.source_id
+        AND a.custody NOT IN ('revoked', 'expired', 'not_issued')
+        -- Match preparedAttemptSettled. Current custody requires the old owner.
+        -- Other attempts can outlive a lost response until both expiry bounds pass.
+        AND (a.custody = 'current' OR greatest(
+          a.started_at + interval '72 minutes',
+          a.provider_expires_at + interval '1 minute'
+        ) > clock_timestamp())
+    ))
+    UNION ALL
     SELECT 1 FROM legacy s WHERE
       EXISTS (
         SELECT FROM referenced_revisions r WHERE r.namespace_id = s.namespace_id AND (

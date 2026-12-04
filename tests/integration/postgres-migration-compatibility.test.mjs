@@ -4793,6 +4793,43 @@ test(
       admission_perms: { contents: "read", metadata: "read" },
       custody: "retire",
     });
+
+    // Stop can finish before the old Git issuer retires its token. These families
+    // have no Credential Source, and the standalone broker cannot settle them.
+    await installCanonicalPrefix(db, 114, { from: 105 });
+    await db.app.query(
+      "UPDATE occ.agents SET active_revision_id=NULL, desired_runtime_state='stopped' WHERE id=ANY($1)",
+      [[activeFamily.source.session.agentId, disabledFamily.source.session.agentId]],
+    );
+    await db.app.query("UPDATE occ.prepared_github_families SET enabled=false WHERE source_id=$1", [
+      activeFamily.sourceId,
+    ]);
+
+    // The disabled family's revocation response was lost. Its token can no
+    // longer be valid, so only the recent attempt should hold the upgrade.
+    await db.app.query(
+      `UPDATE occ.prepared_github_attempts SET custody='unknown',
+         started_at=now()-interval '2 hours', provider_expires_at=now()-interval '1 hour',
+         usable_until=now()-interval '70 minutes' WHERE id=$1`,
+      [disabledFamily.attemptId],
+    );
+    assert.deepEqual(
+      await runHistoryCommand(
+        db,
+        "production",
+        "--check",
+        /Legacy Proxy retirement requires settlement/,
+      ),
+      { ok: false, code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING" },
+    );
+    await db.app.query(
+      "UPDATE occ.prepared_github_attempts SET custody='revoked', sealed=NULL WHERE id=$1",
+      [activeFamily.attemptId],
+    );
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preLegacyProxySourceRetirement",
+    });
   },
 );
 
