@@ -1950,7 +1950,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       write: async (event) => {
         const client = await this.auditPool.connect();
         let discard = false;
+        let transportError: Error | undefined;
+        const onTransportError = (error: Error) => {
+          transportError ??= error;
+          discard = true;
+        };
         try {
+          client.on?.("error", onTransportError);
           await client.query("BEGIN");
           await capLocalTimeoutsMs(
             (statement, parameters) => client.query(statement, parameters),
@@ -1967,15 +1973,25 @@ export class PostgresPlatformState implements PlatformStateStore {
           }
           await appendAuditRow(client, event);
           await client.query("COMMIT");
+          if (transportError !== undefined) {
+            throw transportError;
+          }
         } catch (error) {
-          try {
-            await client.query("ROLLBACK");
-          } catch {
-            discard = true;
+          discard ||= transportError !== undefined || queryAbandonedByClient(error);
+          if (!discard) {
+            try {
+              await client.query("ROLLBACK");
+            } catch {
+              discard = true;
+            }
           }
           throw error;
         } finally {
-          client.release(discard);
+          try {
+            client.release(discard);
+          } finally {
+            client.removeListener?.("error", onTransportError);
+          }
         }
       },
     });
@@ -6482,23 +6498,10 @@ export class PostgresPlatformState implements PlatformStateStore {
                      AND work.idempotency_key = $1
                      AND EXISTS (SELECT 1 FROM updated_provisioning)
                    RETURNING work.*
-                 ), completed_evidence AS (
-                   INSERT INTO occ.audit_events (
-                     id, occurred_at, kind, actor_id, action, namespace_id,
-                     resource_kind, resource_id, outcome, details
-                   )
-                   SELECT 'aud_' || gen_random_uuid()::text, clock_timestamp(), 'mutation',
-                     work.actor_id, '${CONTROLLER_WORK_AUDIT_ACTIONS.completed}', work.namespace_id,
-                     'agent', provisioning.agent_id, 'success',
-                     jsonb_build_object('workId', work.idempotency_key,
-                       'attemptId', 'aud_' || work.audit_attempt_id::text,
-                       'attemptCount', work.attempt_count, 'reasonCode', 'PROVISIONING_HANDOFF',
-                       'workState', work.state, 'agentId', provisioning.agent_id)
-                   FROM completed_work AS work
-                   JOIN updated_provisioning AS provisioning ON provisioning.work_id = work.idempotency_key
-                   WHERE work.audit_attempt_id IS NOT NULL
                  )
-                 SELECT * FROM updated_provisioning`,
+                 SELECT provisioning.*, to_jsonb(work) AS completed_work
+                 FROM updated_provisioning AS provisioning
+                 LEFT JOIN completed_work AS work ON work.idempotency_key = provisioning.work_id`,
               [
                 claim.idempotencyKey,
                 claim.claimToken,
@@ -6514,6 +6517,21 @@ export class PostgresPlatformState implements PlatformStateStore {
           );
           if (updated[0] === undefined) {
             throw new WorkClaimLostError();
+          }
+          const completedWork = updated[0].completed_work;
+          if (completedWork !== null && completedWork !== undefined) {
+            const work = asWork(completedWork);
+            if (work.auditAttemptId !== undefined) {
+              this.observeWorkAudit(
+                {
+                  work: { ...work, agentId: updated[0].agent_id as string },
+                  action: CONTROLLER_WORK_AUDIT_ACTIONS.completed,
+                  reasonCode: "PROVISIONING_HANDOFF",
+                  outcome: "success",
+                },
+                context,
+              );
+            }
           }
           return provisioningRecordFromRow(updated[0]);
         },

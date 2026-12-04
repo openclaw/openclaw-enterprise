@@ -130,9 +130,11 @@ export async function composePostgresDevelopment(
     ...(config.poolMax === undefined ? {} : { max: config.poolMax }),
   });
 
-  const auditPool = auditEnabled
-    ? await createPostgresPool(config.databaseUrl, { ...controlPlaneAuditDatabaseOptions, max: 1 })
-    : undefined;
+  // Operation observations remain active even when optional control-plane recording is off.
+  const auditPool = await createPostgresPool(config.databaseUrl, {
+    ...controlPlaneAuditDatabaseOptions,
+    max: 1,
+  });
   let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
   const close = (database: { close(): Promise<void> }) =>
     closeResources(
@@ -146,17 +148,12 @@ export async function composePostgresDevelopment(
     }
     const state = new PostgresPlatformState(pool, {
       auditReceiptAuthorizations: auditEnabled,
-      ...(auditPool === undefined
-        ? {}
-        : {
-            auditPool,
-            auditDelivery: {
-              report: (health) =>
-                config.logger?.warn({ event: "audit.delivery_health", ...health }),
-            },
-          }),
+      auditPool,
+      auditDelivery: {
+        report: (health) => config.logger?.warn({ event: "audit.delivery_health", ...health }),
+      },
       preparedTokenProof: drivers?.tokenService?.postgresCurrentProof,
-      ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
+      auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
     });
     const persistedInstallation = await state.loadInstallation();
     if (persistedInstallation === undefined) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
-import type { Pool } from "pg";
+import pg, { type Pool } from "pg";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { NamespaceListResponse } from "../../packages/contracts/src/index.ts";
@@ -9,7 +9,7 @@ import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-ses
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
+import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { callbackGate, waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
@@ -90,7 +90,7 @@ test(
     assert.equal(revoke.statusCode, 200);
     const installationResource = {
       kind: "installation",
-      id: principal.installationId ?? (await state.loadInstallation())!.id,
+      id: (await state.loadInstallation())!.id,
     };
     const cases = [
       [
@@ -554,5 +554,66 @@ test(
         );
       }),
     );
+  },
+);
+
+test(
+  "a lost checked-out audit connection leaves the API serving permitted requests",
+  postgresRequestAudit,
+  async (context) => {
+    const migrationUrl = apiRequestAuditMigrationUrl();
+    const applicationName = `audit-writer-${randomUUID()}`;
+    const auditPool = new pg.Pool({
+      connectionString: databaseUrl,
+      max: 1,
+      application_name: applicationName,
+    });
+    const { inject, pool, state } = await createPostgresAgentApp(context, {
+      label: "audit-transport",
+      authSecret,
+      requestAudit: true,
+      stateOptions: { auditPool, auditDelivery: { retryDelayMs: 20 } },
+    });
+    context.after(async () => {
+      await state.auditDelivery.close();
+      await auditPool.end();
+    });
+    await withPool(migrationUrl, async (migrator: Pool) => {
+      const lock = await migrator.connect();
+      try {
+        await lock.query("BEGIN");
+        await lock.query("LOCK TABLE occ.audit_events IN ACCESS EXCLUSIVE MODE");
+        const first = await inject("POST", "/namespaces", {
+          name: `transport-first-${randomUUID()}`,
+        });
+        assert.equal(first.statusCode, 201, first.body);
+        const pid = await waitFor(
+          "the checked-out audit writer to wait on the ledger",
+          async () => {
+            const found = await pool.query(
+              "SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock'",
+              [applicationName],
+            );
+            return found.rows[0]?.pid;
+          },
+        );
+        assert.equal(
+          (await pool.query("SELECT pg_terminate_backend($1) AS terminated", [pid])).rows[0]
+            .terminated,
+          true,
+        );
+        const second = await inject("POST", "/namespaces", {
+          name: `transport-second-${randomUUID()}`,
+        });
+        assert.equal(second.statusCode, 201, second.body);
+        await waitUntil(
+          "the audit writer error to reach independent health",
+          () => state.auditDelivery.health().failedDeliveries > 0,
+        );
+      } finally {
+        await lock.query("ROLLBACK").catch(() => {});
+        lock.release();
+      }
+    });
   },
 );

@@ -9,7 +9,7 @@ import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
-import { createAuditSink, hasAuditDestination } from "./sink.mjs";
+import { createAuditSink } from "./sink.mjs";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
@@ -237,12 +237,28 @@ function createService(runtime, config) {
       const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
       using setup = new DisposableStack();
       let sink;
+      const guardWithoutSink = () => {
+        const inert = { source: "openclaw", emit() {} };
+        const owner = {
+          sink: inert,
+          inputs: new Map(),
+          turns: new Map(),
+          activeRuns: new Map(),
+          tools: createToolAudit(inert),
+        };
+        active = owner;
+        setup.defer(() => {
+          if (active === owner) active = undefined;
+        });
+        subscriptions = setup.move();
+      };
       try {
         sink = createAuditSink();
       } catch (error) {
         process.emitWarning(
           "Runtime audit could not start. Gateway audit records are missing; tool execution continues.",
         );
+        guardWithoutSink();
         return;
       }
       if (!sink) {
@@ -251,6 +267,7 @@ function createService(runtime, config) {
             "Runtime audit destination is missing. Gateway audit records are missing; tool execution continues.",
           );
         }
+        guardWithoutSink();
         return;
       }
       let started = false;
@@ -366,13 +383,7 @@ export default {
     registerCodexGuardianSubscription(api, () =>
       active?.sink.source === "codex" ? active.tools : undefined,
     );
-    if (hasAuditDestination() || requiresAudit(api.config)) {
-      api.on("before_tool_call", (event, context) => {
-        if (active) {
-          return active.tools.beforeToolCall(event, context);
-        }
-      });
-    }
+    api.on("before_tool_call", (event, context) => active?.tools.beforeToolCall(event, context));
     api.on("session_end", ({ sessionId, reason }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
         active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });

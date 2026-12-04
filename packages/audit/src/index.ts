@@ -252,7 +252,7 @@ export class AuditEventFactory {
         : occurredAt.toISOString();
 
     const event: AuditEvent = {
-      schemaVersion: 1,
+      schemaVersion: input.schemaVersion ?? 1,
       id: this.idGenerator(),
       installationId: input.installationId,
       ...(input.namespaceId === undefined ? {} : { namespaceId: input.namespaceId }),

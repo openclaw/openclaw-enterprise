@@ -9,6 +9,7 @@ import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { admitProvisioning, createFixture } from "./postgres-agent-provisioning-setup.ts";
 
 const migrationUrl = process.env.OCC_TEST_WORKER_AUDIT_MIGRATION_DATABASE_URL;
 
@@ -175,5 +176,82 @@ test(
     } finally {
       await worker.stop();
     }
+  },
+);
+
+test(
+  "Agent provisioning hands off once despite a rejecting audit writer",
+  {
+    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+    timeout: 60_000,
+  },
+  async (context) => {
+    const verified = disposableMigrationUrl(
+      migrationUrl,
+      /^\/openclaw_ci_postgres_worker_audit_[a-f0-9]{12}$/,
+    );
+    const fixture = await createFixture(
+      context,
+      {},
+      {
+        email: "postgres-admin@openclaw.local",
+        password: "postgres-development-password",
+        authSecret: "worker-audit-fixture-signing-secret",
+      },
+    );
+    const { namespace, provisioning } = await admitProvisioning(fixture);
+    await withPool(verified, async (migrator: pg.Pool) => {
+      await migrator.query(
+        "ALTER TABLE occ.audit_events ADD CONSTRAINT reject_handoff_audit CHECK (false) NOT VALID",
+      );
+      try {
+        await fixture.startWorker();
+        await waitUntil(
+          "provisioning handoff to commit during the audit outage",
+          async () => {
+            const row = (
+              await fixture.pool.query(
+                `SELECT p.status, p.agent_id, p.revision_id, w.state
+            FROM occ.agent_provisioning_work p JOIN occ.controller_work w ON w.idempotency_key=p.work_id
+            WHERE p.work_id=$1`,
+                [provisioning.workId],
+              )
+            ).rows[0];
+            assert.notEqual(row?.status, "failed");
+            return row?.status === "succeeded" && row.state === "succeeded";
+          },
+          30_000,
+        );
+        const row = (
+          await fixture.pool.query(
+            "SELECT agent_id,revision_id,progress FROM occ.agent_provisioning_work WHERE work_id=$1",
+            [provisioning.workId],
+          )
+        ).rows[0];
+        fixture.cancelProvisioningAtTeardown(namespace.id, row.agent_id);
+        assert.equal(
+          fixture.computeDriver.calls.filter(
+            (c) => c.operation === "prepareRevision" && c.revisionId === row.revision_id,
+          ).length,
+          1,
+        );
+        assert.equal(
+          (
+            await fixture.pool.query("SELECT active_revision_id FROM occ.agents WHERE id=$1", [
+              row.agent_id,
+            ])
+          ).rows[0].active_revision_id,
+          row.revision_id,
+        );
+        assert.equal(
+          row.progress.pendingEffect,
+          undefined,
+          "all business effect receipts were settled",
+        );
+      } finally {
+        await fixture.stopWorker();
+        await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_handoff_audit");
+      }
+    });
   },
 );

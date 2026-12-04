@@ -362,14 +362,17 @@
     {
       "path": "tests/integration/postgres-api-request-audit.test.ts",
       "expectedTests": [
-        "PostgreSQL records API admission and results and blocks work when admission cannot be saved",
-        "PostgreSQL retains the mutation and result audit when an admitted client disconnects"
+        "PostgreSQL asynchronously records scoped API observations across the route inventory",
+        "PostgreSQL retains the mutation and result audit when an admitted client disconnects",
+        "Milestone 4 permits authorized work while the PostgreSQL audit writer is unavailable",
+        "an audit outage permits exact-grant evidence reads and denies a signed-in caller without that grant",
+        "a lost checked-out audit connection leaves the API serving permitted requests"
       ]
     },
     {
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
-        "Agent audit pages require an exact current grant and a committed disclosure"
+        "Agent audit pages require an exact current grant and independently deliver disclosures"
       ]
     },
     {
@@ -409,7 +412,11 @@
     },
     {
       "path": "tests/integration/postgres-worker-audit.test.ts",
-      "expectedTests": ["PostgreSQL commits a worker claim and its audit record before Compute"]
+      "expectedTests": [
+        "Milestone 4 runs authorized worker effects once per business attempt while the audit writer fails",
+        "a healthy worker eventually records unique claims and links each retry to its settlement",
+        "Agent provisioning hands off once despite a rejecting audit writer"
+      ]
     },
     {
       "path": "tests/integration/compute-singleton-worker-postgres.test.ts",

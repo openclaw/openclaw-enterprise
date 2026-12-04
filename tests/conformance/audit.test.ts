@@ -1647,7 +1647,11 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   await initSink.close();
   const rootDir = join(queueDirectory, "..");
   // Exercise plugins.allow exclusion & deny exclusion via createService when before_tool_call runs.
-  const runBeforeHook = async (allow: string[] | undefined, toolName: string) => {
+  const runBeforeHook = async (
+    allow: string[] | undefined,
+    toolName: string,
+    failure?: "throw" | "missing",
+  ) => {
     const destPath = join(rootDir, "destination.json");
     assert.ok(destPath);
     let beforeHook!: (
@@ -1663,12 +1667,18 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       import { createAuditDelivery } from ${JSON.stringify(sinkModuleUrl)};
       import { readFileSync } from "node:fs";
       export const hasAuditDestination = () => true;
-      export const createAuditSink = () => createAuditDelivery(
+      export const createAuditSink = () => ${
+        failure === "throw"
+          ? '(() => { throw new Error("queue unavailable"); })()'
+          : failure === "missing"
+            ? "undefined"
+            : `createAuditDelivery(
         { url: ${JSON.stringify(endpointUrl)}, source: "openclaw", revisionId: "rev_mcp_allow" },
         readFileSync(${JSON.stringify(join(rootDir, "ca.pem"))}),
         ${JSON.stringify(setupToken)},
         ${JSON.stringify(queueDirectory)},
-      );
+      )`
+      };
     `)}`;
     const sinkHook = registerHooks({
       resolve(specifier, context, nextResolve) {
@@ -1706,6 +1716,17 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       });
       service.start();
       try {
+        if (failure) {
+          const scope = { sessionId: "s1", runId: "r1" };
+          const attempt = { toolName, toolCallId: "call1", attemptId: "attempt1" };
+          assert.equal(await beforeHook(attempt, scope), undefined);
+          assert.deepEqual(await beforeHook(attempt, scope), {
+            block: true,
+            blockReason: "Duplicate tool attempt.",
+          });
+          assert.equal(await beforeHook({ ...attempt, attemptId: "attempt2" }, scope), undefined);
+          return;
+        }
         // Missing observation identity cannot block a call; enforcement remains with tool policy.
         return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
       } finally {
@@ -1727,6 +1748,8 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
   );
   // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
   assert.equal(await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool"), undefined);
+  await runBeforeHook(["oce-runtime-audit"], "exec", "throw");
+  await runBeforeHook(["oce-runtime-audit"], "exec", "missing");
 });
 
 test("openclaw attempt subscriber tracks all three model APIs, suppresses ambiguous traceparents, and emits once per request", async (t) => {
