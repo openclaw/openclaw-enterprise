@@ -8,7 +8,7 @@ import { runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
-import { waitFor, waitUntil } from "../helpers/wait-for.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
@@ -250,14 +250,15 @@ export async function checkClassifierReads(
   assert.deepEqual(transcript.fetched, [resultId, privateId]);
   assert.deepEqual(transcript.paths, [auditMessageRoute(revision), auditMessageRoute(revision)]);
 
-  const disclosureRows = await waitFor("permitted message disclosure", async () => {
-    const result = await pool.query(
-      `SELECT details FROM occ.audit_events WHERE action='openclaw.audit.agent.message.read'
+  await waitUntil(
+    "all three disclosure decisions to settle",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
+  const disclosureRows = await pool.query(
+    `SELECT details FROM occ.audit_events WHERE action='openclaw.audit.agent.message.read'
        AND details->'__occAuditMetadata'->>'requestId' = ANY($1::text[])`,
-      [[permitted, withheld, excluded].map((response) => response.json().meta.requestId)],
-    );
-    return result.rows.length ? result : undefined;
-  });
+    [[permitted, withheld, excluded].map((response) => response.json().meta.requestId)],
+  );
   assert.equal(disclosureRows.rowCount, 1);
   assert.equal(disclosureRows.rows[0].details.auditEventId, permitted.json().data.event.id);
   assert.ok(!JSON.stringify(disclosureRows.rows).includes(approved));

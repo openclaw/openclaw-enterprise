@@ -529,8 +529,13 @@ export async function runSharingCases(t: TestContext, fixture: SharingFixture): 
         });
         // Arm only after the IAM unit holds the session and waits for its
         // Namespace, so authentication's earlier transactions are unaffected.
-        await waitForLockWaiter(pool, pid, "the policy transaction waiting for its Namespace");
-        proxy.arm({ pauseCommit: true });
+        const backendPid = await waitForLockWaiter(
+          pool,
+          pid,
+          "the policy transaction waiting for its Namespace",
+        );
+        // Background observations can also commit through this proxy.
+        proxy.arm({ pauseCommit: true, backendPid });
         await blocker.query("COMMIT");
         released = true;
         await waitFor("COMMIT paused after the client's expiry checks", () =>

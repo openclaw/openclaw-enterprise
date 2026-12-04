@@ -1247,6 +1247,8 @@ test(
     const { controller, inject, state } = await createPostgresAgentApp(t, {
       ...options,
       transportDatabaseUrl: proxy.url,
+      // Interrupt only the creation transaction, without unrelated idle sockets.
+      poolOptions: { max: 1 },
     });
     const recovery = await createBackendFixture(t);
     const { pool } = recovery;
@@ -1265,6 +1267,10 @@ test(
     const original = await inject("POST", "/credential-clients", input);
     assert.equal(original.statusCode, 201, original.body);
     const stage = core.createNamespacedSecret.bind(core);
+    await waitUntil(
+      "original client observations to settle",
+      () => state.auditDelivery.health().queuedEvents === 0,
+    );
     const stagedClientId = randomUUID();
     t.mock.method(
       core,
