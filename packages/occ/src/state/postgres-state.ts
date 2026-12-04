@@ -2087,6 +2087,14 @@ export class PostgresPlatformState implements PlatformStateStore {
             };
           }
           await appendAuditRow(client, evidence);
+          if (content?.length) {
+            // A quota wait must yield its shared capture-policy locks well before
+            // an administrator's policy transaction deadline. Retry only evidence.
+            await capLocalTimeoutsMs(
+              (statement, parameters) => client.query(statement, parameters),
+              [["lock_timeout", 100]],
+            );
+          }
           const lostContent = await appendProtectedAuditContent(client, evidence, content);
           committing = true;
           const committed = await client.query("COMMIT");

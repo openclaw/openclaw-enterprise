@@ -24,6 +24,7 @@ export interface AgentAuditSelection {
 
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
+  reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
   supportsAuthorization(
     state: unknown,
     driver: IAMDriver,

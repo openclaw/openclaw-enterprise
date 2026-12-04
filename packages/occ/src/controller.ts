@@ -491,7 +491,11 @@ export class OpenClawController {
     principalId: string,
     holdSession: AuthorityFence,
     policy?: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy,
-    observation?: (decision: DeployAgentAuthorization, target: ResourceRef) => AuditEvent,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.installationCapturePolicy(
       principalId,
@@ -506,7 +510,11 @@ export class OpenClawController {
     namespaceId: string,
     holdSession: AuthorityFence,
     policy?: import("@openclaw-enterprise/contracts").NamespaceAuditCapturePolicy,
-    observation?: (decision: DeployAgentAuthorization, target: ResourceRef) => AuditEvent,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.namespaceCapturePolicy(
       principalId,

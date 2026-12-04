@@ -58,7 +58,12 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       ON CONFLICT (installation_id) DO UPDATE SET version=excluded.version,enabled=excluded.enabled,
         allow_namespace_override=excluded.allow_namespace_override,allow_audit_deletion=excluded.allow_audit_deletion,
         content_retention_days=excluded.content_retention_days,max_item_bytes=excluded.max_item_bytes,
-        capacity_bytes=excluded.capacity_bytes,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+        capacity_bytes=excluded.capacity_bytes,updated_by=excluded.updated_by,updated_at=clock_timestamp()
+      WHERE ROW(installation_audit_capture_policy.enabled,installation_audit_capture_policy.allow_namespace_override,
+        installation_audit_capture_policy.allow_audit_deletion,installation_audit_capture_policy.content_retention_days,
+        installation_audit_capture_policy.max_item_bytes,installation_audit_capture_policy.capacity_bytes)
+        IS DISTINCT FROM ROW(excluded.enabled,excluded.allow_namespace_override,excluded.allow_audit_deletion,
+        excluded.content_retention_days,excluded.max_item_bytes,excluded.capacity_bytes)`,
       [
         installationId,
         randomUUID(),
@@ -93,7 +98,8 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
     await query(
       `INSERT INTO occ.namespace_audit_capture_policy(namespace_id,installation_id,version,enabled,updated_by)
       VALUES($1,$2,$3,$4,$5) ON CONFLICT (namespace_id) DO UPDATE SET version=excluded.version,
-      enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+      enabled=excluded.enabled,updated_by=excluded.updated_by,updated_at=clock_timestamp()
+      WHERE namespace_audit_capture_policy.enabled IS DISTINCT FROM excluded.enabled`,
       [namespaceId, installationId, randomUUID(), policy.enabled, actorId],
     );
   }

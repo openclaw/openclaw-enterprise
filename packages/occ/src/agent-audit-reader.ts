@@ -18,6 +18,7 @@ import type {
 import {
   AgentAuditRevisionUnavailableError,
   NotImplementedError,
+  PostgresCommitOutcomeUnknownError,
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
@@ -45,7 +46,7 @@ export function createAgentAuditReader({
     namespaceId: string | undefined,
     holdSession: AuthorityFence,
     work: (state: AgentAuditState<PlatformUnitOfWork>, unit: PlatformUnitOfWork) => Promise<T>,
-    observation?: (decision: AuthorizationSnapshot, target: ResourceRef) => AuditEvent,
+    observation?: (decision: AuthorizationSnapshot, target: ResourceRef, result: T) => AuditEvent,
   ) {
     const state = auditState;
     const driver = authority.authorizationAuthority(principalId);
@@ -63,35 +64,59 @@ export function createAgentAuditReader({
       namespaceId === undefined
         ? installation
         : { kind: "namespace", id: namespaceId, namespaceId };
-    return state.transact(installationId, async (unit) => {
-      await holdSession(unit);
-      const decision = await authority.authorize(
-        principalId,
-        "administer",
-        installation,
-        driver,
-        driver.authorize,
+    let failedObservation = false;
+    return state
+      .transact(installationId, async (unit) => {
+        await holdSession(unit);
+        const decision = await authority.authorize(
+          principalId,
+          "administer",
+          installation,
+          driver,
+          driver.authorize,
+        );
+        if (namespaceId !== undefined) {
+          await authority.authorize(principalId, "read", target, driver, driver.authorize);
+        }
+        if (namespaceId !== undefined && !(await state.holdNamespace(unit, namespaceId))) {
+          throw new ScopeViolationError("The Namespace is unavailable.");
+        }
+        const result = await work(state, unit);
+        if (observation) {
+          try {
+            await unit.audit.append(observation(decision, target, result));
+          } catch {
+            failedObservation = true;
+          }
+        }
+        await holdSession(unit);
+        return result;
+      })
+      .then(
+        (result) => {
+          if (failedObservation) {
+            state.reportPolicyObservationFailure("lost");
+          }
+          return result;
+        },
+        (error: unknown) => {
+          if (failedObservation && error instanceof PostgresCommitOutcomeUnknownError) {
+            state.reportPolicyObservationFailure("unconfirmed");
+          }
+          throw error;
+        },
       );
-      if (namespaceId !== undefined) {
-        await authority.authorize(principalId, "read", target, driver, driver.authorize);
-      }
-      if (namespaceId !== undefined && !(await state.holdNamespace(unit, namespaceId))) {
-        throw new ScopeViolationError("The Namespace is unavailable.");
-      }
-      const result = await work(state, unit);
-      if (observation) {
-        await unit.audit.append(observation(decision, target));
-      }
-      await holdSession(unit);
-      return result;
-    });
   }
 
   function installationCapturePolicy(
     principalId: string,
     holdSession: AuthorityFence,
     policy?: InstallationAuditCapturePolicy,
-    observation?: (decision: AuthorizationSnapshot, target: ResourceRef) => AuditEvent,
+    observation?: (
+      decision: AuthorizationSnapshot,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
   ) {
     return withPolicyAuthority(
       principalId,
@@ -113,7 +138,11 @@ export function createAgentAuditReader({
     namespaceId: string,
     holdSession: AuthorityFence,
     policy?: NamespaceAuditCapturePolicy,
-    observation?: (decision: AuthorizationSnapshot, target: ResourceRef) => AuditEvent,
+    observation?: (
+      decision: AuthorizationSnapshot,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
   ) {
     return withPolicyAuthority(
       principalId,

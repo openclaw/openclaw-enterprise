@@ -179,7 +179,10 @@ returns `no-store`, and queues disclosure without gating the read. Real PostgreS
 tests lock the ledger during permitted and restricted reads and verify recovery.
 Installation administrators can save explicit capture bounds and, when permitted,
 set a Namespace override while holding read access to that exact Namespace. Policy
-changes update the effective version and stage observations independently of delivery.
+changes update the effective version only when settings change and stage the saved
+version and settings independently of delivery. A quota-stalled writer yields policy
+locks before the administrator deadline; real PostgreSQL tests cover disable during
+contention and unchanged-policy replay.
 Deleted-Agent access and runtime capture remain required before enablement.
 
 A paced synthetic workload at `24ef9706` used six observations per simulated Agent.

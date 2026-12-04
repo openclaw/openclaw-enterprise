@@ -2231,18 +2231,64 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       }
       const write = operation.method === "PUT";
       const namespace = operation.resourceKind === "namespace" ? params.namespaceId : undefined;
-      const observe = (decision: DeployAgentAuthorization, target: ResourceRef) =>
-        event(
+      const observe = (decision: DeployAgentAuthorization, target: ResourceRef, saved: unknown) => {
+        const value = saved as {
+          version?: string;
+          policy?: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy;
+          installationVersion?: string;
+          override?: { version: string; policy: { enabled: boolean } } | null;
+          effective?: {
+            version: string;
+            enabled: boolean;
+            contentRetentionDays?: number;
+            maxItemBytes?: number;
+            capacityBytes?: number;
+          };
+        };
+        const selected = value.policy ?? value.effective;
+        const details =
+          namespace === undefined
+            ? {
+                policyScope: "installation",
+                capturePolicyVersion: value.version,
+                captureEnabled: value.policy?.enabled,
+                allowNamespaceOverride: value.policy?.allowNamespaceOverride,
+                allowAuditDeletion: value.policy?.allowAuditDeletion,
+                ...(value.policy?.enabled
+                  ? {
+                      retentionDays: value.policy.contentRetentionDays,
+                      maxItemBytes: value.policy.maxItemBytes,
+                      capacityBytes: value.policy.capacityBytes,
+                    }
+                  : {}),
+              }
+            : {
+                policyScope: "namespace",
+                capturePolicyVersion: value.effective?.version,
+                installationPolicyVersion: value.installationVersion,
+                overrideVersion: value.override?.version,
+                overrideEnabled: value.override?.policy.enabled,
+                captureEnabled: selected?.enabled,
+                ...(value.effective?.enabled
+                  ? {
+                      retentionDays: value.effective.contentRetentionDays,
+                      maxItemBytes: value.effective.maxItemBytes,
+                      capacityBytes: value.effective.capacityBytes,
+                    }
+                  : {}),
+              };
+        return event(
           operation,
           request,
           target,
           write ? "mutation" : "access",
           context,
           undefined,
-          undefined,
+          { outcome: "success", details },
           undefined,
           decision,
         );
+      };
       try {
         const data = await options.auth.withSessionAuthority(
           admitted.session,

@@ -561,7 +561,7 @@ test(
     );
     await t.test(
       "capture policy stays off until explicitly bounded and respects current authority",
-      async () => checkAuditCapturePolicy(fixture, other.namespace.id, verifiedMigrationUrl),
+      async () => checkAuditCapturePolicy(fixture, other, authSecret, verifiedMigrationUrl),
     );
     await t.test(
       "protected content uses exact current grants and survives an audit outage",

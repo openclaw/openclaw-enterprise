@@ -60,6 +60,10 @@ export function postgresAgentAuditState(
   state: PostgresPlatformState,
 ): AgentAuditState<PlatformUnitOfWork> {
   return {
+    reportPolicyObservationFailure: (outcome) =>
+      outcome === "lost"
+        ? state.auditDelivery.recordLoss("AUDIT_POLICY_OBSERVATION_INVALID")
+        : state.auditDelivery.recordUnconfirmed("AUDIT_POLICY_OBSERVATION_UNCONFIRMED"),
     supportsAuthorization: (current, driver, authorize) =>
       current === state && NativeIAMDriver.usesStateForAuthorization(driver, authorize, state),
     transact: (installationId, work) =>
