@@ -5878,12 +5878,13 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     { host: wildcard, port: 443 },
     { host, port: 443 },
     { host },
+    { host: `${host}.`, ports: [443] },
   ]) {
     assert.throws(
       () => compileOpenShellCredentialPolicy(policyWith([model]), defaultWith(endpoint)),
       {
         message:
-          "An Installation default network rule covers the model credential host. Make the rule's host exact or remove it.",
+          "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
       },
       JSON.stringify(endpoint),
     );
@@ -5891,6 +5892,8 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   for (const endpoint of [
     { host: host.toUpperCase(), ports: [443, 8443] },
     { host: wildcard, ports: [8443] },
+    // A numeric destination does not name the model host: accepted, as before.
+    { host: "10.0.0.7", ports: [443] },
   ]) {
     assert.deepEqual(
       routesOf(policyWith([model]), defaultWith(endpoint)),

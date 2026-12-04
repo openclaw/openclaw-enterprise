@@ -2227,7 +2227,7 @@ test(
       assert.equal(refusedDefault.statusCode, 409, refusedDefault.body);
       assert.equal(
         refusedDefault.json().error.message,
-        "An Installation default network rule covers the model credential host. Make the rule's host exact or remove it.",
+        "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
         refusedDefault.body,
       );
     } finally {

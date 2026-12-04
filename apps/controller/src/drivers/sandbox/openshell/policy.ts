@@ -7,16 +7,25 @@ export const AGENT_POLICY_PREFIX = "oce-agent-";
 export const OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX = "oce-proxy-credential-";
 export const OPEN_SHELL_STAGED_HTTP_RULE_PREFIX = "oce-staged-http-";
 
+const WILDCARD_HOST = /^\*{1,2}\.[a-z0-9.-]+$/;
+
+/** The selector names the host, exactly or by wildcard. */
+export function openShellHostCovers(candidate: string, host: string): boolean {
+  const selector = candidate.toLowerCase().replace(/\.$/, "");
+  const target = host.toLowerCase().replace(/\.$/, "");
+  return (
+    selector === target ||
+    (WILDCARD_HOST.test(selector) && target.endsWith(selector.slice(selector.indexOf("."))))
+  );
+}
+
 /** Unknown native selectors or numeric destinations cannot be proved disjoint. */
 export function openShellHostMayOverlap(candidate: string, host: string): boolean {
   const selector = candidate.toLowerCase().replace(/\.$/, "");
-  const target = host.toLowerCase().replace(/\.$/, "");
-  const wildcard = /^\*{1,2}\.[a-z0-9.-]+$/.test(selector);
   return (
-    (!wildcard && !/^[a-z0-9.-]+$/.test(selector)) ||
+    (!WILDCARD_HOST.test(selector) && !/^[a-z0-9.-]+$/.test(selector)) ||
     numericLastLabel(selector) ||
-    selector === target ||
-    (wildcard && target.endsWith(selector.slice(selector.indexOf("."))))
+    openShellHostCovers(candidate, host)
   );
 }
 
