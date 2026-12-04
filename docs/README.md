@@ -13,7 +13,7 @@ Choose where to install:
 
 - [Local k3d](guides/deploy/local-setup.md)
 - [Kubernetes](guides/deploy/kubernetes-setup.md)
-- [Amazon EKS](guides/deploy/eks-openshell-setup.md)
+- [Amazon EKS](guides/deploy/aws.md)
 
 After installation, [deploy your first Agent](guides/deploy/deploy-first-agent.md), complete browser onboarding, and save the operator session. Use the shared [Add Git](guides/repository-credentials/openshell-git-push.md), [Add Plugin](guides/integrations/codex-plugins.md), and [Delete Agent](guides/deploy/quickstart-delete-agent.md) instructions. Installation cleanup is separate for each platform.
 

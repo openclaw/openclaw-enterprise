@@ -45,8 +45,12 @@
                         "label": "Kubernetes"
                       },
                       {
-                        "page": "guides/deploy/eks-openshell-setup",
+                        "page": "guides/deploy/aws",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/eks-openshell-setup",
+                        "label": "EKS Preparation"
                       }
                     ]
                   },
