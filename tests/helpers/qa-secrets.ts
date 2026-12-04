@@ -352,7 +352,7 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
 export async function protectedText(
   path: PathLike | undefined,
   label: string,
-  exactMode?: number,
+  { trim = true, exactMode }: { trim?: boolean; exactMode?: number } = {},
 ): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
@@ -369,7 +369,8 @@ export async function protectedText(
         `${label} must be owned by the runner with mode 0${exactMode.toString(8)}`,
       );
     }
-    const value = (await file.readFile("utf8")).trim();
+    const text = await file.readFile("utf8");
+    const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
     registerQaSecret(value);
     return value;

@@ -30,11 +30,9 @@ export async function verifyQaScimStaging(): Promise<void> {
   validateQaInputs(selection, env);
   const origin = env.OCC_TEST_QA_SCIM_ORIGIN!;
   const headers = { origin, "content-type": "application/json" };
-  const password = await protectedText(
-    env.OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE,
-    "admin password",
-    0o600,
-  );
+  const password = await protectedText(env.OCC_TEST_QA_SCIM_ADMIN_PASSWORD_FILE, "admin password", {
+    exactMode: 0o600,
+  });
 
   // Never follow a redirect, send an admin cookie to SCIM, or include a response body in failures.
   async function request(
