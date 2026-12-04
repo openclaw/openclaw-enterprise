@@ -14599,7 +14599,6 @@ Example response
       "agents": [
         "agt_123e4567-e89b-42d3-a456-426614174000"
       ],
-      "configurations": [],
       "credentialSources": [],
       "provisioningRequests": [],
       "truncated": false,
