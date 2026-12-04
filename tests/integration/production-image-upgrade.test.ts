@@ -50,6 +50,7 @@ const upgradeScript = fileURLToPath(
 );
 
 test("quickstart Installation updates preserve the bound Secret and stop on unsafe outcomes", async (t) => {
+  const toolPath = process.env.PATH ?? "";
   let kubectl: string;
   try {
     kubectl = (
@@ -173,13 +174,13 @@ case "$*" in
     done
     cp "$patch" "$RUN_DIR/submitted-patch.json"
     if [[ $FAILURE == patch ]]; then exit 9; fi
-    "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
     cp "$RUN_DIR/merged.json" "$RUN_DIR/secret.json"
     cat "$RUN_DIR/secret.json" ;;
   *"create secret generic"*)
     # Keep the old implementation runnable: its actual client-side create loses identity.
     while [[ $1 != generic ]]; do shift; done
-    "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
   *"rollout status"*) ;;
   *) exit 91 ;;
 esac
@@ -226,7 +227,9 @@ esac
           cwd: repository,
           env: {
             ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
+            PATH: toolPath ? `${bin}:${toolPath}` : bin,
+            // A command proxy must resolve its target without reentering this fixture.
+            ORIGINAL_TOOL_PATH: toolPath,
             REAL_KUBECTL: kubectl,
             SNIPPET: snippet,
             RUN_DIR: directory,
