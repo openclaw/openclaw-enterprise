@@ -126,7 +126,7 @@ OCC rechecks model, Plugin and direct Template versions together, then selected 
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareRevisionWorkloads`, `apps/controller/src/worker.ts:configureCredentialDeployment`, `apps/controller/src/worker.ts:withStagedHandoffFence`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:configureDeployment`
 
-Compute enrolls an idle Sandbox without model routes. `authorizedCredentialDeployment` rechecks caller and Agent access, matches Source identity, type and TokenService to the revision, checks saved `repositoryAccess` in configured and live modes (`repositoryAccessAuthorizesStagedRevision`), refuses pending withdrawals or unavailable Sources, and records authorized Source IDs in `preparedSourceIds`.
+Compute opens authenticated operator enrollment on an idle Sandbox without model routes. `authorizedCredentialDeployment` matches each Source’s identity, type and TokenService to the revision. It checks caller and Agent access and saved `repositoryAccess` in configured and live modes (`repositoryAccessAuthorizesStagedRevision`). It refuses pending withdrawals or unavailable Sources and records authorized IDs in `preparedSourceIds`.
 
 Under IAM, Namespace, Agent and claim locks, the [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) rechecks the revision, repository authority, withdrawals and permissions before it calls `proxy.configureDeployment`. It releases the locks before it waits for the result. Each resolver callback checks authority under the same locks before it returns cached material or starts a read. It checks again after a fresh read. `finalizeRevision` audits IAM refusals as `authorization_denial`.
 
@@ -154,7 +154,7 @@ On Stop, Compute deletes the Sandbox and retains the saved target until Proxy co
 
 `packages/occ/src/agent-credential-withdrawal.ts:withdrawAgentCredentialSource`, `apps/controller/src/worker.ts:processCredentialWithdrawal`, `apps/controller/src/drivers/compute/kubernetes/index.ts:withdrawCredentialSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:removeDeployment`
 
-OCC checks exact `agent:operate`, records withdrawal and queues reconciliation; Worker rechecks the requester.
+OCC checks `agent:operate`, records a pending withdrawal and queues work. A reconcile already holding the Agent’s claim can see the pending request. Once it releases the claim, the withdrawal Worker can claim the Agent and recheck the requester.
 
 On OpenShell, [withdrawal](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts) preserves independent grants and rejects overlaps. Only withdrawal accepts an older literal Plugin read without its `HEAD` denial; if kept, Sandbox adds the denial. Proxy detaches the binding from its recorded target and confirms a `REVOKED` receipt or Sandbox absence; unconfirmed removal stays pending (`DEPENDENCY_UNAVAILABLE`).
 
@@ -230,7 +230,7 @@ A caller enrolls the PAT as a static `codex-pat` preset Source under ordinary So
 
 ## Debugging and Verification
 
-The [staged integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks model and direct admission, DELETE, Stop, withdrawal, and OpenShell post-preparation confirmed direct withdrawal through Fastify and PostgreSQL with controlled transports. The [staged GitHub integration](../../tests/integration/postgres-staged-github-source-admission.test.ts) checks Box repository downgrades, pending withdrawals, and refusal auditing. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) checks PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
+The [OpenShell integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks admission, Stop, pending withdrawal, confirmed detach and later maintenance through Fastify and PostgreSQL with controlled transports. The [Box integration](../../tests/integration/postgres-staged-github-source-admission.test.ts) checks repository downgrades, pending withdrawals and refusal auditing. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) checks PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
 
 For retry failures, audit and `credential.resolution_failed` or `credential.delivery_failed` logs identify Namespace, Source, request and error code without credentials or backend errors.
 
@@ -248,11 +248,8 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
 - 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
-- 2026-12-04 12:26: Clarify when Worker checks authority and releases locks. (authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d - e5a2254cdd6749d2072cfc9ebb8503c713c121c5)
-- 2026-12-04 18:20: Document `preparedSourceIds`, locked staged handoff rechecks, pre- vs. post-preparation withdrawals, and refusal auditing.
-- 2026-12-04 20:20: Distinguish public Client metadata from confidential Workspace Secrets during renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
-
 - 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

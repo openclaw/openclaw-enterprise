@@ -4616,8 +4616,8 @@ const boxGitCases = [
     { kind: "recheck", during: "queued", change: "downgrade-repo" },
   ],
   [
-    "Strands Box refuses material delivery when repository Source is withdrawn during resolution",
-    { kind: "recheck", during: "material", change: "withdraw-repo" },
+    "Strands Box refuses material delivery when repository access narrows before resolution",
+    { kind: "recheck", during: "material", change: "downgrade-repo" },
   ],
   [
     "Strands Box refuses activation when model Source is withdrawn after preparation",
@@ -5557,6 +5557,23 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(model?.expiresAt, undefined);
         return { data, payload, seed, git };
       };
+      const settled = (key: string) =>
+        waitFor(key, async () => {
+          const work = await state.read((view) => view.operations.findWork(key));
+          return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+        });
+      // Advance only the time at which the Worker's own maintenance row can be claimed.
+      const dueMaintenance = async () => {
+        const due = await pool.query<{ idempotency_key: string }>(
+          `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+          [namespaceId, revisionId, `agent_revision:${revisionId}:maintenance:`],
+        );
+        assert.equal(due.rowCount, 1);
+        return due.rows[0]!.idempotency_key;
+      };
       let changed = false;
       const settledAfterChange = callbackGate<Readonly<Record<string, unknown>>>(
         "Worker settled after staged authority change",
@@ -5573,6 +5590,71 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
         });
       if (scenario.kind === "recheck") {
+        if (scenario.change === "withdraw-model" || scenario.change === "withdraw-direct") {
+          const targetId = scenario.change === "withdraw-model" ? modelSourceId : directSourceId!;
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          try {
+            await worker.start();
+            const work = await settled(`agent_revision:${revisionId}:reconcile`);
+            assert.equal(work.state, "succeeded", work.reasonCode ?? "initial release");
+            assert.equal(
+              (await state.read((view) => view.agents.findAgent(namespaceId, agentId)))
+                ?.activeRevisionId,
+              revisionId,
+            );
+            assertSeed();
+            assert.ok(release()?.metadata?.uid);
+          } finally {
+            await worker.stop();
+          }
+          // Only the published revision can be withdrawn. Let the real retained
+          // Harness finish preparation, then admit withdrawal while maintenance
+          // still holds the Agent claim and before it can dispatch activation.
+          const prepare = compute.prepareRevision.bind(compute);
+          const activate = t.mock.method(compute, "activateRevision");
+          const completed = callbackGate<{ drained: Promise<void>; code: unknown }>(
+            "Box maintenance refused after withdrawal",
+          );
+          t.mock.method(compute, "prepareRevision", async (...args: Parameters<typeof prepare>) => {
+            const result = await prepare(...args);
+            await completed.run(async () => {
+              assert.equal(args[0].id, revisionId);
+              assert.equal(args[1]?.existingHarnessOnly, true);
+              const withdrawal = await active.request(
+                "POST",
+                `${agentPath}/credential-sources/${targetId}/withdraw`,
+              );
+              assert.equal(withdrawal.statusCode, 202, withdrawal.body);
+              assert.equal(withdrawal.json().data.revisionId, revisionId);
+              assert.equal(withdrawal.json().data.credentialSourceId, targetId);
+              assert.equal(withdrawal.json().data.state, "pending");
+              assert.equal(withdrawal.json().data.withdrawalInProgress, true);
+              changed = true;
+            });
+            return result;
+          });
+          const key = await dueMaintenance();
+          const maintenance = makeWorker((event) => {
+            if (event.event === "worker.completed" && event.workId === key) {
+              const drained = maintenance.stopLoop();
+              void drained.catch(() => {});
+              completed.resolve({ drained, code: event.code });
+            }
+          });
+          try {
+            await maintenance.start();
+            const pass = await completed.reached();
+            await pass.drained;
+            assert.ok(changed, "withdrawal must be admitted during maintenance");
+            assert.equal(pass.code, "DEPENDENCY_UNAVAILABLE");
+            assert.equal(activate.mock.callCount(), 0, "no activation after pending withdrawal");
+            assert.equal(harness.releaseCreates(), 1, "only the original release was created");
+          } finally {
+            await maintenance.stop();
+          }
+          return;
+        }
         const triggerChange = async () => {
           if (changed) {
             return;
@@ -5609,34 +5691,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             assert.equal(updated.statusCode, 200, updated.body);
             const saved = await state.read((view) => view.agents.findAgent(namespaceId, agentId));
             assert.equal(saved?.repositoryAccess?.repositories[0]?.access, "read");
-          } else if (
-            scenario.change === "withdraw-repo" ||
-            scenario.change === "withdraw-model" ||
-            scenario.change === "withdraw-direct"
-          ) {
-            if (directSourceId) {
-              assertSeed();
-            }
-            const targetId =
-              scenario.change === "withdraw-repo"
-                ? sourceId
-                : scenario.change === "withdraw-model"
-                  ? modelSourceId
-                  : directSourceId!;
-            // Box per-binding withdrawal stays pending until runtime retirement;
-            // confirmed per-binding withdrawal before activation is proved on OpenShell
-            // in postgres-staged-agent-credential-binding.test.ts.
-            await state.transact(async (unit) => {
-              await unit.credentialSources.requestCredentialWithdrawal({
-                namespaceId,
-                agentId,
-                revisionId,
-                credentialSourceId: targetId,
-                state: "pending",
-                requestedBy: principal.id,
-                requestedAt: new Date().toISOString(),
-              });
-            });
           } else {
             const subjectId =
               scenario.change === "revoke-actor-model"
@@ -5763,20 +5817,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           );
           assert.equal(harness.releaseCreates(), 0, "no release ConfigMap after authority loss");
           assert.equal(release(), undefined);
-          if (scenario.change === "withdraw-direct") {
-            const withdrawal = await state.read((view) =>
-              view.credentialSources.findCredentialWithdrawal(
-                namespaceId,
-                revisionId,
-                directSourceId!,
-              ),
-            );
-            assert.equal(
-              withdrawal?.state,
-              "pending",
-              "Box direct Source withdrawal must remain pending until runtime retirement",
-            );
-          }
           if (scenario.change === "revoke-actor-model" || scenario.change === "revoke-agent-repo") {
             const expectedPrincipalId =
               scenario.change === "revoke-actor-model"
@@ -5807,11 +5847,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       }
       if (scenario.kind === "discovery") {
         assert.ok(liveClient);
-        const settled = (key: string) =>
-          waitFor(key, async () => {
-            const work = await state.read((view) => view.operations.findWork(key));
-            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-          });
         const reconcile = `agent_revision:${revisionId}:reconcile`;
         const removal = repositoryRemovalWorkKey(revisionId);
         if (race) {
@@ -5953,10 +5988,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             pollIntervalMs: 15,
             maxAttempts: 5,
             emit(event) {
-              if (
-                event.event === "worker.completed" &&
-                event.workId === due.rows[0]!.idempotency_key
-              ) {
+              if (event.event === "worker.completed" && event.workId === key) {
                 // Stop taking claims before retirement can legitimately bind this same Agent.
                 const drained = maintenanceWorker.stopLoop();
                 void drained.catch(() => {});
@@ -5964,20 +5996,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               }
             },
           });
-          const due = await pool.query<{ idempotency_key: string }>(
-            `UPDATE occ.controller_work SET available_at=clock_timestamp()
-             WHERE namespace_id=$1 AND revision_id=$2
-               AND starts_with(idempotency_key,$3) AND state='queued'
-             RETURNING idempotency_key`,
-            [namespaceId, revisionId, `agent_revision:${revisionId}:maintenance:`],
-          );
-          assert.equal(due.rowCount, 1);
+          const key = await dueMaintenance();
           try {
             await maintenanceWorker.start();
             const pass = await completed.reached();
             await pass.drained;
             assert.equal(pass.code, "AUTHORIZATION_DENIED");
-            const denied = await settled(due.rows[0]!.idempotency_key);
+            const denied = await settled(key);
             assert.ok(revokedDeploy, "expected deployer IAM revocation before bindAgent fence");
             assert.equal(denied.state, "failed_permanent");
             assert.equal(
@@ -6114,23 +6139,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const name = harness.harnessName;
         const refreshName = `${name}-refresh`;
         const prefix = `agent_revision:${revisionId}:`;
-        const settled = (key: string) =>
-          waitFor(key, async () => {
-            const work = await state.read((view) => view.operations.findWork(key));
-            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-          });
-        // Advance only the time at which the Worker's own maintenance row can be claimed.
-        const runMaintenance = async () => {
-          const due = await pool.query<{ idempotency_key: string }>(
-            `UPDATE occ.controller_work SET available_at=clock_timestamp()
-             WHERE namespace_id=$1 AND revision_id=$2
-               AND starts_with(idempotency_key,$3) AND state='queued'
-             RETURNING idempotency_key`,
-            [namespaceId, revisionId, `${prefix}maintenance:`],
-          );
-          assert.equal(due.rowCount, 1);
-          return settled(due.rows[0]!.idempotency_key);
-        };
+        const runMaintenance = async () => settled(await dueMaintenance());
         const releases = t.mock.method(sandbox, "activateStagedHarness");
         try {
           await worker.start();

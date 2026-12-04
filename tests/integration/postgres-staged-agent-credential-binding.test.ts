@@ -3085,7 +3085,7 @@ test(
     });
 
     await t.test(
-      "OpenShell refuses activation after confirmed per-binding withdrawal of a prepared direct Source",
+      "OpenShell defers activation until the Worker withdraws a prepared direct Source",
       async (sub) => {
         const retirementClients = Reflect.get(compute, "apiClients");
         const { directRevision, directAgentId, directSourceId } = await (async () => {
@@ -3185,7 +3185,7 @@ test(
         const directAgentPath = `${base}/agents/${directAgentId}`;
         const directWithdrawalPath = `${directAgentPath}/credential-sources/${directSourceId}`;
         let preparePass = 0;
-        const passCompleted: Readonly<Record<string, unknown>>[] = [];
+        let firstReconcile: Readonly<Record<string, unknown>> | undefined;
 
         // Compose a dedicated OpenShell runtime for this subtest so the Proxy's
         // sourceVersionResolver binds to this Worker's live PostgreSQL pool rather than
@@ -3245,49 +3245,9 @@ test(
                 202,
               );
               assert.equal(requested.state, "pending");
-              // Complete supported OpenShell per-binding withdrawal through the real Compute,
-              // Sandbox, and OpenShell Proxy Drivers while this reconcile claim is held, then
-              // confirm revocation in PostgreSQL so authorizedCredentialDeployment skips
-              // directSource and only the preparedSourceIds handoff fence blocks activateRevision.
-              const directSourceRecord = await state.read((view) =>
-                view.credentialSources.findCredentialSource(namespaceId, directSourceId),
-              );
-              assert.ok(directSourceRecord);
-              const removed = await k8sCompute.withdrawCredentialSource(
-                directRevision,
-                directSourceRecord,
-                sub.signal,
-              );
-              assert.equal(removed.state, "revoked");
-              await state.transact((unit) =>
-                unit.credentialSources.markCredentialWithdrawalRevoked(
-                  namespaceId,
-                  directRevision.id,
-                  directSourceId,
-                  new Date().toISOString(),
-                ),
-              );
-              const withdrawalStatus = await request(
-                "GET",
-                `${directWithdrawalPath}/withdrawal`,
-                undefined,
-                200,
-              );
-              assert.equal(withdrawalStatus.state, "revoked");
-              assert.deepEqual(
-                (nativeTransport.sandbox(directSandboxName)!.spec as Wire).providers,
-                [modelProvider],
-                "OpenShell withdrawal must detach the direct Provider while retaining model",
-              );
-              assert.equal(
-                await nativeTransport.client.getProvider(
-                  kubernetesNamespace,
-                  directProvider,
-                  sub.signal,
-                ),
-                undefined,
-                "detached unused direct Provider copy must be retired",
-              );
+              // This Agent's reconcile still owns its claim. Only the queued withdrawal
+              // can detach the Provider after the current pass gives up that claim.
+              assert.equal(requested.withdrawalInProgress, true);
             } else {
               // Pass 2 starts after directSource is already confirmed revoked, so preparation
               // omits directSource from preparedSourceIds and allows maintenance of the model route.
@@ -3311,28 +3271,46 @@ test(
           async () => {
             // Pass 1 must refuse activation because directSource was prepared in this pass.
             const firstPass = await waitFor(
-              "Pass 1 refusal after confirmed direct withdrawal",
-              () =>
-                passCompleted.find(
-                  (event) => event.event === "worker.completed" && event.workId === reconcileKey,
-                ),
+              "reconcile refusal while direct withdrawal is pending",
+              () => firstReconcile,
             );
             assert.equal(firstPass.outcome, "pending");
             assert.equal(firstPass.code, "REVISION_FINALIZATION_INCOMPLETE");
             assert.equal(firstPass.cause, "DependencyUnavailableError");
+            assert.equal(firstPass.activations, 0, "pending withdrawal must block activation");
+
+            // After reconcile yields its claim, the withdrawal Worker reduces the Sandbox
+            // policy, detaches the direct Provider and records the confirmed withdrawal.
+            await waitUntil("confirmed withdrawal by the Worker", async () => {
+              const status = await request(
+                "GET",
+                `${directWithdrawalPath}/withdrawal`,
+                undefined,
+                200,
+              );
+              return status.state === "revoked" && !status.withdrawalInProgress;
+            });
+            assert.deepEqual(
+              (nativeTransport.sandbox(directSandboxName)!.spec as Wire).providers,
+              [modelProvider],
+              "OpenShell withdrawal must detach the direct Provider while retaining model",
+            );
             assert.equal(
-              activate.mock.callCount(),
-              0,
-              "confirmed withdrawal of a prepared direct Source must block activateRevision",
+              await nativeTransport.client.getProvider(
+                kubernetesNamespace,
+                directProvider,
+                sub.signal,
+              ),
+              undefined,
+              "detached unused direct Provider copy must be retired",
             );
 
-            // Pass 2 re-prepares without the already-revoked direct Source and activates cleanly.
-            const due = await pool.query(
+            // Expedite the normal retry if it has not already started.
+            await pool.query(
               `UPDATE occ.controller_work SET available_at=clock_timestamp()
                WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3 AND state='queued'`,
               [namespaceId, directAgentId, reconcileKey],
             );
-            assert.equal(due.rowCount, 1);
             await waitForReconcileWork(
               directAgentId,
               directRevision.id,
@@ -3343,7 +3321,9 @@ test(
           },
           2,
           (event) => {
-            passCompleted.push(event);
+            if (event.event === "worker.completed" && event.workId === reconcileKey) {
+              firstReconcile ??= { ...event, activations: activate.mock.callCount() };
+            }
           },
         );
       },
