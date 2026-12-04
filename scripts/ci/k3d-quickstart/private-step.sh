@@ -32,6 +32,7 @@ else
   grep -Ex 'quickstart-location (setup|linear|browser-recall|teardown|operator-session|setup-(before|after)-browser|linear-(catalog|deploy|prompt|send|transcript))\.sh:[0-9]{1,5}' "$log" | tail -5 || true
   grep -Ex 'Control UI verification failed during (initialize|launch trusted Chromium|sign in to Console|resolve the running revision|complete onboarding|verify Workspace identity and preference|verify ready reply|reopen original conversation from chat history|search signed-in session history|open matching session history row|verify original session selected|recall saved preference)\.|OCE REST request failed with HTTP [1-5][0-9]{2}' "$log" | tail -3 || true
   grep -Ex 'quickstart-location browser\.ts:[0-9]{1,5}|Control UI navigation HTTP (0|[1-5][0-9]{2})' "$log" | tail -2 || true
+  grep -Ex 'Expected a new terminal assistant message \(total=[0-9]{1,9} assistant=[0-9]{1,9} missingSessionKey=[0-9]{1,9} wrongSessionKey=[0-9]{1,9} isError=[0-9]{1,9} aborted=[0-9]{1,9} errorStop=[0-9]{1,9} toolUse=[0-9]{1,9} nonTerminal=[0-9]{1,9} promptEcho=[0-9]{1,9} textMismatch=[0-9]{1,9}\)' "$log" | tail -2 || true
   if [[ $phase == linear ]]; then
     if ! node scripts/ci/k3d-quickstart/linear-evidence.ts diagnose "$RUN_DIR" 2>>"$log"; then
       printf '%s\n' 'Linear diagnostics unavailable.'
