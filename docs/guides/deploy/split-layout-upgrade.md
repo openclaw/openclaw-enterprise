@@ -192,6 +192,13 @@ stopping them.
    refuses ambiguous source IDs and Namespaces with new Agents or Secrets
    absent from the bundle.
 
+   Before the first `discard`, ask Operations to compare the Configuration IDs
+   in `occ.configurations` with the exported IDs for each bundled Namespace ID.
+   Export skips Configurations that no Agent references. An omitted Configuration
+   can block Namespace deletion after other resources are gone. If the lists
+   differ or you cannot verify them, stop. Preserve omitted Configurations
+   privately and agree on a plan with their owners and Operations.
+
    For **each bundled Agent**, restore its workspace backup to an identified
    isolated destination. Completely inventory the idle source and restore,
    including hidden and nested entries. Compare relative paths and types in both
