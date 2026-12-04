@@ -8,20 +8,16 @@ last_updated_session: authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116
 
 ## Overview
 
-Kubernetes Compute prepares and retires channel access during the normal Agent
-revision workflow. Channel Drivers declare destinations. Compute reserves a
-listener, verifies Envoy's installed policy and grants access only to the
-Gateway that carries the matching revision and binding labels. This flow ends
-when the Gateway can start, or when revoked access is closed and its slot can
-be reused. Source implementation alone does not establish live acceptance.
+Channel Drivers declare destinations. Kubernetes Compute reserves a listener,
+verifies Envoy's installed policy and grants access only to the Gateway with
+the matching revision and binding labels. Compute closes access before reusing
+the slot.
 
-Managed profiles and the chart default the fleet on. Explicit false remains off.
-Local Kubernetes setup discovers Pod, Service and node exclusions and writes
-matching Helm and Installation settings. Independent production inputs require
-explicit exclusions. Dependency setup checks the pinned controller and actual
-patch delivery before channel resources. Existing Slack-proxy installations use
-[the one-off upgrade flow](coordinated-production-upgrade.md); subsequent image
-upgrades do not replay it.
+Managed profiles and Helm enable the fleet by default. Local Kubernetes setup
+discovers Pod, Service and node exclusions for Helm and the Installation.
+Production operators supply these exclusions. Setup checks the pinned
+controller and verifies patch delivery before creating channel resources.
+Existing Slack proxy installations use the [one-time upgrade](coordinated-production-upgrade.md).
 
 ## Entry Points
 
@@ -328,7 +324,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
-- 2026-12-04 19:57: Point to the proxy selection check after the GitHub issue migration. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)
+- 2026-12-04 19:57: Summarize listener ownership and link the current proxy selection check. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)
 - 2026-12-04 09:14: Trace per-Agent proxy Source selection, authorization, delivery to Envoy and retirement. (authoring-run/d9e546b2-b0d9-4584-885d-4669b5f2dc5d - 00c63e5f455ade20ab0d72bc575003653cf37daf)
 - 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-11-26 17:37: Refuse legacy Slack policy references before stopping Agents for the one-off channel transition (authoring-run/a45d74f8-81b7-44d8-af7a-db566e79ea5f - 972a2335)
