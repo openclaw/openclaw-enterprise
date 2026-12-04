@@ -354,7 +354,9 @@ kbd {
 .doc h2,
 .doc h3,
 .doc h4,
-.anchor-alias {
+.anchor-alias,
+.doc td > a[id^="property-"],
+.doc td > a[id^="method-"] {
   scroll-margin-top: 160px;
 }
 .doc h2,
