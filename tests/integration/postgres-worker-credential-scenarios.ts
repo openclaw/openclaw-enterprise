@@ -147,14 +147,27 @@ export async function gatewaySourceWorkerFixture(
       },
     },
   };
+  // Exercise admission without the Worker key. Helm mounts it in the Worker alone.
+  let api = runtime;
+  if (workerOperatorDir) {
+    const apiDrivers = await loadInstallationFile(context, installation, {
+      environment: {
+        OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR: workerOperatorDir,
+        OCC_CHART_OPENSHELL_OPERATOR_MOUNTED: "false",
+      },
+    });
+    assert.ok(apiDrivers?.openShellTokenServiceBackend);
+    context.after(() => apiDrivers.openShellTokenServiceBackend!.client.close());
+    api = { ...apiDrivers, installation: runtime.installation, secretDriver };
+  }
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
     ...installationControllerOptions(runtime.installation),
-    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
+    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(api),
     ...(paired && {
       nativeWorkerSupport: "custom-image",
       backends: runtime.installation.backend,
-      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+      namespaceLifecycleBindings: api.namespaceLifecycleBindings,
     }),
     recordOperations: true,
   });
@@ -163,12 +176,12 @@ export async function gatewaySourceWorkerFixture(
     controller.registerDriver(driver);
     controller.selectDriver(capability, driver.id);
   }
-  for (const driver of [compute, secretDriver]) {
+  for (const driver of [api.computeDriver, secretDriver]) {
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);
   }
-  installSelectedSandboxDrivers(controller, runtime);
-  await installTokenServiceDriver(controller, runtime, fixture.state);
+  installSelectedSandboxDrivers(controller, api);
+  await installTokenServiceDriver(controller, api, fixture.state);
 
   const namespaceId = fixture.namespace.id;
   const namespace = core.addNamespace(namespaceId);
@@ -228,6 +241,10 @@ export async function gatewaySourceWorkerFixture(
     }),
   );
 
+  if (api.computeDriver !== compute) {
+    // Both independently composed processes address the same Kubernetes namespace.
+    Reflect.set(api.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
+  }
   const beforeEnrollment = new Set(core.secrets.keys());
   const enroll = (
     secret: string = randomUUID(),

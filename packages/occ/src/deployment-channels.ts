@@ -84,7 +84,7 @@ interface DeploymentChannelDependencies {
     | "ownsChannelDriverSet"
     | "channelDriver"
   >;
-  readonly requireGatewaySourceDelivery: (instanceId: string) => {
+  readonly requireChannelSourceDelivery: (instanceId: string) => {
     owner: TokenServiceDriver;
     compute: ComputeDriver;
   };
@@ -246,12 +246,12 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         return find(state);
       }),
     );
-    const { owner, compute } = dependencies.requireGatewaySourceDelivery(
+    const { owner, compute } = dependencies.requireChannelSourceDelivery(
       selected.tokenServiceInstanceId,
     );
     const currentSource = (current: Readonly<StoredCredentialSource> | undefined) => {
       const active = readySource(current);
-      const qualified = dependencies.requireGatewaySourceDelivery(active.tokenServiceInstanceId);
+      const qualified = dependencies.requireChannelSourceDelivery(active.tokenServiceInstanceId);
       if (
         active.tokenServiceInstanceId !== selected.tokenServiceInstanceId ||
         qualified.owner !== owner ||

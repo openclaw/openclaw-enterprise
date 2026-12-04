@@ -27,6 +27,11 @@ stores only the selected IDs.
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
   and `apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.lookupDirectory`.
 
+Helm tells each process whether it mounted that process's operator key.
+If only the Worker has one, OCC refuses OpenShell directory lookup before
+it tries to read the Source. The API also leaves OpenShell Client registration
+unavailable. Both processes still use the same Installation file.
+
 ## Flow
 
 ```mermaid

@@ -186,7 +186,7 @@ export interface ControllerOptions {
   readonly gatewayStartupSourceDelivery?: (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
-    destination?: "gateway" | "network_proxy" | "directory",
+    destination?: "gateway" | "network_proxy" | "api",
   ) => boolean;
   readonly modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   readonly agentModelGrant?: AgentModelGrant;
@@ -1026,7 +1026,7 @@ export function createControllerComposition(
     channelDriver: (provider) => drivers.channelDriver(provider),
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     canReadDirectorySource: (compute, owner) =>
-      options.gatewayStartupSourceDelivery?.(compute, owner, "directory") === true,
+      options.gatewayStartupSourceDelivery?.(compute, owner, "api") === true,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -1120,7 +1120,15 @@ export function createControllerComposition(
     drivers,
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
-    requireGatewaySourceDelivery,
+    requireChannelSourceDelivery(instanceId) {
+      const delivery = requireGatewaySourceDelivery(instanceId);
+      if (!options.gatewayStartupSourceDelivery?.(delivery.compute, delivery.owner, "api")) {
+        throw new ResourceStateConflictError(
+          "Channel validation needs API access to the Source. For OpenShell, check the API operator certificate.",
+        );
+      }
+      return delivery;
+    },
   });
   const provisioningRequests = createProvisioningRequests({
     installationId: admittedInstallation.id,

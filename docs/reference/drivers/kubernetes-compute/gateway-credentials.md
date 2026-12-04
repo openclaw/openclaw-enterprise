@@ -57,6 +57,8 @@ backend:
 - The Worker uses its operator key to read each explicitly bound Source.
   The Worker mount is off by default. With only the API mount, OCC refuses
   Gateway delivery before it admits a revision.
+- A Worker key alone supports direct Gateway delivery, such as a webhook
+  token. Slack setup needs both keys because the API also validates tokens.
 
 Set the [Backend paths](../../credential-sources/openshell.md#supply-the-gateway-credentials)
 in the shared Installation file. Helm mounts each process's own key at the

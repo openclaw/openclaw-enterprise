@@ -1674,12 +1674,16 @@ async function composeInstallationConfiguration(
           { id: configured.id, implementation: configured.implementation, preprovisionedNamespace },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
-  // One gateway object serves both member Drivers, so they share clients and naming.
-  const openShell =
-    openShellBackend === undefined
-      ? undefined
-      : (options.createOpenShellBackend?.(openShellBackend) ??
-        createOpenShellBackend(openShellBackend));
+  // The Installation shares paths across processes. Only offer operator reads
+  // to Drivers in a process where Helm mounted the corresponding key.
+  let localBackend = openShellBackend;
+  if (openShellBackend && environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED === "false") {
+    const { operatorTls: _operatorTls, ...configuration } = openShellBackend.configuration;
+    localBackend = { ...openShellBackend, configuration };
+  }
+  const openShell = localBackend
+    ? (options.createOpenShellBackend ?? createOpenShellBackend)(localBackend)
+    : undefined;
   const repositoryBackend = backends.find((backend) => backend.type === "github");
   let repositoryRuntime;
   if (repoSelection !== undefined && repositoryBackend !== undefined) {
@@ -2081,9 +2085,10 @@ async function composeInstallationConfiguration(
     ...(credentialDeliveryRegistration === undefined ? {} : { credentialDeliveryRegistration }),
     ...(selectsOpenShellTokenService && {
       openShellTokenServiceBackend: openShell!,
-      // Development runs both processes with explicitly supplied files. In Helm
-      // the shared Backend paths alone say nothing about the Worker's mount.
-      openShellWorkerOperator: options.mode === "development" || Boolean(workerOperatorDir),
+      // Admission needs the Worker's mount even when this API has no key.
+      openShellWorkerOperator:
+        Boolean(workerOperatorDir) ||
+        (options.mode === "development" && openShell!.client.hasOperatorTls),
     }),
     ...(protectedDriver === undefined
       ? {}

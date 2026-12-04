@@ -3595,9 +3595,31 @@ test(
       "backend.openshell.workerOperatorSecretName": "dedicated-worker-operator",
     });
     const enabled = await resources(both.stdout);
+    const workerOnly = await resources(
+      (
+        await render({
+          ...protectedValues,
+          "backend.openshell.operatorSecretName": "",
+          "backend.openshell.workerOperatorSecretName": "dedicated-worker-operator",
+        })
+      ).stdout,
+    );
     const directory = "OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR";
     for (const component of ["api", "worker"]) {
       const deployment = `openclaw-enterprise-${component}`;
+      // Shared Installation paths cannot tell each process whether it has its own key.
+      for (const [chart, mounted] of [
+        [objects, component === "api"],
+        [workerOnly, component === "worker"],
+        [enabled, true],
+      ]) {
+        const { containers } = findResource(chart, "Deployment", deployment).spec.template.spec;
+        const { env } = containers.find(({ name }) => name === component);
+        assert.equal(
+          env.find(({ name }) => name === "OCC_CHART_OPENSHELL_OPERATOR_MOUNTED")?.value,
+          String(mounted),
+        );
+      }
       const original = findResource(objects, "Deployment", deployment).spec.template.spec;
       const pod = findResource(enabled, "Deployment", deployment).spec.template.spec;
       const container = pod.containers.find(({ name }) => name === component);

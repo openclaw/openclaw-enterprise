@@ -53,12 +53,12 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Directory lookup reads in the API. Gateway startup also needs Worker access. */
+/** Slack validation and directory lookup read in the API. Gateway delivery reads in the Worker. */
 export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers | undefined) {
   return (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
-    destination: "gateway" | "network_proxy" | "directory" = "gateway",
+    destination: "gateway" | "network_proxy" | "api" = "gateway",
   ): boolean => {
     const selection = drivers?.installation.drivers.token_service;
     if (
@@ -69,13 +69,13 @@ export function gatewayStartupSourceDelivery(drivers: InstallationRuntimeDrivers
     ) {
       return false;
     }
-    return (
-      owner instanceof OCCTokenServiceDriver ||
-      (owner instanceof OpenShellTokenServiceDriver &&
-        drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true &&
-        (destination === "directory" ||
-          (destination === "gateway" && drivers.openShellWorkerOperator === true)))
-    );
+    if (!(owner instanceof OpenShellTokenServiceDriver)) {
+      return owner instanceof OCCTokenServiceDriver;
+    }
+    if (destination === "api") {
+      return drivers.openShellTokenServiceBackend?.client.hasOperatorTls === true;
+    }
+    return destination === "gateway" && drivers.openShellWorkerOperator === true;
   };
 }
 
