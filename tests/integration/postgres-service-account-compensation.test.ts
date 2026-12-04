@@ -785,6 +785,7 @@ async function prepare(): Promise<void> {
         ...conf.drivers,
         service_account: { id: "recovery-service-account", configuration: {} },
         token_service: { id: "occ", configuration: {} },
+        credential_proxy: { id: conf.drivers.sandbox.id, implementation: "openshell" },
       },
     }),
     { mode: 0o600 },
@@ -793,7 +794,7 @@ async function prepare(): Promise<void> {
   live.noDriverConfigPath = join(live.directory, "installation-no-driver.json");
   const unselected = safeObject(JSON.parse(await readFile(configPath, "utf8")) as unknown);
   delete safeObject(unselected.drivers).service_account;
-  unselected.backend = [];
+  unselected.backend = conf.backend;
   await writeFile(live.noDriverConfigPath, JSON.stringify(unselected), { mode: 0o600 });
   const boot = await ensureDevelopmentBootstrap(
     { after: () => {} },

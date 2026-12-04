@@ -310,7 +310,12 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     controller.installDriver(registration, ["sandbox", "credential_proxy"]);
     await installTokenServiceDriver(
       controller,
-      { ...runtime, credentialDeliveryRegistration: registration },
+      {
+        ...runtime,
+        sandboxDriver: driver,
+        sandboxRegistration: registration,
+        credentialDeliveryRegistration: registration,
+      },
       store,
     );
     assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
@@ -3015,7 +3020,12 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
   controller.installDriver(registration, ["sandbox", "credential_proxy"]);
   await installTokenServiceDriver(
     controller,
-    { ...runtime, credentialDeliveryRegistration: registration },
+    {
+      ...runtime,
+      sandboxDriver: grantDriver,
+      sandboxRegistration: registration,
+      credentialDeliveryRegistration: registration,
+    },
     store,
   );
   const [authorize] = renewalBinding.mock.calls[0]!.arguments;
