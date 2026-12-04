@@ -33,7 +33,7 @@ as `PATH`, `HOME`, proxy variables and platform and model prefixes.
 
 The caller needs `operate` on the exact Source when saving or assigning the Configuration. Deployment checks exact Source `operate` for both the deployer and the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Explicit selection can reuse a Source already used by a model preset, Connection Template, or Credential Proxy. The Gateway receives a usable copy outside the Proxy's request restrictions. Active Slack credential fields require Source bindings, including the `appToken`, `botToken`, `signingSecret`, `userToken`, and `relay.authToken` fields of named accounts. The Slack Channel Driver validates app and bot tokens. The Gateway consumes the other fields directly.
+Explicit selection can reuse a Source already used by a model preset, Connection Template, or Credential Proxy. The Gateway receives a usable copy outside the Proxy's request restrictions. In Embedded testing, the Harness and its tools share the Gateway Pod and can read that copy. Channels require Dedicated execution. Active Slack credential fields require Source bindings, including the `appToken`, `botToken`, `signingSecret`, `userToken`, and `relay.authToken` fields of named accounts. The Slack Channel Driver validates app and bot tokens. The Gateway consumes the other fields directly.
 
 Kubernetes Compute stages Source values in a Secret for each Agent revision. A replacement Pod for that running revision reuses the staged value; a managed redeploy reads the current Source. Revocation prevents a later managed start but does not erase the running Gateway's environment. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md) for cleanup and access.
 
@@ -276,7 +276,7 @@ To set up Slack on a dedicated Kubernetes Agent, follow these steps.
 
 1. In **Credentials**, [create a ready static Source](../credential-sources/managed-static.md#console) for each Slack credential, or reuse an existing Source in the Agent's Namespace. Creation requires `credential_source:create` on that Namespace.
 2. Enable the native Slack plugin and select the Sources in the Agent's Channel or Configuration editor. Saving requires `configuration:create` or `configuration:update` and `credential_source:operate` on each selected Source. Preserve the Agent's model settings and existing bindings that should remain.
-3. When the Agent is intended to run, deploy it with `agent:deploy` and exact Source `operate` permission. The Agent service principal also needs exact Source `operate`. Managed transactional Native IAM can grant it during admission. Kubernetes Compute projects revision-scoped copies only into the dedicated Gateway. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md).
+3. When the Agent is intended to run, deploy it with `agent:deploy` and exact Source `operate` permission. The Agent service principal also needs exact Source `operate`. Managed transactional Native IAM can grant it during admission. Kubernetes Compute delivers the Slack credentials to that revision's Dedicated Gateway. See [Gateway startup credentials](../drivers/kubernetes-compute/gateway-credentials.md).
 
 Teams message ingress requires a separately deployed and reviewed public Bot
 Framework `/api/messages` webhook. Enterprise does not provide that webhook;

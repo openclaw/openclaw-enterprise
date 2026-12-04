@@ -812,16 +812,8 @@ export async function createConsoleAppFixture(t, options = {}) {
       },
     });
     const created = fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
-    // An Installation administrator's console reads the model credential's grant as it reads bound
-    // channel Secrets' grants, so it is listed too (finding 2260).
     if (harnessAuth?.method === "api_key") {
       await grantAgentSecretOperate(created, harnessAuth.source, { modelGrant: true });
-    }
-    // The console grants the Agent each Secret its Configuration binds when it binds it.
-    for (const { source } of Object.values(options.secretBindings ?? {})) {
-      if (source?.kind === "secret") {
-        await grantAgentSecretOperate(created, source);
-      }
     }
     return created;
   }

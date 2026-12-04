@@ -930,10 +930,12 @@ export async function renderAgentDetail(
   });
   // A caller who may neither update the Agent nor its Configuration reads the draft; the page
   // says so instead of addressing an editor (finding 2421). An unknown answer keeps the editor.
-  // Each Configuration save also needs exact Source operate on its submitted bindings.
+  // The Configuration editor can replace or remove a denied Source before saving.
   const configurationReadOnly = () =>
     callerPermissions?.configurationUpdate === false ||
-    callerPermissions?.configurationSecretsOperate === false;
+    callerPermissions?.configurationRead === false;
+  const cannotKeepBindings = () =>
+    configurationReadOnly() || callerPermissions?.configurationSecretsOperate === false;
   let viewedSnapshot: Snapshot | null = null;
   let agentDeniedSecretNames: readonly string[] = [];
   let agentNamesGeneration = 0;
@@ -974,20 +976,11 @@ export async function renderAgentDetail(
       ? `${agentSaveDenial(permissions, agent)} Missing ${requirements.join(" and ")}.`
       : agentSaveDenial(permissions, agent);
   };
-  const configurationReadOnlyReason = () => {
-    if (callerPermissions?.configurationUpdate === false) {
-      return CONFIGURATION_READ_ONLY;
-    }
-    const sourceIds = deniedConfigurationSourceIds();
-    return sourceIds.length
-      ? `Saving this Configuration needs Credential Source operate on ${sourceIds.join(", ")}, which your access does not include. ${askAdministratorTo("grant it")}`
-      : CONFIGURATION_SOURCES_READ_ONLY;
-  };
   // Channel saves can replace denied Source bindings; every retained Source still needs operate.
   const channelBindingsReplace = () => channelBindingsToReplace(callerPermissions);
   const credentialBindingsReplace = (values: Record<string, unknown>) =>
     channelBindingsToReplace(callerPermissions, values);
-  const channelsReadOnly = () => configurationReadOnly() && channelBindingsReplace() === null;
+  const channelsReadOnly = () => cannotKeepBindings() && channelBindingsReplace() === null;
   const channelsAccessUnconfirmed = () =>
     selected === "draft" &&
     selectedTab === "channels" &&
@@ -1010,8 +1003,7 @@ export async function renderAgentDetail(
   // Agent-side saves (plugins, authentication source, repository access) would be refused: the
   // answer denies Agent update or a grant each Agent update also checks (finding 2441).
   const agentReadOnly = () => agentSaveDenial(callerPermissions, agent) !== undefined;
-  // Channel saves that replace a denied Source keep the draft changeable.
-  const draftReadOnly = () => agentReadOnly() && channelsReadOnly();
+  const draftReadOnly = () => agentReadOnly() && configurationReadOnly();
   // Draft views that follow Configuration update. Nothing waits for an answer: a view drawn
   // before the first answer, or before a reread that changes the bit, is redrawn when it lands.
   // Each view redraws only while shown and only when its access differs from the answer's.
@@ -4244,7 +4236,7 @@ export async function renderAgentDetail(
           carried: carriedSecrets,
           sourceDiscoveryActive: selectedTab === "credentials",
           // Source bindings save the Configuration.
-          readOnly: () => configurationReadOnly() && credentialBindingsReplace(values) === null,
+          readOnly: () => cannotKeepBindings() && credentialBindingsReplace(values) === null,
           readOnlyReason: () =>
             callerPermissions?.configurationUpdate === false
               ? CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY
@@ -8277,11 +8269,7 @@ export async function renderAgentDetail(
     const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
       bindings: () => stagedSecretBindings,
       excludedKeys: () => slackCredentialBindingKeys(parseEditor()),
-      available: () =>
-        data.executionMode === "dedicated" &&
-        configuredHarnessId(parseEditor() ?? values) !== undefined,
       disabled: () => pending || outcomeUnknown || reloadRequired || configurationReadOnly(),
-      allowUnavailableBinding: (key, binding) => sameValue(binding, initialSecretBindings[key]),
       onChange(key, binding) {
         const next = { ...stagedSecretBindings };
         if (binding) {
@@ -8318,6 +8306,7 @@ export async function renderAgentDetail(
       const pickerKeys = slackCredentialBindingKeys(nextValues);
       const excluded = pickerKeys.filter(
         (key) =>
+          !callerPermissions?.configurationSecretsOperateDeniedBindings.includes(key) &&
           slackSourceForBinding(initialSecretBindings[key], namespaceId) &&
           sameValue(stagedSecretBindings[key], initialSecretBindings[key]),
       );
@@ -8382,6 +8371,10 @@ export async function renderAgentDetail(
         reloadRequired,
       });
       const missingBindings = missingEditedBindings();
+      const deniedSources = deniedConfigurationSourceIds();
+      const retained = Object.entries(stagedSecretBindings).flatMap(([key, binding]) =>
+        binding && deniedSources.includes(binding.source.id) ? [key] : [],
+      );
       configurationReady =
         dirty &&
         !pending &&
@@ -8389,6 +8382,7 @@ export async function renderAgentDetail(
         !reloadRequired &&
         !configurationReadOnly() &&
         gatewayCredentialBindings.valid() &&
+        retained.length === 0 &&
         missingBindings.length === 0;
       updateSaveAvailability();
       if (bindingFields) {
@@ -8437,6 +8431,11 @@ export async function renderAgentDetail(
         if (!feedbackLocked) {
           feedback.textContent = "Checking Configuration…";
         }
+      } else if (retained.length && !feedbackLocked) {
+        setText(
+          feedback,
+          `Replace or remove ${retained.join(", ")} before saving. You need operate permission on each Credential Source you keep.`,
+        );
       } else if (dirty) {
         if (!feedbackLocked) {
           setText(
@@ -8477,15 +8476,7 @@ export async function renderAgentDetail(
     };
 
     async function saveConfiguration() {
-      if (
-        networkProxyNavigationBlock ||
-        pending ||
-        !gatewayCredentialBindings.valid() ||
-        outcomeUnknown ||
-        configurationReadOnly() ||
-        !currentDirty() ||
-        missingEditedBindings().length > 0
-      ) {
+      if (networkProxyNavigationBlock || !configurationReady) {
         return;
       }
       const nextValues = parseEditor(true);
@@ -8649,10 +8640,9 @@ export async function renderAgentDetail(
     }
 
     let shownReadOnly = false;
-    const readOnlyHint = element("p", { className: "hint" });
+    const readOnlyHint = element("p", { className: "hint" }, CONFIGURATION_READ_ONLY);
     function render() {
       shownReadOnly = !editing && configurationReadOnly();
-      readOnlyHint.textContent = configurationReadOnlyReason();
       syncSafety();
       if (shownReadOnly) {
         // A reader views the saved JSON; no editor whose Save would answer 403 (finding 2421).
@@ -8717,11 +8707,10 @@ export async function renderAgentDetail(
         return;
       }
       if (editing) {
+        refreshBindingFields();
         updateState();
       } else if (configurationReadOnly() !== shownReadOnly) {
         render();
-      } else if (shownReadOnly) {
-        readOnlyHint.textContent = configurationReadOnlyReason();
       }
     });
     return container;

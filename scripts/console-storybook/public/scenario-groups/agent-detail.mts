@@ -1587,12 +1587,11 @@ export function createAgentDetailScenarios({
           sandboxPolicyRead: false,
         },
         description:
-          "The permission answer allows Agent and Configuration update but not operate on Credential Sources the Configuration binds, which every save checks. Each editor is disabled, so the draft reads as read-only with this access, as for a viewer.",
+          "This editor can update Configuration but lacks operate permission on both saved Slack Sources. Agent edits still require access to the current bindings.",
         steps: [
-          "Read the notice: Version draft · read-only with your access.",
-          "In Configuration, read that saving needs Secret operate on Slack app token (simulated) and Slack bot token (simulated). No Edit Configuration button is offered. View native Configuration still opens the saved JSON.",
-          "In Plugins and Credentials, read the same missing Secret names after the general source-grant explanation. Plugin selections remain a saved summary; authentication controls remain unavailable. Switching tabs retains their state.",
-          "The Versions entry reads Version draft with Read-only Configuration, and the draft card has no Prepare this version steps.",
+          "Select Edit Configuration. The app and bot selectors are available.",
+          "Change the JSON. Save stays disabled while either denied Source remains bound.",
+          "Open Plugins. The saved selections remain read-only.",
         ],
         gap: "The permission answer is simulated; the API still authorizes every save.",
       },

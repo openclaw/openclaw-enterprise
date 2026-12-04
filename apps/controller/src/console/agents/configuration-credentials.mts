@@ -12,8 +12,6 @@ type SourcePicker = ReturnType<typeof createInlineStaticCredentialSourcePicker>;
 type BindingRow = {
   node: HTMLElement;
   picker: SourcePicker;
-  removeButton: HTMLButtonElement;
-  pickerControls: HTMLFieldSetElement;
   pending: boolean;
 };
 
@@ -28,9 +26,7 @@ export function createConfigurationCredentialBindings(
   options: {
     bindings(): SecretBindings;
     excludedKeys(): readonly string[];
-    available(): boolean;
     disabled(): boolean;
-    allowUnavailableBinding?(name: string, binding: SecretBinding | undefined): boolean;
     onChange(name: string, binding: SecretBinding | undefined): void;
     onStateChange(): void;
   },
@@ -71,7 +67,7 @@ export function createConfigurationCredentialBindings(
     element(
       "p",
       { className: "hint" },
-      "Use ${NAME} in Configuration JSON. The dedicated Gateway receives the credential directly and can use it outside Connection Template or Credential Proxy routes. Deploy a new version after updating the Source.",
+      "Use ${NAME} in Configuration JSON. The Gateway receives the value directly, outside Connection Template and Credential Proxy restrictions. In Embedded mode, the Harness and its tools share the Gateway Pod and can read the value. Deploy a new version after updating the Source.",
     ),
     status,
     controls,
@@ -109,17 +105,9 @@ export function createConfigurationCredentialBindings(
       }
       options.onStateChange();
     });
-    const pickerControls = element(
-      "fieldset",
-      {
-        className: "credential-binding-controls",
-        "aria-label": `Credential Source for ${key} controls`,
-      },
-      picker.field,
-    );
-    const row: BindingRow = { node, picker, pickerControls, removeButton, pending: false };
+    const row: BindingRow = { node, picker, pending: false };
     picker.setActive(true);
-    node.prepend(pickerControls);
+    node.prepend(picker.field);
     node.append(removeButton);
     rows.set(key, row);
     rowHost.append(node);
@@ -164,25 +152,15 @@ export function createConfigurationCredentialBindings(
         createRow(key, source);
       }
     }
-    const available = options.available();
-    section.hidden = !available && rows.size === 0;
-    addControls.hidden = !available;
-    name.disabled = !available;
-    addButton.disabled = !available;
     const missing = [...rows].filter(([, row]) => row.picker.source === null).map(([key]) => key);
-    if (!available) {
-      status.textContent =
-        "Gateway Configuration credential bindings require a dedicated Gateway and a qualified Compute and credential owner.";
-    } else if (missing.length) {
+    if (missing.length) {
       status.textContent = `Choose a ready static Credential Source for ${missing.join(", ")} before saving Configuration.`;
     } else {
       status.textContent = "Saving checks operate permission on each selected Credential Source.";
     }
     controls.disabled = options.disabled() || [...rows.values()].some((row) => row.pending);
     for (const row of rows.values()) {
-      row.pickerControls.disabled = !available;
-      row.picker.setDisabled(controls.disabled || !available || row.pending);
-      row.removeButton.disabled = controls.disabled;
+      row.picker.setDisabled(controls.disabled);
     }
   }
 
@@ -191,13 +169,7 @@ export function createConfigurationCredentialBindings(
     section,
     refresh,
     valid: () =>
-      [...rows].every(
-        ([key, { picker, pending }]) =>
-          picker.source !== null &&
-          !pending &&
-          (options.available() ||
-            options.allowUnavailableBinding?.(key, options.bindings()[key]) === true),
-      ),
+      [...rows.values()].every(({ picker, pending }) => picker.source !== null && !pending),
     reset() {
       for (const row of rows.values()) {
         row.node.querySelectorAll("input").forEach((input) => {

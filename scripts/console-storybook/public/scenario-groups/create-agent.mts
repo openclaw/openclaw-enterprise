@@ -1650,9 +1650,9 @@ export const createAgentProvisioningScenarios = {
       "Choose Remove WEB_FETCH_TOKEN binding to remove this staged binding without affecting other Configuration settings or Sources.",
     ],
   },
-  createGatewayBindingUnsupportedTopology: {
+  createGatewayBindingEmbedded: {
     group: "Pages/Create Agent",
-    name: "Gateway binding on unsupported topology",
+    name: "Gateway binding in Embedded mode",
     path: create,
     modelCredentialSourcePresets: ["openai"],
     actions: [
@@ -1666,8 +1666,12 @@ export const createAgentProvisioningScenarios = {
       tab("configuration"),
     ],
     description:
-      "Switching to Embedded disables Gateway credential enrollment and blocks the unsupported staged binding, while Remove remains available. No Source is created in this simulated state.",
-    steps: ["Select Remove WEB_FETCH_TOKEN binding to discard the staged row."],
+      "Embedded keeps the Gateway binding editable. The Harness and its tools share the Gateway Pod and can read a bound value. This preview simulates enrollment.",
+    steps: [
+      "Check that the Source name and masked value fields remain available after switching from Dedicated.",
+      "Enter a sample name and value. Select Create credential and check that the new Source is selected.",
+      "Select Remove WEB_FETCH_TOKEN binding to discard the draft binding. The Source stays available.",
+    ],
   },
   createDedicatedCodexCredentialSource: {
     group: "Pages/Create Agent",

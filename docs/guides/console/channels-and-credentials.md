@@ -134,7 +134,16 @@ Limits:
 
 ### Gateway Configuration credential bindings
 
-For a dedicated Kubernetes Gateway, open **Configuration** on Create Agent or **Edit Configuration** on the Agent draft. Under **Gateway credential bindings**, enter the environment variable used by `${NAME}` in Configuration JSON, select **Add binding**, then select a ready static Credential Source or create one. Save the draft or Configuration. Saving needs exact Source `operate`; discovery needs Source `read`. OCC checks the selected owner and supported delivery at admission. The Gateway receives the usable credential directly, outside Connection Template request restrictions. Deploy a new version after updating the Source. Renewable Sources are not supported here.
+On Kubernetes, open **Configuration** on Create Agent or **Edit Configuration** on the draft.
+Under **Gateway credential bindings**, enter the environment variable used by `${NAME}`.
+Select **Add binding** and choose or create a ready static Source. Discovery needs Source
+`read`. Saving requires exact `operate` on every Source you keep. If you lose access,
+replace or remove the binding before saving.
+
+OCC checks the selected owner and delivery at admission. The Gateway can use the value
+outside Connection Template and Credential Proxy restrictions. In Embedded testing,
+the Harness and its tools share the Gateway Pod and can read the value. Channels require
+Dedicated execution. Deploy a new version after a Source update. Renewable Sources are not supported here.
 
 ### Channel credentials
 

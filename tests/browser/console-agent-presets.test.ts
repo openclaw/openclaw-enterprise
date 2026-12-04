@@ -2154,65 +2154,6 @@ test("Harness switches preserve unrestricted and explicit native plugin allowlis
   }
 });
 
-test("switching from Dedicated Codex to Embedded OpenClaw lets an operator remove an unfinished Gateway credential binding", async (t) => {
-  const { fixture, namespace } = await presetNamespace(t, "Gateway binding recovery");
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await waitForCreateFormReads(page);
-  const harness = page.getByLabel("Harness", { exact: true });
-  await harness.selectOption("codex");
-  assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "dedicated");
-
-  await openCreateTab(page, "configuration");
-  const name = page.getByLabel("Environment variable", { exact: true });
-  await name.fill("GW_RECOVERY_TOKEN");
-  await page.getByRole("button", { name: "Add binding", exact: true }).click();
-  const picker = page.getByLabel("Credential Source for GW_RECOVERY_TOKEN", { exact: true });
-  await picker.selectOption("new");
-  const sourceName = page.getByLabel("Credential Source for GW_RECOVERY_TOKEN Source name", {
-    exact: true,
-  });
-  await sourceName.fill("Unsubmitted Gateway credential");
-  const value = page.getByLabel("Credential Source for GW_RECOVERY_TOKEN value", { exact: true });
-  assert.equal(await value.getAttribute("type"), "password");
-  await value.fill("dummy-unsubmitted-value");
-  await name.fill("OPENAI_API_KEY");
-  await page.getByRole("button", { name: "Add binding", exact: true }).click();
-  assert.equal(await name.evaluate((input: HTMLInputElement) => input.checkValidity()), false);
-
-  // Without a Sandbox, OpenClaw uses Embedded. A hidden invalid name must stop participating in
-  // form validation, while the unfinished row stays removable and cannot enroll a Source.
-  await openCreateTab(page, "basics");
-  await harness.selectOption("openclaw");
-  assert.equal(await page.getByLabel("Execution mode", { exact: true }).inputValue(), "embedded");
-  await openCreateTab(page, "configuration");
-  assert.equal(await name.isDisabled(), true);
-  assert.equal(await name.evaluate((input: HTMLInputElement) => input.willValidate), false);
-  assert.equal(await sourceName.isDisabled(), true);
-  assert.equal(await value.isDisabled(), true);
-  assert.equal(
-    await page.getByRole("button", { name: "Create credential", exact: true }).isDisabled(),
-    true,
-  );
-  const remove = page.getByRole("button", {
-    name: "Remove GW_RECOVERY_TOKEN binding",
-    exact: true,
-  });
-  assert.equal(await remove.isEnabled(), true);
-  await remove.click();
-  assert.equal(await picker.count(), 0);
-  assert.equal(
-    await page.getByRole("button", { name: "Create Agent", exact: true }).isEnabled(),
-    true,
-  );
-  assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
-    0,
-  );
-  assert.equal(agentPostRequests(requests, namespace.id).length, 0);
-});
-
 test("Default Codex policy survives Harness switches, explicit edits and restored drafts", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Codex policy round-trip");
   const { page } = await newPage(t, fixture);
@@ -3593,6 +3534,19 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   assert.equal(await key.getAttribute("type"), "password");
   const credential = randomUUID();
   await key.fill(credential);
+  // A non-Channel Gateway binding belongs to the same Embedded Pod as the model.
+  await openCreateTab(page, "configuration");
+  const json = page.getByLabel("Configuration JSON", { exact: true });
+  await json.fill(
+    JSON.stringify({
+      ...JSON.parse(await json.inputValue()),
+      cron: { webhookToken: "${GW_HOOK_TOKEN}" },
+    }),
+  );
+  await page.getByLabel("Environment variable", { exact: true }).fill("GW_HOOK_TOKEN");
+  await page.getByRole("button", { name: "Add binding", exact: true }).click();
+  const hook = page.getByLabel("Credential Source for GW_HOOK_TOKEN", { exact: true });
+  await hook.selectOption(replacement.id);
   const enrollment = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}${sourcePath}` && response.request().method() === "POST",
@@ -3607,6 +3561,18 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   assert.deepEqual(created.credentialSources, [{ sourceId: source.id }]);
 
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await waitForInputValue(hook, replacement.id);
+  await hook.focus();
+  await hook.selectOption(source.id);
+  const configurationPath = `${root}/configurations/${created.configurationId}`;
+  const replaceHook = responseTo(page, "PATCH", `${fixture.origin}${configurationPath}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await replaceHook).status(), 200);
+  assert.deepEqual((await fixture.request("GET", configurationPath)).data.secretBindings, {
+    GW_HOOK_TOKEN: { source: source.ref, delivery: { type: "env" } },
+  });
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page
     .getByText(`${embeddedWarning} Saving changes the draft; deployment checks Source delivery.`, {

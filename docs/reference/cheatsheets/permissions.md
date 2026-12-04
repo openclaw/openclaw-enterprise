@@ -129,8 +129,8 @@ operation was not authorized.`
 
 - [Channel directory lookup](../api.md#post-namespacesnamespaceidchanneldirectorylookup)
   requires `agent:create` in the Namespace, or `agent:update` or
-  `configuration:update` on the exact edit target, plus `secret:operate` on the
-  exact same-Namespace Secret used for the lookup.
+  `configuration:update` on the exact edit target, plus `credential_source:operate`
+  on the exact same-Namespace bot Source.
 - Model discovery for Agent creation requires `agent:create` in the exact
   Namespace. The supplied API key or service account token is used transiently; no resource is created.
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
@@ -139,7 +139,7 @@ operation was not authorized.`
 - [Create](../api.md#post-namespacesnamespaceidagents), [update](../api.md#patch-namespacesnamespaceidagentsagentid), and
   [deploy an Agent](../api.md#post-namespacesnamespaceidagentsagentiddeploy) also
   require `configuration:read`, `service_account:read` for current or new
-  associations, `secret:operate` for bound Secrets, and `credential_source:operate`
+  associations, `secret:operate` for direct Harness Secrets, and `credential_source:operate`
   for attached Sources. Create and deploy check every selected Plugin Source. An update
   that submits Plugin selections checks both old and new Plugin Sources. An update that
   submits `credentialSources` also checks the selected Plugin Sources. With Native IAM,
@@ -161,9 +161,6 @@ operation was not authorized.`
   Namespace. Deployment also checks the Agent service principal's access.
 - Creating an Agent with [Gateway managed mode](../agent-native-admin.md#gateway-managed-mode)
   off or changing the setting also requires `installation:administer`.
-- [Registering](../api.md#post-namespacesnamespaceidcredentialsources) or
-  [updating a credential source](../api.md#patch-namespacesnamespaceidcredentialsourcescredentialsourceid)
-  also requires `secret:operate` on each Secret it reads.
 - [Withdrawing a credential source](../api.md#post-namespacesnamespaceidagentsagentidcredentialsourcescredentialsourceidwithdraw)
   from an Agent requires `agent:operate`; the worker rechecks it before revoking.
 - [Retrying credential delivery](../api.md#post-namespacesnamespaceidagentsagentidcredentialspush)
@@ -175,7 +172,7 @@ operation was not authorized.`
   separate permission.
 - [Create](../api.md#post-namespacesnamespaceidconfigurations) or
   [update a Configuration](../api.md#patch-namespacesnamespaceidconfigurationsconfigurationid)
-  with Secret bindings requires `secret:operate` on each bound Secret.
+  requires `credential_source:operate` on each bound Source the result keeps.
 - [Adopting an existing Kubernetes namespace](../api.md#post-namespaces) also
   requires `installation:administer`.
 - [Provisioning Agent runtime credentials](../api.md#post-namespacesnamespaceidagentsagentidruntimecredentials)

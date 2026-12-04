@@ -928,7 +928,11 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
   revokeMemberGrant(fixture, label, ["create", "agent"]);
   revokeMemberGrant(fixture, label, ["create", "configuration"]);
 
-  // Reloading the actual detail editor must recover and replace the canonical Source reference.
+  // Losing access to a saved Source must still let the editor replace it.
+  const oldDenied = restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: hook.id,
+  });
   await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
   await page.reload();
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
@@ -937,6 +941,13 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
     exact: true,
   });
   await waitForInputValue(detailPicker, hook.id);
+  const values = object(JSON.parse(await json.inputValue()));
+  object(values.cron).enabled = false;
+  await json.fill(JSON.stringify(values, null, 2));
+  assert.equal(
+    await page.getByRole("button", { name: "Save Configuration", exact: true }).isDisabled(),
+    true,
+  );
   await detailPicker.focus();
   await detailPicker.selectOption(replacement.id);
   const replaced = responseTo(page, "PATCH", `${fixture.origin}${path}`);
@@ -946,6 +957,8 @@ test("dedicated Codex Configuration binds and replaces a Gateway Credential Sour
     object((await fixture.request("GET", path)).data).secretBindings,
     bindings(replacement),
   );
+
+  liftRestriction(fixture.policy, oldDenied);
 
   // Cancel discards an unsubmitted enrollment and its transient row, including the raw value.
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();

@@ -2730,7 +2730,6 @@ function renderAgentForm(
   const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
     bindings: () => configurationSecretBindings,
     excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
-    available: () => mode.value === "dedicated",
     disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
     onChange(key, binding) {
       const next = { ...configurationSecretBindings };
