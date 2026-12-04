@@ -1,10 +1,14 @@
 package occdev
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // The k3d network probe target must carry the same ordinary profile that Compute's
@@ -32,5 +36,118 @@ func TestDevelopmentGatewayProbeLabelsCarryComputeNetworkProfile(t *testing.T) {
 	labels[networkProfileLabel] = "mutated"
 	if developmentGatewayProbeLabels()[networkProfileLabel] != ordinaryNetworkProfile {
 		t.Fatal("probe labels must be freshly allocated")
+	}
+}
+
+func TestDevelopmentNetworkPolicyRequiresProbeCompletion(t *testing.T) {
+	const echoReceipt = `for receipt do :; done; printf '%s\n' "$receipt"`
+	const failFirst = `
+if test ! -e "$OCC_TEST_PROBE_FAILURE"; then
+  : > "$OCC_TEST_PROBE_FAILURE"
+  printf '%s\n' synthetic-raw-output
+  exit 1
+fi
+` + echoReceipt
+
+	for _, scenario := range []struct {
+		name        string
+		wrongPeer   string
+		timeout     time.Duration
+		cancelAfter time.Duration
+		wantCause   error
+		wantStage   string
+		wantMessage string
+		wantExecs   int
+	}{
+		{
+			name:      "three complete rounds after a failed check",
+			wrongPeer: failFirst,
+			timeout:   4 * time.Second,
+			wantExecs: 14,
+		},
+		{
+			name:        "zero exit without remote completion",
+			wrongPeer:   "exit 0",
+			timeout:     3500 * time.Millisecond,
+			wantCause:   context.DeadlineExceeded,
+			wantStage:   "network-verification",
+			wantMessage: "missing or invalid completion receipt for the deny probe in Pod occ-netcheck-other-",
+			wantExecs:   8,
+		},
+		{
+			name:        "failed check followed by one complete round and deadline",
+			wrongPeer:   failFirst,
+			timeout:     1500 * time.Millisecond,
+			wantCause:   context.DeadlineExceeded,
+			wantStage:   "network-verification",
+			wantMessage: "kubectl exec failed for the deny probe in Pod occ-netcheck-other-",
+			wantExecs:   6,
+		},
+		{
+			name:      "deadline without a failed check",
+			wrongPeer: echoReceipt,
+			timeout:   1500 * time.Millisecond,
+			wantCause: context.DeadlineExceeded,
+			wantStage: "deadline",
+			wantExecs: 8,
+		},
+		{
+			name:        "cancellation without a failed check",
+			wrongPeer:   echoReceipt,
+			timeout:     4 * time.Second,
+			cancelAfter: 500 * time.Millisecond,
+			wantCause:   context.Canceled,
+			wantStage:   "canceled",
+			wantExecs:   4,
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			state := kubernetesOnlyOpenShellState(t)
+			t.Setenv("OCC_TEST_PROBE_FAILURE", filepath.Join(t.TempDir(), "failed"))
+			// Keep the startup verifier, poll cadence, and cleanup. Control only
+			// kubectl's results and the time between checks.
+			commands := fakeProfileCommands(t, map[string]string{"kubectl": `
+"create -f "*" -o json") sed 's/"metadata":{/"metadata":{"uid":"fixture-probe",/' "$3" ;;
+"-n "*" get pod occ-netcheck-control-"*" -o json") echo '{"status":{"podIP":"192.0.2.10"}}' ;;
+"-n "*" get pod occ-netcheck-"*" -o json") echo '{"status":{"podIP":"192.0.2.20"}}' ;;
+"-n "*" exec occ-netcheck-wrong-ns-"*) ` + scenario.wrongPeer + ` ;;
+"-n "*" exec occ-netcheck-"*) ` + echoReceipt + ` ;;
+"-n "*" wait --for=condition=Ready pod/occ-netcheck-"*|"delete --raw "*|"wait --for=delete -f "*) : ;;
+`})
+			r := newRunner(Options{Repository: state.Repository})
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if scenario.cancelAfter != 0 {
+					timer := time.AfterFunc(scenario.cancelAfter, cancel)
+					defer timer.Stop()
+				}
+				err := r.verifyDevelopmentNetworkPolicy(ctx, state, "test-image", "", "", false, scenario.timeout)
+				if !errors.Is(err, scenario.wantCause) {
+					t.Fatalf("verify development network policy = %v, want cause %v", err, scenario.wantCause)
+				}
+				if err == nil {
+					return
+				}
+				if !strings.Contains(err.Error(), scenario.wantMessage) || strings.Contains(err.Error(), "synthetic-raw-output") {
+					t.Fatalf("verify development network policy = %v, want diagnostic %q without command output", err, scenario.wantMessage)
+				}
+				if stage, cleanupFailed := startupFailureDetails(err); stage != scenario.wantStage || cleanupFailed {
+					t.Fatalf("startup failure = (%q, %t), want (%q, false)", stage, cleanupFailed, scenario.wantStage)
+				}
+			})
+
+			// Count execs to distinguish early acceptance, a partly successful
+			// poll, and all three complete rounds.
+			execs := 0
+			for _, command := range commands() {
+				if strings.HasPrefix(command, "kubectl -n ") && strings.Contains(command, " exec occ-netcheck-") {
+					execs++
+				}
+			}
+			if execs != scenario.wantExecs {
+				t.Fatalf("executed %d probes, want %d", execs, scenario.wantExecs)
+			}
+		})
 	}
 }
