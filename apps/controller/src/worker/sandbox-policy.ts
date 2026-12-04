@@ -214,6 +214,17 @@ export async function reconcileSandboxPolicy(
       await fail("SANDBOX_POLICY_PROTECTED_EXECUTION");
       return "permanent";
     }
+    if (
+      revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
+      revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "repository",
+      ) ||
+      (revision.executionAdmission.mode === "standalone" &&
+        revision.repositoryCredentials !== undefined)
+    ) {
+      await fail("SANDBOX_POLICY_UNSUPPORTED");
+      return "permanent";
+    }
     try {
       const { contribution } = options.configurations.resolve(
         "sandbox",

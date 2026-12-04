@@ -42,7 +42,18 @@ import {
 } from "../../../backends/openshell/gateway-client.ts";
 import type { openShellManagedMcpPolicies } from "./managed-mcp-policy.ts";
 import type { openShellPluginPolicy } from "./plugin-policy.ts";
-import { openShellPolicyBaselineDigest, sameOpenShellPolicy } from "./policy.ts";
+import {
+  OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX,
+  isCredentialFreeAgentL4Rule,
+  openShellNormalizedBaselinePolicy,
+  openShellPolicyBaselineDigest,
+  sameOpenShellPolicy,
+  type OpenShellPolicyBaselineOptions,
+} from "./policy.ts";
+import {
+  stagedAdmittedHttpRuleNames,
+  stagedCredentialPolicies,
+} from "./staged-credential-policy.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../compute/kubernetes/runtime-entrypoints.ts";
 import {
   deleteRetiredGitProviders,
@@ -484,7 +495,8 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     desired: Omit<OpenShellSandboxCreateRequest, "requestId">,
     existingSandboxId?: string,
   ): Promise<SandboxResourceRef> {
-    const create = withManagedPolicyBaseline(desired);
+    const baselineOptions = this.managedPolicyBaselineOptions(context.revision);
+    const create = withManagedPolicyBaseline(desired, baselineOptions);
     const client = this.gatewayClientForNamespace(context.namespace.name);
     const selector = { workspace: workspaceName(context.namespace), name: sandbox.resourceName };
     let existing = await client.getSandbox(selector, context.signal);
@@ -514,11 +526,29 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       // Git-free successors have no prepare call, but must verify retirement too.
       await this.verifyRetiredGit(context, existing);
     }
-    const matches = (value: OpenShellSandboxResponse) =>
-      isDeepStrictEqual(comparableWorkload(value.spec), comparableWorkload(create.spec)) &&
-      value.workspace === create.workspace &&
-      isDeepStrictEqual(userMetadata(value.labels), create.labels) &&
-      isDeepStrictEqual(userMetadata(value.annotations), create.annotations);
+    const createPolicy = asRecord(create.spec.policy);
+    const legacyBaseline =
+      baselineOptions.allowStagedExtraL4Rules && createPolicy !== undefined
+        ? openShellPolicyBaselineDigest(createPolicy)
+        : undefined;
+    const matches = (value: OpenShellSandboxResponse) => {
+      const actualAnnotations = userMetadata(value.annotations);
+      const annotationsMatch =
+        isDeepStrictEqual(actualAnnotations, create.annotations) ||
+        (!stopped(value) &&
+          legacyBaseline !== undefined &&
+          actualAnnotations[POLICY_BASELINE] === legacyBaseline &&
+          isDeepStrictEqual(
+            { ...actualAnnotations, [POLICY_BASELINE]: create.annotations[POLICY_BASELINE] },
+            create.annotations,
+          ));
+      return (
+        isDeepStrictEqual(comparableWorkload(value.spec), comparableWorkload(create.spec)) &&
+        value.workspace === create.workspace &&
+        isDeepStrictEqual(userMetadata(value.labels), create.labels) &&
+        annotationsMatch
+      );
+    };
     if (!matches(existing)) {
       if (!stopped(existing)) {
         throw new Error("Stop the previous managed workload before updating its Sandbox.");
@@ -792,6 +822,99 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     return observed;
   }
 
+  private managedPolicyBaselineOptions(
+    revision: Readonly<AgentRevision>,
+  ): OpenShellPolicyBaselineOptions {
+    const staged =
+      revision.executionAdmission.mode === "standalone" &&
+      revision.executionAdmission.version === 8 &&
+      revision.sandboxDriverId === this.id &&
+      revision.credentialDeployment?.proxyDriverId === this.id;
+    const stagedRepository =
+      staged &&
+      revision.credentialDeployment!.bindings.some(
+        (binding) =>
+          binding.consumer.kind === "repository" &&
+          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
+          binding.sourceRef.namespaceId === revision.namespaceId,
+      );
+    if (stagedRepository) {
+      return { stagedRepository: true };
+    }
+    if (staged && revision.sandboxPolicy !== undefined) {
+      return {
+        allowedStagedHttpRules: stagedAdmittedHttpRuleNames(
+          revision,
+          revision.sandboxPolicy.defaults,
+          this.nativeSourceOwner,
+        ),
+        allowStagedExtraL4Rules: true,
+      };
+    }
+    return {};
+  }
+
+  private matchesLegacyStagedBaseline(
+    policy: Readonly<Record<string, unknown>>,
+    revision: Readonly<AgentRevision>,
+    options: OpenShellPolicyBaselineOptions,
+    expectedDigest: string | undefined,
+  ): boolean {
+    if (
+      expectedDigest === undefined ||
+      !options.allowStagedExtraL4Rules ||
+      revision.sandboxPolicy === undefined ||
+      (revision.sandboxPolicy.additions.length === 0 &&
+        revision.sandboxPolicy.repositoryNetworkPolicy === undefined)
+    ) {
+      return false;
+    }
+    const liveNetworks = asRecord(policy.network_policies) ?? {};
+    if (
+      Object.entries(liveNetworks).some(
+        ([name, value]) =>
+          name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX) &&
+          !isCredentialFreeAgentL4Rule(name, value),
+      )
+    ) {
+      return false;
+    }
+    const creationIdle = stagedCredentialPolicies(
+      { network_policies: revision.sandboxPolicy.defaults },
+      revision,
+      revision.sandboxPolicy,
+      undefined,
+      this.nativeSourceOwner,
+      { allowRetainedOverlap: true },
+    ).idle;
+    const creationLegacyRules = Object.entries(
+      asRecord(creationIdle.network_policies) ?? {},
+    ).filter(
+      ([name, value]) =>
+        (name.startsWith(OPEN_SHELL_STAGED_EXTRA_RULE_PREFIX) &&
+          isCredentialFreeAgentL4Rule(name, value)) ||
+        (options.allowedStagedHttpRules?.has(name) ?? false),
+    );
+    if (creationLegacyRules.length === 0) {
+      return false;
+    }
+    const normalized = openShellNormalizedBaselinePolicy(policy, options);
+    const normalizedNetworks = asRecord(normalized.network_policies) ?? {};
+    if (creationLegacyRules.some(([name]) => Object.hasOwn(normalizedNetworks, name))) {
+      return false;
+    }
+    return (
+      expectedDigest ===
+      openShellPolicyBaselineDigest({
+        ...normalized,
+        network_policies: {
+          ...normalizedNetworks,
+          ...Object.fromEntries(creationLegacyRules),
+        },
+      })
+    );
+  }
+
   protected override async networkPolicyBaseline(
     client: OpenShellGatewayClient,
     request: OpenShellPolicyRequest,
@@ -803,20 +926,11 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
       throw new Error("Managed Sandbox requires current policy observation.");
     }
     const { policy } = await client.getPolicyStatus(request, signal);
-    const stagedRepository =
-      revision.executionAdmission.mode === "standalone" &&
-      revision.executionAdmission.version === 8 &&
-      revision.sandboxDriverId === this.id &&
-      revision.credentialDeployment?.proxyDriverId === this.id &&
-      revision.credentialDeployment.bindings.some(
-        (binding) =>
-          binding.consumer.kind === "repository" &&
-          bindingUsesHeader(revision.credentialDeployment, binding.bindingRef, "authorization") &&
-          binding.sourceRef.namespaceId === revision.namespaceId,
-      );
+    const options = this.managedPolicyBaselineOptions(revision);
+    const expectedDigest = sandbox.annotations[POLICY_BASELINE];
     if (
-      sandbox.annotations[POLICY_BASELINE] !==
-      openShellPolicyBaselineDigest(policy, stagedRepository)
+      expectedDigest !== openShellPolicyBaselineDigest(policy, options) &&
+      !this.matchesLegacyStagedBaseline(policy, revision, options, expectedDigest)
     ) {
       throw new SandboxNetworkPolicyConflictError(
         "Live Sandbox policy differs from its admitted baseline.",
@@ -1068,6 +1182,7 @@ function comparableWorkload(spec: OpenShellSandboxResponse["spec"]) {
 
 function withManagedPolicyBaseline(
   request: Omit<OpenShellSandboxCreateRequest, "requestId">,
+  options: OpenShellPolicyBaselineOptions = {},
 ): Omit<OpenShellSandboxCreateRequest, "requestId"> {
   const policy = asRecord(request.spec.policy);
   if (policy === undefined) {
@@ -1077,7 +1192,7 @@ function withManagedPolicyBaseline(
     ...request,
     annotations: {
       ...request.annotations,
-      [POLICY_BASELINE]: openShellPolicyBaselineDigest(policy),
+      [POLICY_BASELINE]: openShellPolicyBaselineDigest(policy, options),
     },
   };
 }

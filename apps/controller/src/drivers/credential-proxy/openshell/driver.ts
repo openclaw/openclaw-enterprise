@@ -44,6 +44,11 @@ import {
   sameOpenShellPolicy,
 } from "../../sandbox/openshell/policy.ts";
 import {
+  isRetainedOverlappingAgentAddition,
+  matchOpenShellCredentialRules,
+  openShellNetworksOverlapRoutes,
+} from "../../sandbox/openshell/staged-credential-policy.ts";
+import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
 } from "./repository-policy.ts";
@@ -1257,6 +1262,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     sandbox: Parameters<typeof assertOpenShellPushedTarget>[0],
     routes: readonly OpenShellCredentialRoute[],
+    options?: { readonly allowRetainedOverlap?: boolean },
   ) {
     const baseline = asRecord(sandbox?.spec?.policy);
     if (
@@ -1272,6 +1278,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         baseline,
         routes,
         this.nativeSourceOwner,
+        options,
       );
     } catch {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -1360,7 +1367,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const admitted = this.repositoryPolicies(context, target.sandbox, routes).combined;
+    const admitted = this.repositoryPolicies(context, target.sandbox, routes, {
+      allowRetainedOverlap: true,
+    }).combined;
     const admittedNetworks = asRecord(admitted.network_policies);
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);
@@ -1373,31 +1382,22 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     ) {
       throw new DependencyUnavailableError("The current combined credential policy is not loaded.");
     }
-    const owned = new Map<string, OpenShellCredentialRoute>();
-    for (const [name, value] of Object.entries(admittedNetworks)) {
-      const rule = asRecord(value);
-      const endpoints = rule?.endpoints;
-      if (!Array.isArray(endpoints) || endpoints.length !== 1) {
-        continue;
-      }
-      const endpoint = asRecord(endpoints[0]);
-      const route = routes.find(
-        (candidate) =>
-          candidate.provider === asRecord(endpoint?.credential_binding)?.provider &&
-          candidate.endpointPath === endpoint?.path &&
-          candidate.host === endpoint?.host &&
-          sameOpenShellPolicy(rule?.binaries, [{ path: candidate.binary }]) &&
-          sameOpenShellPolicy(endpoint?.ports, [candidate.port]),
-      );
-      if (route) {
-        owned.set(name, route);
-      }
-    }
+    const owned = matchOpenShellCredentialRules(admittedNetworks, routes);
+    const ownedNames = new Set(owned.keys());
     if (
       owned.size !== routes.length ||
       !routes.some(({ binding }) => binding.bindingRef === bindingRef) ||
       Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !owned.has(name),
+        (name) =>
+          !Object.hasOwn(currentNetworks, name) &&
+          !ownedNames.has(name) &&
+          !isRetainedOverlappingAgentAddition(
+            name,
+            admittedNetworks[name],
+            admittedNetworks,
+            ownedNames,
+            routes,
+          ),
       ) ||
       !sameOpenShellPolicy(current.policy, {
         ...admitted,
@@ -1410,25 +1410,28 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         "The current policy differs from the admitted credential routes.",
       );
     }
+    const selected = routes.filter(({ binding }) => binding.bindingRef === bindingRef);
     const reduced = {
       ...admitted,
       network_policies: Object.fromEntries(
         Object.entries(currentNetworks).filter(
-          ([name]) => owned.get(name)?.binding.bindingRef !== bindingRef,
+          ([name, value]) =>
+            owned.get(name)?.route.binding.bindingRef !== bindingRef &&
+            !isRetainedOverlappingAgentAddition(
+              name,
+              value,
+              admittedNetworks,
+              ownedNames,
+              selected,
+            ),
         ),
       ),
     };
     const retained = [...owned.entries()]
       .filter(([name]) => Object.hasOwn(reduced.network_policies, name))
-      .map(([, route]) => route);
-    const selected = routes.filter(({ binding }) => binding.bindingRef === bindingRef);
+      .map(([, { route }]) => route);
     const overlaps = (networks: Record<string, unknown>) =>
-      selected.some((route) =>
-        openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
-          route,
-        ),
-      );
+      openShellNetworksOverlapRoutes(networks, selected);
     if (overlaps(reduced.network_policies)) {
       throw new SandboxNetworkPolicyConflictError(
         "The reduced policy still permits the withdrawn credential path.",

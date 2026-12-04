@@ -115,16 +115,38 @@ function requireNetworkPolicyFacet(facet: SandboxFacet): void {
   }
 }
 
-export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
-  if (revision?.executionAdmission?.mode !== "unprotected") {
-    return false;
-  }
+function hasValidExecutionAdmission(revision: Readonly<AgentRevision>): boolean {
   try {
     assertExecutionAdmission(revision);
     return true;
   } catch {
     return false;
   }
+}
+
+export function unprotectedPolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
+  return (
+    revision?.executionAdmission?.mode === "unprotected" && hasValidExecutionAdmission(revision)
+  );
+}
+
+function editablePolicyRevision(revision: Readonly<AgentRevision> | undefined): boolean {
+  if (revision === undefined) {
+    return false;
+  }
+  const mode = revision.executionAdmission?.mode;
+  if (mode === "unprotected") {
+    return hasValidExecutionAdmission(revision);
+  }
+  if (
+    mode !== "standalone" ||
+    revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
+    revision.repositoryCredentials !== undefined ||
+    revision.credentialDeployment?.bindings.some(({ consumer }) => consumer.kind === "repository")
+  ) {
+    return false;
+  }
+  return hasValidExecutionAdmission(revision);
 }
 
 function policyResource(namespaceId: string, agentId: string): ResourceRef {
@@ -152,7 +174,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
     activeRevision: Readonly<AgentRevision> | undefined,
   ): boolean {
     if (activeRevision !== undefined) {
-      return !unprotectedPolicyRevision(activeRevision);
+      return !editablePolicyRevision(activeRevision);
     }
     const stagedCredential =
       dependencies.hasCredentialProxyDelivery() &&
@@ -229,7 +251,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       policy.repositoryNetworkPolicy === undefined &&
       revision?.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
       agent.desiredRuntimeState === "running" &&
-      unprotectedPolicyRevision(revision) &&
+      editablePolicyRevision(revision) &&
       revision?.sandboxPolicy !== undefined &&
       revision.sandboxDriverId === driver.id;
     const href = `/namespaces/${encodeURIComponent(agent.namespaceId)}/agents/${encodeURIComponent(agent.id)}/sandbox-policy/${facet}`;
@@ -726,7 +748,7 @@ export function createSandboxPolicyOperations(dependencies: SandboxPolicyDepende
       }
       if (
         driver === undefined ||
-        !unprotectedPolicyRevision(revision) ||
+        !editablePolicyRevision(revision) ||
         revision?.sandboxPolicy === undefined ||
         revision.sandboxDriverId !== driver.id ||
         driver.networkPolicy?.live !== true ||

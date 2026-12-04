@@ -164,6 +164,7 @@ export function openShellRepositoryDeploymentPolicy(
   baseline: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
   nativeSourceOwner = false,
+  options?: { readonly allowRetainedOverlap?: boolean },
 ): {
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
@@ -209,6 +210,7 @@ export function openShellRepositoryDeploymentPolicy(
     snapshot,
     activeBindingRefs,
     nativeSourceOwner,
+    options,
   );
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {

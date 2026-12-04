@@ -3,7 +3,11 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsFrozenWorkspace } from "./repository-workspace.ts";
-import { stagedCredentialPolicies } from "./staged-credential-policy.ts";
+import {
+  openShellNetworksOverlapRoutes,
+  reduceStagedCredentialPolicy,
+  stagedCredentialPolicies,
+} from "./staged-credential-policy.ts";
 import {
   narrowOpenShellRepositoryRoutes,
   openShellRepositoryDeploymentPolicy,
@@ -13,7 +17,6 @@ import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellBindingProviderName,
-  openShellNetworksOverlappingCredentialPath,
 } from "./credential-policy.ts";
 
 import { compileOpenShellBoundGitRule } from "./git-network-policy.ts";
@@ -94,7 +97,6 @@ import {
 import {
   AGENT_POLICY_PREFIX,
   openShellAgentNetworkRules,
-  openShellNetworkRouteMayOverlap,
   openShellPolicyCandidate,
   sameOpenShellPolicy,
 } from "./policy.ts";
@@ -3318,7 +3320,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   protected readonly openShellGit: OpenShellGitRuntime | undefined;
   readonly repositoryAccess?: NonNullable<SandboxDriver["repositoryAccess"]>;
 
-  private get nativeSourceOwner(): boolean {
+  protected get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
   }
 
@@ -5620,11 +5622,12 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "The staged credential route does not match the admitted binding.",
       );
     }
-    const routes = compileOpenShellCredentialPolicy(
+    const compiled = compileOpenShellCredentialPolicy(
       deployment,
       undefined,
       this.nativeSourceOwner,
-    ).credentialRoutes;
+    );
+    const routes = compiled.credentialRoutes;
     const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
     if (selected.length === 0) {
       throw new OpenShellSandboxConfigurationFailure("The staged credential binding has no route.");
@@ -5651,6 +5654,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       snapshot,
       undefined,
       this.nativeSourceOwner,
+      { allowRetainedOverlap: true },
     ).admitted;
     const admittedNetworks = asRecord(admitted.network_policies);
     const current = await client.getPolicyStatus(request, context.signal);
@@ -5663,65 +5667,16 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     if (current.state !== "POLICY_STATUS_LOADED" || current.activeVersion !== current.version) {
       throw new DependencyUnavailableError("The current staged Sandbox policy is not loaded.");
     }
-    const removable = new Map<string, string>();
-    for (const [name, value] of Object.entries(admittedNetworks)) {
-      const rule = asRecord(value);
-      const endpoints = rule?.endpoints;
-      if (!Array.isArray(endpoints) || endpoints.length !== 1) {
-        continue;
-      }
-      const provider = asRecord(asRecord(endpoints[0])?.credential_binding)?.provider;
-      const route = routes.find(
-        (candidate) =>
-          candidate.provider === provider &&
-          candidate.endpointPath === asRecord(endpoints[0])?.path &&
-          candidate.host === asRecord(endpoints[0])?.host &&
-          sameOpenShellPolicy(rule?.binaries, [{ path: candidate.binary }]) &&
-          sameOpenShellPolicy(asRecord(endpoints[0])?.ports, [candidate.port]),
-      );
-      if (route) {
-        removable.set(name, route.binding.bindingRef);
-      }
-    }
-    if (
-      removable.size !== routes.length ||
-      [...removable.values()].filter((ref) => ref === bindingRef).length !== selected.length
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The admitted staged credential routes differ from the revision.",
-      );
-    }
-    const retained = Object.fromEntries(
-      Object.entries(admittedNetworks).filter(([name]) => Object.hasOwn(currentNetworks, name)),
-    );
-    if (
-      Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !removable.has(name),
-      ) ||
-      !sameOpenShellPolicy(current.policy, { ...admitted, network_policies: retained })
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The current Sandbox policy differs from the admitted credential routes.",
-      );
-    }
-    const reduced = {
-      ...admitted,
-      network_policies: Object.fromEntries(
-        Object.entries(currentNetworks).filter(([name]) => removable.get(name) !== bindingRef),
-      ),
-    };
-    const overlapsSelected = (networks: Record<string, unknown>) =>
-      selected.some((route) =>
-        openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
-          route,
-        ),
-      );
-    if (overlapsSelected(reduced.network_policies)) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The reduced Sandbox policy still permits the selected credential path.",
-      );
-    }
+    const reduced = reduceStagedCredentialPolicy({
+      admitted,
+      admittedNetworks,
+      currentPolicy: current.policy,
+      currentNetworks,
+      routes,
+      publicRoutes: compiled.publicRoutes,
+      selected,
+      bindingRef,
+    });
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!sandbox.resourceVersion) {
         throw new DependencyUnavailableError("The staged Sandbox resource version is unavailable.");
@@ -5756,7 +5711,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       effective.configuration_error ||
       effective.version !== observed.version ||
       !effectiveNetworks ||
-      overlapsSelected(effectiveNetworks)
+      openShellNetworksOverlapRoutes(effectiveNetworks, selected)
     ) {
       throw new DependencyUnavailableError("The effective reduced Sandbox policy is unconfirmed.");
     }
@@ -5786,6 +5741,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const attached = staged
       ? stagedAttachedBindings(context.revision, sandbox, this.nativeSourceOwner)
       : undefined;
+    const isRetainedRevisionSnapshot =
+      context.revision.sandboxPolicy !== undefined &&
+      isDeepStrictEqual(snapshot, context.revision.sandboxPolicy);
     let candidate = attached
       ? stagedCredentialPolicies(
           baseline,
@@ -5793,6 +5751,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
           snapshot,
           attached.activeBindingRefs,
           this.nativeSourceOwner,
+          { allowRetainedOverlap: isRetainedRevisionSnapshot },
         ).admitted
       : openShellPolicyCandidate(baseline, snapshot);
     if (
@@ -5814,6 +5773,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         baseline,
         narrowOpenShellRepositoryRoutes(context.revision, routes),
         this.nativeSourceOwner,
+        { allowRetainedOverlap: isRetainedRevisionSnapshot },
       ).combined;
     }
     const status = await client.getPolicyStatus(request, context.signal);
@@ -5850,7 +5810,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
     if (
       context.revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined ||
-      input.snapshot.repositoryNetworkPolicy !== undefined
+      input.snapshot.repositoryNetworkPolicy !== undefined ||
+      context.revision.credentialDeployment?.bindings.some(
+        ({ consumer }) => consumer.kind === "repository",
+      )
     ) {
       throw new Error("Deploy a new revision to change repository network policy.");
     }
