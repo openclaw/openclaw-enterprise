@@ -389,7 +389,10 @@ import {
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
 } from "./repository-native-configuration.ts";
-import { githubPullRequestCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  githubPullRequestCreationRequest,
+  isGitHubIssueCreationRequest,
+} from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
 import {
   PLUGIN_RUNTIME_STATUS_PATH,
@@ -6814,12 +6817,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     try {
       return await withComputeAbortSignal(signal, async () => {
-        if (
-          revision.repositoryCredentials !== undefined ||
-          revision.executionAdmission.mode === "protected" ||
-          revision.egressPlan !== undefined
-        ) {
+        if (revision.executionAdmission.mode === "protected" || revision.egressPlan !== undefined) {
           return "unknown";
+        }
+        if (revision.repositoryCredentials !== undefined) {
+          if (!isNativeStagedRepositoryRevision(revision)) {
+            return "unknown";
+          }
+          // OpenShell delivers Source-backed Git like the model credential: custody, the
+          // Gateway Provider and policy, and withdrawal state outlive the worker. Box differs.
+          this.validateExecutionAdmission(revision, "stored");
+          if (this.sandboxDriverForRevision(revision)?.implementation !== "openshell") {
+            return "unknown";
+          }
         }
         const namespace = await this.ownedRepositoryNamespace(revision);
         return namespace !== undefined && !signal.aborted ? "not-applicable" : "unknown";
@@ -14664,7 +14674,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       });
       nativeConfiguration = repositoryRestSkillConfiguration(
         nativeConfiguration,
-        publicationAllowed,
+        publicationAllowed ||
+          injection?.allowedRequests.some((rule) =>
+            isGitHubIssueCreationRequest(injectionRequestMatch(rule)),
+          ) === true,
       );
     } else if (
       revision.harness.id === "codex" &&
