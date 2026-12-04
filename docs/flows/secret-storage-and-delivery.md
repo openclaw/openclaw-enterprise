@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
 updated: 2026-12-04
-last_updated_session: authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7
+last_updated_session: authoring-run/36e000e5-1966-495f-a3be-15cba105f312
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -19,19 +19,11 @@ Step 3 starts the Gateway flow.
 
 ## Entry Points
 
-`apps/controller/src/index.ts:createFastifyApp`
-
-- [Gateway Source bindings](../reference/configuration/secrets.md#secret-bindings) select ready static Sources in the same Namespace.
-- `POST /namespaces/:namespaceId/secrets`: a ready Namespace and caller
-  authorization to create the Secret in that Namespace.
-- Configuration writes and Agent assignments require permission to operate
-  each selected Source. Deployment also checks the Agent's access.
-- Local installer: `scripts/first-agent.ts:main` uses the bootstrap service key.
-- Source: [HTTP handlers](../../apps/controller/src/index.ts),
-  [OpenClawController](../../packages/occ/src/controller.ts), and
-  [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts).
-- The console and [OCC CLI](../guides/cli.md#provision-integration-secrets)
-  use these HTTP operations for OCC-authorized writes.
+- [HTTP handlers](../../apps/controller/src/index.ts) (`createFastifyApp`) serve the Console and [OCC CLI](../guides/cli.md#provision-integration-secrets).
+- `POST /namespaces/:namespaceId/secrets` requires permission to create a Secret in a ready Namespace.
+- [OCC](../../packages/occ/src/controller.ts) checks permission to operate each [Gateway Source](../reference/configuration/secrets.md#secret-bindings) on Configuration save and Agent assignment. Deployment also checks Agent access. Each binding requires a ready static Source in the same Namespace.
+- [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts) stores values.
+- First Agent (`scripts/first-agent.ts:main`) uses the bootstrap service key.
 
 ## Flow
 
@@ -39,14 +31,7 @@ For example, an operator binds a Slack bot Source to `SLACK_BOT_TOKEN`.
 The Source stays with its owner when Compute removes the revision.
 
 ```mermaid
----
-config:
-  theme: base
-  htmlLabels: true
-  flowchart:
-    curve: linear
----
-flowchart TB
+graph TD
   A["<b>Configuration</b><br/>Variable and Source ID"] --> B["<b>OCC admission</b><br/>Check caller and Agent"]
   B -->|admit revision| C["<b>Worker</b><br/>Recheck permission"]
   C -->|resolve Source| D["<b>TokenService</b><br/>OCC or OpenShell"]
@@ -313,6 +298,9 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-04 20:15: Clarify Source access checks and use the standard flow diagram format. (authoring-run/36e000e5-1966-495f-a3be-15cba105f312 - d9aaaeb458a49fe50e54e15e8fd75aed34300c8f)
+- 2026-12-04 20:15: Distinguish the Embedded Source from the direct Dedicated Secret during recovery. (authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b - 7a146e82a0fc6acd8e4d2602f0b78de52558654a)
+- 2026-12-04 20:12: Shorten the entry points and First Agent recovery steps. (authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e - f6441bcd10f3694b9aa1d727827fd915a02d315b)
 - 2026-12-04 18:56: Keep invalid resume records intact when selecting a model Source. (authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7 - 8d5eaf42a363458fa6442772372a79bdd394947b)
 - 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 18:02: Check saved Source and Secret IDs before First Agent reuses or replaces credentials. (authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657 - 75cc238c9cf9d00bb7f82c67a2e8d5e52677d42c)
