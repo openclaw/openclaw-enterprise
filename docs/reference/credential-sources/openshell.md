@@ -21,6 +21,10 @@ To connect accounts with public OAuth Clients or MCP-discovered Templates,
 use OCC TokenService. OCC checks that an MCP-discovered token endpoint
 resolves only to public addresses on each token request. The Gateway resolves the
 host independently during renewal and cannot apply that check.
+
+Use OCC TokenService if the Agent's Gateway needs a
+[Secret binding](../configuration/secrets.md#secret-bindings) to load a
+Credential Source at startup, such as a Slack Channel bot token.
 See [current support](../credential-sources.md#implementation-status) for Agent
 and Plugin limits.
 
@@ -72,6 +76,13 @@ Direct Provider attachment uses the management connection. Configure a separate
 or read Provider credentials, including PAT discovery in the Console and hosted
 Apps.
 
+For [OpenShell 0.1.11 operator authentication](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/cli.rs#L264-L266),
+set `--enable-operator-auth true` and use `--tls-client-ca` to trust the CA that
+issued the operator certificate. Include `OU=operator` in that certificate's
+subject. **Keep this OU off the shared management certificate.** It grants
+Gateway-wide administration even when Workspace Secret reveal is disabled.
+Helm requires separate Secret names but cannot check the certificate subjects.
+
 For Helm with mTLS, create the Secrets in the release namespace and set these
 chart values. For direct attachment alone you can omit the operator Secret
 and `operatorTls`.
@@ -96,12 +107,8 @@ operatorTls:
   privateKeyPath: /etc/openclaw/openshell-operator/tls.key
 ```
 
-For Namespace Clients, enable operator authentication and Workspace Secrets
-on the Gateway. Helm does not change Gateway settings.
-
-```text
---enable-operator-auth true --enable-workspace-secrets true
-```
+For Namespace Clients, also set `--enable-workspace-secrets true` on the
+Gateway. Helm does not change Gateway settings.
 
 **You can leave Secret reveal disabled for configured GitHub Apps.** OCC verifies
 the key you supply at registration or rotation. OpenShell uses the stored key
