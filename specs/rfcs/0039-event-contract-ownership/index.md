@@ -226,6 +226,15 @@ job removes content, descriptors, and scoped metadata. Pending or late writes ca
 purged Agent evidence. Keep the tombstone, deletion job, and independently delivered Installation
 observation after purge. The Agent deletion itself must not wait for audit writes or formatting.
 
+Accepting an audit deletion request ends access to the Agent's evidence immediately, including
+protected content; the separately authorized job status remains available. Serialize requests for
+the same tombstone and return the same durable job on replay. Run expiry and purge independently,
+and defer a blocked job so other Agents can progress. For tombstones created by a legacy finalizer
+that destroyed revision ownership or exact denies, record `legacy_incomplete` coverage. Backfill
+only independently verified ownership and refuse to claim a complete purge while coverage is
+incomplete. If an older job had already reported completion, preserve that timestamp separately
+and report the job as blocked rather than complete.
+
 ## External API sources
 
 Imported records, including OpenAI Compliance records, retain their provider

@@ -7480,9 +7480,11 @@ Read the status of a deleted Agent audit deletion request
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or null` | Yes | — |
 | `data.completedAt` | `string (date-time) or null` | Yes | — |
 | `data.namespaceId` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
 | `data.policyVersion` | `string (uuid)` | Yes | — |
+| `data.previouslyReportedCompletedAt` | `string (date-time) or null` | Yes | — |
 | `data.requestedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.requestedBy` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
 | `meta` | `object` | Yes | — |
@@ -7546,9 +7548,11 @@ Request deletion of retained audit records for one deleted Agent
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.agentId` | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.blockedReason` | `"LEGACY_HISTORY_INCOMPLETE" or null` | Yes | — |
 | `data.completedAt` | `string (date-time) or null` | Yes | — |
 | `data.namespaceId` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
 | `data.policyVersion` | `string (uuid)` | Yes | — |
+| `data.previouslyReportedCompletedAt` | `string (date-time) or null` | Yes | — |
 | `data.requestedAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.requestedBy` | `string` | Yes | min length: 1; max length: 256; pattern: `^[A-Za-z0-9._:@/-]+$` |
 | `meta` | `object` | Yes | — |
@@ -7615,6 +7619,7 @@ List audit metadata for one Agent
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.events` | `array<object or object or object or object or object>` | Yes | max items: 100 |
+| `data.historyCoverage` | `"complete" or "legacy_incomplete"` | No | — |
 | `data.nextCursor` | `string or null` | Yes | — |
 | `data.projectionVersion` | `5 or 6` | Yes | — |
 | `data.window` | `object` | Yes | — |

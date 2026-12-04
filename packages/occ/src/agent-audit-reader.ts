@@ -188,7 +188,7 @@ export function createAgentAuditReader({
     namespaceId: string,
     agentId: string,
     holdSession: AuthorityFence,
-    access: "metadata" | "message" | "delete",
+    access: "metadata" | "message" | "purge_request" | "purge_status",
     read: (
       state: AgentAuditState<PlatformUnitOfWork>,
       unit: PlatformUnitOfWork,
@@ -209,7 +209,7 @@ export function createAgentAuditReader({
     }
     const target = { kind: "agent", id: agentId, namespaceId } as const;
     const check = async () => {
-      if (access === "delete") {
+      if (access === "purge_request" || access === "purge_status") {
         return authority.authorize(principalId, "delete_audit", target, driver, authorize);
       }
       const metadata = await authority.authorize(
@@ -229,7 +229,15 @@ export function createAgentAuditReader({
       // An unauthorized caller cannot lock Agent or Namespace records. Recheck after
       // taking the locks so no policy change can commit between approval and disclosure.
       await check();
-      if (!(await state.holdResource(unit, installationId, namespaceId, agentId))) {
+      if (
+        !(await state.holdResource(
+          unit,
+          installationId,
+          namespaceId,
+          agentId,
+          access === "metadata" || access === "message" ? "evidence" : access,
+        ))
+      ) {
         throw new ScopeViolationError(
           "The active Agent does not belong to the exact ready Namespace.",
         );
@@ -259,9 +267,14 @@ export function createAgentAuditReader({
       namespaceId,
       agentId,
       holdSession,
-      "delete",
+      request ? "purge_request" : "purge_status",
       async (state, unit, decision) => {
         if (request) {
+          if ((await state.historyCoverage(unit, namespaceId, agentId)) === "legacy_incomplete") {
+            throw new ResourceStateConflictError(
+              "Audit deletion cannot guarantee complete removal for this legacy Agent: revision ownership or deny history is incomplete.",
+            );
+          }
           const policy = await state.installationPolicy(unit, installationId);
           if (!policy.policy.allowAuditDeletion) {
             throw new ResourceStateConflictError(
@@ -269,13 +282,16 @@ export function createAgentAuditReader({
             );
           }
         }
-        const job = request
+        const requested = request
           ? await state.requestDeletion(unit, namespaceId, agentId, principalId)
-          : await state.deletionStatus(unit, namespaceId, agentId);
+          : undefined;
+        const job =
+          requested?.job ??
+          (request ? undefined : await state.deletionStatus(unit, namespaceId, agentId));
         if (!job) {
           throw new ScopeViolationError("No audit deletion request exists for this deleted Agent.");
         }
-        if (request && observation) {
+        if (requested?.created && observation) {
           try {
             await unit.audit.append(observation(decision, job));
           } catch {
@@ -308,8 +324,16 @@ export function createAgentAuditReader({
       async (state, unit, decision) => {
         const entries = await state.list(unit, namespaceId, agentId, selection);
         const events = entries.slice(0, selection.limit);
+        const historyCoverage =
+          selection.projectionVersion === 6
+            ? await state.historyCoverage(unit, namespaceId, agentId)
+            : undefined;
         return {
-          result: { events, hasNextPage: entries.length > selection.limit },
+          result: {
+            events,
+            hasNextPage: entries.length > selection.limit,
+            ...(historyCoverage ? { historyCoverage } : {}),
+          },
           disclosure: disclosure(events.length, decision),
         };
       },

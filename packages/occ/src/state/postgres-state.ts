@@ -2070,18 +2070,54 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (signal.aborted) {
         throw new Error("Audit lifecycle stopped");
       }
-      await client.query("BEGIN");
-      await capLocalTimeoutsMs(
-        (s, p) => client!.query(s, p),
-        [
-          ["statement_timeout", 500],
-          ["lock_timeout", 100],
-        ],
-      );
-      const result = await client.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
-      more = Number((result.rows[0] as { removed?: unknown })?.removed ?? 0) > 0;
-      await client.query("SELECT occ.expire_audit_content(100), occ.expire_audit_metadata(100)");
-      await client.query("COMMIT");
+      const transaction = async (run: () => Promise<void>) => {
+        try {
+          await client!.query("BEGIN");
+          await capLocalTimeoutsMs(
+            (s, p) => client!.query(s, p),
+            [
+              ["statement_timeout", 500],
+              ["lock_timeout", 100],
+            ],
+          );
+          await run();
+          await client!.query("COMMIT");
+        } catch (error) {
+          if (!released && !broken) {
+            try {
+              await client!.query("ROLLBACK");
+            } catch {
+              broken = true;
+            }
+          }
+          if (!controller.signal.aborted) {
+            this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+          }
+          if (broken || signal.aborted) {
+            throw error;
+          }
+        }
+      };
+      // Expiry must commit independently of a blocked purge, and vice versa.
+      await transaction(async () => {
+        const expired = await client!.query(
+          "SELECT occ.expire_audit_content(100) AS content, occ.expire_audit_metadata(100) AS metadata",
+        );
+        const row = expired.rows[0] as { content?: unknown; metadata?: unknown } | undefined;
+        more ||= Number(row?.content ?? 0) >= 100 || Number(row?.metadata ?? 0) >= 100;
+      });
+      let purgeFailed = false;
+      await transaction(async () => {
+        const result = await client!.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
+        purgeFailed = Number((result.rows[0] as { removed?: unknown } | undefined)?.removed) === -2;
+        const pending = await client!.query(
+          "SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE completed_at IS NULL AND blocked_reason IS NULL) AS pending",
+        );
+        more ||= (pending.rows[0] as { pending?: boolean } | undefined)?.pending === true;
+      });
+      if (purgeFailed) {
+        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      }
     } catch {
       if (client && !released && !broken) {
         try {
@@ -3450,6 +3486,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     installationId: string,
     namespaceId: string,
     agentId: string,
+    mode: "evidence" | "purge_request" | "purge_status",
   ): Promise<boolean> {
     const namespace = await this.queryInTransaction(
       unit,
@@ -3460,17 +3497,20 @@ export class PostgresPlatformState implements PlatformStateStore {
     if (namespace.rowCount !== 1) {
       return false;
     }
-    const agent = await this.queryInTransaction(
-      unit,
-      `SELECT id FROM occ.agents
+    const agent =
+      mode === "evidence"
+        ? await this.queryInTransaction(
+            unit,
+            `SELECT id FROM occ.agents
         WHERE namespace_id = $1 AND id = $2 AND status = 'active' FOR SHARE NOWAIT`,
-      [namespaceId, agentId],
-    );
+            [namespaceId, agentId],
+          )
+        : { rowCount: 0, rows: [] };
     if (agent.rowCount !== 1) {
       const deleted = await this.queryInTransaction(
         unit,
-        "SELECT occ.hold_deleted_agent($1,$2) AS held",
-        [namespaceId, agentId],
+        "SELECT occ.hold_deleted_agent_audit($1,$2,$3) AS held",
+        [namespaceId, agentId, mode],
       );
       if ((deleted.rows[0] as { held?: boolean } | undefined)?.held !== true) {
         return false;
@@ -3478,6 +3518,21 @@ export class PostgresPlatformState implements PlatformStateStore {
     }
     await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
     return true;
+  }
+
+  async agentAuditHistoryCoverage(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<"complete" | "legacy_incomplete" | undefined> {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT audit_history_coverage FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agentId],
+    );
+    const coverage = (result.rows[0] as { audit_history_coverage?: unknown } | undefined)
+      ?.audit_history_coverage;
+    return coverage === "complete" || coverage === "legacy_incomplete" ? coverage : undefined;
   }
 
   private deletionJob(row: PostgresRow) {
@@ -3488,6 +3543,14 @@ export class PostgresPlatformState implements PlatformStateStore {
       policyVersion: text(row, "policy_version"),
       requestedAt: timestamp(row, "requested_at"),
       completedAt: row.completed_at == null ? null : timestamp(row, "completed_at"),
+      blockedReason:
+        row.blocked_reason === "LEGACY_HISTORY_INCOMPLETE"
+          ? ("LEGACY_HISTORY_INCOMPLETE" as const)
+          : null,
+      previouslyReportedCompletedAt:
+        row.previously_reported_completed_at == null
+          ? null
+          : timestamp(row, "previously_reported_completed_at"),
     };
   }
   async requestAgentAuditDeletion(
@@ -3498,10 +3561,15 @@ export class PostgresPlatformState implements PlatformStateStore {
   ) {
     const result = await this.queryInTransaction(
       unit,
-      "SELECT j.* FROM occ.request_agent_audit_deletion($1,$2,$3) j",
+      `WITH prior AS MATERIALIZED (
+         SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE namespace_id=$1 AND agent_id=$2) AS existed
+       ), requested AS MATERIALIZED (
+         SELECT occ.request_agent_audit_deletion($1,$2,$3) AS job, NOT existed AS created FROM prior
+       ) SELECT (job).*, created FROM requested`,
       [namespaceId, agentId, actorId],
     );
-    return this.deletionJob(decodeQueryRows(result)[0]!);
+    const row = decodeQueryRows(result)[0]!;
+    return { job: this.deletionJob(row), created: row.created === true };
   }
   async agentAuditDeletionStatus(unit: PlatformUnitOfWork, namespaceId: string, agentId: string) {
     const result = await this.queryInTransaction(

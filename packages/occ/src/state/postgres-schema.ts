@@ -2016,6 +2016,7 @@ export const deletedAgents = occSchema.table(
     deletedByActorId: text("deleted_by_actor_id").notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull(),
     auditDisposition: text("audit_disposition").notNull().default("keep"),
+    auditHistoryCoverage: text("audit_history_coverage").notNull().default("complete"),
   },
   (table) => [
     index("deleted_agents_namespace_time_idx").on(
@@ -2026,6 +2027,10 @@ export const deletedAgents = occSchema.table(
     check(
       "deleted_agents_audit_disposition_check",
       sql`${table.auditDisposition} IN ('keep','delete_requested','deleted')`,
+    ),
+    check(
+      "deleted_agent_audit_history_coverage",
+      sql`${table.auditHistoryCoverage} IN ('complete','legacy_incomplete')`,
     ),
   ],
 );
@@ -2065,12 +2070,26 @@ export const agentAuditDeletionJobs = occSchema.table(
       .notNull()
       .default(sql`clock_timestamp()`),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
+      .notNull()
+      .default(sql`clock_timestamp()`),
+    blockedReason: text("blocked_reason"),
+    previouslyReportedCompletedAt: timestamp("previously_reported_completed_at", {
+      withTimezone: true,
+    }),
   },
   (table) => [
     check(
       "agent_audit_deletion_jobs_check",
       sql`${table.completedAt} IS NULL OR ${table.completedAt} >= ${table.requestedAt}`,
     ),
+    check(
+      "audit_deletion_job_blocked_reason",
+      sql`${table.blockedReason} IS NULL OR ${table.blockedReason} = 'LEGACY_HISTORY_INCOMPLETE'`,
+    ),
+    index("agent_audit_deletion_jobs_due_idx")
+      .on(table.nextAttemptAt, table.requestedAt, table.agentId)
+      .where(sql`${table.completedAt} IS NULL AND ${table.blockedReason} IS NULL`),
   ],
 );
 

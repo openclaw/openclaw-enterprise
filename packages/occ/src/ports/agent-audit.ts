@@ -35,6 +35,8 @@ export interface AgentAuditDeletionJob {
   readonly policyVersion: string;
   readonly requestedAt: string;
   readonly completedAt: string | null;
+  readonly blockedReason: "LEGACY_HISTORY_INCOMPLETE" | null;
+  readonly previouslyReportedCompletedAt: string | null;
 }
 
 /** Holds current resource and authorization state through the disclosure commit. */
@@ -82,7 +84,13 @@ export interface AgentAuditState<Unit> {
     installationId: string,
     namespaceId: string,
     agentId: string,
+    mode: "evidence" | "purge_request" | "purge_status",
   ): Promise<boolean>;
+  historyCoverage(
+    unit: Unit,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<"complete" | "legacy_incomplete" | undefined>;
   list(
     unit: Unit,
     namespaceId: string,
@@ -107,7 +115,7 @@ export interface AgentAuditState<Unit> {
     namespaceId: string,
     agentId: string,
     actorId: string,
-  ): Promise<AgentAuditDeletionJob>;
+  ): Promise<{ job: AgentAuditDeletionJob; created: boolean }>;
   deletionStatus(
     unit: Unit,
     namespaceId: string,

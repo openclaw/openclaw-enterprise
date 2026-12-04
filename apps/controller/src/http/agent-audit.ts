@@ -287,6 +287,9 @@ export function createAgentAuditReader(secret: string) {
     const last = page.events.at(-1);
     const data: AgentAuditPage = {
       projectionVersion,
+      ...(projectionVersion === 6 && page.historyCoverage
+        ? { historyCoverage: page.historyCoverage }
+        : {}),
       window: { start, end },
       events: page.events,
       nextCursor:

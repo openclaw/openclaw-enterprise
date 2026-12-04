@@ -1301,6 +1301,7 @@ async function assertCompletedHistory(
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.hold_deleted_agent_audit(text,text,text)", true],
       ["occ.hold_deleted_agent(text,text)", true],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.purge_agent_audit_batch(integer)", true],
@@ -1872,6 +1873,7 @@ test(
       [116, "preAsyncAuditWorkProgress"],
       [117, "preProtectedAuditContent"],
       [118, "preDeletedAgentAudit"],
+      [119, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3326,6 +3328,7 @@ test(
       [116, "preAsyncAuditWorkProgress"],
       [117, "preProtectedAuditContent"],
       [118, "preDeletedAgentAudit"],
+      [119, "preAuditPurgeLifecycle"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5904,6 +5907,7 @@ test(
       [116, "preAsyncAuditWorkProgress"],
       [117, "preProtectedAuditContent"],
       [118, "preDeletedAgentAudit"],
+      [119, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6068,6 +6072,7 @@ test(
       [116, "preAsyncAuditWorkProgress"],
       [117, "preProtectedAuditContent"],
       [118, "preDeletedAgentAudit"],
+      [119, "preAuditPurgeLifecycle"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6734,6 +6739,7 @@ test(
       [116, "preAsyncAuditWorkProgress"],
       [117, "preProtectedAuditContent"],
       [118, "preDeletedAgentAudit"],
+      [119, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6766,6 +6772,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [119, "CREATE FUNCTION"],
                 [117, "GRANT"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
@@ -6819,6 +6826,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAuditPurgeLifecycle") {
+          failAt =
+            "IF to_regprocedure('occ.hold_deleted_agent_audit(text,text,text)') IS NULL THEN RETURN; END IF;";
         } else if (history === "preDeletedAgentAudit") {
           failAt =
             "IF to_regprocedure('occ.purge_agent_audit_batch(integer)') IS NULL THEN RETURN; END IF;";
@@ -7754,6 +7764,93 @@ if (
     },
   );
 }
+
+test(
+  "Legacy deleted Agents cannot claim complete retained-audit deletion after upgrade",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 117 });
+    const namespace = await seedCanonicalData(db, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const { id: agent } = (
+      await db.app.query("SELECT id FROM occ.agents WHERE namespace_id=$1", [namespace])
+    ).rows[0];
+    const { id: revision } = (
+      await db.app.query("SELECT id FROM occ.agent_revisions WHERE agent_id=$1", [agent])
+    ).rows[0];
+    const event = `aud_${randomUUID()}`;
+    const deny = `restriction_${randomUUID()}`;
+    const work = `work-${randomUUID()}`;
+    const claim = randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now(),'mutation','fixture','openclaw.agents.deploy',$2,'agent_revision',$3,'success')",
+      [event, namespace, revision],
+    );
+    await db.app.query(
+      "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id) VALUES($1,$2,'read_audit','agent',$3)",
+      [deny, namespace, agent],
+    );
+    await db.app.query(
+      "UPDATE occ.agents SET status='deleting',desired_runtime_state='stopped' WHERE id=$1",
+      [agent],
+    );
+    await db.app.query(
+      "INSERT INTO occ.controller_work(idempotency_key,namespace_id,agent_id,actor_id,agent_target,state,available_at,claim_token,lease_expires_at,created_at,updated_at) VALUES($1,$2,$3,'fixture','deleted','claimed',now(),$4,now()+interval '1 minute',now(),now())",
+      [work, namespace, agent, claim],
+    );
+    assert.equal(
+      (
+        await db.app.query("SELECT occ.finalize_agent_deletion($1,$2,$3,$4) AS deleted", [
+          namespace,
+          agent,
+          work,
+          claim,
+        ])
+      ).rows[0].deleted,
+      true,
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.iam_restrictions WHERE id=$1", [deny])).rowCount,
+      0,
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.agent_revisions WHERE id=$1", [revision])).rowCount,
+      0,
+    );
+    await installCanonicalPrefix(db, 120, { from: 117 });
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT audit_history_coverage FROM occ.deleted_agents WHERE agent_id=$1",
+          [agent],
+        )
+      ).rows[0].audit_history_coverage,
+      "legacy_incomplete",
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [event])).rowCount,
+      1,
+    );
+    const installation = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
+    await db.app.query(
+      "INSERT INTO occ.installation_audit_capture_policy(installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,updated_by) VALUES($1,$2,false,false,true,'fixture')",
+      [installation, randomUUID()],
+    );
+    await assert.rejects(
+      db.app.query("SELECT occ.request_agent_audit_deletion($1,$2,'fixture')", [namespace, agent]),
+      { code: "23514" },
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE agent_id=$1", [agent]))
+        .rowCount,
+      0,
+    );
+  },
+);
 
 test(
   "Protected audit storage enforces opt-in, exact scope, capacity, and bounded expiry",

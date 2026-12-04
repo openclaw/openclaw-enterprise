@@ -26593,6 +26593,12 @@
                           "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
                         },
+                        "blockedReason": {
+                          "anyOf": [
+                            { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
                         "completedAt": {
                           "anyOf": [
                             {
@@ -26610,6 +26616,16 @@
                           "type": "string"
                         },
                         "policyVersion": { "format": "uuid", "type": "string" },
+                        "previouslyReportedCompletedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
                         "requestedAt": {
                           "format": "date-time",
                           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
@@ -26628,7 +26644,9 @@
                         "requestedBy",
                         "policyVersion",
                         "requestedAt",
-                        "completedAt"
+                        "completedAt",
+                        "blockedReason",
+                        "previouslyReportedCompletedAt"
                       ],
                       "type": "object"
                     },
@@ -26789,6 +26807,12 @@
                           "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                           "type": "string"
                         },
+                        "blockedReason": {
+                          "anyOf": [
+                            { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
                         "completedAt": {
                           "anyOf": [
                             {
@@ -26806,6 +26830,16 @@
                           "type": "string"
                         },
                         "policyVersion": { "format": "uuid", "type": "string" },
+                        "previouslyReportedCompletedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
                         "requestedAt": {
                           "format": "date-time",
                           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
@@ -26824,7 +26858,9 @@
                         "requestedBy",
                         "policyVersion",
                         "requestedAt",
-                        "completedAt"
+                        "completedAt",
+                        "blockedReason",
+                        "previouslyReportedCompletedAt"
                       ],
                       "type": "object"
                     },
@@ -29345,6 +29381,7 @@
                           "maxItems": 100,
                           "type": "array"
                         },
+                        "historyCoverage": { "enum": ["complete", "legacy_incomplete"] },
                         "nextCursor": {
                           "anyOf": [
                             {

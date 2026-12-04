@@ -235,6 +235,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 118 && completedCount > 118) {
     return "preDeletedAgentAudit";
   }
+  if (count === 119 && completedCount > 119) {
+    return "preAuditPurgeLifecycle";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -96,8 +96,10 @@ export function postgresAgentAuditState(
       state.auditPolicy(unit).namespace(installationId, namespaceId),
     saveNamespacePolicy: (unit, installationId, namespaceId, actorId, policy) =>
       state.auditPolicy(unit).saveNamespace(installationId, namespaceId, actorId, policy),
-    holdResource: (unit, installationId, namespaceId, agentId) =>
-      state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
+    holdResource: (unit, installationId, namespaceId, agentId, mode) =>
+      state.holdAgentAuditResource(unit, installationId, namespaceId, agentId, mode),
+    historyCoverage: (unit, namespaceId, agentId) =>
+      state.agentAuditHistoryCoverage(unit, namespaceId, agentId),
     list: (unit, namespaceId, agentId, selection) =>
       state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
     findContent: (unit, namespaceId, agentId, auditEventId, ref) =>
