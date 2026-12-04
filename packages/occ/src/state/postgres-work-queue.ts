@@ -246,7 +246,7 @@ function transferRepositoryCleanupSql(
         SELECT 1 FROM cleanup_sources AS source WHERE source.namespace_id = namespace.id
       )
       ORDER BY namespace.id
-      FOR UPDATE OF namespace
+      FOR NO KEY UPDATE OF namespace
     ), cleanup_agents AS MATERIALIZED (
       SELECT agent.namespace_id, agent.id, agent.status, agent.desired_runtime_state, agent.active_revision_id
       FROM occ.agents AS agent
@@ -375,7 +375,7 @@ function continuingMaintenanceSql(candidates: string): string {
       FROM occ.namespaces AS namespace
       WHERE namespace.id IN (SELECT namespace_id FROM continuing_sources)
       ORDER BY namespace.id
-      FOR UPDATE OF namespace
+      FOR NO KEY UPDATE OF namespace
     ), continuing_agents AS MATERIALIZED (
       SELECT agent.namespace_id, agent.id, agent.active_revision_id, agent.desired_runtime_state
       FROM occ.agents AS agent
@@ -1012,7 +1012,7 @@ export class PostgresWorkQueue {
        ), namespace_owner AS MATERIALIZED (
          SELECT namespace.id, namespace.status
          FROM occ.namespaces AS namespace JOIN source ON source.namespace_id = namespace.id
-         FOR UPDATE OF namespace
+         FOR NO KEY UPDATE OF namespace
        ), agent_owner AS MATERIALIZED (
          SELECT agent.* FROM occ.agents AS agent
          JOIN namespace_owner AS namespace ON namespace.id = agent.namespace_id

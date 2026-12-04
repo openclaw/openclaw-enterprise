@@ -5263,11 +5263,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             resume.resolve();
             await paused.reached();
             await state.transact(async (unit) => {
-              // Take the same Namespace key and Agent locks as withdrawal, then
+              // Take the same Namespace and Agent locks as withdrawal, then
               // let the Worker finish its earlier checks and wait on those locks.
               const held = await state.queryInTransaction(
                 unit,
-                "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id=$1 FOR KEY SHARE",
+                "SELECT pg_backend_pid() AS pid FROM occ.namespaces WHERE id=$1 FOR NO KEY UPDATE",
                 [namespaceId],
               );
               const { pid } = held.rows[0] as { pid: number };
@@ -5279,7 +5279,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 const blocked = await pool.query(
                   `SELECT 1 FROM pg_stat_activity a
                    WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(a.pid))
-                     AND query LIKE '%FROM occ.namespaces%FOR UPDATE%'
+                     AND query LIKE '%FROM occ.namespaces%FOR NO KEY UPDATE%'
                      AND EXISTS (
                        SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.granted
                        AND l.relation='occ.controller_work'::regclass AND l.mode='RowExclusiveLock'

@@ -3419,7 +3419,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
-               FOR UPDATE`,
+               FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
@@ -3505,7 +3505,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         const existing = decodeQueryRows(
           await client.query(
             `SELECT id, name, existing_namespace, status, created_at, deleted_at
-               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR UPDATE`,
+               FROM occ.namespaces WHERE id = $1 AND status = 'deleting' FOR NO KEY UPDATE`,
             [namespaceId],
           ),
         )[0];
