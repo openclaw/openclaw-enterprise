@@ -1414,9 +1414,13 @@ test(
         "Only the dedicated disposable production fixture may lock the ledger.",
         databaseUrl,
       );
-      for (const mode of ["production", "development"] as const) {
+      for (const [mode, recording] of [
+        ["production", "default"],
+        ["production", "opt-in"],
+        ["development", "opt-in"],
+      ] as const) {
         await t.test(
-          `${mode} permits concurrent reads while audit inserts are locked`,
+          `${mode} (${recording}) permits mutations and concurrent reads while audit inserts are locked`,
           async () => {
             const drivers = await productionDrivers();
             const config = {
@@ -1425,7 +1429,7 @@ test(
               authSecret,
               authBaseURL,
               nativeAdmin,
-              controlPlaneAuditEnabled: true,
+              ...(recording === "default" ? {} : { controlPlaneAuditEnabled: true }),
               poolMax: 1,
             };
             const isolated =
@@ -1442,12 +1446,35 @@ test(
                     allowed ? { headers: authenticatedHeaders(session) } : {},
                   ),
                 );
-              const ids = await withPool(migrationUrl, async (migrator: Pool) => {
+              const { ids, namespaceId } = await withPool(migrationUrl, async (migrator: Pool) => {
                 const lock = await migrator.connect();
                 try {
                   await lock.query("BEGIN");
                   await lock.query("LOCK TABLE occ.audit_events IN SHARE MODE");
                   const holder = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+                  const created = await within(
+                    transport.fetchThroughLoopback(
+                      new Request(`${authBaseURL}/namespaces`, {
+                        method: "POST",
+                        headers: {
+                          ...authenticatedHeaders(session),
+                          "content-type": "application/json",
+                        },
+                        body: JSON.stringify({ name: `Locked writer ${randomUUID()}` }),
+                      }),
+                    ),
+                    "Namespace creation under ledger lock",
+                  );
+                  assert.equal(created.status, 201);
+                  const namespaceId = recordId(record(await created.json()).data);
+                  assert.equal(
+                    (
+                      await observer.query("SELECT id FROM occ.namespaces WHERE id=$1", [
+                        namespaceId,
+                      ])
+                    ).rowCount,
+                    1,
+                  );
                   const first = await within(read(), "first permitted read");
                   assert.equal(first.status, 200);
                   await waitForLockWaiter(
@@ -1470,7 +1497,7 @@ test(
                     assert.ok(id);
                     ids.push(id);
                   }
-                  return ids;
+                  return { ids, namespaceId };
                 } finally {
                   try {
                     await lock.query("ROLLBACK");
@@ -1479,6 +1506,17 @@ test(
                   }
                 }
               });
+              await waitUntil("creation recorded after unlock", async () => {
+                const rows = await observer.query(
+                  "SELECT id FROM occ.audit_events WHERE action='openclaw.namespaces.create' AND resource_id=$1 AND outcome='success'",
+                  [namespaceId],
+                );
+                return rows.rowCount === 1;
+              });
+              if (recording === "default") {
+                // The default still records mutations without optional HTTP observations.
+                return;
+              }
               await waitUntil("locked requests recorded after recovery", async () => {
                 const result = await observer.query(
                   `SELECT details->'__occAuditMetadata'->>'requestId' AS id
