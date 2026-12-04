@@ -14,7 +14,7 @@ func PrepareBootstrapMounts(ctx context.Context, opts Options, directory string)
 	if err != nil {
 		return err
 	}
-	return r.prepareBootstrapMounts(ctx, directory, append([]string{"compose"}, opts.ComposeArgs...))
+	return r.prepareServiceMounts(ctx, directory, append([]string{"compose"}, opts.ComposeArgs...), "bootstrap", bootstrapMountFiles)
 }
 
 // PrepareBrowserTLSMounts assigns ownership on disposable browser-proxy TLS mount copies
@@ -37,36 +37,72 @@ func mountPreparationRunner(opts Options) (*runner, error) {
 	return r, nil
 }
 
-func (r *runner) prepareBootstrapMounts(ctx context.Context, directory string, prefix []string) error {
-	return r.prepareServiceMounts(ctx, directory, prefix, "bootstrap", []string{"mount-admin-password", "mount-admin-service-key"})
+var bootstrapMountFiles = []string{"mount-admin-password", "mount-admin-service-key"}
+
+func (r *runner) prepareBootstrapMounts(ctx context.Context, state *developmentState) error {
+	// The Kubernetes launcher builds outside its readiness budget and must
+	// drain the Compose provider before rollback can remove credential inputs.
+	if err := r.compose(ctx, state, "build", "bootstrap"); err != nil {
+		return err
+	}
+	if err := r.compose(ctx, state, "up", "--no-start", "--no-build", "--no-deps", "bootstrap"); err != nil {
+		return err
+	}
+	// The direct engine lookup needs its own startup deadline and the same
+	// process-group cleanup as the Compose command that created the container.
+	lookup, cancel, err := r.composeContext(ctx)
+	if err != nil {
+		return err
+	}
+	ids, err := r.invokeComposeCommand(lookup, nil, true, r.composeServiceIDArgs(state, "bootstrap")...)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("look up bootstrap container: %w", err)
+	}
+	matches := strings.Fields(string(ids))
+	if len(matches) != 1 {
+		return fmt.Errorf("expected one bootstrap container for credential ownership")
+	}
+	return r.assignServiceMounts(ctx, state.directory, "bootstrap", matches[0], bootstrapMountFiles)
 }
 
 func (r *runner) prepareServiceMounts(ctx context.Context, directory string, prefix []string, service string, files []string) error {
-	// Inspect the actual container, including Compose user overrides, before any reader starts.
-	upArgs := append(append([]string{}, prefix...), "up", "--no-start")
-	if r.engine == "docker" {
-		upArgs = append(upArgs, "--build")
+	// Build outside readiness deadlines and drain the selected provider before
+	// rollback can remove resources or private mount copies.
+	if _, err := r.invokeComposeCommand(ctx, prefix, false, "build", service); err != nil {
+		return err
 	}
-	// On Podman, omitting --build lets podman-compose reuse images just built
-	// via `compose build` (if_not_exists=True) while still building custom overrides.
-	upArgs = append(upArgs, "--no-deps", service)
-	if err := r.run(ctx, r.engine, upArgs...); err != nil {
+	// Inspect the actual container, including Compose user overrides, before any reader starts.
+	if _, err := r.invokeComposeCommand(ctx, prefix, false, "up", "--no-start", "--no-build", "--no-deps", service); err != nil {
 		return err
 	}
 	id, err := r.composeServiceContainerID(ctx, prefix, service)
 	if err != nil {
 		return err
 	}
-	data, err := r.output(ctx, r.engine, "inspect", "--format", `{"image":{{json .Image}},"user":{{json .Config.User}}}`, id)
+	return r.assignServiceMounts(ctx, directory, service, id, files)
+}
+
+func (r *runner) assignServiceMounts(ctx context.Context, directory, service, id string, files []string) error {
+	image, owner, err := r.inspectContainerReader(ctx, service, id, "credential")
 	if err != nil {
 		return err
+	}
+	// Only disposable mount copies change owner. Host recovery inputs remain private and readable.
+	return r.assignComposeFileOwner(ctx, &developmentState{directory: filepath.Clean(directory)}, image, owner, files)
+}
+
+func (r *runner) inspectContainerReader(ctx context.Context, service, id, role string) (string, [2]int, error) {
+	data, err := r.output(ctx, r.engine, "inspect", "--format", `{"image":{{json .Image}},"user":{{json .Config.User}}}`, id)
+	if err != nil {
+		return "", [2]int{}, err
 	}
 	var container struct {
 		Image string `json:"image"`
 		User  string `json:"user"`
 	}
 	if err := json.Unmarshal(data, &container); err != nil || container.Image == "" {
-		return fmt.Errorf("could not resolve %s reader image", service)
+		return "", [2]int{}, fmt.Errorf("could not resolve %s reader image", service)
 	}
 	args := []string{"run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
 	if container.User != "" {
@@ -75,21 +111,20 @@ func (r *runner) prepareServiceMounts(ctx context.Context, directory string, pre
 	args = append(args, "--entrypoint", "node", container.Image, "-p", "JSON.stringify([process.getuid(),process.getgid()])")
 	data, err = r.output(ctx, r.engine, args...)
 	if err != nil {
-		return err
+		return "", [2]int{}, err
 	}
 	var owner []int
 	if err := json.Unmarshal(data, &owner); err != nil || len(owner) != 2 || owner[0] <= 0 || owner[1] < 0 {
-		return fmt.Errorf("%s must use a non-root credential reader", service)
+		return "", [2]int{}, fmt.Errorf("%s must use a non-root %s reader", service, role)
 	}
-	// Only disposable mount copies change owner. Host recovery inputs remain private and readable.
-	return r.assignComposeFileOwner(ctx, &developmentState{directory: filepath.Clean(directory)}, container.Image, [2]int{owner[0], owner[1]}, files)
+	return container.Image, [2]int{owner[0], owner[1]}, nil
 }
 
 func (r *runner) composeServiceContainerID(ctx context.Context, prefix []string, service string) (string, error) {
-	args := append(append([]string{}, prefix...), "ps")
+	args := []string{"ps"}
 	if r.engine == "docker" {
 		args = append(args, "--all", "--quiet", service)
-		out, err := r.output(ctx, r.engine, args...)
+		out, err := r.invokeComposeCommand(ctx, prefix, true, args...)
 		if err != nil {
 			return "", err
 		}
@@ -102,7 +137,7 @@ func (r *runner) composeServiceContainerID(ctx context.Context, prefix []string,
 	// Standalone podman-compose does not accept positional service names on `ps`
 	// and lists every container in the project; filter by service label from JSON.
 	args = append(args, "--format", "json")
-	out, err := r.output(ctx, r.engine, args...)
+	out, err := r.invokeComposeCommand(ctx, prefix, true, args...)
 	if err != nil {
 		return "", err
 	}

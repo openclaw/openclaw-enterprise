@@ -175,23 +175,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	r.env["OCC_DEVELOPMENT_INSTALLATION_CONFIG"] = filepath.Join(directory, "installation.yaml")
 	r.env["OCC_DEVELOPMENT_KUBECONFIG"] = filepath.Join(directory, "container-kubeconfig")
 	r.env["OCC_DEVELOPMENT_NETWORK_NAME"] = state.ComposeProject + "_development"
-	args := []string{"compose", "--project-name", state.ComposeProject, "-f", "compose.yaml", "-f", "compose.kubernetes.yaml"}
-	if state.BrowserPort != 0 {
-		args = append(args, "-f", "compose.native-admin.yaml")
-	}
-	args = append(args, opts.ComposeArgs...)
-	args = append(args, "config")
-	config, err := r.output(ctx, r.engine, args...)
+	configuration, err := r.resolveCompose(ctx, state)
 	if err != nil {
 		return err
-	}
-	var rendered any
-	if err := yaml.Unmarshal(config, &rendered); err != nil {
-		return fmt.Errorf("invalid rendered Compose configuration: %w", err)
-	}
-	configuration, ok := rendered.(map[string]any)
-	if !ok {
-		return fmt.Errorf("invalid rendered Compose mapping")
 	}
 	password, ok := configuration["x-openclaw-bootstrap-password"].(string)
 	if !ok {
@@ -199,21 +185,21 @@ func Up(ctx context.Context, opts Options) (result error) {
 	}
 	r.env["OPENCLAW_DEV_PASSWORD"] = password
 	delete(configuration, "x-openclaw-bootstrap-password")
-	if err := setKubernetesBridgeGateway(rendered); err != nil {
+	if err := setKubernetesBridgeGateway(configuration); err != nil {
 		return err
 	}
 	if sandboxDriver == "openshell" {
-		if err := addComposeGatewayRouting(rendered, state); err != nil {
+		if err := addComposeGatewayRouting(configuration, state); err != nil {
 			return err
 		}
-		if err := validateComposeNativeAdmin(rendered, state); err != nil {
+		if err := validateComposeNativeAdmin(configuration, state); err != nil {
 			return err
 		}
 	}
-	if err := r.validateResourceOwnership(ctx, rendered, state); err != nil {
+	if err := r.validateResourceOwnership(ctx, configuration, state); err != nil {
 		return err
 	}
-	data, err := json.Marshal(rendered)
+	data, err := json.Marshal(configuration)
 	if err != nil {
 		return err
 	}
@@ -268,6 +254,10 @@ func Up(ctx context.Context, opts Options) (result error) {
 			fmt.Fprintf(r.opts.Out, "OCC_DEVELOPMENT_KEEP_ON_FAILURE is set; kept the failed stack and %s for inspection. Run occ dev down with the same state directory to clean up.\n", directory)
 			return
 		}
+		if r.composeUnsettled.Load() {
+			result = errors.Join(result, fmt.Errorf("Compose provider termination is unconfirmed; preserving %s without rollback", directory))
+			return
+		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var cleanupErr error
@@ -305,15 +295,18 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if err := r.prepareBootstrapCredentials(state); err != nil {
 		return err
 	}
-	if err := prepareComposeBootstrapSQL(rendered, state); err != nil {
+	if err := prepareComposeBootstrapSQL(configuration, state); err != nil {
 		return err
 	}
-	snapshot, err := yaml.Marshal(escapeInterpolation(rendered))
+	snapshot, err := yaml.Marshal(escapeInterpolation(configuration))
 	if err != nil {
 		return err
 	}
 	if err := exclusiveWrite(filepath.Join(directory, "compose.yaml"), snapshot, 0600); err != nil {
 		return err
+	}
+	if _, err := r.composeOutput(ctx, state, "config", "--quiet"); err != nil {
+		return fmt.Errorf("container engine cannot consume the resolved Compose configuration: %w", err)
 	}
 	var reference, codexSeccompProfile, routingPodCIDR string
 	var openShellAssets *openShellDevelopmentAssets
@@ -324,11 +317,14 @@ func Up(ctx context.Context, opts Options) (result error) {
 		}
 	}()
 	startDatabase := func(ctx context.Context, r *runner) error {
-		if err := r.prepareBootstrapMounts(ctx, state.directory, state.composeCommand()); err != nil {
+		if err := r.prepareBootstrapMounts(ctx, state); err != nil {
 			return err
 		}
 		fmt.Fprintln(r.opts.Out, "Starting the Compose database, migration, and bootstrap services...")
-		if err := r.compose(ctx, state, "up", "--build", "-d", "postgres", "migrate", "bootstrap"); err != nil {
+		if err := r.compose(ctx, state, "build", "postgres", "migrate", "bootstrap"); err != nil {
+			return err
+		}
+		if err := r.compose(ctx, state, "up", "--no-build", "-d", "postgres", "migrate", "bootstrap"); err != nil {
 			return err
 		}
 		for _, service := range []string{"migrate", "bootstrap"} {
@@ -478,18 +474,21 @@ func Up(ctx context.Context, opts Options) (result error) {
 		}
 	}
 	fmt.Fprintln(r.opts.Out, "Starting the Compose controller and Kubernetes worker...")
-	buildOption := "--build"
 	if routing != nil || state.BrowserPort != 0 {
 		if err := r.prepareComposePrivateFiles(ctx, state, routing != nil); err != nil {
 			return err
 		}
-		buildOption = "--no-build"
 	}
-	services := []string{"up", buildOption, "-d", "controller", "worker-kubernetes"}
+	services := []string{"controller", "worker-kubernetes"}
 	if state.BrowserPort != 0 {
 		services = append(services, "browser-proxy")
 	}
-	if err := r.compose(ctx, state, services...); err != nil {
+	if routing == nil && state.BrowserPort == 0 {
+		if err := r.compose(ctx, state, append([]string{"build"}, services...)...); err != nil {
+			return err
+		}
+	}
+	if err := r.compose(ctx, state, append([]string{"up", "--no-build", "-d"}, services...)...); err != nil {
 		return err
 	}
 	if routing != nil {
@@ -650,7 +649,7 @@ func (r *runner) ensureAbsent(ctx context.Context, s *developmentState) error {
 }
 func (r *runner) waitCompleted(ctx context.Context, s *developmentState, service string, timeout time.Duration) error {
 	return poll(ctx, timeout, func(ctx context.Context) (bool, error) {
-		id, err := r.composeOutput(ctx, s, "ps", "--all", "-q", service)
+		id, err := r.composeServiceID(ctx, s, service)
 		if err != nil {
 			return false, err
 		}
@@ -711,6 +710,9 @@ func (r *runner) waitReady(ctx context.Context, s *developmentState, url string,
 			return false, nil
 		}
 		_, err = r.composeOutput(ctx, s, "exec", "-T", "worker-kubernetes", "node", "scripts/production-healthcheck.ts", "worker", "ready")
+		if err != nil && r.composeUnsettled.Load() {
+			return false, err
+		}
 		return err == nil, nil
 	})
 }

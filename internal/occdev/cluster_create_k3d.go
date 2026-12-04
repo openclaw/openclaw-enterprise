@@ -133,12 +133,9 @@ func baseDevelopmentClusterArgs(cluster, nodeImage string, timeoutSeconds, apiPo
 		"--k3s-arg", "--tls-san=k3d-" + cluster + "-serverlb@server:*",
 		"--env", "IPTABLES_MODE=legacy@server:0",
 		"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
-		// Keep locally imported imagePullPolicy: Never digest aliases until dev-down
-		// removes the disposable node; ordinary image GC drops idle Sandbox images.
-		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
-		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
 		"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
 	}
+	args = append(args, developmentImageGCArgs()...)
 	return append(args, extraArgs...)
 }
 
