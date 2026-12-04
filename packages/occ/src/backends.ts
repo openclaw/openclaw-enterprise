@@ -109,7 +109,10 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
       }
     }
     const registryPath = configuration.registryPath;
-    if (!isNonEmptyString(registryPath) || !isAbsolute(registryPath)) {
+    if (
+      registryPath !== undefined &&
+      (!isNonEmptyString(registryPath) || !isAbsolute(registryPath))
+    ) {
       throw new ScopeViolationError(
         path(id, "configuration.registryPath") + " must be an absolute mounted file path.",
       );
@@ -126,7 +129,7 @@ function validateBackendDefinition(value: unknown, index: number): BackendDefini
     return deepFreeze({
       id,
       type: "github",
-      configuration: { registryPath },
+      configuration: registryPath === undefined ? {} : { registryPath },
       drivers: { repo },
     });
   }

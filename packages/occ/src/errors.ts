@@ -190,6 +190,24 @@ export class DependencyUnavailableError extends AuthorizationDeniedError {
   }
 }
 
+// HTTP can show these recovery instructions. Never include signer or transport errors.
+const discoveryFailures = {
+  verification:
+    "Could not verify the App and its installations. Check the App ID, private key and GitHub connection.",
+  cleanup:
+    "GitHub discovery stopped. A temporary GitHub token may remain valid until expiry. Review access at GitHub.",
+  openshell:
+    "Stored GitHub discovery is unavailable. Check GitHub and operator TLS. Discovery requires Gateway-wide Secret reveal. You can still remove saved access.",
+  incomplete: "GitHub discovery is unavailable or incomplete. Retry or remove saved access.",
+};
+
+export class GitHubDiscoveryUnavailableError extends DependencyUnavailableError {
+  constructor(reason: keyof typeof discoveryFailures) {
+    super(discoveryFailures[reason]);
+    this.name = "GitHubDiscoveryUnavailableError";
+  }
+}
+
 /** Only for a definitive refusal before any Client material could be written, even later. */
 export class ClientRegistrationRefusedError extends DependencyUnavailableError {
   constructor() {

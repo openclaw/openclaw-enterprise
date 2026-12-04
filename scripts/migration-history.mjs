@@ -217,6 +217,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubSourceLifecycle";
   }
   if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
     return "preUpstreamProxyCredentialSources";
   }
   if (count === completedCount) {
@@ -597,9 +600,9 @@ async function checkMigration0097(client, installedCount, targetCount) {
  * @param {number} installedCount
  * @param {number} targetCount
  */
-async function checkMigration0115(client, installedCount, targetCount) {
+async function checkMigration0118(client, installedCount, targetCount) {
   // These counts cover the schemas that store upstream proxy Namespace Secret selections.
-  if (installedCount < 91 || installedCount >= 114 || targetCount < 114) {
+  if (installedCount < 91 || installedCount >= 115 || targetCount < 115) {
     return;
   }
   const { rows } = await client.query(
@@ -613,7 +616,7 @@ async function checkMigration0115(client, installedCount, targetCount) {
   if (rows[0]?.legacy_proxy_references === true) {
     throw Object.assign(
       new Error(
-        "Migration 0115 is blocked by legacy authenticated Network proxy selections. " +
+        "Migration 0118 is blocked by legacy authenticated Network proxy selections. " +
           "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
           "Back up any data you need. Deletion permanently removes the workspace and version history. " +
           "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
@@ -699,7 +702,7 @@ export async function migrateWithHistory(
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
-      await checkMigration0115(client, installedCount, migrations.length);
+      await checkMigration0118(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

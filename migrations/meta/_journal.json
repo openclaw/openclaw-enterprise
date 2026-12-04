@@ -794,10 +794,17 @@
       "breakpoints": true
     },
     {
-      "idx": 115,
+      "idx": 116,
       "version": "7",
-      "when": 1787000000115,
-      "tag": "0115_agent_network_proxy_credential_sources",
+      "when": 1787000000116,
+      "tag": "0116_github_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1787000000118,
+      "tag": "0118_agent_network_proxy_credential_sources",
       "breakpoints": true
     }
   ]

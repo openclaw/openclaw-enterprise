@@ -166,8 +166,8 @@ repositoryCredentials:
   hostname: ""
   backendId: ""
   # Mount this operator-created versioned ConfigMap in API, worker and Installation checks.
-  # Set it for selected TokenService Git even when the legacy sender is disabled; configure
-  # the GitHub Backend registryPath as /etc/openclaw/repository-registry/registry.json.
+  # Leave empty for Console-managed Git. For configured Git, set the Backend's
+  # registryPath to /etc/openclaw/repository-registry/registry.json.
   registryConfigMapName: ""
   registryKey: registry.json
   serviceConfigSecretName: ""

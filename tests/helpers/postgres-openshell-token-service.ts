@@ -13,7 +13,7 @@ import {
   oauthIssuerForTokenService,
 } from "../../apps/controller/src/composition/token-service.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
-import type { ControllerOptions } from "../../packages/occ/src/index.ts";
+import { OpenClawController, type ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";
 import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { useInstallationSecretDriver } from "./kubernetes-secret-core.ts";
@@ -33,6 +33,7 @@ interface Options {
   now?: ControllerOptions["now"];
   operatorTls?: true | "worker-only";
   repeatableRead?: true;
+  liveGitHub?: boolean;
 }
 
 async function prepareController(t: TestContext, options: Options) {
@@ -59,23 +60,28 @@ async function prepareController(t: TestContext, options: Options) {
     environment.OCC_CHART_OPENSHELL_WORKER_OPERATOR_DIR = directory;
     environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED = "false";
   }
-  const drivers = await loadInstallationFile(
-    t,
-    {
-      occ: installation.occ,
-      presets: { includeDefaults: false },
-      drivers: {
-        configuration,
-        iam,
-        compute,
-        secret,
-        sandbox,
-        token_service: { id: "openshell", configuration: {} },
-      },
-      backend: [openShell],
+  const startup = {
+    occ: installation.occ,
+    ...(options.liveGitHub && {
+      repository: { id: "repos", configuration: { sessionDurationSeconds: 600 } },
+    }),
+    presets: { includeDefaults: false },
+    drivers: {
+      configuration,
+      iam,
+      compute,
+      secret,
+      sandbox,
+      token_service: { id: "openshell", configuration: {} },
     },
-    { mode: "production", environment },
-  );
+    backend: [
+      ...(options.liveGitHub
+        ? [{ id: "github", type: "github", drivers: { repo: "repos" }, configuration: {} }]
+        : []),
+      openShell,
+    ],
+  };
+  const drivers = await loadInstallationFile(t, startup, { environment });
   assert.ok(drivers?.openShellTokenServiceBackend);
   const backend = drivers.openShellTokenServiceBackend;
   const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
@@ -90,7 +96,9 @@ async function prepareController(t: TestContext, options: Options) {
       }),
       authSecret,
       requestAudit: true,
+      repositoryAdmission: drivers.repositoryAdmission,
       controllerOptions: {
+        ...(options.liveGitHub && { backends: drivers.installation.backend }),
         iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
         oauthIssuer: oauthIssuerForTokenService(drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
@@ -116,25 +124,28 @@ async function prepareController(t: TestContext, options: Options) {
   controller.registerDriver(proxy);
   controller.selectDriver("credential_proxy_delivery", proxy.id);
   return {
-    app,
-    authSecret,
-    createApp,
-    controller,
-    inject,
-    pool,
-    principal,
-    state,
-    backend,
-    proxy,
-    occSecretStorage,
-    computeId: drivers.computeDriver.id,
+    startup,
     drivers: { ...drivers, secretDriver },
+    connection: {
+      app,
+      authSecret,
+      createApp,
+      controller,
+      inject,
+      pool,
+      principal,
+      state,
+      backend,
+      proxy,
+      occSecretStorage,
+      computeId: drivers.computeDriver.id,
+    },
   };
 }
 
 // A second controller can open the same store with its own operator identity.
 export async function connectPostgresOpenShellTokenService(t: TestContext, options: Options) {
-  const { drivers, ...connection } = await prepareController(t, options);
+  const { drivers, connection } = await prepareController(t, options);
   await installTokenServiceDriver(connection.controller, drivers, connection.state);
   return connection;
 }
@@ -143,7 +154,7 @@ export async function createPostgresOpenShellTokenService(
   t: TestContext,
   options: Options & { startGitHubIssuer?: typeof startOpenShellGitHubIssuer } = {},
 ) {
-  const { drivers, ...connection } = await prepareController(t, options);
+  const { drivers, startup, connection } = await prepareController(t, options);
   const { controller, inject, principal, backend, occSecretStorage } = connection;
   await controller.applyIAMConfiguration();
   const createdNamespace = await inject("POST", "/namespaces", {
@@ -166,19 +177,43 @@ export async function createPostgresOpenShellTokenService(
     controller,
     {
       ...drivers,
-      ...(github && {
-        repositoryRegistry: github.registry,
-        installation: {
-          ...drivers.installation,
-          repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
-        },
-      }),
+      ...(github &&
+        !options.liveGitHub && {
+          repositoryRegistry: github.registry,
+          installation: {
+            ...drivers.installation,
+            repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+          },
+        }),
     },
     connection.state,
     github ? { githubAppIssuerOptions: github.issuerOptions } : {},
   );
   const owner = controller.selectedDriver("token_service");
   assert.ok(owner instanceof OpenShellTokenServiceDriver);
+
+  async function createDiscoveryWorker({ mountOperatorTls }: { mountOperatorTls: boolean }) {
+    assert.ok(github);
+    // Load fresh Gateway clients so the Worker cannot reuse the API's operator connection.
+    const workerDrivers = await loadInstallationFile(t, startup, {
+      environment: { OCC_CHART_OPENSHELL_OPERATOR_MOUNTED: String(mountOperatorTls) },
+    });
+    const gateway = workerDrivers?.openShellTokenServiceBackend;
+    assert.ok(workerDrivers && gateway);
+    t.after(() => gateway.client.close());
+    const worker = OpenClawController.forInstallation(
+      controller.installation,
+      { state, backends: workerDrivers.installation.backend },
+      workerDrivers.repositoryAdmission,
+    );
+    await installTokenServiceDriver(
+      worker,
+      { ...workerDrivers, computeDriver: drivers.computeDriver },
+      state,
+      { role: "worker", githubAppIssuerOptions: github.issuerOptions },
+    );
+    return worker;
+  }
 
   // Inspect native writes independently of the application's credentials and transport.
   const definition = drivers.installation.backend.find(({ type }) => type === "openshell");
@@ -189,7 +224,17 @@ export async function createPostgresOpenShellTokenService(
   });
   t.after(() => verification.client.close());
   const verifier = verification.client.credentialClientForNamespace(workspace);
-  return { ...connection, namespaceId, workspace, workspaceId, client, verifier, owner, github };
+  return {
+    ...connection,
+    namespaceId,
+    workspace,
+    workspaceId,
+    client,
+    verifier,
+    owner,
+    github,
+    createDiscoveryWorker,
+  };
 }
 
 export async function checkWorkspaceMembership(

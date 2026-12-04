@@ -45,6 +45,7 @@ export const DeviceAuthorizationSessionId = Type.String({
 });
 export const CredentialSourceId = Type.String({ pattern: CREDENTIAL_SOURCE_ID_PATTERN });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
+export const CredentialClientDisplayName = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMRoleId = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMAccessBindingId = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMServicePrincipalId = Type.String({ minLength: 1, maxLength: 200 });
@@ -766,15 +767,49 @@ export const RepositoryBindingSelectionSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const RepositoryNetworkGrantSchema = Type.Object(
+  {
+    repository: Type.String({
+      pattern: repositoryNetworkGrantPattern.source,
+      description: "Canonical lowercase GitHub owner/name without a .git suffix.",
+      not: { type: "string", pattern: "\\.git$|\\s" },
+    }),
+    access: Type.Union([Type.Literal("read"), Type.Literal("write")]),
+  },
+  { additionalProperties: false },
+);
+
+export const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
+export const GitHubApiLimits = Type.Object(
+  { pull_requests: Type.Literal("write") },
+  { additionalProperties: false },
+);
+export const RepositoryReview = Type.String({
+  pattern: "^[a-f0-9]{64}$",
+  description:
+    "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+});
+
+export const RepositoryOptionsQuery = Type.Object(
+  {
+    githubAppClientId: Type.Optional(CredentialClientId),
+    githubInstallationId: Type.Optional(GitHubNumericId),
+  },
+  { additionalProperties: false },
+);
+
 export const RepositoryAccessSchema = Type.Object(
   {
     defaultProfile: RepositoryBindingSelector,
     githubAppClientId: Type.Optional(CredentialClientId),
+    githubInstallationId: Type.Optional(GitHubNumericId),
     repositories: Type.Array(
       Type.Object(
         {
           ...RepositoryBindingRequestSchema.properties,
-          access: Type.Optional(Type.Union([Type.Literal("read"), Type.Literal("write")])),
+          access: Type.Optional(RepositoryNetworkGrantSchema.properties.access),
+          repository: Type.Optional(RepositoryNetworkGrantSchema.properties.repository),
+          review: Type.Optional(RepositoryReview),
         },
         { additionalProperties: false },
       ),
@@ -784,7 +819,7 @@ export const RepositoryAccessSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "Desired repository access. An omitted profile inherits defaultProfile. When githubAppClientId is set, use the github-repository profile and specify read or write access for every repository. Deploy resolves a finite installation Source.",
+      "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
   },
 );
 
@@ -807,18 +842,6 @@ export const AgentNetworkProxySchema = Type.Object(
         "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
     }),
     credentialSourceId: Type.Optional(CredentialSourceId),
-  },
-  { additionalProperties: false },
-);
-
-export const RepositoryNetworkGrantSchema = Type.Object(
-  {
-    repository: Type.String({
-      pattern: repositoryNetworkGrantPattern.source,
-      description: "Canonical lowercase GitHub owner/name without a .git suffix.",
-      not: { type: "string", pattern: "\\.git$|\\s" },
-    }),
-    access: Type.Union([Type.Literal("read"), Type.Literal("write")]),
   },
   { additionalProperties: false },
 );

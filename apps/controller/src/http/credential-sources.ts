@@ -111,8 +111,9 @@ export const credentialSourceHandlers = {
           namespaceId,
           {
             type: "github-app-installation",
-            clientId: body.clientId as string,
+            credentialClientId: body.clientId as string,
             repositoryRefs: body.repositoryRefs as readonly string[],
+            ...(typeof body.installationId === "string" && { installationId: body.installationId }),
             name: body.name as string,
           },
           (resource, phase) => phaseAudit(mutationEvent(resource), phase),

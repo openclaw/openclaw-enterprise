@@ -8,35 +8,39 @@ interface PlatformOperationBase {
   readonly actorId: string;
 }
 
-export type PlatformOperation =
-  | (PlatformOperationBase & {
-      readonly kind: "namespace";
-      readonly target: "ready" | "deleted";
-    })
-  | (PlatformOperationBase & {
-      readonly kind: "agent_revision";
-      readonly target?: never;
-    })
-  | (PlatformOperationBase & {
-      /** Revokes pending credential withdrawals from an active revision; never deploys it. */
-      readonly kind: "agent_revision";
-      readonly target: typeof CREDENTIAL_WITHDRAWAL_TARGET;
-      readonly operationId: string;
-    })
-  | (PlatformOperationBase & {
-      readonly kind: "agent";
-      readonly target: "stopped" | "sandbox_policy";
-      readonly operationId: string;
-    })
-  | (PlatformOperationBase & {
-      /**
-       * Agent teardown is scoped to the Agent, not one revision: it retires
-       * every revision the Agent owns.
-       */
-      readonly kind: "agent";
-      readonly target: "deleted";
-      readonly operationId?: never;
-    });
+type NamespaceOperation = PlatformOperationBase & {
+  readonly kind: "namespace";
+  readonly target: "ready" | "deleted";
+};
+
+type DeployRevision = PlatformOperationBase & {
+  readonly kind: "agent_revision";
+  readonly target?: never;
+};
+
+/** Remove credential access while the revision stays active. */
+type WithdrawRevisionCredentials = PlatformOperationBase & {
+  readonly kind: "agent_revision";
+  readonly target: typeof CREDENTIAL_WITHDRAWAL_TARGET;
+  readonly operationId: string;
+};
+
+type UpdateAgent = PlatformOperationBase & {
+  readonly kind: "agent";
+  readonly target: "stopped" | "sandbox_policy";
+  readonly operationId: string;
+};
+
+/** Deleting an Agent retires every revision it owns. */
+type DeleteAgent = PlatformOperationBase & {
+  readonly kind: "agent";
+  readonly target: "deleted";
+  readonly operationId?: never;
+};
+
+export type AgentOperation =
+  DeployRevision | WithdrawRevisionCredentials | UpdateAgent | DeleteAgent;
+export type PlatformOperation = NamespaceOperation | AgentOperation;
 
 export interface PlatformOperationReadRepository extends AgentDeploymentWorkReader {
   list(): Promise<readonly Readonly<PlatformOperation>[]>;
