@@ -239,12 +239,15 @@ function createService(runtime, config) {
       let sink;
       const guardWithoutSink = () => {
         const inert = { source: "openclaw", emit() {} };
+        const activeRuns = new Map();
         const owner = {
           sink: inert,
           inputs: new Map(),
           turns: new Map(),
-          activeRuns: new Map(),
-          tools: createToolAudit(inert),
+          activeRuns,
+          tools: createToolAudit(inert, undefined, undefined, (runId) =>
+            resolveSession(activeRuns, runId),
+          ),
         };
         active = owner;
         setup.defer(() => {

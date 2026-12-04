@@ -197,12 +197,11 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     }
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
     pool = await createPostgresPool(databaseUrl, databasePoolOptions);
-    if (options.controlPlaneAuditEnabled) {
-      auditPool = await createPostgresPool(databaseUrl, {
-        ...controlPlaneAuditDatabaseOptions,
-        max: 1,
-      });
-    }
+    // Work completion observations can be active even when optional recording is off.
+    auditPool = await createPostgresPool(databaseUrl, {
+      ...controlPlaneAuditDatabaseOptions,
+      max: 1,
+    });
     const workerState = new PostgresPlatformState(pool, {
       ...(auditPool
         ? {

@@ -1659,6 +1659,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
       ctx: Record<string, unknown>,
     ) => Promise<unknown>;
     let service!: { start(): void; stop(): Promise<void> };
+    let lifecycleHook!: (event: Record<string, unknown>) => void;
     const sinkModuleUrl = new URL(
       "../../deploy/runtime/managed-runtime-audit/sink.mjs",
       import.meta.url,
@@ -1704,7 +1705,16 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
           },
         },
         runtime: { events: { onSessionTranscriptUpdate: () => () => {} } },
-        agent: { events: { registerAgentEventSubscription() {} } },
+        agent: {
+          events: {
+            registerAgentEventSubscription(subscription: {
+              id: string;
+              handle: typeof lifecycleHook;
+            }) {
+              if (subscription.id === "oce-runtime-audit") lifecycleHook = subscription.handle;
+            },
+          },
+        },
         registerService(svc: typeof service) {
           service = svc;
         },
@@ -1725,6 +1735,18 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
             blockReason: "Duplicate tool attempt.",
           });
           assert.equal(await beforeHook({ ...attempt, attemptId: "attempt2" }, scope), undefined);
+          lifecycleHook({ sessionId: "s2", runId: "r2", ts: Date.now(), data: { phase: "start" } });
+          const runOnly = { runId: "r2" };
+          const attributed = { toolName, toolCallId: "call2", attemptId: "attempt3" };
+          assert.equal(await beforeHook(attributed, runOnly), undefined);
+          assert.deepEqual(await beforeHook(attributed, runOnly), {
+            block: true,
+            blockReason: "Duplicate tool attempt.",
+          });
+          assert.equal(
+            await beforeHook({ ...attributed, attemptId: "attempt4" }, runOnly),
+            undefined,
+          );
           return;
         }
         // Missing observation identity cannot block a call; enforcement remains with tool policy.
