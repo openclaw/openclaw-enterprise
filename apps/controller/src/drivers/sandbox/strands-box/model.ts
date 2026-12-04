@@ -1,3 +1,4 @@
+import { isGitHubIssueCreationRequest } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
@@ -7,6 +8,7 @@ import {
   injectionRequestMatch,
   validateDeploymentPolicy,
   validRequestPath,
+  type CredentialInjectionRule,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
   type SandboxHarnessContext,
@@ -181,7 +183,8 @@ function isAgentHttpMatch(
   );
 }
 
-function isValidRepositoryMatch(match: DeploymentRequestMatch): boolean {
+function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
+  const match = injectionRequestMatch(rule);
   if (
     match.subject !== "agent" ||
     match.ports.length !== 1 ||
@@ -204,8 +207,9 @@ function isValidRepositoryMatch(match: DeploymentRequestMatch): boolean {
   }
   if (match.host === "api.github.com") {
     return (
-      method === "POST" &&
-      /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)
+      (method === "POST" &&
+        /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
+      isGitHubIssueCreationRequest(match)
     );
   }
   return false;
