@@ -103,7 +103,7 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
         {{- end }}
-        {{- if $.Values.backend.openshell.operatorSecretName }}
+        {{- if and (eq $component "api") $.Values.backend.openshell.operatorSecretName }}
         - name: openshell-operator
           secret:
             secretName: {{ $.Values.backend.openshell.operatorSecretName | quote }}
@@ -518,7 +518,7 @@ spec:
               mountPath: /etc/openclaw/openshell
               readOnly: true
             {{- end }}
-            {{- if $.Values.backend.openshell.operatorSecretName }}
+            {{- if and (eq $component "api") $.Values.backend.openshell.operatorSecretName }}
             - name: openshell-operator
               mountPath: /etc/openclaw/openshell-operator
               readOnly: true

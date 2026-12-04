@@ -2270,6 +2270,17 @@ test(
     ]) {
       await assert.rejects(render({ ...channelEgressValues, ...override }), /channelEgress/);
     }
+    // The Worker can read the entire channel CA Secret in Envoy's namespace.
+    const sameName = {
+      ...channelEgressValues,
+      "backend.openshell.operatorSecretName": "gateway-operator",
+      "channelEgress.proxyTrust.caSecretName": "gateway-operator",
+    };
+    await render(sameName);
+    await assert.rejects(
+      render({ ...sameName, "channelEgress.envoyNamespace": "openclaw-system" }),
+      /channelEgress.proxyTrust.caSecretName must name a dedicated Secret.*backend.openshell.operatorSecretName/,
+    );
   },
 );
 
@@ -3530,24 +3541,24 @@ test(
         { name: "openshell-client", mountPath: "/etc/openclaw/openshell", readOnly: true },
       );
       const operator = pod.volumes.find(({ name }) => name === "openshell-operator");
-      assert.deepEqual(operator.secret, {
-        secretName: "dedicated-openshell-operator",
-        defaultMode: 0o440,
-        items: [
-          { key: "tls.crt", path: "tls.crt" },
-          { key: "tls.key", path: "tls.key" },
-        ],
-      });
-      assert.deepEqual(
-        container.volumeMounts.find(({ name }) => name === "openshell-operator"),
-        {
-          name: "openshell-operator",
-          mountPath: "/etc/openclaw/openshell-operator",
-          readOnly: true,
-        },
+      const operatorMount = container.volumeMounts.find(
+        ({ name }) => name === "openshell-operator",
       );
       const issuer = pod.volumes.find(({ name }) => name === "egress-authority-issuer");
       if (component === "api") {
+        assert.deepEqual(operator.secret, {
+          secretName: "dedicated-openshell-operator",
+          defaultMode: 0o440,
+          items: [
+            { key: "tls.crt", path: "tls.crt" },
+            { key: "tls.key", path: "tls.key" },
+          ],
+        });
+        assert.deepEqual(operatorMount, {
+          name: "openshell-operator",
+          mountPath: "/etc/openclaw/openshell-operator",
+          readOnly: true,
+        });
         assert.deepEqual(issuer.secret.items, [{ key: "public.pem", path: "issuer.pub" }]);
         assert.equal(issuer.secret.secretName, "gateway-jwt-keys");
         assert.equal(
@@ -3560,6 +3571,8 @@ test(
           ),
         );
       } else {
+        assert.equal(operator, undefined);
+        assert.equal(operatorMount, undefined);
         assert.equal(issuer, undefined);
         assert.ok(!pod.volumes.some(({ name }) => name === "egress-authority-tls"));
       }

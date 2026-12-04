@@ -140,8 +140,8 @@ Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 
 For operator access, set `backend.openshell.operatorSecretName` to a separate
 existing Secret. The chart mounts its `tls.crt` and `tls.key` under
-`/etc/openclaw/openshell-operator` in the API and Worker. Image upgrade
-preflight Jobs inherit those mounts. Set
+`/etc/openclaw/openshell-operator` in the API. The API image upgrade
+preflight Job inherits that mount. Set
 `operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
 configuration to the corresponding absolute paths.
 
@@ -209,9 +209,9 @@ For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 `endpoint` with authenticated management access and set the Backend's
 `drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
 
-The API and worker share the Backend connection within each process. Mount
-the configured credentials in those control-plane Pods. Restart them after
-rotating an operator certificate to replace cached TLS connections.
+Mount the management credentials in both the API and Worker. They share the
+Installation settings, but only the API needs the operator files. Restart the
+API after rotating the operator certificate to replace cached TLS connections.
 
 The deprecated `drivers.credential_proxy` member identifies the paired legacy
 credential-egress adapter for qualified protected exchanges. It remains pending

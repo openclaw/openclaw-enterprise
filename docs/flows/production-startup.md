@@ -155,7 +155,7 @@ For [OpenShell custody](../reference/credential-sources/openshell.md),
 [`loadInstallationConfiguration`](../../apps/controller/src/composition/installation-config.ts)
 requires Kubernetes Compute, the paired Sandbox and Proxy, and a matching Backend
 with a fixed authenticated HTTPS endpoint. The chart's `deployments.yaml` mounts
-optional operator credentials in the API and Worker. At activation,
+optional operator credentials only in the API. At activation,
 [`token-service.ts`](../../apps/controller/src/composition/token-service.ts)
 checks the Gateway store identity.
 
@@ -374,6 +374,8 @@ The shell initializes the missing annotation, patches with UID and
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
 
 - 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
 

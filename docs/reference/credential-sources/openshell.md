@@ -85,8 +85,10 @@ backend:
 
 The chart mounts the management Secret (`ca.crt`, `tls.crt`, `tls.key`) at
 `/etc/openclaw/openshell` as in the [Backend example](../backends.md#openshell-gateway).
-It mounts the operator pair separately in the API and Worker. Add the following
-to the OpenShell Backend's `configuration` in the Installation file.
+Both the API and Worker use management credentials. Only the API needs the
+operator pair. The Worker attaches Providers without reading credential values.
+Add the following to the OpenShell Backend's `configuration` in the shared
+Installation file.
 
 ```yaml
 operatorTls:
@@ -211,7 +213,7 @@ Secret for other accounts. Revoke the upstream grant separately at the issuer.
    before choosing repositories, set `"repositories": []` and omit
    `installationAccess`. This grants no repository access.
 2. Use a generated placement for the Agent's ready Namespace. Give the API
-   and Worker the [operator identity](#configure-the-installation).
+   the [operator identity](#supply-the-gateway-credentials) for registration.
 3. Register the Client in that Namespace. Check the App ID and installation
    token URL shown in the Console, then supply the PEM signing key (at most
    8,192 UTF-8 bytes including line breaks). OCC verifies the App and stores
