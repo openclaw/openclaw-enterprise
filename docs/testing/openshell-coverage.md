@@ -15,6 +15,15 @@ describe the former Gateway OAuth refresh, generic credential injection, and
 in-place network policy tests.
 See [current Source verification](../reference/credential-sources.md#implementation-status).
 
+## Installation ceiling qualification gap
+
+The retired `sandbox-policy` QA scenario contained the saved Installation ceiling
+checks. That scenario used retired revision contracts and cannot qualify current
+behavior. PostgreSQL and HTTP tests cover saved ceiling administration and
+admission. A supported real Agent workflow still needs to prove ceiling changes
+and allowed and denied traffic with OpenShell and model execution. The retained
+OpenShell scenarios do not provide that proof.
+
 ## Gateway tool policy
 
 Select `openshell-gateway-tool-policy-real.test.ts` with either

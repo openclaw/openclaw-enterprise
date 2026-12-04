@@ -24,7 +24,6 @@ stores only the selected IDs.
   and Compute must be the qualified OCC TokenService and Kubernetes Compute pair.
 - Source: `apps/controller/src/console/agents/slack-directory.mts:createSlackDirectoryField`,
   `packages/occ/src/setup-discovery.ts:SetupDiscovery.lookupChannelDirectory`,
-  `packages/occ/src/driver-registry.ts:DriverRegistry.channelDriver`,
   and `apps/controller/src/drivers/channel/slack.ts:SlackChannelDriver.lookupDirectory`.
 
 ## Flow

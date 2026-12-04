@@ -632,7 +632,8 @@
         "scoped deployment admission observes IAM revocation after the writer lock",
         "Agent policy HTTP admission persists bounded grants without changing an admitted revision",
         "live apply saves edits and enqueues their exact snapshot atomically",
-        "interrupted terminal policy recovery rolls back queue failure and a restarted worker finalizes it"
+        "interrupted terminal policy recovery rolls back queue failure and a restarted worker finalizes it",
+        "worker rechecks saved ceiling after admission and fails closed on lost state"
       ]
     },
     {
@@ -785,6 +786,12 @@
       "path": "tests/integration/postgres-timeout-caps.test.ts",
       "expectedTests": [
         "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
+    },
+    {
+      "path": "tests/integration/installation-network-policy-ceiling.test.ts",
+      "expectedTests": [
+        "Installation ceiling owner API preserves empty state and rejects stale saves"
       ]
     }
   ]

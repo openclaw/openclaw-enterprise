@@ -231,7 +231,9 @@ function succeededDeployment(namespace: NamespaceWire, agent: AgentWire, revisio
 const browser = fileBrowser();
 
 const atBottom = (node: Element) => node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
-const atFullBottom = (node: Element) => node.scrollHeight - node.clientHeight - node.scrollTop < 1;
+// End can settle one pixel short because content and viewport heights are rounded.
+const atFullBottom = (node: Element) =>
+  Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop) <= 1;
 
 // Wait for a keyboard smooth scroll to both reach its target and emit scrollend so a later
 // filter resize or opposite-direction key press cannot race an active compositor animation.

@@ -59,56 +59,34 @@ repository grants, GET returns the saved policy with `protectedExecution`,
 authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
-The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
-`host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
-access; the ceiling grants no access. An absent or empty ceiling delegates no
-additions. A changed ceiling governs future admission and pending application;
-it does not revoke already running access automatically.
+## Installation ceiling
 
-```yaml
-sandboxNetworkPolicyCeiling:
-  - id: approved-service
-    binary: /usr/bin/python3.11
-    host: service.example.com
-    ports:
-      - from: 443
-        to: 443
-```
+The [persisted Installation ceiling](settings/installation-network-policy-ceiling.md)
+bounds future network additions and pending applications. Startup seeds absent
+state once; Installation administrators manage saved rules through Settings or
+the owner API. It grants no access and does not revoke running access.
 
-The complete requested scope must fit the ceiling. An addition's `binary` must
-equal the ceiling entry's text: a symlink or alternate interpreter path is a
-different executable, and a glob in the ceiling delegates only that same glob.
-OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
-and its ancestors, so a `/**` rule covers every process in the Sandbox.
-`*.example.com` covers one DNS label, not the apex or deeper subdomains. A
-wildcard addition requires that exact wildcard in the ceiling. Port coverage may
-combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
-unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
-per grant. OpenShell additionally limits each grant to 1024 distinct ports.
+Direct Template-associated Credential Sources on OpenShell need no Agent addition
+or Installation ceiling entry. The Template approves each destination on port
+443; OCC renders HTTP rules with `binary: "/**"` for every process in the Sandbox.
+Each exact saved addition for that host loses port 443, regardless of executable.
+That port then carries only the Template routes and other admitted model,
+repository or Plugin HTTP routes. A wildcard addition covering the host on port
+443 blocks deployment; make it exact or remove it. Existing exact additions can
+remain or be removed.
 
-Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Direct template-associated Credential
-Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
-the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
-`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
-addition for that host loses port 443, whatever its executable, so that port carries only the
-HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
-the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
-make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
-emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
-`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
-for a direct host keeps working and can be removed. The OpenShell compile accepts
-`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
-themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
-rule both name `/**` for the model host. OCC does not check a Template host against the
-Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
-Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
-arbitrary provider policy YAML, alter defaults, share policies, or change their
-Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
-Policies are created and removed with the Agent; there is no standalone
-create/delete or policy-reference API. Exact policy AccessBindings and
-Restrictions are removed with their policy.
+OpenShell rejects IPv4 literals and overlapping binding paths. It adds explicit
+`HEAD` `deny_rules` when `GET` is allowed without `HEAD`; repository routes can
+coexist on disjoint paths. The compiler accepts `binary: "/**"` on credentialed
+routes except Plugin routes. Model routes still require both a saved Agent rule
+and an Installation ceiling entry naming `/**` for that host. This does not
+let an executable rule authorize `subject: "agent"` on a whole-Agent Sandbox.
+See [direct Source bindings](credential-sources.md#bind-a-source-to-an-agent)
+for supported Sources and delivery limits.
+
+OCC does not check Template hosts against the Workspace enrollment rule, which
+it adds outside the Sandbox policy. Do not create a Template for the
+Installation's Workspace route host.
 
 ## Desired and applied versions
 

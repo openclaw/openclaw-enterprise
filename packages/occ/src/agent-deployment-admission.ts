@@ -289,7 +289,7 @@ export interface DeploymentAdmissionDependencies {
   readonly selectedProxyOwner: () => InstalledDriver;
   readonly selectedCredentialDeliveryOwner: () => InstalledDriver;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly sandboxNetworkPolicyCeiling: readonly SandboxNetworkGrant[];
+  readonly sandboxNetworkPolicyCeiling: () => Promise<readonly SandboxNetworkGrant[]>;
   readonly modelCredentialPreset:
     ((input: ModelCredentialPresetInput) => ModelCredentialPreset | undefined) | undefined;
   readonly agentModelGrant: AgentModelGrant | undefined;
@@ -543,6 +543,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       hostedAccountRequests = [],
     }: PreparedModelCredentialDeployment,
     networkGrants: readonly SandboxNetworkGrant[],
+    ceiling: readonly SandboxNetworkGrant[],
   ) {
     const fixedCodexModel = isFixedCodexModel(authority);
     const presetBinaries = preset.binaries ?? (preset.defaultBinary ? [preset.defaultBinary] : []);
@@ -584,10 +585,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         (destinationGrants.length === 0 || fixedCodexModel);
       const binaries = usePresetNetwork
         ? presetBinaries.filter((binary) =>
-            sandboxNetworkGrantsWithinCeiling(
-              [{ binary, ...route }],
-              dependencies.sandboxNetworkPolicyCeiling,
-            ),
+            sandboxNetworkGrantsWithinCeiling([{ binary, ...route }], ceiling),
           )
         : grantedBinaries;
       if (binaries.length !== 1 || destination.path.includes("*")) {
@@ -664,6 +662,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     descriptions: ReadonlyMap<string, PluginDeploymentDescription>,
     templates: ReadonlyMap<string, ConnectionTemplateVersion>,
     additions: readonly SandboxNetworkGrant[],
+    ceiling: readonly SandboxNetworkGrant[],
     repository?: {
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly CredentialInjectionRule[];
@@ -719,6 +718,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const { binding, injectionPolicy, automaticNetwork } = admitModelCredentialBinding(
         stagedModel,
         additions,
+        ceiling,
       );
       reserveEnvironment(binding.projection.environment);
       extraNetwork.push(...automaticNetwork);
@@ -781,7 +781,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const publicRepositoryRequests = wholeAgent
         ? repository.publicNetworkRequests
         : repository.publicNetworkRequests.filter((request) =>
-            sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
+            sandboxNetworkGrantsWithinCeiling([request], ceiling),
           );
       addPublicRequests("repository", publicRepositoryRequests);
       if (wholeAgent) {
@@ -925,7 +925,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       supported =
         sandboxNetworkGrantsWithinCeiling(
           wholeAgent ? allowedNetwork : network.filter((request) => !directNetwork.has(request)),
-          wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
+          wholeAgent ? agentCeiling : ceiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
           sandbox: delivery.sandbox,
@@ -1335,6 +1335,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         namespaceId: input.namespaceId,
       };
       await dependencies.authority.authorize(principalId, "deploy", target);
+      await state.installations.holdSandboxNetworkPolicyCeiling("shared");
       const namespace = await lockNamespace(state, input.namespaceId);
       if (repository?.live) {
         await dependencies.repositoryPolicy.lockLiveReview(
@@ -1796,7 +1797,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           lockedAgent.id,
           resolvedRepositoryCredentials,
         );
-      let stagedRepository: Parameters<typeof admitCredentialPolicy>[5];
+      let stagedRepository: Parameters<typeof admitCredentialPolicy>[6];
       if (stagedRepositorySource) {
         if (
           !admittedRepository?.stagedAdmission ||
@@ -1864,6 +1865,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               admittedSources.descriptions,
               admittedSources.templates,
               policy?.additions ?? [],
+              await dependencies.sandboxNetworkPolicyCeiling(),
               stagedRepository,
               admittedSources.directBindings,
               reservedEnvironments,

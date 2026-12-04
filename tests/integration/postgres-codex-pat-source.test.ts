@@ -139,6 +139,14 @@ test(
     native.registerDriver(tokenService);
     native.selectDriver("token_service", tokenService.id);
     installSelectedSandboxDrivers(native, runtime);
+    // Bootstrap saved an empty ceiling. Only an authorized owner update can
+    // delegate these routes; a later controller's startup seed preserves saved state.
+    const ceiling = await native.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await native.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      grants,
+    );
     assert.ok(runtime.pluginDrivers);
     native.installPluginDrivers(runtime.pluginDrivers);
     const app = createApp(native);

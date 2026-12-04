@@ -1616,6 +1616,15 @@ test(
       await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
       instanceId,
     );
+    // The earlier API fixture seeded empty state. Only this explicit authorized
+    // owner update delegates the declared model and Plugin routes, including automatic
+    // preset requests; restarting with a seed preserves the earlier saved state.
+    const ceiling = await nativeController.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await nativeController.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
     assert.equal(nativeController.selectedDriver("credential_proxy_delivery"), proxy);
     const pluginDriver = new OCCPluginDriver();
     nativeController.installPluginDrivers([pluginDriver]);
@@ -4446,6 +4455,27 @@ test(
         }
 
         const defaultOpenShellController = buildStagedController({});
+        // This fixture already has saved rules. Delegate these API routes explicitly;
+        // another controller's startup seed cannot replace the saved ceiling.
+        const directCeiling =
+          await defaultOpenShellController.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+        await defaultOpenShellController.updateInstallationSandboxNetworkPolicyCeiling(
+          principal.id,
+          directCeiling.version,
+          directInstallation.sandboxNetworkPolicyCeiling,
+        );
+        sub.after(async () => {
+          // Restore the parent fixture's model routes for the following scenarios.
+          const current =
+            await defaultOpenShellController.getInstallationSandboxNetworkPolicyCeiling(
+              principal.id,
+            );
+          await defaultOpenShellController.updateInstallationSandboxNetworkPolicyCeiling(
+            principal.id,
+            current.version,
+            directCeiling.rules,
+          );
+        });
         assert.equal(
           await defaultOpenShellController.activateTokenServiceInstance(owner.id, storeIdentity),
           instanceId,

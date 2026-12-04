@@ -27,18 +27,7 @@ operator procedure.
 The Console saves a draft for managed credentials and per-repository Git access.
 
 ```mermaid
----
-config:
-  htmlLabels: true
-  theme: base
-  themeVariables:
-    fontSize: 15px
-    lineColor: "#747e89"
-  flowchart:
-    nodeSpacing: 24
-    rankSpacing: 32
----
-flowchart TB
+graph TD
   Form["<b>Create Agent</b><br/>Model, Plugins, Git"] --> Gate{"<b>Check selections</b>"}
   Gate -->|Required Git missing| Refused["<b>Explain missing access</b>"]
   Gate -->|Enroll a model Source| Source["<b>TokenService</b><br/>Enroll credential"]
