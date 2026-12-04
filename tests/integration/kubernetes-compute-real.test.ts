@@ -114,7 +114,9 @@ type RuntimeImagesResponse = Static<typeof AgentRuntimeImagesResponse>;
 type CreateNamespaceBody = Static<typeof CreateNamespaceBodySchema>;
 type ApiEnvelope<T extends { data: unknown }> =
   (T & { error?: never }) | (ErrorResponse & { data?: never });
-type ApiResult<T extends { data: unknown }> = { status: number } & ApiEnvelope<T>;
+type ApiResult<T extends { data: unknown }> = { status: number } & (
+  ApiEnvelope<T> | { data?: never; error?: never; meta?: never }
+);
 type RequestOptions = {
   session?: false | string | { cookie: string; origin: string };
   headers?: Record<string, string>;
@@ -436,7 +438,8 @@ test(
         },
         ...(payload === undefined ? {} : { payload }),
       });
-      return { status: response.statusCode, ...response.json<ApiEnvelope<T>>() };
+      const envelope = response.body.length === 0 ? {} : response.json<ApiEnvelope<T>>();
+      return { status: response.statusCode, ...envelope };
     }
 
     async function startWorker({ convergenceTimeoutMs }: { convergenceTimeoutMs?: number } = {}) {
@@ -626,6 +629,7 @@ test(
 
     // Static retirement must erase the usable value even while Kubernetes holds the object.
     const sourceCollection = `/namespaces/${primaryNamespaceId}/credential-sources`;
+    sourcesRetired = false;
     const registered = await request<CredentialSourceResponse>("POST", sourceCollection, {
       name: "held Source deletion",
       type: "static",
@@ -988,8 +992,6 @@ test(
 
     const first = await createAgent(primaryNamespaceId, "first");
     const second = await createAgent(primaryNamespaceId, "second");
-    // Keep custody until both the Gateway and Embedded model Sources are gone.
-    sourcesRetired = false;
     const boundSecretAgent = await createAgent(primaryNamespaceId, "bound-secret", {
       boundSecret: true,
     });
