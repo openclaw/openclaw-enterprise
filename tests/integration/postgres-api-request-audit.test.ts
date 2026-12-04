@@ -844,13 +844,24 @@ test(
       assert.equal(faulted.auditDelivery.health().lostContentItems, 0);
 
       await withPool(migrationUrl, async (migrator: Pool) => {
+        async function withUsageLock(run: (holder: number) => Promise<void>) {
+          const lock = await migrator.connect();
+          try {
+            await lock.query("BEGIN");
+            await lock.query("LOCK TABLE occ.audit_content_usage IN SHARE MODE");
+            const pid = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+            await run(pid);
+          } finally {
+            try {
+              await lock.query("ROLLBACK");
+            } finally {
+              lock.release();
+            }
+          }
+        }
         // Bring both inserts to the same quota update before releasing either.
-        const lock = await migrator.connect();
         const ids = [replayed];
-        try {
-          await lock.query("BEGIN");
-          await lock.query("LOCK TABLE occ.audit_content_usage IN SHARE MODE");
-          const pid = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        await withUsageLock(async (pid) => {
           ids.push(send(faulted), send(second));
           await waitForLockWaiter(pool, pid, "both protected writers at capacity reservation", {
             count: 2,
@@ -861,13 +872,7 @@ test(
               .statusCode,
             200,
           );
-        } finally {
-          try {
-            await lock.query("ROLLBACK");
-          } finally {
-            lock.release();
-          }
-        }
+        });
         await settle();
         const records = await pool.query(
           `SELECT e.id, d.original_status, p.stored_bytes
@@ -901,7 +906,25 @@ test(
         );
         const expire = async () =>
           (await pool.query("SELECT occ.expire_audit_content(1) AS n")).rows[0]?.n;
-        assert.deepEqual(await Promise.all([expire(), expire()]), [1, 1]);
+        // Both jobs must have selected a different expired item before either can release bytes.
+        const removals: Promise<number>[] = [];
+        try {
+          await withUsageLock(async (pid) => {
+            removals.push(expire(), expire());
+            await Promise.race([
+              waitForLockWaiter(pool, pid, "both expiry jobs at capacity release", {
+                count: 2,
+                queryLike: "SELECT occ.expire_audit_content%",
+              }),
+              Promise.race(removals).then(() =>
+                assert.fail("expiry finished before the usage lock was released"),
+              ),
+            ]);
+          });
+          assert.deepEqual(await Promise.all(removals), [1, 1]);
+        } finally {
+          await Promise.allSettled(removals);
+        }
         assert.equal(await expire(), 0);
         assert.equal(await used(), 0);
         const retained = await pool.query(
