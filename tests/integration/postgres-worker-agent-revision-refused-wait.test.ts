@@ -623,7 +623,10 @@ async function refusedStopRestarts(
     await stopped;
     if (restart === "lost") {
       // The next controller's recovery, run here so status shows it before the next claim.
-      const recovery = new fixture.PostgresWorkQueue(fixture.observerPool, { maxAttempts: 2 });
+      const recovery = new fixture.PostgresWorkQueue(fixture.observerPool, {
+        observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
+        maxAttempts: 2,
+      });
       assert.equal((await recovery.recoverStale()).recovered, 1);
       const status = await fixture.deploymentStatus(owner, candidate);
       assert.ok(status.progress?.lastAttempt);
@@ -662,6 +665,7 @@ async function refusedStopRestarts(
     refusedStopWaits(events, candidate).map(({ cause }: WorkerEvent) => cause),
     restart === "lost" ? ["Error"] : Array.from({ length: restarts }, () => "WorkerStopping"),
   );
+  await fixture.waitForAudit();
   const evidence = await fixture.observerPool.query(
     `SELECT details->>'reasonCode' AS code, details->>'refusal' AS refusal FROM occ.audit_events
      WHERE details->>'workId' = $1 AND details->>'reasonCode' IN ('LEASE_EXPIRED',

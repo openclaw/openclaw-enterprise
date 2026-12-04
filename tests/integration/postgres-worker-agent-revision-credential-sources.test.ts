@@ -929,6 +929,7 @@ cases.revisionTest(
     const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
     await fixture.work(work, "failed_permanent");
     assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, "AUTHORIZATION_DENIED");
+    await fixture.waitForAudit();
     const audit = await fixture.observerPool.query(
       `SELECT actor_id, details->'__occAuditMetadata'->'authorization' AS authorization,
               details - '__occAuditMetadata' AS details
@@ -1151,6 +1152,7 @@ cases.revisionTest(
       "the refused candidate's staged credential must be removed",
     );
     assert.deepEqual(core.secrets.get(custodyKey), custody, "the Source owner retains custody");
+    await fixture.waitForAudit();
     const denial = await fixture.observerPool.query(
       `SELECT actor_id, details->'__occAuditMetadata'->'authorization' AS authorization,
               details - '__occAuditMetadata' AS details
@@ -2486,6 +2488,7 @@ cases.revisionTest(
           },
           { namespaceId, credentialSourceId: source.id, code },
         );
+        await fixture.waitForAudit();
         const audit = await fixture.observerPool.query(
           `SELECT outcome,details->>'agentId' AS agent_id,
                   details->'__occAuditMetadata'->>'reasonCode' AS reason_code,
@@ -2531,6 +2534,7 @@ cases.revisionTest(
         message: `Agent ${owner.id} cannot use one of its bound CredentialSources. Ask an Installation administrator to grant its service principal credential_source:operate, then retry credential delivery.`,
       });
       assert.equal(allDenied.body.includes(source.id), false);
+      await fixture.waitForAudit();
       const denialAudit = await fixture.observerPool.query(
         `SELECT details->'__occAuditMetadata'->>'decisionReason' AS decision_reason
          FROM occ.audit_events WHERE namespace_id=$1 AND action='openclaw.agents.credentials.push'
@@ -2844,6 +2848,7 @@ cases.revisionTest(
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
     assert.equal(activations, 0);
     assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, "AUTHORIZATION_DENIED");
+    await fixture.waitForAudit();
     const audit = await fixture.observerPool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND kind='authorization_denial'`,

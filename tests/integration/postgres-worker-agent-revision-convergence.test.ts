@@ -66,6 +66,7 @@ type ConvergenceFixture = Pick<
   | "stop"
   | "work"
   | "workResult"
+  | "waitForAudit"
 > & {
   activePointer(owner: AgentIdentity): Promise<QueryResult<ActiveRevisionRow>>;
   deploymentStatus(
@@ -165,7 +166,9 @@ revisionTest(
   "deployment progress distinguishes deferred work and isolates each work item's evidence",
   async (fixture) => {
     const { owner, candidate } = await fixture.admitInitialRevision("deployment-progress");
-    const queue = new fixture.PostgresWorkQueue(fixture.observerPool);
+    const queue = new fixture.PostgresWorkQueue(fixture.observerPool, {
+      observeAudit: (observation) => fixture.state.observeWorkAudit(observation),
+    });
     const readStatus = () => fixture.deploymentStatus(owner, candidate);
 
     const initial = await readStatus();
@@ -173,14 +176,16 @@ revisionTest(
     assert.ok(initial.progress);
     assert.equal(initial.progress.lastAttempt, null);
 
-    const evidenceCodes = async () =>
-      (
+    const evidenceCodes = async () => {
+      await fixture.waitForAudit();
+      return (
         await fixture.observerPool.query<{ code: string | null }, [string]>(
           `SELECT details->>'reasonCode' AS code FROM occ.audit_events
            WHERE details->>'workId' = $1 AND action = 'reconcile' ORDER BY occurred_at, id`,
           [candidate.idempotencyKey],
         )
       ).rows.map(({ code }) => code);
+    };
     const makeDue = () => makeWorkDue(fixture.observerPool, candidate.idempotencyKey);
 
     // A normal pending observation restores the failure budget to zero. It must
@@ -504,6 +509,7 @@ revisionTest(
 
     // The pending state is durable and attributable, but seven identical deferrals are one
     // state transition: the audit log records it once, then the activation.
+    await fixture.waitForAudit();
     const evidence = await fixture.observerPool.query<
       { outcome: string; reason_code: string | null },
       [string]
@@ -722,6 +728,7 @@ revisionTest(
     const failed = await fixture.work(candidate, "failed_permanent");
     assert.equal(failed.attempt_count, 1);
     assert.equal(await activeRevisionId(fixture, owner), null);
+    await fixture.waitForAudit();
     const evidence = await fixture.observerPool.query<{ reason: string }, [string]>(
       `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
        WHERE resource_id = $1 AND details->>'reasonCode' = 'CONVERGENCE_DEADLINE_EXCEEDED'`,
