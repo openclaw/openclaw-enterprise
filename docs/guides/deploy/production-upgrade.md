@@ -203,10 +203,10 @@ Never overwrite a different ID; reconcile cluster and bootstrap records.
 ## Rehearse before the maintenance window
 
 Add `--preflight-only --evidence-dir "${UPGRADE_EVIDENCE}-preflight"` to either
-upgrade command. Preflight checks inputs, image pairs, Helm server dry run,
+command. Preflight checks inputs, image pairs, Helm server dry run,
 Certificate admission, startup and migration compatibility while writers run.
-The migration Job uses the candidate image and the initializer's credential
-and CA. Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
+Candidate migration Jobs use the initializer's credential and CA.
+Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
 checks Installation identity with `--check-for-installation`. Both allow
 recognized pending history. The separate Helm hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
@@ -214,10 +214,11 @@ Pods disappear before Secrets and NetworkPolicies.
 
 Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
 Missing or unknown restart assessments prevent startup and migration checks.
-With only `original-worker-required` blockers, successful checks and cleanup still
-leave the upgrade blocked (exit 1).
+`original-worker-required` still blocks after successful checks and cleanup (exit 1).
+Settle Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
 
-Stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
+Active Agents retaining revisions after a Stop request block both upgrades at
+preflight and before writer shutdown. Await cleanup or resolve failed Stops.
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
