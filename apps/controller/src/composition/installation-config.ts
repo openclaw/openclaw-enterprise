@@ -1478,19 +1478,23 @@ async function composeInstallationConfiguration(
           "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
         );
       }
+      const openShellGitHubApi = () =>
+        tokenServiceId === "occ" &&
+        sandboxDriver instanceof OpenShellSandboxDriver &&
+        stagedOpenShellGit &&
+        credentialDeliveryRegistration !== undefined;
       repositoryRuntime = composeLiveRepositoryPolicy(
         {
           backend: repositoryBackend,
           selection: repoSelection,
         },
         () =>
-          tokenServiceId === "occ" &&
-          ((sandboxDriver instanceof OpenShellSandboxDriver &&
-            stagedOpenShellGit &&
-            credentialDeliveryRegistration !== undefined) ||
-            (sandboxDriver instanceof StrandsBoxSandboxDriver &&
-              sandboxDriver.agentModelGrant?.allowRepositoryAccess === true &&
-              hasGitHubApiEndpoint(sandboxDriver))),
+          openShellGitHubApi() ||
+          (tokenServiceId === "occ" &&
+            sandboxDriver instanceof StrandsBoxSandboxDriver &&
+            sandboxDriver.agentModelGrant?.allowRepositoryAccess === true &&
+            hasGitHubApiEndpoint(sandboxDriver)),
+        openShellGitHubApi,
       );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
