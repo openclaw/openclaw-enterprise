@@ -76,14 +76,21 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
   readonly capability = "repo" as const;
   readonly implementation = "github";
   readonly id: string;
-  readonly #registry: GitHubRepositoryRegistry;
+  readonly #configured: GitHubRepositoryRegistry | undefined;
+  get registry(): GitHubRepositoryRegistry {
+    if (!this.#configured) {
+      throw new ScopeViolationError("Select a GitHub App Client and installation.");
+    }
+    return this.#configured;
+  }
   readonly #duration: number;
   constructor(
     owner: { readonly driverId: string; readonly backendId: string },
-    registry: GitHubRepositoryRegistry,
+    registry: GitHubRepositoryRegistry | undefined,
     options: {
       readonly sessionDurationSeconds: number;
       readonly allowNameOnlyNativeRepositories?: boolean;
+      readonly live?: boolean;
     },
   ) {
     const { driverId: id, backendId } = owner;
@@ -94,11 +101,11 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
     if (typeof backendId !== "string") {
       throw new Error("The GitHub repository policy must declare its owning Backend.");
     }
-    this.#registry = validateGitHubRepositoryRegistry(registry, backendId, options);
+    this.#configured = registry && validateGitHubRepositoryRegistry(registry, backendId, options);
     if (
       !Number.isSafeInteger(options.sessionDurationSeconds) ||
       options.sessionDurationSeconds < 1 ||
-      options.sessionDurationSeconds > registry.maximumDurationSeconds
+      (registry !== undefined && options.sessionDurationSeconds > registry.maximumDurationSeconds)
     ) {
       throw new Error("Repository credential session duration exceeds the registry policy.");
     }
@@ -111,7 +118,7 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
   /** Provider catalog shared by the Installation picker and the legacy Driver adapter. */
   async listCatalog(input: { readonly namespaceId: string }): Promise<RepositoryOptions> {
     const options: RepositoryOption[] = [];
-    this.#registry.repositories.forEach((repository) => {
+    this.registry.repositories.forEach((repository) => {
       const policy = repository.namespaces.find(
         (candidate) => candidate.namespaceId === input.namespaceId,
       );
@@ -127,7 +134,7 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
         }),
       );
     });
-    const installation = this.#registry.installationAccess;
+    const installation = this.registry.installationAccess;
     if (installation?.namespaces.some((policy) => policy.namespaceId === input.namespaceId)) {
       options.push(
         Object.freeze({
@@ -145,14 +152,14 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
     readonly namespaceId: string;
     readonly grant: RepositoryNetworkGrant;
   }): boolean {
-    return allowsGitHubRepositoryNetworkGrant(this.#registry, input);
+    return allowsGitHubRepositoryNetworkGrant(this.registry, input);
   }
 
   standingApprovalScope(input: {
     namespaceId: string;
     binding: import("@openclaw-enterprise/contracts").AdmittedRepositoryBinding;
   }): import("@openclaw-enterprise/contracts").RepositoryApprovalScope | undefined {
-    return resolveGitHubStandingApprovalScope(this.#registry, input);
+    return resolveGitHubStandingApprovalScope(this.registry, input);
   }
 
   allowsStandingApproval(input: {
@@ -185,14 +192,14 @@ export class GitHubRepositoryPolicy implements RepositoryPolicyDriver {
       }
       const bindings = Object.freeze(
         input.bindings.map((entry) =>
-          resolveGitHubRepositoryBinding(this.#registry, {
+          resolveGitHubRepositoryBinding(this.registry, {
             ...entry,
             namespaceId: input.namespaceId,
           }),
         ),
       );
       const selected = bindings.some((binding) => binding.profile === "github-repository")
-        ? resolveSelectedRepositoryScope(this.#registry, input.namespaceId, bindings)
+        ? resolveSelectedRepositoryScope(this.registry, input.namespaceId, bindings)
         : undefined;
       const selectedGrants = selected && selectedRepositoryGitNetworkGrants(selected);
       return Object.freeze({

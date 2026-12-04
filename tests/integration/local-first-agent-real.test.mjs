@@ -40,7 +40,7 @@ import {
   assertNativeWorkerProofInController,
   nativeFirstAgentProofTimeout,
 } from "../helpers/local-first-agent-native.mjs";
-import { localOpenShellGatewayIdentity } from "../helpers/local-openshell-gateway.mjs";
+import { localOpenShellGatewayIdentity } from "../helpers/local-openshell-gateway.ts";
 import {
   localFirstAgentStack,
   ownFirstAgentWork,

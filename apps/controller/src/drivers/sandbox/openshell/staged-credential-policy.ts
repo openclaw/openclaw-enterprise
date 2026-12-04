@@ -1,11 +1,18 @@
-import type { AgentRevision, SandboxPolicySnapshot } from "@openclaw-enterprise/contracts";
+import {
+  validRequestPath,
+  type AgentRevision,
+  type SandboxPolicySnapshot,
+} from "@openclaw-enterprise/contracts";
+import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
   openShellCredentialPathsOverlap,
-  openShellHostedPluginMethodLimits,
+  openShellCredentialMethodLimits,
+  openShellNetworksOverlappingCredentialPath,
+  type OpenShellCredentialRoute,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
 } from "./credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "./git-network-policy.ts";
@@ -205,7 +212,7 @@ export function stagedCredentialPolicies(
           ...("provider" in route && route.protocol === "mcp" ? { mcp: route.mcp } : {}),
           enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
           rules: route.rules,
-          ...("provider" in route ? openShellHostedPluginMethodLimits(route) : {}),
+          ...("provider" in route ? openShellCredentialMethodLimits(route) : {}),
           // OpenShell treats HEAD as a GET match unless an explicit deny takes precedence.
           ...(metadata ? { deny_rules: [{ method: "HEAD", path: route.path }] } : {}),
           ...("provider" in route ? { credential_binding: { provider: route.provider } } : {}),
@@ -222,4 +229,94 @@ export function stagedCredentialPolicies(
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
   };
+}
+
+/** Withdraw only the selected binding. Never restore a route already removed by another withdrawal. */
+export function reduceStagedCredentialPolicy(
+  admitted: Readonly<Record<string, unknown>>,
+  current: Readonly<Record<string, unknown>>,
+  routes: readonly OpenShellCredentialRoute[],
+  bindingRef: string,
+) {
+  const networks = asRecord(admitted.network_policies);
+  const loaded = asRecord(current.network_policies);
+  if (!networks || !loaded) {
+    throw new SandboxNetworkPolicyConflictError(
+      "The current staged Sandbox policy is unavailable.",
+    );
+  }
+  const expected = { ...networks };
+  const remaining = { ...networks };
+  const matched = new Set<OpenShellCredentialRoute>();
+  const retained: OpenShellCredentialRoute[] = [];
+  for (const [name, value] of Object.entries(networks)) {
+    const rule = asRecord(value);
+    const endpoints = rule?.endpoints;
+    if (!Array.isArray(endpoints) || endpoints.length !== 1) {
+      continue;
+    }
+    const endpoint = asRecord(endpoints[0]);
+    const provider = asRecord(endpoint?.credential_binding)?.provider;
+    const route = routes.find(
+      (candidate) =>
+        candidate.provider === provider &&
+        candidate.endpointPath === endpoint?.path &&
+        candidate.host === endpoint?.host &&
+        sameOpenShellPolicy(rule?.binaries, [{ path: candidate.binary }]) &&
+        sameOpenShellPolicy(endpoint?.ports, [candidate.port]),
+    );
+    if (!route) {
+      continue;
+    }
+    if (matched.has(route)) {
+      throw new SandboxNetworkPolicyConflictError("A staged credential route is duplicated.");
+    }
+    matched.add(route);
+    if (!Object.hasOwn(loaded, name)) {
+      delete expected[name];
+      delete remaining[name];
+      continue;
+    }
+
+    // Earlier Plugin reads used literal paths and lacked the HEAD denial. Accept
+    // that exact shape only for withdrawal. Write the stricter rule if it stays.
+    if (
+      route.binding.consumer.kind === "plugin" &&
+      validRequestPath(route.endpointPath, false) &&
+      sameOpenShellPolicy(endpoint?.deny_rules, [{ method: "HEAD", path: route.endpointPath }])
+    ) {
+      const previous = { ...rule, endpoints: [{ ...endpoint, deny_rules: undefined }] };
+      if (sameOpenShellPolicy(loaded[name], previous)) {
+        expected[name] = previous;
+      }
+    }
+    if (route.binding.bindingRef === bindingRef) {
+      delete remaining[name];
+    } else {
+      retained.push(route);
+    }
+  }
+  const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
+  if (
+    matched.size !== routes.length ||
+    selected.length === 0 ||
+    !sameOpenShellPolicy(current, { ...admitted, network_policies: expected })
+  ) {
+    throw new SandboxNetworkPolicyConflictError(
+      "The current Sandbox policy differs from the admitted credential routes.",
+    );
+  }
+  const overlapsSelected = (policies: Record<string, unknown>) =>
+    selected.some((route) =>
+      openShellNetworkRouteMayOverlap(
+        openShellNetworksOverlappingCredentialPath(policies, route.path),
+        route,
+      ),
+    );
+  if (overlapsSelected(remaining)) {
+    throw new SandboxNetworkPolicyConflictError(
+      "The reduced Sandbox policy still permits the selected credential path.",
+    );
+  }
+  return { reduced: { ...admitted, network_policies: remaining }, retained, overlapsSelected };
 }

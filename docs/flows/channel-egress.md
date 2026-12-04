@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-11-21
-last_updated_session: authoring-run/b9e0b8fc-0057-44bd-b184-c3de7be3267b
+updated: 2026-12-04
+last_updated_session: authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f
 ---
 
 # Channel egress flow
@@ -158,8 +158,10 @@ evidence, denied reads, an unsupported CLI, or a receipt with different Namespac
 Agent or revision IDs refuses the pass before another Stop. The receipt contains
 those IDs and `canRetainHarnessOverrides: true`, without override values.
 Before Stop, the helper also reads each Agent and its current Configuration through
-the OCC CLI. It refuses the pass if enabled Slack settings reference a binding
-whose source is a public Namespace Secret. It reads no credential values.
+the OCC CLI. For enabled Slack and its active accounts, it refuses a policy
+reference where the destination requires a literal user or channel ID. It also
+refuses a Slack credential bound to a public Namespace Secret. The helper reads
+the settings and binding references without reading credential values.
 
 Each Stop still compares the original active revision. Completion requires the
 Agent to be stopped with no active revision. `stopped_inventory` checks the
@@ -299,6 +301,9 @@ and remaining acceptance evidence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+- 2026-11-26 17:37: Refuse legacy Slack policy references before stopping Agents for the one-off channel transition (authoring-run/a45d74f8-81b7-44d8-af7a-db566e79ea5f - 972a2335)
 
 - 2026-11-23 16:55: Check the original revision again before recording each one-off Deploy as sending.
 

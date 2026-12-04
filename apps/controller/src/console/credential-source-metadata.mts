@@ -1,4 +1,5 @@
 import type {
+  CredentialSource,
   CredentialSourceReference,
   CredentialSourceState,
 } from "@openclaw-enterprise/contracts";
@@ -8,7 +9,7 @@ export type CredentialSourceSummary = {
   id: string;
   namespaceId: string;
   name: string;
-  type: "static" | "oauth2-refresh-token" | "github-app-installation";
+  type: CredentialSource["type"];
   state: CredentialSourceState;
   createdAt: string;
   ref: CredentialSourceReference;

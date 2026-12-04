@@ -104,7 +104,7 @@ test("OpenClaw refuses malformed or disabled credential selections", () => {
   }
 });
 
-test("Google deployment describes only exact reviewed credential requests", async () => {
+test("Google deployment grants the Gmail messages subtree only for GET", async () => {
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
@@ -143,24 +143,16 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     ),
   );
 
-  // A broadly configured Template must not turn an unreviewed Gmail route into an injection rule.
-  assert.ok(
-    gmail.some(
-      ({ match }) =>
-        match.binary === "/usr/local/lib/oce/plugins/google/bin/gog" &&
-        match.requestPolicy?.type === "http" &&
-        match.requestPolicy.method === "GET" &&
-        match.requestPolicy.path === "/gmail/v1/users/me/messages",
-    ),
-  );
   assert.deepEqual(
-    gmail.flatMap(({ match }) =>
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.path === "/gmail/v1/users/me/messages"
-        ? [match.requestPolicy.method]
-        : [],
-    ),
-    ["GET"],
+    rules.filter(({ match }) => match.requestPolicy?.path.includes("*")).map(({ match }) => match),
+    [
+      {
+        binary: "/usr/local/lib/oce/plugins/google/bin/gog",
+        host: "gmail.googleapis.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages/**" },
+      },
+    ],
   );
   assert.ok(
     gmail.some(
@@ -175,7 +167,7 @@ test("Google deployment describes only exact reviewed credential requests", asyn
       ({ match }) =>
         match.binary === "/usr/local/lib/oce/plugins/google/bin/gog" &&
         match.requestPolicy?.type === "http" &&
-        !match.requestPolicy.path.includes("*") &&
+        !match.requestPolicy.path.includes("{") &&
         match.requestPolicy.path !== "/gmail/v1/users/me/not-a-google-operation",
     ),
   );
@@ -396,6 +388,25 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     {
       endpoint: "https://mcp.slack.com/mcp",
     },
+  );
+
+  // The collection has a reviewed GET. Its separate send operation lives on another path.
+  const writeOnly = new Map(templates);
+  writeOnly.set(google.id, {
+    ...googleTemplate,
+    destinations: [
+      {
+        host: "gmail.googleapis.com",
+        port: 443,
+        path: "/gmail/v1/users/me/messages",
+        methods: ["POST"],
+      },
+    ],
+  });
+  assert.deepEqual(
+    driver.credentials.choices([google], writeOnly).find(({ pluginId }) => pluginId === googleId)
+      ?.sources,
+    [],
   );
 
   // A valid Source cannot be substituted across a reviewed issuer or protected MCP resource.

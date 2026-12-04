@@ -97,13 +97,15 @@ type StartupScenario =
   | "worker-timeout"
   | "api-unauthorized"
   | "api-mismatch"
-  | "postgres-volume-exists";
+  | "postgres-volume-exists"
+  | "invalid-compose-yaml";
 interface FixtureOptions {
   engine?: ContainerEngine;
   scenario?: StartupScenario;
   dockerAlias?: boolean;
   podmanDockerApi?: boolean;
   podmanJsonConfig?: boolean;
+  podmanYamlConfig?: boolean;
   podmanSocketMissing?: boolean;
   dockerPlatformName?: string;
   macosPodmanMachine?: "rootful" | "rootless";
@@ -182,7 +184,9 @@ function engineCommand(
       }
       return index === 0 || values[index - 1] !== "--format";
     });
-    if (format === "json") {
+    const emitYaml =
+      engine === "podman" && options.podmanYamlConfig === true && !args.includes("--quiet");
+    if (format === "json" && !emitYaml) {
       composeArgs.push("--format", "json");
     }
     const assignments = [
@@ -199,7 +203,7 @@ function engineCommand(
     // Clear fake Podman provider/connection overrides so a podman-backed host `docker compose`
     // renders configuration directly instead of recursing into the fixture shim.
     const clearProvider = "unset PODMAN_COMPOSE_PROVIDER CONTAINER_CONNECTION CONTAINER_HOST; ";
-    if (format === "json") {
+    if (format === "json" || emitYaml) {
       return `${clearProvider}${enter}${assignments} exec ${compose}`;
     }
     if (!env.DEV_UP_REAL_YQ) {
@@ -309,6 +313,10 @@ function engineCommand(
   if (command === "config") {
     if (engine === "podman" && args.includes("--format") && !podmanJsonConfig) {
       exit(2, "podman-compose: error: unrecognized arguments: --format json");
+    }
+    if (engine === "podman" && scenario === "invalid-compose-yaml" && !args.includes("--quiet")) {
+      stdout("services:\n  controller: [unclosed\n");
+      exit(0);
     }
     return delegateComposeConfig();
   }
@@ -721,14 +729,6 @@ function fakeCommand(fake: FakeState, invocation: Invocation, io: CommandRequest
     if (command === "occ") {
       return projectOccCommand(fake, invocation, output);
     }
-    if (command === "yq") {
-      if (invocation.args.includes("--version")) {
-        output.stdout("yq version v4.53.6\n");
-      } else {
-        output.stdout(await output.readInput());
-      }
-      return;
-    }
     if (command === "uname") {
       output.stdout(`${fake.options.macosPodmanMachine === undefined ? "Linux" : "Darwin"}\n`);
       return;
@@ -817,7 +817,6 @@ async function createFixture(t: TestContext, options: FixtureOptions = {}) {
       assert.ok(target, `${command} must be available for the isolated Podman fixture`);
       await symlink(target, join(bin, command));
     }
-    await writeFakeCommand(fake, join(bin, "yq"), "yq");
   }
 
   await writeFakeCommand(fake, join(bin, engine), engine);
