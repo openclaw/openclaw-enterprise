@@ -1,6 +1,10 @@
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
-import { AuditEventFactory } from "@openclaw-enterprise/audit";
+import {
+  AuditEventFactory,
+  BackgroundAuditDelivery,
+  type BackgroundAuditDeliveryOptions,
+} from "@openclaw-enterprise/audit";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
@@ -186,6 +190,7 @@ import {
   repositoryCleanupSql,
   type PostgresQueryClient,
   type PostgresWorkQueueOptions,
+  type WorkAuditObservation,
 } from "./postgres-work-queue.ts";
 import { beginProvisioningEffectProgress } from "../provisioning-effects.ts";
 
@@ -248,6 +253,9 @@ export interface PostgresPlatformStateOptions {
   readonly workQueue?: PostgresWorkQueueOptions;
   /** Server-side deadline for statements in standalone audit writes. */
   readonly auditWriteTimeoutMs?: number;
+  readonly auditDelivery?: Omit<BackgroundAuditDeliveryOptions, "write">;
+  /** An isolated one-connection pool prevents an unhealthy writer from consuming business connections. */
+  readonly auditPool?: PostgresPool;
 }
 
 export interface PersistedNativeIAMPrincipalSeed {
@@ -313,6 +321,8 @@ interface TransactionContext {
   statements: number;
   /** The policy this unit last read, with the statement count of the read that produced it. */
   nativeIAM: { readonly state: PersistedNativeIAMState; readonly statement: number } | undefined;
+  readonly auditEvents: AuditEvent[];
+  auditBytes: number;
 }
 
 type TransactionWork<T> =
@@ -1565,21 +1575,29 @@ async function appendAuditRows(client: PostgresQueryClient, events: readonly Aud
 
 const receiptAuditFactory = new AuditEventFactory();
 
-// Called by the receipt owner inside the transaction that authorizes its send.
-export async function appendReceiptAuthorization(
-  client: PostgresQueryClient,
-  scope: { installationId: string; namespaceId: string; agentId: string; revisionId: string },
-  receipt:
-    | { policy: "repository_send"; receiptId: string; operationId?: string }
-    | {
-        policy: "egress_send";
-        senderId: string;
-        senderGeneration: number;
-        instanceId: string;
-        useId: string;
-        attemptId: string;
-      },
-) {
+export type ReceiptAuditScope = {
+  installationId: string;
+  namespaceId: string;
+  agentId: string;
+  revisionId: string;
+};
+export type ReceiptAuditDetails =
+  | { policy: "repository_send"; receiptId: string; operationId?: string }
+  | {
+      policy: "egress_send";
+      senderId: string;
+      senderGeneration: number;
+      instanceId: string;
+      useId: string;
+      attemptId: string;
+    };
+export type ReceiptAuditObserver = (scope: ReceiptAuditScope, receipt: ReceiptAuditDetails) => void;
+
+/** Build an observation after the receipt owner has authorized the send. */
+function receiptAuthorizationEvent(
+  scope: ReceiptAuditScope,
+  receipt: ReceiptAuditDetails,
+): AuditEvent | undefined {
   const action = "openclaw.runtime.policy.decided";
   const projection = projectRuntimeAgentAuditDetails(action, {
     ...receipt,
@@ -1588,15 +1606,9 @@ export async function appendReceiptAuthorization(
     agentRevisionId: scope.revisionId,
   });
   if (!projection) {
-    throw new ScopeViolationError("Invalid audit receipt reference.");
+    return undefined;
   }
-  const installation = await client.query("SELECT id FROM occ.installation WHERE id = $1", [
-    scope.installationId,
-  ]);
-  if (installation.rowCount !== 1) {
-    throw new ScopeViolationError("The audit event Installation does not match.");
-  }
-  const event = receiptAuditFactory.create({
+  return receiptAuditFactory.create({
     installationId: scope.installationId,
     namespaceId: scope.namespaceId,
     resource: { kind: "agent", id: scope.agentId, namespaceId: scope.namespaceId },
@@ -1606,10 +1618,6 @@ export async function appendReceiptAuthorization(
     outcome: "success",
     details: projection.details,
   });
-  if (!isDeepStrictEqual(event.details, projection.details)) {
-    throw new ScopeViolationError("Invalid audit receipt reference.");
-  }
-  await appendAuditRow(client, event);
 }
 
 function auditFromRow(row: PostgresRow, installationId: string): Readonly<AuditEvent> {
@@ -1915,43 +1923,63 @@ interface GatewayRuntimeReplayScope {
 
 export class PostgresPlatformState implements PlatformStateStore {
   readonly auditSink: PlatformAuditSink;
+  readonly auditDelivery: BackgroundAuditDelivery;
   private readonly pool: PostgresPool;
+  private readonly auditPool: PostgresPool;
   private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
     PostgresPlatformStateOptions["preparedTokenProof"]
   >;
+  private knownInstallationId: string | undefined;
   private bootstrapNativeIAM: PersistedNativeIAMState | undefined;
   private readonly contexts = new WeakMap<PlatformUnitOfWork, TransactionContext>();
   private readonly currentTransaction = new AsyncLocalStorage<TransactionContext>();
 
   constructor(pool: PostgresPool, options: PostgresPlatformStateOptions = {}) {
     this.pool = pool;
+    this.auditPool = options.auditPool ?? pool;
     this.preparedTokenProof =
       options.preparedTokenProof ?? (() => ({ current: async () => false }));
     this.auditReceiptAuthorizations = options.auditReceiptAuthorizations === true;
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
-    this.auditSink = {
-      append: async (event) =>
-        this.execute({
-          mode: "write",
-          work: async (state, context) => {
-            if (auditWriteTimeoutMs !== undefined) {
-              // A local setting leaves other transactions on the pooled connection unaffected.
-              await capLocalTimeoutsMs(
-                (statement, parameters) => context.client.query(statement, parameters),
-                [
-                  ["statement_timeout", auditWriteTimeoutMs],
-                  ["lock_timeout", auditWriteTimeoutMs],
-                ],
-              );
-            }
-            await state.audit.append(event);
-          },
-        }),
-    };
+    this.auditDelivery = new BackgroundAuditDelivery({
+      ...options.auditDelivery,
+      write: async (event) => {
+        const client = await this.auditPool.connect();
+        let discard = false;
+        try {
+          await client.query("BEGIN");
+          await capLocalTimeoutsMs(
+            (statement, parameters) => client.query(statement, parameters),
+            [
+              ["statement_timeout", auditWriteTimeoutMs ?? 2_000],
+              ["lock_timeout", auditWriteTimeoutMs ?? 2_000],
+            ],
+          );
+          const installation = await client.query("SELECT id FROM occ.installation WHERE id = $1", [
+            event.installationId,
+          ]);
+          if (installation.rowCount !== 1 || event.resource.namespaceId !== event.namespaceId) {
+            throw new ScopeViolationError("The audit event scope does not match.");
+          }
+          await appendAuditRow(client, event);
+          await client.query("COMMIT");
+        } catch (error) {
+          try {
+            await client.query("ROLLBACK");
+          } catch {
+            discard = true;
+          }
+          throw error;
+        } finally {
+          client.release(discard);
+        }
+      },
+    });
+    this.auditSink = { append: async (event) => this.auditDelivery.enqueue(event) };
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {
@@ -1959,7 +1987,9 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async loadInstallation(): Promise<Readonly<Installation> | undefined> {
-    return this.read(async (state) => state.installations.getInstallation());
+    const installation = await this.read(async (state) => state.installations.getInstallation());
+    this.knownInstallationId = installation?.id;
+    return installation;
   }
 
   async loadNativeIAMState(installationId?: string): Promise<PersistedNativeIAMState> {
@@ -2265,6 +2295,10 @@ export class PostgresPlatformState implements PlatformStateStore {
   }
 
   async close(): Promise<void> {
+    await this.auditDelivery.close();
+    if (this.auditPool !== this.pool) {
+      await this.auditPool.end();
+    }
     await this.pool.end();
   }
 
@@ -2973,31 +3007,116 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
   }
 
+  observeReceiptAuthorization: ReceiptAuditObserver = (scope, receipt) => {
+    try {
+      const event = receiptAuthorizationEvent(scope, receipt);
+      if (event) {
+        this.auditDelivery.enqueue(event);
+      } else {
+        this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+      }
+    } catch {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+    }
+  };
+
+  private stageAudit(context: TransactionContext, event: AuditEvent): void {
+    try {
+      const encoded = JSON.stringify(event);
+      const bytes = Buffer.byteLength(encoded);
+      if (context.auditEvents.length >= 1024 || bytes > 8 * 1024 * 1024 - context.auditBytes) {
+        this.auditDelivery.recordLoss("AUDIT_TRANSACTION_BUFFER_FULL");
+        return;
+      }
+      context.auditEvents.push(JSON.parse(encoded) as AuditEvent);
+      context.auditBytes += bytes;
+    } catch {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+    }
+  }
+
+  observeWorkAudit(observation: WorkAuditObservation, context?: TransactionContext): void {
+    try {
+      const installationId = context?.installation?.id ?? this.knownInstallationId;
+      if (installationId === undefined) {
+        this.auditDelivery.recordLoss("AUDIT_SCOPE_UNAVAILABLE");
+        return;
+      }
+      const { work, action, reasonCode, outcome } = observation;
+      const resource =
+        work.revisionId !== undefined
+          ? { kind: "agent_revision" as const, id: work.revisionId, namespaceId: work.namespaceId }
+          : work.agentId !== undefined
+            ? { kind: "agent" as const, id: work.agentId, namespaceId: work.namespaceId }
+            : { kind: "namespace" as const, id: work.namespaceId, namespaceId: work.namespaceId };
+      const created = receiptAuditFactory.create({
+        installationId,
+        namespaceId: work.namespaceId,
+        actorId: work.actorId,
+        kind: "mutation",
+        action,
+        resource,
+        outcome,
+        ...(observation.requestId === undefined ? {} : { requestId: observation.requestId }),
+        details: {
+          reasonCode,
+          attemptCount: work.attemptCount,
+          workId: work.idempotencyKey,
+          ...(work.agentId === undefined ? {} : { agentId: work.agentId }),
+          ...(work.auditAttemptId === undefined || action === CONTROLLER_WORK_AUDIT_ACTIONS.queued
+            ? {}
+            : { attemptId: work.auditAttemptId, workState: work.state }),
+          ...(work.state === "failed_permanent" ? { final: true } : {}),
+          ...observation.details,
+        },
+      });
+      const event = {
+        ...created,
+        occurredAt: work.updatedAt.toISOString(),
+        ...(observation.id === undefined ? {} : { id: observation.id }),
+      };
+      if (context === undefined) {
+        this.auditDelivery.enqueue(event);
+      } else {
+        this.stageAudit(context, event);
+      }
+    } catch {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+    }
+  }
+
   private bindQueue(
     context: TransactionContext,
     options: PostgresWorkQueueOptions,
   ): Pick<PostgresWorkQueue, keyof PostgresWorkQueue> {
-    return bindRepository(new PostgresWorkQueue(context.client, options), context.lifetime, [
-      "enqueue",
-      "enqueueRepositoryCleanup",
-      "claim",
-      "heartbeat",
-      "pending",
-      "claimableWorkWaiting",
-      "complete",
-      "completeAgentDeletion",
-      "defer",
-      "retry",
-      "fail",
-      "recoverStale",
-      "findWork",
-      "findWorkByKeys",
-      "findWorkAttempt",
-      "hasRepositoryExecutionRedeployRequired",
-      "repositoryExpiryState",
-      "latestRevisionMaintenanceKey",
-      "countRefusedStopWaits",
-    ]);
+    return bindRepository(
+      new PostgresWorkQueue(context.client, {
+        ...options,
+        observeAudit: (observation) => this.observeWorkAudit(observation, context),
+      }),
+      context.lifetime,
+      [
+        "enqueue",
+        "enqueueRepositoryCleanup",
+        "claim",
+        "heartbeat",
+        "pending",
+        "claimableWorkWaiting",
+        "complete",
+        "completeAgentDeletion",
+        "defer",
+        "retry",
+        "fail",
+        "recoverStale",
+        "findWork",
+        "findWorkByKeys",
+        "findWorkAttempt",
+        "hasRepositoryExecutionRedeployRequired",
+        "repositoryExpiryState",
+        "latestRevisionMaintenanceKey",
+        "countRefusedStopWaits",
+      ],
+    );
   }
 
   private async execute<T>(transaction: TransactionWork<T>): Promise<T> {
@@ -3027,6 +3146,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     let abandoned = false;
     let unit: PlatformUnitOfWork | undefined;
     let result: T;
+    let committedAuditEvents: readonly AuditEvent[];
     try {
       try {
         client.on?.("error", onTransportError);
@@ -3087,6 +3207,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         readOnly: transaction.mode === "read" || transaction.mode === "read-context",
         statements: 0,
         nativeIAM: undefined,
+        auditEvents: [],
+        auditBytes: 0,
       };
       let run: () => Promise<T>;
       if (transaction.mode === "read") {
@@ -3134,6 +3256,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       committing = false;
       started = false;
       result = committedResult;
+      committedAuditEvents = context.auditEvents;
     } catch (error) {
       discard ||= committing || transportError !== undefined || abandoned;
       await lifetime.finish();
@@ -3173,6 +3296,9 @@ export class PostgresPlatformState implements PlatformStateStore {
         cleanupFailed = true;
       }
     }
+    for (const event of committedAuditEvents) {
+      this.auditDelivery.enqueue(event);
+    }
     // A failure after acknowledged COMMIT can never be reported as definite
     // rollback or authorize an automatic replay.
     if (cleanupFailed || transportError !== undefined) {
@@ -3196,6 +3322,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       context.installation =
         candidates[0] === undefined ? undefined : installationFromRow(candidates[0]);
       context.installationLoaded = true;
+      this.knownInstallationId = context.installation?.id;
     }
     return context.installation;
   }
@@ -3223,7 +3350,10 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   private repositories(context: TransactionContext): PlatformUnitOfWork {
     const { client } = context;
-    const queue = new PostgresWorkQueue(client, this.queueOptions);
+    const queue = new PostgresWorkQueue(client, {
+      ...this.queueOptions,
+      observeAudit: (observation) => this.observeWorkAudit(observation, context),
+    });
 
     const installations: InstallationRepository = {
       findInstallation: async (installationId) => {
@@ -6062,20 +6192,32 @@ export class PostgresPlatformState implements PlatformStateStore {
       workspaceSetups,
       revisions,
       iamPolicy,
-      repositorySessions: postgresRepositorySessions(client),
+      repositorySessions: postgresRepositorySessions(client, (observation) =>
+        this.observeWorkAudit(observation, context),
+      ),
       preparedTokenProof: this.preparedTokenProof(client),
       egressSendReceipts: postgresEgressSendReceipts(
         client,
         this.auditReceiptAuthorizations
-          ? (input, authorization) =>
-              appendReceiptAuthorization(client, authorization.association.execution, {
-                policy: "egress_send",
-                senderId: input.sender.id,
-                senderGeneration: input.sender.generation,
-                instanceId: input.instanceId,
-                useId: input.useId,
-                attemptId: input.attemptId,
-              })
+          ? async (input, authorization) => {
+              try {
+                const event = receiptAuthorizationEvent(authorization.association.execution, {
+                  policy: "egress_send",
+                  senderId: input.sender.id,
+                  senderGeneration: input.sender.generation,
+                  instanceId: input.instanceId,
+                  useId: input.useId,
+                  attemptId: input.attemptId,
+                });
+                if (event) {
+                  this.stageAudit(context, event);
+                } else {
+                  this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+                }
+              } catch {
+                this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+              }
+            }
           : undefined,
       ),
       provisioning: {
@@ -6750,11 +6892,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
       audit: {
         append: async (event) => {
-          await this.requireInstallation(context, event.installationId);
-          if (event.resource.namespaceId !== event.namespaceId) {
-            throw new ScopeViolationError("The audit event and resource scopes do not match.");
-          }
-          await appendAuditRow(client, event);
+          this.stageAudit(context, event);
         },
         list: async () => {
           const installation = await this.currentInstallation(context);

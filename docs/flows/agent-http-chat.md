@@ -120,10 +120,7 @@ After the Gateway body completes cleanly, OCC rejects a missing required
 starting a fresh bounded caller and revision check. Checks do not overlap. A
 check started before body completion cannot authorize terminal delivery. If the
 fresh check succeeds, OCC selects `completed` for HTTP 200 without a native
-stream error, or `failed` otherwise. It awaits one best-effort result audit,
-then calls `end` with any retained bytes. OCC does not check for an abort again
-between that audit and `end`. A deadline or disconnect during the audit does
-not change the selected result, and the caller may never receive those bytes.
+stream error, or `failed` otherwise. It queues a best-effort result observation and calls `end` with any retained bytes. Audit delivery does not delay or change the selected result.
 
 Before result selection, a failed check, revision change, client disconnect,
 deadline or interrupted body aborts the relay. Before headers, OCC can return
@@ -133,8 +130,7 @@ admission, it attempts an interrupted audit with `executionOutcome: uncertain`.
 OCC clears the callback before calling it, so cleanup cannot call it twice.
 The result identifies the principal, revision, `messageCount` and
 `completionIdHash`, when available, without message content. The Agent audit reader confirms a matching
-runtime turn before it adds a turn ID. If OCC cannot write the result, it logs
-`http.audit_append_failed`.
+runtime turn before it adds a turn ID. Independent delivery health reports failed or lost observations.
 
 When OCC prepares an API response, `apps/controller/src/index.ts:requestAuditHooks`
 appends `openclaw.api.request.result` if Control Plane audit is on.

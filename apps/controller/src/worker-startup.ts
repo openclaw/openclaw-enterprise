@@ -1,6 +1,5 @@
 import { unlink, writeFile } from "node:fs/promises";
 import {
-  appendReceiptAuthorization,
   createPostgresPool,
   PostgresMetricsSnapshot,
   PostgresPlatformState,
@@ -121,6 +120,7 @@ function workerStartupFailureCode(error: unknown): string {
 export async function startWorker(environment: WorkerEnvironment): Promise<void> {
   let worker: ReturnType<typeof createControllerWorker> | undefined;
   let pool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
+  let auditPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
   let cleanupReadinessPath: string | undefined;
   let startupConfiguration: StartupConfigurationSnapshot | undefined;
   let metricsPool: Awaited<ReturnType<typeof createPostgresPool>> | undefined;
@@ -196,22 +196,24 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       }
     }
     const databasePoolOptions = workerDatabasePoolOptions(databaseTimeoutMs);
-    pool = await createPostgresPool(databaseUrl, {
-      ...databasePoolOptions,
-      ...(options.controlPlaneAuditEnabled
+    pool = await createPostgresPool(databaseUrl, databasePoolOptions);
+    if (options.controlPlaneAuditEnabled) {
+      auditPool = await createPostgresPool(databaseUrl, {
+        ...controlPlaneAuditDatabaseOptions,
+        max: 1,
+      });
+    }
+    const workerState = new PostgresPlatformState(pool, {
+      ...(auditPool
         ? {
-            connectionTimeoutMillis: Math.min(
-              databasePoolOptions.connectionTimeoutMillis,
-              controlPlaneAuditDatabaseOptions.connectionTimeoutMillis,
-            ),
-            query_timeout: Math.min(
-              databasePoolOptions.query_timeout,
-              controlPlaneAuditDatabaseOptions.query_timeout,
-            ),
+            auditPool,
+            auditDelivery: {
+              report: (health) =>
+                emitOccLogEvent(logger, { event: "audit.delivery_health", ...health }),
+            },
           }
         : {}),
     });
-    const workerState = new PostgresPlatformState(pool);
     const drivers = await loadInstallationConfiguration({
       mode,
       environment,
@@ -271,7 +273,9 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       preparedRepositoryGit = await startPreparedGitHubGitOwner({
         ...repositoryOwner,
         ...owner,
-        ...(options.controlPlaneAuditEnabled && { auditAuthorization: appendReceiptAuthorization }),
+        ...(options.controlPlaneAuditEnabled && {
+          auditAuthorization: workerState.observeReceiptAuthorization,
+        }),
         ...(issuerCaPath ? { ca: Buffer.from(await readPublicCaBundle(issuerCaPath)) } : {}),
         pool,
         registry: repositoryRegistry,
@@ -307,6 +311,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     const runningWorker = createControllerWorker({
       ...(metrics === undefined ? {} : { metrics }),
       pool,
+      ...(auditPool ? { auditPool } : {}),
       mode,
       ...options,
       emit: createWorkerLogEmitter(logger),
@@ -347,7 +352,10 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
           ...(repositoryGitTransport === undefined ? {} : { repositoryGitTransport }),
           ...(preparedRepositoryGit === undefined ? {} : { preparedRepositoryGit }),
           ...(receiptServer === undefined ? {} : { receiptServer }),
-          closeMetrics,
+          closeMetrics: async () => {
+            await workerState.auditDelivery.close();
+            await closeMetrics();
+          },
           worker: runningWorker,
         });
         process.exitCode = 0;
@@ -369,7 +377,11 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       // The worker closes its Sandbox registration; before it exists, close it here.
       await worker.stop().catch(() => {});
     } else {
-      await closeResources(sandboxOwner, { close: () => pool?.end() }).catch(() => {});
+      await closeResources(
+        sandboxOwner,
+        { close: () => auditPool?.end() ?? Promise.resolve() },
+        { close: () => pool?.end() ?? Promise.resolve() },
+      ).catch(() => {});
     }
     let logger: OccLogger;
     try {

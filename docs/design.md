@@ -122,7 +122,8 @@ native IAM Group; its existing bindings determine access. Namespace membership
 does not grant permissions. See [authentication](reference/authentication.md) and
 [authorization](reference/authorization.md).
 
-Resource mutations, queued work, and audit records commit together. The worker
+Resource mutations and queued work commit as business State. Audit observations are
+delivered independently and may be delayed or lost. The worker
 reauthorizes the original actor and protected references before infrastructure
 effects, and commits results under its live work claim.
 [Platform repositories](reference/platform-repositories.md) defines transaction
@@ -215,7 +216,7 @@ startup and cleanup operations.
 IAM checks exact resources and protected references. Agent-scoped identities,
 Namespace isolation, and explicit Secret bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
-Required authorization or audit failures block mutations.
+Required authorization failures block mutations. Audit writer failures do not block otherwise permitted work.
 
 Operators must configure disjoint trusted Gateway and untrusted Harness node
 pools. Sharing a namespace trusts its workload managers with both roles; credential

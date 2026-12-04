@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
@@ -138,8 +139,12 @@ test("HTTP chat conceals and audits an Agent outside a service key's Namespace",
   assert.ok(!JSON.stringify(denial).includes(issued.data.key));
 });
 
-async function streamingChatFixture(t: TestContext, streamBody: () => string) {
-  const f = await createConsoleAppFixture(t);
+async function streamingChatFixture(
+  t: TestContext,
+  streamBody: () => string,
+  auditSink?: InMemoryAuditSink,
+) {
+  const f = await createConsoleAppFixture(t, auditSink === undefined ? {} : { auditSink });
   await f.bootstrap();
   const namespace = await f.createNamespace("HTTP chat streaming", { ready: true });
   const agent = await f.createAgent(
@@ -189,6 +194,42 @@ async function streamingChatFixture(t: TestContext, streamBody: () => string) {
     );
   return { f, agent, revision, post };
 }
+
+test("an audit outage permits authorized HTTP chat and still denies a signed-in reader", async (t) => {
+  class FailingSink extends InMemoryAuditSink {
+    failed = false;
+    override async append(event: Parameters<InMemoryAuditSink["append"]>[0]) {
+      if (this.failed) {
+        throw new Error("writer unavailable");
+      }
+      return super.append(event);
+    }
+  }
+  const sink = new FailingSink();
+  let gatewayCalls = 0;
+  const { f, agent, post } = await streamingChatFixture(
+    t,
+    () => {
+      gatewayCalls += 1;
+      return 'data: {"id":"completion-1"}\n\ndata: [DONE]\n\n';
+    },
+    sink,
+  );
+  const reader = await f.createNamespaceMember("chat-outage-reader", agent.namespaceId, [
+    ["read", "agent"],
+  ]);
+  const signedInReader = await f.signIn(reader.credentials);
+  sink.failed = true;
+  const permitted = await post();
+  assert.equal(permitted.status, 200);
+  await permitted.text();
+  const denied = await f.request("POST", `/agents/${agent.id}/chat`, {
+    session: signedInReader,
+    body: { messages: [{ role: "user", content: "Must not forward" }] },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(gatewayCalls, 1);
+});
 
 test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
   let forwarded = false;

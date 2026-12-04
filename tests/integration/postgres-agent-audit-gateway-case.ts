@@ -26,6 +26,7 @@ import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs
 import { selfSigned } from "../helpers/certificates.ts";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { checkManagedMcpAudit } from "./postgres-agent-audit-mcp-case.ts";
 import { checkOpenShellHeadroom, checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
 import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
@@ -456,6 +457,10 @@ export async function checkGatewayAudit(
   const replayRoute = `${route}/replay`;
 
   // A revocation waits for an append that has already authenticated on this credential.
+  await waitUntil(
+    "earlier background audit deliveries to settle",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   await withPool(migrationUrl, async (migrator) => {
     const holder = await migrator.connect();
     let pending: ReturnType<typeof post> | undefined;
@@ -893,9 +898,11 @@ export async function checkGatewayAudit(
   assert.equal(await cappedReceiver.post(refused, replacement.token), 503);
   const headroomChat = { ...terminal, id: `aud_${randomUUID()}`, requestId: `req_${randomUUID()}` };
   await capped.state.auditSink.append(headroomChat);
-  assert.equal(
-    (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id])).rowCount,
-    1,
+  await waitUntil(
+    "the headroom chat observation to reach PostgreSQL",
+    async () =>
+      (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id]))
+        .rowCount === 1,
   );
   // The refused event is intact and stores normally under the default limit.
   assert.equal(await post(refused, replacement.token), 204);

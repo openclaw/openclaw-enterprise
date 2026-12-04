@@ -281,3 +281,6 @@ export class AuditEventFactory {
     return sanitizeEvent(event);
   }
 }
+
+export { BackgroundAuditDelivery } from "./background-delivery.ts";
+export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";

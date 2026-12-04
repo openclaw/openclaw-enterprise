@@ -234,6 +234,7 @@ export function workerDatabasePoolOptions(timeoutMs: number) {
 export interface ControllerWorkerOptions {
   readonly metrics?: OccMetrics;
   readonly pool: PostgresPool & PostgresQueryClient;
+  readonly auditPool?: PostgresPool;
   readonly mode?: "development" | "production";
   readonly controlPlaneAuditEnabled?: boolean;
   readonly drivers?: InstallationRuntimeDrivers;
@@ -1530,9 +1531,16 @@ export class ControllerWorker {
     };
     this.state = new PostgresPlatformState(options.pool, {
       workQueue: this.queueOptions,
+      ...(options.auditPool === undefined ? {} : { auditPool: options.auditPool }),
+      auditDelivery: {
+        report: (health) => this.emit({ event: "audit.delivery_health", ...health }),
+      },
       preparedTokenProof: drivers?.tokenService?.postgresCurrentProof,
     });
-    this.queue = new PostgresWorkQueue(options.pool, this.queueOptions);
+    this.queue = new PostgresWorkQueue(options.pool, {
+      ...this.queueOptions,
+      observeAudit: (observation) => this.state.observeWorkAudit(observation),
+    });
     this.backends = validateBackendDefinitions(drivers?.installation.backend ?? []);
     this.backendMap = backendDefinitionMap(this.backends);
     this.iamDriverId = drivers?.installation.drivers.iam.id ?? "native-iam";
@@ -4283,6 +4291,27 @@ export class ControllerWorker {
         );
         if (completed === "cleanup-pending") {
           await queue.defer(claim, { code: "REPOSITORY_CLEANUP_PENDING" });
+        } else if (this.installation !== undefined) {
+          await unit.audit.append({
+            id: `aud_${randomUUID()}`,
+            occurredAt: new Date().toISOString(),
+            schemaVersion: 2,
+            source: "occ",
+            installationId: this.installation.id,
+            namespaceId: claim.namespaceId,
+            actorId: "unresolved",
+            actor: { unresolved: true },
+            kind: "mutation",
+            action: "agent.deletion.completed",
+            resource: { kind: "agent", id: claim.agentId!, namespaceId: claim.namespaceId },
+            outcome: "success",
+            details: {
+              deletedAgentId: claim.agentId,
+              requestedByActorId: claim.actorId,
+              auditDisposition: "keep",
+              workId: claim.idempotencyKey,
+            },
+          });
         }
         return completed;
       }, this.queueOptions);

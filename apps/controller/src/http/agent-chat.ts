@@ -260,7 +260,6 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
       await audit("admitted");
     } catch (error) {
       options.auditFailure(error);
-      throw dependencyUnavailable();
     }
     terminalAudit = () => audit(result);
     if (abort.signal.aborted) {
