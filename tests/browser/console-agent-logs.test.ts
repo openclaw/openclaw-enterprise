@@ -15,9 +15,7 @@ import {
 } from "../../packages/contracts/src/api/resources.ts";
 import type { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import type {
-  AgentRuntimeEvent,
   AgentRuntimeLogChunk,
-  ComputeDriver,
   Permission,
   PermissionAction,
   SandboxLogLine,
@@ -78,35 +76,16 @@ type LogTestWindow = typeof globalThis & {
   inFlightFetchCount(): number;
 };
 
-// The JavaScript Compute fixture adds these test controls to its ready Driver.
-type LogTestDriver = ReturnType<typeof createRuntimeLogComputeDriver> & {
-  state: {
-    lines: LogLine[];
-    previousLines: LogLine[];
-    harnessLines: LogLine[];
-    harnessPod: { ready: boolean; stale?: boolean } | { created: false } | undefined;
-    events: AgentRuntimeEvent[];
-    extraPods: { name: string; uid: string }[];
-    gatewayPod: boolean;
-    podlessRevisions: string[];
-    restartCount: number;
-    observedAt?: string;
-    readPodUid?: string;
-    describeError: Error | undefined;
-    readError: Error | undefined;
-  };
-  calls: { operation: string; revisionId?: string }[];
-  podName(revision: { id: string }): string;
-  runtimeLogging?: ComputeDriver["runtimeLogging"];
-};
-
 // The console runs against the production controller app, IAM, cursor signing and
 // sanitizer. The Compute Driver serves in-memory Pod state in place of a cluster.
 // The tests share one app (fileConsoleApp) and its Compute Driver: each test gets its own
 // Namespace, Agent and revision, and starts and ends with the Driver's Pod state, calls and
 // properties as they were when it was made. The Driver's methods hold its `state` and `calls`, so
 // tests change those in place and never replace them.
-const computeDriver = createRuntimeLogComputeDriver() as LogTestDriver;
+type LogDriver = ReturnType<typeof createRuntimeLogComputeDriver>;
+// The log capability scenario sets runtimeLogging after the shared Driver is created.
+const computeDriver: LogDriver & { runtimeLogging?: LogDriver["runtimeLogging"] } =
+  createRuntimeLogComputeDriver();
 const initialDriver = { ...computeDriver, state: structuredClone(computeDriver.state) };
 // The app's own State, so a test can record what the worker records (a completed stop).
 const logsState: { state?: InMemoryPlatformState } = {};
@@ -3816,7 +3795,6 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   });
   const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
   const sandbox = createProviderSandboxDriver();
-  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = sandbox.state;
   const fixture = await createConsoleAppFixture(t, {
     computeDriver,
     sandboxDriver: sandbox.driver,
@@ -3844,7 +3822,7 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     source: "sandbox",
     fields,
   });
-  sandboxState.lines = [
+  sandbox.state.lines = [
     sandboxLine(
       1,
       `PROC:LAUNCH [INFO] git(42) [cmd:git clone https://x-access-token:${secret}@github.com/acme/repo.git]`,
@@ -3909,7 +3887,7 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   assert.equal(sandbox.logRequests.at(-1)?.namespace, "tenant-console");
 
   const { RuntimeLogsForbiddenByClusterError } = await import("../../packages/occ/src/index.ts");
-  sandboxState.error = new RuntimeLogsForbiddenByClusterError();
+  sandbox.state.error = new RuntimeLogsForbiddenByClusterError();
   await page.getByRole("button", { name: "Refresh logs" }).click();
   await page
     .getByText(/grant the OpenClaw Enterprise gateway identity the sandbox:read scope/)
