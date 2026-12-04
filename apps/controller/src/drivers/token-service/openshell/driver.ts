@@ -176,10 +176,6 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     }
   }
 
-  get githubAppRegistration() {
-    return this.clientScopes["github-app"] && this.github.registration;
-  }
-
   private assertDeviceEnrollment(context: TokenServiceDeviceAuthorizationContext) {
     if (
       context.harnessId !== "codex" ||
@@ -514,10 +510,10 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     workspace: string,
     signal: AbortSignal,
   ) {
-    if (source.consent.kind === "builtin_codex") {
+    if (source.credentialClientId === undefined) {
       return undefined;
     }
-    const stored = await credentialClients.lock(source.consent.oauthClientId);
+    const stored = await credentialClients.lock(source.credentialClientId);
     if (
       !stored ||
       stored.kind !== "oauth2" ||

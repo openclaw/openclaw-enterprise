@@ -239,10 +239,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     this.githubAppIssuer = createGitHubAppSourceIssuer(githubAppIssuerOptions);
   }
 
-  get githubAppRegistration() {
-    return this.githubApp && this.githubAppIssuer.registration(this.githubApp.registry);
-  }
-
   private ownedRef(source: TokenServiceSourceInstance): CredentialSourceReference {
     if (source.tokenServiceInstanceId !== this.tokenServiceInstanceId) {
       throw new ResourceStateConflictError("This source belongs to another TokenService instance.");
@@ -478,7 +474,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   ): Promise<void> {
     this.assertCurrentGitHubAppRegistryScope(source);
     const client = await this.state.read(({ credentialClients }) =>
-      credentialClients.find(source.clientId),
+      credentialClients.find(source.credentialClientId),
     );
     this.assertGitHubAppClient(client, source.namespaceId, source.scope.appId);
     this.clientSecretRef(client);
@@ -502,7 +498,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       if (namespace?.status !== "ready") {
         throw new ResourceStateConflictError("The credential source Namespace is not ready.");
       }
-      return credentialClients.find(input.clientId);
+      return credentialClients.find(input.credentialClientId);
     });
     this.assertGitHubAppClient(client, ref.namespaceId, scope.appId);
     requireInstallationTokenUrl(
@@ -540,7 +536,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         }
         // Keep the Client active until the Source reference commits.
         this.assertGitHubAppClient(
-          await state.credentialClients.lock(source.clientId),
+          await state.credentialClients.lock(source.credentialClientId),
           source.namespaceId,
           source.scope.appId,
         );
@@ -1026,7 +1022,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
             }
           }
         }
-        const client = await credentialClients.find(current.clientId);
+        const client = await credentialClients.find(current.credentialClientId);
         this.assertGitHubAppClient(client, current.namespaceId, current.scope.appId);
         requireInstallationTokenUrl(
           client.allowedTokenUrls,

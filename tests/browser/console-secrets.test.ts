@@ -4,6 +4,7 @@ import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 
+import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { GitHubAppIssuerOptions } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
@@ -145,6 +146,15 @@ async function clientConsoleFixture(
   const store = controller.selectedDriver("secret").privateSecrets;
   assert.ok(store);
   const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
+  const registry = issuer && {
+    version: 1 as const,
+    backendId: "console-repository",
+    providerInstanceId: "console-github",
+    appId: fixtureAppId,
+    githubInstallationId: fixtureInstallationId,
+    maximumDurationSeconds: 600,
+    repositories: [],
+  };
   const owner = new OCCTokenServiceDriver(
     "console-clients",
     controller.installation.id,
@@ -154,21 +164,11 @@ async function clientConsoleFixture(
     undefined,
     undefined,
     issuer,
-    issuer && {
-      registry: {
-        version: 1,
-        backendId: "console-repository",
-        providerInstanceId: "console-github",
-        appId: fixtureAppId,
-        githubInstallationId: fixtureInstallationId,
-        maximumDurationSeconds: 600,
-        repositories: [],
-      },
-      repositoryNetworkPolicyCeiling: [],
-    },
+    registry && { registry, repositoryNetworkPolicyCeiling: [] },
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
+  bindGitHubApp(controller, owner, registry, issuer);
   return fixture;
 }
 
@@ -1029,7 +1029,7 @@ test("an administrator registers a GitHub App, rotates its key and sees a pendin
       ownerCapability: "token_service",
       tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
       createdAt: new Date().toISOString(),
-      clientId: client.id,
+      credentialClientId: client.id,
       scope: {
         appId: fixtureAppId,
         installationId: fixtureInstallationId,

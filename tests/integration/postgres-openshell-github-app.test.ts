@@ -361,7 +361,7 @@ test(
           namespaceId,
           name: "Unapproved installation",
           type: "github-app-installation",
-          clientId,
+          credentialClientId: clientId,
           repositoryRefs: ["selected"],
         },
         t.signal,
@@ -387,8 +387,9 @@ test(
     const manualId = manual.json().data.id;
     const pending = await owner.createSource(
       {
-        ...selected,
         type: "github-app-installation",
+        credentialClientId: selected.clientId,
+        repositoryRefs: selected.repositoryRefs,
         namespaceId,
         name: "Abandoned deployment",
         deploymentPermissions: { metadata: "read", contents: "read" },

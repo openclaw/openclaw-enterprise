@@ -14020,12 +14020,6 @@
                     "meta": {
                       "additionalProperties": false,
                       "properties": {
-                        "githubAppCustody": {
-                          "anyOf": [
-                            { "const": "occ", "type": "string" },
-                            { "const": "openshell", "type": "string" }
-                          ]
-                        },
                         "githubAppRegistration": {
                           "additionalProperties": false,
                           "properties": {
@@ -14047,6 +14041,22 @@
                             ]
                           },
                           "type": "array"
+                        },
+                        "githubDiscovery": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "fixedTokenUrlLimit": {
+                              "description": "When present, registration fixes up to this many installation token URLs. A new URL requires a separate Client.",
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "requiresSecretReveal": {
+                              "description": "Checking GitHub with the saved key requires Gateway-wide Secret reveal. This does not indicate whether the operator has enabled it.",
+                              "type": "boolean"
+                            }
+                          },
+                          "required": ["requiresSecretReveal"],
+                          "type": "object"
                         },
                         "requestId": {
                           "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",

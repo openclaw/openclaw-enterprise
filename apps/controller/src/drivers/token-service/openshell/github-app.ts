@@ -39,10 +39,6 @@ export class OpenShellGitHub {
     this.issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
   }
 
-  get registration() {
-    return this.options.githubApp && this.issuer.registration(this.options.githubApp.registry);
-  }
-
   async verifyKey(appId: string, key: string, signal: AbortSignal) {
     try {
       await this.issuer.verifySigningKey(appId, key, signal);
@@ -83,7 +79,7 @@ export class OpenShellGitHub {
 
   async assertScope(source: Source, clients: Clients) {
     this.assertCurrent(source);
-    const client = await clients.find(source.clientId);
+    const client = await clients.find(source.credentialClientId);
     if (this.checkedClient(client, source).workspaceId !== source.backendRef?.workspaceId) {
       ownershipConflict();
     }
@@ -127,7 +123,10 @@ export class OpenShellGitHub {
     workspace: string,
     signal: AbortSignal,
   ) {
-    const { client, endpoint } = this.checkedClient(await clients.lock(source.clientId), source);
+    const { client, endpoint } = this.checkedClient(
+      await clients.lock(source.credentialClientId),
+      source,
+    );
     const scope = source.scope;
     const privateKey = await this.clients.reference(client, workspace, endpoint, signal);
     return {

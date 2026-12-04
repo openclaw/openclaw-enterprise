@@ -234,7 +234,7 @@ export function repositoryAccessAuthorizesStagedRevision(
     source.namespaceId !== revision.namespaceId ||
     source.id !== repositoryBinding.sourceRef.id ||
     source.state !== "ready" ||
-    source.clientId !== access.githubAppClientId ||
+    source.credentialClientId !== access.githubAppClientId ||
     revision.harnessAuth.method !== "credential_source" ||
     source.tokenServiceInstanceId !== revision.harnessAuth.tokenServiceInstanceId
   ) {

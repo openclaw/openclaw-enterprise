@@ -2767,10 +2767,10 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       type: "oauth2-refresh-token",
       tokenServiceInstanceId: instanceId,
       connectionTemplateId: templateId,
+      credentialClientId: oauthClientId,
       consent: {
         kind: "connection_template",
         version: 1,
-        oauthClientId,
         ownerPrincipalId: "operator",
         requestedScopes: ["read"],
         grantedScopes: ["read"],
@@ -2786,7 +2786,7 @@ test("Strands Box renewal authorizer denies direct OAuth renewal when a pending 
       ownerCapability: "token_service",
       type: "github-app-installation",
       tokenServiceInstanceId: instanceId,
-      clientId: githubClientId,
+      credentialClientId: githubClientId,
       scope: {
         appId: "12345",
         installationId: "67890",

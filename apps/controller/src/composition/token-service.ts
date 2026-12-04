@@ -38,7 +38,10 @@ import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/str
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
-import type { GitHubAppIssuerOptions } from "../drivers/token-service/github-app-issuer.ts";
+import {
+  createGitHubAppSourceIssuer,
+  type GitHubAppIssuerOptions,
+} from "../drivers/token-service/github-app-issuer.ts";
 import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
@@ -100,6 +103,19 @@ export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers |
   return drivers?.openShellTokenServiceBackend
     ? { ...oauthIssuerOperations, supportsRenewal: supportsOpenShellRenewal }
     : oauthIssuerOperations;
+}
+
+export function bindGitHubApp(
+  controller: OpenClawController,
+  owner: OCCTokenServiceDriver | OpenShellTokenServiceDriver,
+  registry: InstallationRuntimeDrivers["repositoryRegistry"],
+  options?: GitHubAppIssuerOptions,
+) {
+  const registration =
+    registry && owner.clientScopes["github-app"]
+      ? createGitHubAppSourceIssuer(options).registration(registry)
+      : undefined;
+  controller.bindGitHubApp(owner, registration);
 }
 
 /** Activate and install the selected TokenService owner. */
@@ -166,6 +182,7 @@ export async function installTokenServiceDriver(
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", owner.id);
+    bindGitHubApp(controller, owner, drivers.repositoryRegistry, options.githubAppIssuerOptions);
     return owner;
   }
   const store = drivers.secretDriver.privateSecrets;
@@ -227,6 +244,7 @@ export async function installTokenServiceDriver(
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
+  bindGitHubApp(controller, owner, drivers.repositoryRegistry, options.githubAppIssuerOptions);
   if (delivery instanceof StrandsBoxCredentialProxyDriver) {
     const sandbox = drivers.credentialDeliveryRegistration!.require("sandbox");
     const grant = sandbox instanceof StrandsBoxSandboxDriver && sandbox.agentResponsesGrant;
