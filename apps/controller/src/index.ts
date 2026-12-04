@@ -960,13 +960,18 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   // before the request/chat drains so producers finish before their queues close.
   void app.register(async (scope) => {
     scope.addHook("onClose", async () => {
-      drainingDeliveries = true;
-      drain?.backgroundStart(pendingResults.values().next().value, pendingResults.size);
+      drain?.backgroundStart(
+        pendingResults.values().next().value ?? drainDisposition?.event,
+        pendingResults.size || (drainDisposition ? 1 : 0),
+      );
       await Promise.all([...deliveries.values()].map((delivery) => delivery.close()));
       drain?.backgroundFinish(drainDisposition);
     });
   });
   app.addHook("preClose", async () => {
+    // Result delivery can fail while request producers are still draining,
+    // before the delivery child receives onClose.
+    drainingDeliveries = true;
     for (const response of openResponses) {
       if (!response.headersSent) {
         response.setHeader("connection", "close");
