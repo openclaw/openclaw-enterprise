@@ -83,7 +83,7 @@ rejects stale replies. `onFreshRecord`, unlike `show`, retries failed overviews 
 If `detail.mts:renderOverview` lists the same Agent revision as failed, it clears earlier success
 and refreshes panels. Activity shares the newest viewed version's read; older versions read
 independently. **Completed** clears during loading without unfolding.
-`deployment-evidence.mts:readDeployment` rejects contradictory success and offers manual refresh.
+Both panels reject records that contradict the failure and offer manual refresh.
 
 `detail.mts:versionNotice` awaits selection after success; unknown status stays read-only. Agent
 replies confirm selection; failed checks show **Last known selection** unless a newer reply
