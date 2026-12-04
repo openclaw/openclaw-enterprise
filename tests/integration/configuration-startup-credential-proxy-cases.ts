@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,8 +9,10 @@ import {
   type EgressAuthorityConfiguration,
   type InstallationFieldDetail,
 } from "../../apps/controller/src/composition/installation-fields.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryConfiguration } from "../../apps/controller/src/drivers/egress-proxy/openshell-configuration.ts";
 import { formatStartupConfigurationFailure } from "../../apps/controller/src/startup-failure.ts";
+import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 import type { validateSelectedBackendDrivers as validateBackendSelection } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { setEnvironment } from "../helpers/environment.ts";
@@ -274,6 +276,123 @@ export function registerStartupCredentialProxyCases({
   productionServer,
   settled,
 }: StartupCredentialProxyFixtures): void {
+  test("OpenShell TokenService requires its paired Sandbox, Proxy and Gateway in production", async (t) => {
+    const registry = {
+      version: 1,
+      backendId: "github",
+      providerInstanceId: "github-com",
+      appId: "12345",
+      githubInstallationId: "67890",
+      maximumDurationSeconds: 900,
+      repositories: [
+        {
+          repositoryRef: "project",
+          repository: "example/project",
+          repositoryId: "123",
+          namespaces: [
+            {
+              namespaceId: "ns_repository",
+              profiles: ["github-repository"],
+              nativeGit: "v1",
+              permissions: { contents: "read", metadata: "read" },
+            },
+          ],
+        },
+      ],
+    };
+    const registryPath = await fixture(t, { ...registry, repositories: [] });
+    await chmod(registryPath, 0o600);
+    const base = createCredentialProxyInstallationConfiguration();
+    const { configuration, iam, compute, secret, sandbox } = base.drivers;
+    const gateway = {
+      ...base.backend[0],
+      configuration: {
+        ...base.backend[0].configuration,
+        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+      },
+      drivers: { sandbox: sandbox.id, token_service: "openshell" },
+    };
+    const github = {
+      id: "github",
+      type: "github",
+      configuration: { registryPath },
+      drivers: { repo: "repository-credentials" },
+    };
+    const installation = {
+      occ: base.occ,
+      drivers: {
+        configuration,
+        iam,
+        compute,
+        secret,
+        sandbox,
+        token_service: { id: "openshell", configuration: {} },
+      },
+      backend: [gateway, github],
+      repository: { id: github.drivers.repo, configuration: { sessionDurationSeconds: 600 } },
+      repositoryNetworkPolicyCeiling: [{ repository: "project", access: "read" }],
+    };
+    const path = await fixture(t, { ...installation, repositoryNetworkPolicyCeiling: undefined });
+    const load = (mode: StartupMode) =>
+      loadInstallationConfiguration({ mode, environment: { OCC_CONFIG_PATH: path } });
+
+    // A configured App can accept a key before any repository is available to the Namespace.
+    const empty = await load("production");
+    assert.equal(empty?.repositoryRegistry?.githubInstallationId, "67890");
+    assert.deepEqual(
+      await empty?.repositoryAdmission?.policy.listOptions({ namespaceId: "ns_repository" }),
+      { options: [] },
+    );
+
+    await writeFile(path, JSON.stringify(installation));
+    const nameOnly = registry.repositories.map((entry) => ({ ...entry, repositoryId: undefined }));
+    await writeFile(registryPath, JSON.stringify({ ...registry, repositories: nameOnly }));
+    await assert.rejects(load("production"), /numeric repositoryId/);
+
+    await writeFile(registryPath, JSON.stringify(registry));
+    for (const mode of ["development", "production"] as const) {
+      const loaded = await load(mode);
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repositoryId, "123");
+      assert.equal(loaded?.repositoryRegistry?.repositories[0]?.repository, "example/project");
+      assert.ok(loaded?.openShellTokenServiceBackend?.client.hasOperatorCredentials);
+      const delivery = loaded.credentialDeliveryRegistration;
+      assert.ok(delivery);
+      assert.equal(delivery.require("sandbox"), loaded.sandboxDriver);
+      const proxy = delivery.require("credential_proxy_delivery");
+      assert.ok(proxy instanceof OpenShellCredentialProxyDriver && proxy.nativeSourceOwner);
+    }
+
+    const loadWithGateway = async (candidate: OpenShellBackendDefinition) => {
+      await writeFile(path, JSON.stringify({ ...installation, backend: [candidate, github] }));
+      return load("production");
+    };
+    await assert.rejects(
+      loadWithGateway({ ...gateway, drivers: { sandbox: sandbox.id } }),
+      /token_service member must match/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          endpoint: "http://openshell.example.test:8080",
+          insecureTransport: "network-policy",
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+    await assert.rejects(
+      loadWithGateway({
+        ...gateway,
+        configuration: {
+          scheme: "https",
+          serviceName: "openshell-gateway",
+          auth: gateway.configuration.auth,
+        },
+      }),
+      /fixed authenticated TLS Gateway/,
+    );
+  });
+
   test("API startup closes its installed registration when composition cannot start", async (t) => {
     const id = "api-startup-protected-fixture";
     const { directory } = await protectedDriverPackage(t, id);

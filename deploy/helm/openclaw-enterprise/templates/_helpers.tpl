@@ -117,6 +117,7 @@ true
 {{- end -}}
 {{- if hasKey .Values "integrations" -}}{{- fail "integrations is retired; configure ChatGPT packaging under backend.chatgpt" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
+{{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
@@ -445,6 +446,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if .Values.backend.openshell.clientSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell" -}}
 {{- end -}}
+{{- if .Values.backend.openshell.operatorSecretName -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-operator" -}}
+{{- end -}}
 {{- if .Values.egressAuthority.enabled -}}
 {{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/egress/tls" "/etc/openclaw/egress/issuer") -}}
 {{- end -}}
@@ -455,6 +459,12 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-api-key" -}}
 {{- if or (not .Values.gatewayRouting.issuerRef.name) .Values.gatewayRouting.caSecretName -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/gateway-ca" -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $reservedCaMounts = concat $reservedCaMounts (list "/etc/openclaw/runtime-audit-tls" "/etc/openclaw/runtime-audit-ca") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/openshell-audit" -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}
@@ -704,6 +714,14 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- $routing := .Values.gatewayRouting -}}
 {{- $roles := list -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
+{{- $roles = append $roles (list "backend.openshell.operatorSecretName" .Values.backend.openshell.operatorSecretName) -}}
+{{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}
+{{- $roles = append $roles (list "the generated runtime audit root" "openclaw-enterprise-runtime-audit-root") -}}
+{{- $roles = append $roles (list "the generated runtime audit TLS Secret" "openclaw-enterprise-runtime-audit-tls") -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}
+{{- $roles = append $roles (list "controlPlaneAudit.openShellExporterSecret" .Values.controlPlaneAudit.openShellExporterSecret) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.egressAuthority.enabled -}}
 {{- $roles = concat $roles (list (list "egressAuthority.tlsSecretName" .Values.egressAuthority.tlsSecretName) (list "egressAuthority.issuerSecretName" .Values.egressAuthority.issuerSecretName)) -}}
 {{- end -}}
@@ -716,6 +734,10 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if $routing.enabled -}}{{- $roles = append $roles (list "gatewayRouting.tlsSecretName" (include "openclaw.gatewayRouting.tlsSecretName" .)) -}}{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}{{- $roles = append $roles (list "backend.chatgpt.secretName" .Values.backend.chatgpt.secretName) -}}{{- end -}}
 {{- $roles = append $roles (list "database.caSecretName" .Values.database.caSecretName "ca") -}}
+{{- /* Channel egress grants the Worker read access to the whole CA Secret in Envoy's namespace. */ -}}
+{{- if and .Values.channelEgress.enabled (eq .Values.channelEgress.envoyNamespace .Release.Namespace) -}}
+{{- $roles = append $roles (list "channelEgress.proxyTrust.caSecretName" .Values.channelEgress.proxyTrust.caSecretName "ca") -}}
+{{- end -}}
 {{- if $routing.enabled -}}
 {{- if $routing.sandbox.enabled -}}{{- $roles = append $roles (list "gatewayRouting.sandbox.tlsSecretName" $routing.sandbox.tlsSecretName) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "gatewayRouting.apiKeySecretName" $routing.apiKeySecretName) (list "gatewayRouting.caSecretName" $routing.caSecretName "ca")) -}}
@@ -882,6 +904,25 @@ capabilities:
 {{- fail (printf "%s must be at most 2147483647 milliseconds" .name) -}}
 {{- end -}}
 {{- $raw -}}
+{{- end -}}
+
+{{/* A revision stores its destination once. Only the Pod listener can move on upgrade. */}}
+{{- define "openclaw.runtimeAuditServicePort" -}}10445{{- end -}}
+
+{{- define "openclaw.runtimeAuditListenerPort" -}}
+{{- $ports := list (int .Values.api.port) -}}
+{{- if .Values.metrics.enabled -}}
+{{- $ports = append $ports (int .Values.metrics.port) -}}
+{{- end -}}
+{{- if .Values.egressAuthority.enabled -}}
+{{- $ports = append $ports (int .Values.egressAuthority.port) -}}
+{{- end -}}
+{{- range $candidate := list 10445 10446 10447 10448 -}}
+{{- if not (has $candidate $ports) -}}
+{{- $candidate -}}
+{{- break -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Each listener the chart routes through a Service: its port, or disabled. API and worker

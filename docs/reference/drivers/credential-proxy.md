@@ -40,7 +40,7 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
-Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires executable grants. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
+Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
 
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
@@ -179,6 +179,11 @@ custody, it attaches the authoritative Provider. TokenService commits a
 replacement before notification; a failed delivery retries the committed value
 without minting another token. Removal or withdrawal detaches the exact binding;
 TokenService retains Source custody until Source deletion.
+
+OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
+configuration change when the Driver identity and implementation match. If a new
+Sandbox attaches to an existing OpenShell copy with an older Source version,
+activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 

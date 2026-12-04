@@ -147,6 +147,7 @@ export function bindPlatformUnitOfWork(
     ]),
     oauthCredentials: bindRepository(repositories.oauthCredentials, lifetime, [
       ...platformReadMethods.oauthCredentials,
+      "bringForwardTokenRefresh",
       "createTokenCustody",
       "recordTokenSchedule",
     ]),
@@ -171,6 +172,8 @@ export function bindPlatformUnitOfWork(
       "confirmOAuthRevocation",
       "lockCredentialSource",
       "createCredentialSource",
+      "listDueGitSources",
+      "deferGitSourceCleanup",
       "markCredentialSourceDeleting",
       "markCredentialSourceReady",
       "updateCredentialSourceConfig",

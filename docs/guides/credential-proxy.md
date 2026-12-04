@@ -8,9 +8,11 @@ contract.
 
 ## Choose the path before changing an installation
 
-- For managed model Sources, use OCC TokenService and an OpenShell Sandbox
-  registration that exposes native Credential Proxy delivery.
-  [Driver selections](../reference/drivers/selection.md#supported-selections)
+- For managed model Sources, select OCC or OpenShell TokenService and an OpenShell
+  Sandbox registration that supplies native Credential Proxy delivery.
+- For [OpenShell custody](../reference/credential-sources/openshell.md),
+  give OCC exclusive control of each Workspace. Leave its member list empty and
+  restrict Platform Admin and operator access separately.
 - For native Git, follow [GitHub App setup](repository-credentials.md#set-github-app-access-for-an-openshell-agent).
   TokenService renews the GitHub installation token, and Credential Proxy
   injects it only on requests admitted for the Agent.
@@ -26,8 +28,8 @@ contract.
 
 ## Register, authorize, and deploy an OpenAI static inference source
 
-1. Select OCC TokenService and the paired OpenShell Sandbox and native Proxy.
-   [Driver selections](../reference/drivers/selection.md#supported-selections)
+1. [Select a TokenService](../reference/drivers/selection.md#supported-selections)
+   with the OpenShell Sandbox and its native Proxy.
 2. [Register a static Source](../reference/credential-sources/managed-static.md#register-a-source)
    in the Agent's Namespace with the `openai` provider preset.
 3. Select the Source in Harness authentication, grant the Agent permission to

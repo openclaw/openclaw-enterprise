@@ -13,6 +13,7 @@ import {
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
+  type GitHubAppRepositorySelection,
   type RepositoryAccess,
   type RepositoryBindingRequest,
   type RepositoryBindingSelection,
@@ -110,8 +111,7 @@ export type PrepareStagedRepositorySource = (input: {
   readonly ceiling: RepositoryNetworkPolicyCeiling;
 }) =>
   | {
-      readonly appId: string;
-      readonly installationId: string;
+      readonly scope: GitHubAppRepositorySelection;
       readonly resolveGrants: (
         source: Readonly<GitHubAppInstallationCredentialSource>,
       ) => readonly RepositoryNetworkGrant[] | undefined;
@@ -840,7 +840,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     await dependencies.validateDeploymentGitHubAppClient(
       agent.namespaceId,
       clientId,
-      registration?.appId,
+      registration?.scope.appId,
       state,
     );
   }

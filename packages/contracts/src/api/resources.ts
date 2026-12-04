@@ -15,6 +15,7 @@ import {
   ConfigurationKindSchema,
   ConfigurationValues,
   ConnectionTemplateId,
+  CredentialClientDisplayName,
   CredentialClientId,
   CredentialSourceConfig,
   CredentialSourceId,
@@ -23,6 +24,8 @@ import {
   CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
+  GitHubApiLimits,
+  GitHubNumericId,
   AgentNetworkProxySchema,
   HarnessExecutionModeSchema,
   RevisionHarnessSchema,
@@ -39,6 +42,7 @@ import {
   RepositoryBindingSelectionSchema,
   RepositoryBindingSelectionsSchema,
   RepositoryAccessSchema,
+  RepositoryReview,
   RevisionId,
   RequestId,
   ResourceKindSchema,
@@ -775,11 +779,17 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
 );
 
+const CredentialSourceState = Type.Union([
+  Type.Literal("registering"),
+  Type.Literal("ready"),
+  Type.Literal("deleting"),
+]);
+
 const CredentialSourceCommon = {
   id: CredentialSourceId,
   namespaceId: NamespaceId,
   name: Name,
-  state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
+  state: CredentialSourceState,
   createdAt: Type.String({ format: "date-time" }),
   ref: CredentialSourceReference,
   status: Type.Optional(CredentialSourceStatusSchema),
@@ -845,11 +855,20 @@ export const OAuthSourceConsentSchema = Type.Union([
   OAuthBuiltinCodexSourceConsentSchema,
 ]);
 
+const DirectCapable = Type.Optional(
+  Type.Boolean({
+    description:
+      "Present in list results for a Source with a Connection Template: the result of list-time checks for a direct API credential binding. `true` when the Source is ready, the selected TokenService instance owns it, and its Template (with active consent, for OAuth) qualifies; `false` otherwise (for example MCP discovery, OAuth without methods on every destination, or a destination not on port 443). It is not an error contract for saving: saving the Agent separately checks `operate` permission on each Source and validates each binding.",
+  }),
+);
+
 export const StaticCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
+    state: Type.Union([Type.Literal("ready"), Type.Literal("deleting")]),
     type: Type.Literal("static"),
     connectionTemplateId: Type.Optional(ConnectionTemplateId),
+    directCapable: DirectCapable,
     config: CredentialSourceConfig,
   },
   { additionalProperties: false },
@@ -861,6 +880,7 @@ export const OAuthCredentialSourceSchema = Type.Union([
       ...CredentialSourceCommon,
       type: Type.Literal("oauth2-refresh-token"),
       connectionTemplateId: ConnectionTemplateId,
+      directCapable: DirectCapable,
       consent: OAuthTemplateSourceConsentSchema,
     },
     { additionalProperties: false },
@@ -875,7 +895,6 @@ export const OAuthCredentialSourceSchema = Type.Union([
   ),
 ]);
 
-const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     ...CredentialSourceCommon,
@@ -906,7 +925,7 @@ export const GitHubAppInstallationCredentialSourceSchema = Type.Object(
   {
     $id: "GitHubAppInstallationCredentialSource",
     additionalProperties: false,
-    description: "GitHub App installation Source metadata with the verified finite token scope.",
+    description: "GitHub App installation Source metadata and requested repository permissions.",
   },
 );
 
@@ -947,11 +966,7 @@ const LegacyCredentialSourceSchema = Type.Object(
       ),
     ),
     secrets: CredentialSourceSecrets,
-    state: Type.Union([
-      Type.Literal("registering"),
-      Type.Literal("ready"),
-      Type.Literal("deleting"),
-    ]),
+    state: CredentialSourceState,
     ref: CredentialSourceReference,
     status: Type.Optional(CredentialSourceStatusSchema),
   },
@@ -1320,6 +1335,20 @@ export const BackendSummarySchema = Type.Object(
 
 export const RepositoryOptionSchema = Type.Object(
   {
+    githubSelection: Type.Optional(
+      Type.Object(
+        {
+          ...RepositoryNetworkGrantSchema.properties,
+          apiLimits: Type.Optional(GitHubApiLimits),
+          review: RepositoryReview,
+        },
+        {
+          additionalProperties: false,
+          description:
+            "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+        },
+      ),
+    ),
     githubAccess: Type.Optional(
       Type.Object(
         {
@@ -1331,7 +1360,7 @@ export const RepositoryOptionSchema = Type.Object(
         {
           additionalProperties: false,
           description:
-            "Maximum repository grant for a native GitHub selection. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
+            "Maximum repository grant for configured Git. Requires permission to inspect the policy. An installation-relative name is qualified from the selected GitHub Source before saving a network policy.",
         },
       ),
     ),
@@ -1595,6 +1624,23 @@ export const RepositoryOptionListResponse = Type.Object(
     meta: Type.Object(
       {
         ...Meta.properties,
+        githubInstallations: Type.Optional(
+          Type.Array(
+            Type.Object(
+              {
+                githubAppClientId: CredentialClientId,
+                clientName: CredentialClientDisplayName,
+                githubInstallationId: GitHubNumericId,
+                accountLogin: Name,
+              },
+              { additionalProperties: false },
+            ),
+            {
+              description:
+                "For Console-managed Git, omit both IDs to list the Client and installation pairs you can use. This first response has empty data. Send githubAppClientId and githubInstallationId from one pair together to check GitHub and get repositoryRef and githubSelection for each available repository.",
+            },
+          ),
+        ),
         notConfigured: Type.Optional(
           Type.Literal(true, {
             description:
@@ -1631,6 +1677,11 @@ export const RepositoryRevisionStateSchema = Type.Object(
     ),
     deadlineWallMs: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     bindings: RepositoryBindingSelectionsSchema,
+    grants: Type.Optional(
+      Type.Array(RepositoryNetworkGrantSchema, {
+        description: "Git repository names and access frozen for this Source-backed revision.",
+      }),
+    ),
   },
   { additionalProperties: false },
 );

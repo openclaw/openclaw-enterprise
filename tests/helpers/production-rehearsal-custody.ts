@@ -11,6 +11,7 @@ type CommandOptions = {
   protectedInput?: boolean;
   timeout?: number;
   allowFailure?: boolean;
+  maxStdoutBytes?: number;
 };
 
 export type FixtureRun = (
@@ -127,6 +128,7 @@ export function runFixtureCommand(
     timeout = 120_000,
     allowFailure = false,
     protectedInput = false,
+    maxStdoutBytes,
   }: CommandOptions = {},
   redact: (value: unknown) => string = String,
   bounded = false,
@@ -161,6 +163,8 @@ export function runFixtureCommand(
       detached: processGroup,
     });
     let stdout = "";
+    const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
     let stderr = "";
     let timedOut = false;
     let interrupted = false;
@@ -270,8 +274,22 @@ export function runFixtureCommand(
         }, 1_000);
       }, 1_000);
     }, timeout);
-    child.stdout.on("data", (data) => {
-      stdout += data;
+    if (maxStdoutBytes !== undefined) {
+      // Check the stream outcome on close, after the normal command cleanup.
+      child.stdout.on("error", () => {});
+    }
+    child.stdout.on("data", (data: Buffer) => {
+      if (maxStdoutBytes === undefined) {
+        stdout += data;
+      } else {
+        stdoutBytes += data.length;
+        if (stdoutBytes <= maxStdoutBytes) {
+          stdoutChunks.push(data);
+        } else {
+          // Keep draining. A prefix cannot stand in for a complete response.
+          stdoutChunks.length = 0;
+        }
+      }
     });
     child.stderr.on("data", (data) => {
       if (!protectedInput) {
@@ -314,7 +332,15 @@ export function runFixtureCommand(
       }
       releaseCommand();
       if (code === 0 || (allowFailure && code === 1)) {
-        resolve(stdout);
+        if (maxStdoutBytes === undefined) {
+          resolve(stdout);
+        } else if (child.stdout.errored || !child.stdout.readableEnded) {
+          reject(new FixtureCommandError(`${command} stdout was incomplete`, outcome()));
+        } else if (stdoutBytes > maxStdoutBytes) {
+          reject(new FixtureCommandError(`${command} exceeded its stdout byte limit`, outcome()));
+        } else {
+          resolve(Buffer.concat(stdoutChunks).toString("utf8"));
+        }
       } else {
         const output = protectedInput
           ? " during a protected fixture operation"

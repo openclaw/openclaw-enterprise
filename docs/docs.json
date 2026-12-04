@@ -311,6 +311,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },
@@ -319,8 +323,21 @@
                     "label": "Credential Withdrawal"
                   },
                   {
-                    "page": "guides/topics/audit-log",
-                    "label": "Audit Log"
+                    "group": "Audit Log",
+                    "pages": [
+                      {
+                        "page": "guides/topics/audit-log",
+                        "label": "Overview"
+                      },
+                      {
+                        "page": "guides/topics/agent-runtime-audit",
+                        "label": "Tool, Approval, and Send Audit"
+                      },
+                      {
+                        "page": "guides/topics/openshell-audit",
+                        "label": "OpenShell Network Audit"
+                      }
+                    ]
                   }
                 ]
               },

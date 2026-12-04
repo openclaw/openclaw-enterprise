@@ -32,6 +32,7 @@ import {
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
+import { within } from "../helpers/wait-for.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
@@ -1666,6 +1667,102 @@ test("the Actions smoke command reports no retirement waits when image setup is 
   );
 });
 
+test("the smoke installer reads a complete saved image selection", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-images-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
+  const installer = await writeCommand(
+    directory,
+    "occ",
+    `import assert from "node:assert/strict";
+assert.deepEqual(process.argv.slice(2), ["dev", "up"]);
+console.log(JSON.stringify(Object.fromEntries(
+  JSON.parse(process.env.IMAGE_KEYS).map(key => [key, process.env[key]])
+)));
+console.error("INSTALLER_OBSERVED");
+process.exit(71);`,
+    { interpreter: process.execPath },
+  );
+  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
+  const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) =>
+  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
+syncBuiltinESMExports();`;
+  const image = (name: string, digest: string) =>
+    `127.0.0.1:15012/oce-smoke/${name}@sha256:${digest.repeat(64)}`;
+  const withoutOptional = {
+    OCC_DEVELOPMENT_CONTROLLER_IMAGE: image("controller", "2"),
+    OCC_KUBERNETES_RUNTIME_IMAGE: image("runtime", "3"),
+    OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: join(directory, "model"),
+  };
+  const missingProvider = {
+    ...withoutOptional,
+    OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER: "oce-smoke-s12-registry",
+    OCC_DEVELOPMENT_POSTGRES_IMAGE: image("postgres", "1"),
+  };
+  const saved = {
+    ...missingProvider,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: `oce-smoke-s12-model-provider:${"b".repeat(40)}`,
+  };
+  const stale = {
+    ...saved,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: `oce-smoke-s11-model-provider:${"a".repeat(40)}`,
+  };
+  const installerDefaults = {
+    OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: saved.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: saved.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE,
+  };
+  const path = join(directory, "images.json");
+  for (const { label, file, inputs, expected } of [
+    { label: "stale provider", file: saved, inputs: stale, expected: saved },
+    { label: "missing provider", file: saved, inputs: missingProvider, expected: saved },
+    {
+      label: "optional fields absent in saved selection",
+      file: withoutOptional,
+      inputs: stale,
+      expected: withoutOptional,
+    },
+    { label: "environment only", file: undefined, inputs: stale, expected: stale },
+    {
+      label: "installer default images",
+      file: undefined,
+      inputs: installerDefaults,
+      expected: installerDefaults,
+    },
+  ]) {
+    if (file) {
+      await writeFile(path, JSON.stringify(file));
+    } else {
+      await rm(path, { force: true });
+    }
+    const child = spawnSync(
+      process.execPath,
+      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"],
+      {
+        encoding: "utf8",
+        env: {
+          ...inputs,
+          IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
+          OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory,
+          PATH: directory,
+        },
+        timeout: 10_000,
+      },
+    );
+    assert.ifError(child.error);
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /dev up exited 71\nINSTALLER_OBSERVED/);
+    const selections = child.stdout.match(/^\[dev-up\] (\{.*\})$/gm) ?? [];
+    assert.deepEqual(
+      selections.map((line) => JSON.parse(line.slice("[dev-up] ".length))),
+      [expected],
+      label,
+    );
+  }
+});
+
 test("chat proof accepts the deterministic assistant answer", () => {
   for (const content of [chatNonce, ` \t${chatNonce}\r\n`]) {
     assertChatReply({ ...validChatReply, content }, chatNonce, "embedded");
@@ -1739,6 +1836,63 @@ test("smoke API refuses a redirect instead of resending its key", async (t) => {
     /^Error: GET \/namespaces: fetch failed: .*unexpected redirect$/,
   );
   assert.deepEqual(requests, []);
+});
+
+for (const responseType of ["chat", "chat_stream"] as const) {
+  test(`smoke API sends ${responseType} only once on HTTP 421`, async (t) => {
+    let requests = 0;
+    const received: string[] = [];
+    const port = await listen(
+      t,
+      createServer((request, response) => {
+        requests += 1;
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          received.push(Buffer.concat(chunks).toString("utf8"));
+          response.writeHead(421).end("{}");
+        });
+      }),
+    );
+    const body = {
+      user: "smoke",
+      messages: [{ role: "user", content: "café" }],
+      ...(responseType === "chat_stream" ? { stream: true } : {}),
+    };
+    const api = createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key");
+    await assert.rejects(
+      api("POST", "/agents/agt_fixture/chat", body, {
+        response: responseType,
+        expectedStatus: 200,
+        signal: AbortSignal.timeout(5_000),
+      }),
+      { actual: 421, expected: 200 },
+    );
+    assert.equal(requests, 1);
+    assert.deepEqual(received, [JSON.stringify(body)]);
+  });
+}
+
+test("smoke API preserves an HTTP chat stream and its request ID", async (t) => {
+  const stream = 'data: {"id":"chatcmpl_fixture"}\n\ndata: [DONE]\n\n';
+  const port = await listen(
+    t,
+    createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "x-request-id": "req_fixture",
+      });
+      response.write(stream.slice(0, 8));
+      response.end(stream.slice(8));
+    }),
+  );
+  const result = await createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key")(
+    "POST",
+    "/agents/agt_fixture/chat",
+    { stream: true },
+    { response: "chat_stream", expectedStatus: 200, signal: AbortSignal.timeout(5_000) },
+  );
+  assert.deepEqual(result, { body: stream, requestId: "req_fixture" });
 });
 
 registerInstalledGitTransportCase();
@@ -1845,6 +1999,71 @@ for (const [name, deployments, agents, expected] of [
     await Promise.allSettled(inFlight);
     const sent = [...deployments.map(() => pairedReads[0]), ...agents.map(() => pairedReads[1])];
     assert.deepEqual(requests.sort(), sent.map((read) => `${read} ${smokeKey}`).sort());
+  });
+}
+
+for (const when of ["before", "during"] as const) {
+  test(`deployment poll handles cancellation ${when} the lost-socket retry`, async (t) => {
+    const parent = new AbortController();
+    const cancelled = new Error("deployment wait cancelled");
+    const deploymentRead = Promise.withResolvers<void>();
+    const retryClosed = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let agentReads = 0;
+    const send = await controller(t, async (req, res) => {
+      if (req.url === deploymentPath) {
+        res.end(JSON.stringify({ data: succeeded }));
+        return;
+      }
+      // Finish the sibling GET first. Only the Agent GET can report the cancellation.
+      await deploymentRead.promise;
+      agentReads += 1;
+      if (agentReads === 1) {
+        req.socket.destroy();
+        return;
+      }
+      // Hold the retry open. Cancellation must close its socket without a server response.
+      res.once("close", () => retryClosed.resolve());
+      parent.abort(cancelled);
+    });
+    const api: typeof send = async (method, path, body, options) => {
+      reads.push(`${method} ${path}`);
+      try {
+        const reply = await send(method, path, body, options);
+        if (path === deploymentPath) {
+          deploymentRead.resolve();
+        }
+        return reply;
+      } catch (error) {
+        if (when === "before" && path === agentPath) {
+          // The first socket has already failed, but the poll has not chosen to retry.
+          parent.abort(cancelled);
+        }
+        throw error;
+      }
+    };
+    const outcome = waitForDeployment(
+      { namespaceId: "smoke", api },
+      "embedded",
+      revision,
+      "embedded",
+      {
+        signal: parent.signal,
+      },
+    );
+    if (when === "before") {
+      await assert.rejects(within(outcome, "stop before retry", 3_000), /UND_ERR_SOCKET/);
+      assert.deepEqual(reads, pairedReads);
+      assert.equal(agentReads, 1);
+    } else {
+      await assert.rejects(
+        within(outcome, "cancel the outstanding retry", 3_000),
+        (error) => error instanceof Error && error.cause === cancelled,
+      );
+      await within(retryClosed.promise, "close the cancelled retry socket", 3_000);
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.equal(agentReads, 2);
+    }
   });
 }
 
@@ -2263,6 +2482,10 @@ test("platform diagnostics identify a failed init stage even when bootstrap logs
     "kubectl",
     `
 shift 4
+if [ "$1 $2 $3" = "-n platform logs" ] && [ "$SMOKE_INIT_REPORTED" != yes ]; then
+  echo "platform logs requested before init report" >&2
+  exit 3
+fi
 case "$*" in
   "get pods -A -o wide") echo pods-ok ;;
   "get events -A -o json") echo '{"items":[]}' ;;
@@ -2292,13 +2515,18 @@ esac
     const lines: string[] = [];
     const capture = (chunk: string) => {
       lines.push(chunk);
+      // Each kubectl inherits the flag at launch, even if its output is printed later.
+      if (chunk.includes(" init stage=")) {
+        process.env.SMOKE_INIT_REPORTED = "yes";
+      }
       return true;
     };
     const stdout = t.mock.method(process.stdout, "write", capture);
     const stderr = t.mock.method(process.stderr, "write", capture);
     try {
-      await withEnvironment({ PATH: commandPath(directory), SMOKE_LIST: list }, () =>
-        diagnostics(stack),
+      await withEnvironment(
+        { PATH: commandPath(directory), SMOKE_LIST: list, SMOKE_INIT_REPORTED: "no" },
+        () => diagnostics(stack),
       );
     } finally {
       stdout.mock.restore();
@@ -2306,6 +2534,7 @@ esac
     }
     const output = lines.join("");
     assert.doesNotMatch(output, /private-sentinel/);
+    assert.doesNotMatch(output, /platform logs requested before init report/);
     return output;
   };
   const terminated = (exitCode: number | string, reason: string) => ({
@@ -2327,11 +2556,11 @@ esac
     const output = await collect(
       JSON.stringify({
         items: [
-          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
           initPod("pending", [
             { name: "installation-check", state: terminated(0, "Completed") },
             { name: "migration", state: { waiting: {} }, lastState: terminated(8, "Error") },
           ]),
+          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
           initPod("invalid", [
             { name: "private-sentinel", state: terminated(9, "Error") },
             { name: "migration", state: terminated("private-sentinel", "Error") },

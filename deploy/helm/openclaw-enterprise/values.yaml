@@ -113,9 +113,12 @@ agentNativeAdmin:
 agentRuntimeLogs:
   enabled: true
 
-# Durable request and worker audit records, plus the authorized Agent audit API.
+# Durable audit records and the Agent audit API. With Gateway routing, also
+# configures a private receiver for audit events from managed Agent runtimes.
 controlPlaneAudit:
   enabled: false
+  # Optional OpenShell OCSF exporter credential, stored in the headers key.
+  openShellExporterSecret: ""
 
 bootstrap:
   adminEmail: ""
@@ -129,6 +132,9 @@ backend:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
+    # Optional separate operator mTLS Secret for the API only. Set the Backend's
+    # operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
+    operatorSecretName: ""
   chatgpt:
     enabled: false
     secretName: occ-chatgpt-admin

@@ -105,23 +105,20 @@ Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 
-### Preview OpenShell custody
+<a id="preview-openshell-custody"></a>
 
-A development Installation can select `drivers.token_service: { id: openshell, configuration: {} }` and add `token_service: openshell` to the selected OpenShell Backend's `drivers`. Use the bundled Kubernetes Compute and OpenShell Sandbox and Credential Proxy. Configure one fixed HTTPS Gateway endpoint with authenticated management access. Direct Provider attachment uses that management connection. Configure separate operator mTLS only for authorized control-plane callers that need to read the credential.
+### Use OpenShell custody
 
-Use a Gateway that keeps its Provider records and credentials in its own database. OCC requires an active built-in `default` Workspace UUID and exactly one advertised credential driver: `openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`. TokenService rechecks the store identity before Workspace operations. The management identity must be able to read Gateway info and the default Workspace. PostgreSQL stores each Source's private Workspace and Provider IDs. TokenService stores the credential in that Provider, which Proxy attaches directly.
-
-The preview accepts static credentials, including Sources without a model preset, `openai` API keys, and `codex-pat` credentials. OAuth and GitHub App Sources and client registrations are unsupported. Custody uses one Provider per Source, independent of the consumer's environment. Every request must use the Provider’s approved `Authorization` header. The client chooses the prefix. The Sandbox maps the Provider's native placeholder to the binding's environment at launch. One Sandbox cannot bind the same native Source more than once because OpenShell cannot issue distinct placeholders for those bindings. An earlier preview profile cannot be used or updated, but it can be withdrawn and its Source deleted.
-
-Console and hosted Apps discovery need to resolve a PAT outside the Sandbox. Configure separate operator mTLS before using those paths; native Agent attachment does not require credential export.
-
-Credentials must not exceed 8,192 UTF-8 bytes and must not contain NUL, CR, or LF characters. TokenService rejects an invalid credential before creating or changing Gateway resources. Provider RPCs still select by name. If an administrator deletes and recreates a Workspace, Provider, or Profile between verification and mutation, the Gateway can act on the replacement. Keep this preview in disposable development state. [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931)
-
-At `5c41b32aa`, a live Dedicated OpenClaw Agent completed an OpenAI model turn; the run observed a synthetic replacement, confirmed withdrawal, and deleted the Source. Live Codex PAT authentication and Plugin execution with OpenShell custody remain unverified. [Verification record](https://github.com/openclaw/openclaw-enterprise/pull/7349)
+For Gateway configuration, size limits and supported credentials, see the
+[OpenShell custody guide](openshell.md).
 
 ## Deploy an Agent with the source
 
-Use a development Installation with the same TokenService that enrolled the Source. For OpenShell custody, keep the [preview selections](#preview-openshell-custody) above. For OCC custody, use OCC TokenService and an OpenShell Sandbox registration that exposes `credential_proxy_delivery`. Omit the legacy `drivers.credential_proxy` selection, which causes the policy PUT below to return `409`. This example uses one model Source and no Repository credentials. OpenShell custody accepts distinct static Sources but not GitHub App Sources, and one Sandbox can bind each native Source only once. OCC custody also supports eligible Git and OAuth Plugin bindings. See [current support](../credential-sources.md#implementation-status) and [supported Driver selections](../drivers/selection.md#supported-selections).
+Use the TokenService that enrolled the Source. This example uses an OpenShell
+Sandbox registration that supplies `credential_proxy_delivery`. Omit the legacy
+`drivers.credential_proxy` selection, which causes the policy PUT below to return `409`. See
+[current support](../credential-sources.md#implementation-status) and
+[supported Driver selections](../drivers/selection.md#supported-selections).
 
 This example covers dedicated OpenClaw. Codex requires a separate Configuration; see [implementation status](../credential-sources.md#implementation-status) for coverage.
 
@@ -202,9 +199,21 @@ Exact GET requires `credential_source:read`; list requires Namespace `read` and 
 
 ## Update a source
 
-Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes. You can replace a credential while an active Agent revision uses the Source.
+Send `PATCH /namespaces/:namespaceId/credential-sources/:credentialSourceId` with `credential_source:update`. Supply `secret`, `config`, or both. Omitting `config` preserves the provider preset. Use `config: {}` to remove it. Changing or removing the preset requires an unbound Source and a separate request from credential or lifecycle changes. Combining those changes returns `409 RESOURCE_CONFLICT` before credential custody changes.
 
-For OCC custody, TokenService commits the replacement and notifies the Credential Proxy. The Proxy updates existing delivery Providers. OpenShell Credential Proxy delivery requires a single-line credential without NUL, CR, or LF characters. If delivery fails, PATCH returns `503 DEPENDENCY_UNAVAILABLE` and the replacement stays in custody while existing delivery copies keep their previous value. For a transient delivery failure, use [manual credential delivery retry](../credential-sources.md#retry-credential-delivery) to deliver it without resending the secret. If the Proxy refused the replacement because of the OpenShell single-line format requirement, retry will keep failing; send `PATCH` with a corrected single-line secret instead.
+**Stock Strands Box** takes a snapshot of the static model key at startup.
+Stop the Agent and verify retirement before updating the Source. Then
+deploy a new revision under the same registration. See
+[managed model key replacement](../../guides/deploy/credential-lifecycle.md#replace-an-occ-tokenservice-managed-model-key).
+
+**OpenShell with OCC custody** can update delivery copies while an Agent runs.
+TokenService commits the replacement before notifying Credential Proxy. If
+delivery fails after commit, PATCH returns `503 DEPENDENCY_UNAVAILABLE`.
+The replacement stays in custody. Some copies may already have it.
+For a transient failure, correct the cause and
+[retry delivery](../credential-sources.md#retry-credential-delivery) without
+resending the secret. OpenShell requires a single line without NUL, CR or LF.
+For an invalid value, send a corrected secret with PATCH.
 
 For OpenShell custody, TokenService updates the Source's Workspace Provider. OpenShell propagates the change to attached Sandboxes. A successful manual push confirms that OCC can read the Provider metadata. Verify delivery by checking the running Sandbox. See the [Source update flow](../../flows/credential-source-lifecycle.md#deliver-source-updates).
 

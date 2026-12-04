@@ -11,14 +11,7 @@ export function registerNativeDestinationCases() {
         const result = await runLauncher(
           context,
           "docker",
-          [
-            action,
-            "--engine",
-            "docker",
-            "--harness",
-            "openclaw",
-            ...(explicit ? ["--base-url", endpoint] : []),
-          ],
+          [action, "--harness", "openclaw", ...(explicit ? ["--base-url", endpoint] : [])],
           {
             afterReset,
             realPreparationAdmission: true,
@@ -35,7 +28,7 @@ export function registerNativeDestinationCases() {
   test("native launcher rejects malformed destinations before preparation", async (context) => {
     const malformed = "malformed-native-endpoint-sentinel";
     await assert.rejects(
-      runLauncher(context, "docker", ["test", "--engine", "docker", "--harness", "openclaw"], {
+      runLauncher(context, "docker", ["test", "--harness", "openclaw"], {
         inheritedBaseUrl: malformed,
       }),
       (error: unknown) => {

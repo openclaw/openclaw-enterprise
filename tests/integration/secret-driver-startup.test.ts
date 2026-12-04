@@ -15,7 +15,7 @@ import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import {
@@ -219,6 +219,7 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     owner.registerClientSecret(
       {
         kind: "github-app",
+        allowedTokenUrls: ["https://api.github.com/app/installations/12345/access_tokens"],
         id: `ccr_${randomUUID()}`,
         tokenServiceInstanceId: initialInstance,
         appId: "123",

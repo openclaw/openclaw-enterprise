@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-12-02
-last_updated_session: authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8
+updated: 2026-12-03
+last_updated_session: authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9
 ---
 
 # Compose development flow
@@ -48,10 +48,11 @@ selected Kubernetes Compute Driver and the
 
 The Kubernetes profile additionally uses `compose.kubernetes.yaml`,
 `internal/occdev`, k3d, and kubectl. `./bin/occ dev down` owns profile cleanup;
-`scripts/dev-down` dispatches to it. Without a Compute Driver selection,
-`internal/occdev/profile.go:chooseDownStack` sends cleanup to the stack
-recorded in the state directory, and to Docker only when that directory is
-absent or Compose options follow `--`; it refuses another checkout's stack.
+`scripts/dev-down` dispatches to it. When only the default or explicit state path
+selects Kubernetes, `Down` checks the recorded checkout under the state lock
+and refuses to stop another checkout's stack. See
+[cleanup selection](../reference/cli/local-development.md) and
+`internal/occdev/profile.go:chooseDownStack`.
 The local Kubernetes development guide owns the operator procedure and
 destructive cleanup boundary.
 
@@ -224,7 +225,7 @@ builds serial and runtime before smaller assets.
 
 `internal/occdev/openshell_k3d.go:upK3d`,
 `internal/occdev/openshell.go:prepareOpenShell`,
-`apps/controller/src/drivers/sandbox/openshell.ts:ensureNamespace`
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:ensureNamespace`
 
 With `OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes`, the launcher skips Compose.
 It pins K3s and OpenShell 0.1.11, installs PostgreSQL, OCE and one Gateway in
@@ -253,7 +254,7 @@ label, then ensures its owned Gateway Workspace. Startup waits for Namespace rea
 
 `internal/occdev/egress_k3d.go:protectedEgressSelection`,
 `internal/occdev/openshell_k3d.go:installDevelopmentPlatform`,
-`apps/controller/src/drivers/sandbox/openshell-gateway-client.ts:createClient`
+`apps/controller/src/backends/openshell/gateway-client.ts:createClient`
 
 `internal/occdev/openshell.go:installOpenShellGateway` enables native PKI,
 TLS, mTLS and authentication for every Kubernetes-only OpenShell installation.
@@ -352,6 +353,7 @@ describes accepted selectors.
 
 ## Changelog
 
+- 2026-12-03 21:52: Check the recorded checkout when only the state path selects cleanup. (authoring-run/b26d6cc5-26c0-4a3d-9f0f-413fbaf635a9 - 79d08140e11ca72b7593159d024ee2bef31c3533)
 - 2026-12-02 09:37: Pin OpenShell 0.1.11. (authoring-run/6b7430b0-7515-43bc-9a7c-e7e67f5540a8 - a3b9c544caa2d8a74afa0613f62f5bb1e49bfeb8)
 - 2026-11-23 06:11: Correct startup ordering, defaults and OpenShell verification. (authoring-run/6fb5b1fd-3462-4afa-b59a-da8a6412cdfe - 7e51be77638e6784b75a12f2b4b5c6fc3c0222c4)
 

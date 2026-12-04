@@ -12,6 +12,7 @@ import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
 import { runQaCommand } from "./qa-command.ts";
 import { prepareHybridInstallation } from "./qa-hybrid.mjs";
+import { stopQaAgentForCleanup } from "./qa-repository.ts";
 import { grantQaRepositoryBranch, readQaRepositoryRegistry } from "./qa-repository-preparation.ts";
 import { dumpYaml, loadYaml } from "./kubernetes-yaml.ts";
 import { waitFor } from "./qa-wait.ts";
@@ -61,13 +62,19 @@ export async function createQaInstallation(
   artifacts,
   {
     repositoryInputs = true,
-    sandboxDriver = "none",
+    sandboxDriver: sandbox = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none",
     sandboxNetworkPolicyFile = undefined,
     disableNativeAdmin = false,
   } = {},
 ) {
   assert.ok(["compose", "kubernetes"].includes(controlPlane));
-  assert.ok(["none", "openshell"].includes(sandboxDriver));
+  const engine = process.env.OCC_TEST_QA_CONTAINER_ENGINE ?? "docker";
+  assert.ok(["docker", "podman"].includes(engine), "invalid QA container engine");
+  assert.ok(["none", "openshell"].includes(sandbox), "invalid QA Sandbox Driver");
+  if (engine === "podman") {
+    assert.equal(controlPlane, "compose", "Podman browser QA selects Compose");
+    assert.equal(sandbox, "openshell", "Podman browser QA uses shipped OpenShell routing");
+  }
   const suffix = randomUUID().slice(0, 8);
   const cluster = `occ-dev-qa-${controlPlane === "compose" ? "c" : "k"}-${suffix}`;
   const directory = await mkdtemp(join(tmpdir(), `${cluster}-`));
@@ -84,14 +91,17 @@ export async function createQaInstallation(
     OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: controlPlane,
-    OCC_DEVELOPMENT_SANDBOX_DRIVER: sandboxDriver,
-    OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
+    OCC_DEVELOPMENT_SANDBOX_DRIVER: sandbox,
+    OCC_DEVELOPMENT_CONTAINER_ENGINE: engine,
     OCC_DEVELOPMENT_COMPOSE_PROJECT: cluster,
     OCC_DEVELOPMENT_STATE_DIRECTORY: stateDirectory,
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
     OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubePort),
     OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS: "900",
   };
+  if (engine === "podman") {
+    env.PODMAN_COMPOSE_PROVIDER = "podman-compose";
+  }
   for (const [key, input] of [
     ["OCC_DEVELOPMENT_CONTROLLER_IMAGE", "OCC_TEST_QA_CONTROLLER_IMAGE"],
     ["OCC_KUBERNETES_RUNTIME_IMAGE", "OCC_TEST_QA_RUNTIME_IMAGE"],
@@ -123,6 +133,10 @@ export async function createQaInstallation(
   }
   const f = {
     controlPlane,
+    engine,
+    sandbox,
+    // Both Compose profiles serve the Console over TLS. Only Sandbox none needs a native relay.
+    useNativeRelay: controlPlane === "compose" && sandbox === "none",
     directory,
     stateDirectory,
     repositoryInput,
@@ -179,7 +193,7 @@ export async function createQaInstallation(
       const path = await f.write(`apply-${randomUUID()}.json`, object);
       await f.kubectl("apply", "-f", path);
     },
-    async api(method, path, body, { onMeta } = {}) {
+    async api(method, path, body, { onMeta, onNamespaceNotReady } = {}) {
       const response = await fetch(f.apiUrl + path, {
         method,
         headers: {
@@ -192,13 +206,18 @@ export async function createQaInstallation(
       const text = await response.text();
       let code = "unknown";
       if (!response.ok) {
+        let namespaceNotReady = false;
         try {
           const candidate = JSON.parse(text).error?.code;
+          namespaceNotReady = candidate === "NAMESPACE_NOT_READY";
           if (typeof candidate === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate)) {
             code = redactedQaTail(candidate, f.env, { lines: 1, lineChars: 80 });
           }
         } catch {
           // Do not print an unstructured error body or provider response.
+        }
+        if (!response.redirected && response.status === 409 && namespaceNotReady) {
+          onNamespaceNotReady?.();
         }
       }
       assert.ok(response.ok, `OCC ${method} ${path}: HTTP ${response.status} (${code})`);
@@ -208,13 +227,30 @@ export async function createQaInstallation(
         return data;
       }
     },
+    async serviceContainerId(service, { all = false } = {}) {
+      const id = (
+        await f.run(engine, [
+          "ps",
+          ...(all ? ["--all"] : []),
+          "--quiet",
+          "--filter",
+          `label=com.docker.compose.project=${cluster}`,
+          "--filter",
+          `label=com.docker.compose.service=${service}`,
+        ])
+      ).trim();
+      assert.equal(id.split(/\s+/).filter(Boolean).length, 1, `one ${service} container`);
+      return id;
+    },
     async compose(...args) {
-      return f.run("docker", [
+      return f.run(engine, [
         "compose",
+        // This fixture pins podman-compose above and recreates the launcher's containers.
+        ...(engine === "podman" ? ["--in-pod=false"] : []),
         "-p",
         cluster,
         "-f",
-        join(stateDirectory, "compose.yaml"),
+        f.composeRoutingFile ?? join(stateDirectory, "compose.yaml"),
         ...(f.consoleThemeComposeFile === undefined ? [] : ["-f", f.consoleThemeComposeFile]),
         ...(f.nativeAdminComposeFile === undefined ? [] : ["-f", f.nativeAdminComposeFile]),
         ...args,
@@ -367,6 +403,10 @@ export async function createQaInstallation(
   // must be retained. Later-acquired browsers, trust entries, and relays close first.
   context.after(() => f.resources.close());
   f.resources.after(async () => {
+    f.closing = true;
+    if (f.pendingAgentCreates) {
+      f.retained = true;
+    }
     for (const child of f.forwards) {
       child.kill("SIGTERM");
     }
@@ -375,6 +415,14 @@ export async function createQaInstallation(
         continue;
       }
       try {
+        if (agent.qaOwner) {
+          if (!agent.qaOwner.closed) {
+            f.retained = true;
+            continue;
+          }
+          await stopQaAgentForCleanup(f, agent);
+          continue;
+        }
         await f.api("POST", `/namespaces/${agent.namespaceId}/agents/${agent.id}/stop`);
         await waitFor(
           "Agent stop",
@@ -412,7 +460,21 @@ export async function createQaInstallation(
   });
   if (controlPlane === "compose") {
     const subnet = await selectComposeSubnet({
-      runDocker: (args) => f.run("docker", args),
+      runDocker: async (args) => {
+        if (engine === "podman" && args[1] === "inspect") {
+          // Podman exposes subnets at the top level. Normalize its inventory
+          // for the shared selector, which owns address and overlap validation.
+          const networks = JSON.parse(
+            await f.run(engine, ["network", "inspect", ...args.slice(4)]),
+          );
+          return networks
+            .map((network) =>
+              JSON.stringify(network.subnets?.map(({ subnet }) => ({ Subnet: subnet })) ?? []),
+            )
+            .join("\n");
+        }
+        return f.run(engine, args);
+      },
       subnet: env.OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR,
     });
     env.OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR = subnet;
@@ -429,7 +491,7 @@ export async function createQaInstallation(
   );
   f.state = JSON.parse(await readFile(join(stateDirectory, "state.json"), "utf8"));
   assert.equal(f.state.cluster, cluster);
-  assert.equal(f.state.sandboxDriver, sandboxDriver);
+  assert.equal(f.state.sandboxDriver, sandbox);
   f.serviceKey = JSON.parse(
     await protectedText(join(stateDirectory, "initial-admin-service-key.json"), "bootstrap key"),
   ).data.key;
@@ -439,18 +501,43 @@ export async function createQaInstallation(
     const namespace = (await f.api("GET", "/namespaces")).find((ns) => ns.name === "default");
     return namespace?.status === "ready" && namespace;
   });
-  f.presets = await f.api("GET", `/namespaces/${f.defaultNamespace.id}/presets`);
-  if (sandboxDriver === "none") {
-    assert.deepEqual(f.presets.map((p) => p.name).sort(), [
-      "Standard Codex",
-      "Standard OpenClaw",
-      "default-codex",
-    ]);
-  }
   f.configuration = loadYaml(await readFile(join(stateDirectory, "installation.yaml"), "utf8"));
   f.namespace = f.defaultNamespace;
-  if (controlPlane === "compose") {
+  if (f.useNativeRelay) {
+    // Check the default Namespace before routing switches to a new one.
+    await loadQaPresets(f);
     await prepareHybridInstallation(f);
+  } else if (controlPlane === "compose") {
+    // Exercise the launcher's TLS proxy and routing, not the synthetic ingress
+    // used to qualify the Compose profile without a Sandbox Driver.
+    f.consoleUrl = f.state.browserOrigin;
+    f.browserCA = join(stateDirectory, "browser-ca.crt");
+    const compose = loadYaml(await readFile(join(stateDirectory, "compose.yaml"), "utf8"));
+    f.credentials = {
+      email: compose.services.bootstrap.environment.OPENCLAW_DEV_EMAIL,
+      password: await protectedText(
+        join(stateDirectory, "initial-admin-password"),
+        "bootstrap password",
+        { trim: false },
+      ),
+    };
+    // Theme and Preset preparation recreate these containers. Keep the exact
+    // addresses admitted by the launcher's private Envoy NetworkPolicy.
+    for (const service of ["controller", "worker-kubernetes"]) {
+      const id = await f.serviceContainerId(service, { all: true });
+      const networks = JSON.parse(
+        await f.run(engine, ["inspect", "--format", "{{json .NetworkSettings.Networks}}", id]),
+      );
+      const address = networks[`${cluster}_development`]?.IPAddress;
+      assert.ok(address, `${service} must use the owned development network`);
+      compose.services[service].networks.development = {
+        ...compose.services[service].networks.development,
+        ipv4_address: address,
+      };
+    }
+    // podman-compose cannot merge a null network entry with an override map.
+    // Use a complete private snapshot, preserving the launcher's recorded file.
+    f.composeRoutingFile = await f.write("private-routing.compose.json", compose);
   } else {
     f.consoleUrl = `https://console.${cluster}.oce.localhost:${browserPort}`;
     f.browserCA = join(stateDirectory, "browser-ca.crt");
@@ -464,6 +551,7 @@ export async function createQaInstallation(
   }
   registerQaSecret(f.credentials.password);
   assertQaConsoleReady(f);
+  await loadQaPresets(f);
   if (disableNativeAdmin) {
     if (controlPlane === "compose") {
       f.nativeAdminComposeFile = await f.write("http-chat.compose.json", {
@@ -501,9 +589,31 @@ export async function createQaInstallation(
     defaultNamespaceId: f.defaultNamespace.id,
     namespaceId: f.namespace.id,
     presets: f.presets.map(({ id, name }) => ({ id, name })),
-    sandboxDriver,
+    sandboxDriver: sandbox,
+    containerEngine: engine,
   });
   return f;
+}
+
+export async function loadQaPresets(f) {
+  // Compose with OpenShell must first opt in to bundled defaults.
+  f.presets =
+    f.controlPlane === "compose" && f.sandbox === "openshell"
+      ? await prepareQaBundledPresets(f)
+      : await f.api("GET", `/namespaces/${f.namespace.id}/presets`);
+  if (f.sandbox === "none" || f.controlPlane === "compose") {
+    assert.deepEqual(f.presets.map((p) => p.name).sort(), [
+      "Standard Codex",
+      "Standard OpenClaw",
+      "default-codex",
+    ]);
+  }
+}
+
+export async function prepareQaBundledPresets(f) {
+  f.configuration.presets = { includeDefaults: true };
+  await f.saveInstallation(f.configuration);
+  return f.api("GET", `/namespaces/${f.namespace.id}/presets`);
 }
 
 export async function prepareQaConsoleTheme(f) {
@@ -526,6 +636,7 @@ export async function prepareQaConsoleTheme(f) {
               source: themeDirectory,
               target: "/etc/openclaw/console-theme",
               read_only: true,
+              bind: { selinux: "z" },
             },
           ],
         },
@@ -608,14 +719,35 @@ export async function prepareQaPluginCatalogs(f) {
   await f.record("plugin-catalogs", catalogs);
 }
 
-export async function createQaAgent(
-  f,
-  presetName,
-  browserOrigin,
-  nameSuffix = "",
-  { apiKeyAuth = false, httpChat = false } = {},
-) {
-  assert.ok(!f.retained, "unresolved repository cleanup prevents new Agent work");
+export async function cleanupQaScenario(f, owner, step) {
+  owner.closed = true;
+  for (const agent of f?.agents ?? []) {
+    if (agent.qaOwner === owner && !agent.stopped) {
+      await step("ordinary Agent cleanup", async () => {
+        const stopped = await stopQaAgentForCleanup(f, agent);
+        assert.ok(stopped, "QA Agent cleanup requires recovery");
+        return true;
+      });
+    }
+  }
+}
+
+export function createQaChatPeer(f, agent) {
+  return createQaAgent(f, agent.preset, undefined, `${agent.qaScenario}-other`, {
+    apiKeyAuth: true,
+    httpChat: true,
+    owner: agent.qaOwner,
+  });
+}
+
+/**
+ * @param {string} [browserOrigin]
+ * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, owner?: { closed: boolean } }} [options]
+ */
+export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "", options = {}) {
+  const { apiKeyAuth = false, httpChat = false, owner } = options;
+  assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
+  assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
   // The Preset list returns summaries; the exact Preset carries the template.
   const selected = f.presets.find((value) => value.name === `Standard ${presetName}`);
   assert.ok(selected, `Standard ${presetName} Preset must be available`);
@@ -677,17 +809,41 @@ export async function createQaAgent(
     ...rendered.configuration,
     kind: "agent",
   });
-  const agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
-    ...rendered.agent,
-    configurationId: configuration.id,
-    harnessAuth: auth,
-  });
-  f.agents.push(agent);
-  agent.preset = presetName;
-  agent.qaScenario = nameSuffix;
+  // A create can commit without returning its ID. Never guess which Agent to
+  // stop. Once identified, bind it to this worker before provisioning can fail.
+  assert.ok(!f.closing && !owner?.closed, "QA cleanup already started");
+  assert.ok(!f.retained, "unresolved cleanup prevents new Agent work");
+  f.pendingAgentCreates = (f.pendingAgentCreates ?? 0) + 1;
+  let agent;
+  try {
+    agent = await f.api("POST", `/namespaces/${f.namespace.id}/agents`, {
+      ...rendered.agent,
+      configurationId: configuration.id,
+      harnessAuth: auth,
+    });
+    assert.ok(
+      typeof agent?.id === "string" &&
+        /^[A-Za-z0-9_-]+$/.test(agent.id) &&
+        agent.namespaceId === f.namespace.id &&
+        agent.name === rendered.agent.name &&
+        !f.agents.some((known) => known.id === agent.id) &&
+        !("qaPending" in agent || "stopped" in agent),
+      "Expected a unique QA Agent in the selected Namespace",
+    );
+    agent.qaOwner = owner;
+    agent.preset = presetName;
+    agent.qaScenario = nameSuffix;
+    f.agents.push(agent);
+    assert.ok(!f.closing && !owner?.closed, "QA Agent created during cleanup");
+  } catch (error) {
+    f.retained = true;
+    throw error;
+  } finally {
+    f.pendingAgentCreates--;
+  }
   agent.configuration = configuration;
   agent.harnessAuth = auth;
-  if (f.controlPlane === "kubernetes" && !httpChat) {
+  if (!f.useNativeRelay && !httpChat) {
     // Persist the same native access opt-in as Agent provisioning, including the required scope header.
     const nativeValues = prepareNativeAdminConfiguration(values, {
       publicOrigin: f.consoleUrl,

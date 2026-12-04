@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Route } from "playwright";
+import { Check } from "typebox/value";
+import { AgentDeploymentStatusSchema } from "../../packages/contracts/src/api/resources.ts";
+import type { JSHandle, Locator, Page, Route } from "playwright";
 
+import { OpenClawController } from "../../packages/occ/src/index.ts";
 import {
   DEPLOYMENT_FAILURE_STEPS,
   deploymentFailureStep,
@@ -48,17 +51,19 @@ import {
 } from "./console-agents-browser-helpers.ts";
 
 import {
-  settledFetches as legacySettledFetches,
+  settledFetches,
+  startedFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import {
-  deploymentDetailsOpen as legacyDeploymentDetailsOpen,
+  deploymentActivity,
+  deploymentDetailsOpen,
   deploymentRecordUrl,
   expectDeploymentOutcome,
-  expectVersionRecord as legacyExpectVersionRecord,
-  openDeploymentActivity as legacyOpenDeploymentActivity,
+  expectVersionRecord,
+  openDeploymentActivity,
   showDeploymentTab,
 } from "./console-deployment-activity-helpers.ts";
 import { responseTo } from "./console-action-helpers.ts";
@@ -85,25 +90,6 @@ const versionChooser = (scope: Page | Locator) =>
   scope.getByLabel("Viewing version", { exact: true });
 const versionOption = (scope: Page | Locator, n: number) =>
   versionChooser(scope).getByRole("option", { name: new RegExp(`^v${n}(?: ·|$)`) });
-const deploymentActivity = (page: Page) => page.locator(".deployment-status");
-async function deploymentDetailsOpen(page: Page) {
-  const open: unknown = await legacyDeploymentDetailsOpen(page);
-  assert.ok(typeof open === "boolean");
-  return open;
-}
-async function settledFetches(page: Page, path: string) {
-  const count: unknown = await legacySettledFetches(page, path);
-  assert.ok(typeof count === "number");
-  return count;
-}
-async function openDeploymentActivity(page: Page) {
-  await legacyOpenDeploymentActivity(page);
-  return deploymentActivity(page);
-}
-async function expectVersionRecord(page: Page, label: string) {
-  await legacyExpectVersionRecord(page, label);
-  return page.locator(".version-deployment-record");
-}
 
 declare global {
   var deletionChanges: string[];
@@ -1390,6 +1376,103 @@ test("A failed replacement on the first version list supersedes an earlier Sandb
   assert.equal(await serving.locator(".badge").textContent(), "Sandbox lost");
 });
 
+// A permanent maintenance failure can retire a successfully deployed version without creating
+// a new one. The foreground list and the overview must agree even when the newest ID is unchanged.
+test("Refocus retires Completed when the same version failed during maintenance", async (t) => {
+  const setup = await retirementFixture(t, "Retired on refocus", "succeeded");
+  const { fixture, namespace, agent, page, revision, agentUrl, listUrl, path, failed, summary } =
+    setup;
+  const cleanup: unknown = { status: "succeeded", nextAttemptAt: null };
+  assert.ok(Check(AgentDeploymentStatusSchema.properties.cleanup, cleanup));
+  failed.json.data.cleanup = cleanup;
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  const completed = summary.getByText("v1 · Completed", { exact: true });
+  await completed.waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(await completed.locator(".badge").getAttribute("data-tone"), "success");
+  assert.equal(await versionOption(page, 1).textContent(), "v1 · Selected for service");
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  const editor = page.locator("#configuration-json");
+  const draft = `${await editor.inputValue()}\n`;
+  await editor.fill(draft);
+  await editor.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Expected the Configuration editor");
+    }
+    node.setSelectionRange(2, 7, "forward");
+  });
+  async function assertDraft() {
+    assert.equal(await editor.inputValue(), draft);
+    const selection = await editor.evaluate((node) => {
+      if (!(node instanceof HTMLTextAreaElement)) {
+        throw new Error("Expected the Configuration editor");
+      }
+      return [document.activeElement === node, node.selectionStart, node.selectionEnd];
+    });
+    assert.deepEqual(selection, [true, 2, 7]);
+  }
+  await waitForIdleFetches(page);
+  await assertDraft();
+  const before = await startedFetches(page, path);
+  assert.ok(before > 0);
+
+  await setup.retire();
+  const held = await setup.holdRecord(failed);
+  const freshAgent = nextOverviewRead(page, agentUrl);
+  const freshList = nextOverviewRead(page, listUrl);
+  await refocusSandboxOverview(page);
+  const agentResponse = await freshAgent;
+  assert.equal(agentResponse.status(), 200);
+  const data = record(record(await agentResponse.json()).data);
+  assert.equal(data.id, agent.id);
+  assert.equal(data.desiredRuntimeState, "running");
+  assert.equal(data.activeRevisionId, undefined);
+  const listResponse = await freshList;
+  assert.equal(listResponse.status(), 200);
+  const rows = records(record(await listResponse.json()).data);
+  assert.deepEqual(
+    rows.map((row) => [row.id, row.deploymentStatus, row.deploymentErrorCode]),
+    [[revision.id, "failed", "CREDENTIAL_SOURCE_VERSION_CHANGED"]],
+  );
+
+  // Seeing the changed picker proves the page applied the retirement, beyond merely reading it.
+  await waitForFailedV1(page);
+  await waitForReadmittedSandbox(page);
+  await waitForIdleFetches(page, { except: path });
+  const automaticReads = (await startedFetches(page, path)) - before;
+  const stillCompleted = await completed.isVisible();
+  await assertDraft();
+  t.diagnostic(
+    JSON.stringify({
+      automaticReads,
+      stillCompleted,
+      tone: stillCompleted ? await completed.locator(".badge").getAttribute("data-tone") : null,
+      recovery: await page.getByRole("region", { name: "Deployment needs attention" }).isVisible(),
+    }),
+  );
+
+  // If foreground never asked, use the ordinary button only as a positive control *after* the
+  // observation. The saved read count below still fails. Both paths must consume the same reply.
+  if (!automaticReads) {
+    const activity = await openDeploymentActivity(page);
+    await activity.getByRole("button", { name: "Refresh deployment" }).click();
+  }
+  await held.requested;
+  await held.releaseAndCheck();
+  await summary.getByText("v1 · Failed", { exact: true }).waitFor();
+  await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+  if (automaticReads) {
+    await assertDraft();
+  }
+  t.diagnostic(automaticReads ? "Foreground rendered failure" : "Manual refresh rendered failure");
+  assert.ok(
+    automaticReads > 0,
+    "refocus must reread the same deployment after its list outcome changes",
+  );
+  assert.equal(stillCompleted, false, "do not show Completed while its failed record is pending");
+});
+
 test("Refocus refreshes the same Sandbox and preserves the open draft", async (t) => {
   const setup = await sandboxOverviewFixture(t);
   const { fixture, namespace, agent, revision, sandbox } = setup;
@@ -2087,6 +2170,111 @@ test("A failed version raises no recovery while the current version is on no loa
   assert.equal(await page.getByText("v2 deployment failed").count(), 0);
 });
 
+for (const key of ["Escape", "Enter"]) {
+  test(`Load older versions leaves a highlighted choice pending until ${key}`, async (t) => {
+    const { fixture, namespace, agent, page } = await agentPage(
+      t,
+      `Pending ${key}`,
+      "Paged picker",
+    );
+    const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
+    const third = await fixture.seedActiveAgentRevision(namespace.id, agent.id, second.revision.id);
+    // Starting on v1 also exercises a viewed version outside the first page. Inserting
+    // v2 above it while the menu is open would silently change which version Down reaches.
+    const viewing = key === "Escape" ? first.revision.id : "draft";
+    const gate = Promise.withResolvers<void>();
+    if (key === "Escape") {
+      await page.clock.install();
+    }
+    await routeOneVersionPerPage(page, fixture, namespace, agent, () => gate.promise);
+    await trackSettledFetches(page);
+    const start = detailUrl(fixture, namespace.id, agent.id, viewing, "configuration");
+    await login(page, fixture, start);
+    const chooser = versionChooser(page);
+    await chooser.waitFor();
+    await waitForIdleFetches(page);
+    const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions?cursor=older-page`;
+    let order: () => Promise<string[]>;
+    let events: JSHandle<string[]>;
+    const requested = page.waitForRequest(url);
+    const loaded = responseTo(page, "GET", url);
+    const settled = Promise.allSettled([requested, loaded]);
+    try {
+      await page.getByRole("button", { name: "Load older versions", exact: true }).press("Enter");
+      await requested;
+      await page.keyboard.press("Shift+Tab");
+      // Loading also redraws the toolbar. Observe the picker that actually receives the keys.
+      const original = required(await chooser.elementHandle());
+      order = () =>
+        original.evaluate((node) =>
+          Array.from(node.querySelectorAll("option"), (option) => option.value),
+        );
+      events = await original.evaluateHandle((node) => {
+        const seen: string[] = [];
+        for (const type of ["input", "change"]) {
+          node.addEventListener(type, (event) => seen.push(event.type), { capture: true });
+        }
+        return seen;
+      });
+      // In an open native menu the arrow only highlights v3. Replacing the picker here
+      // can make the browser commit v3 before the user gets to accept or cancel it.
+      await page.keyboard.press("Alt+ArrowDown");
+      await page.keyboard.press(key === "Escape" ? "ArrowUp" : "ArrowDown");
+      assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+      assert.equal(await chooser.inputValue(), viewing);
+    } finally {
+      gate.resolve();
+      await settled;
+    }
+    assert.equal((await loaded).status(), 200);
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.deepEqual(await events.jsonValue(), [], "loading history must not commit a choice");
+    assert.equal(page.url(), start.href);
+    assert.equal(await chooser.inputValue(), viewing);
+    assert.ok(await chooser.evaluate((node) => node.matches(":focus:open")));
+    assert.equal(await chooser.locator(`option[value="${second.revision.id}"]`).count(), 1);
+
+    // Chromium can commit the highlighted option even on Escape. Move back to v1
+    // before dismissing the native menu to keep viewing it.
+    if (key === "Escape") {
+      assert.deepEqual(await order(), [
+        "draft",
+        third.revision.id,
+        first.revision.id,
+        second.revision.id,
+      ]);
+      await page.keyboard.press("ArrowDown");
+      // Exercise the next closed key before any animation frame can restore the order.
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+      try {
+        await page.keyboard.press("Escape");
+        assert.deepEqual(await events.jsonValue(), []);
+        assert.equal(page.url(), start.href);
+        assert.equal(await chooser.inputValue(), viewing);
+        assert.ok(await chooser.evaluate((node) => node.matches(":focus:not(:open)")));
+        await page.keyboard.press("ArrowUp");
+        assert.deepEqual(await order(), [
+          "draft",
+          third.revision.id,
+          second.revision.id,
+          first.revision.id,
+        ]);
+      } finally {
+        await page.clock.resume();
+      }
+    } else {
+      await page.keyboard.press("Enter");
+    }
+    const expected = key === "Escape" ? second.revision : third.revision;
+    await waitForChosenVersion(page, expected.revision);
+    assert.equal(await chooser.inputValue(), expected.id);
+    assert.equal(new URL(page.url()).searchParams.get("revision"), expected.id);
+    assert.deepEqual(await events.jsonValue(), ["input", "change"]);
+  });
+}
+
 // A viewed version on no loaded page shows on its own below the list. When Load older versions
 // loads the page that holds it, focus goes to the first newly listed version, not the viewed
 // one that was already shown (finding 2115).
@@ -2656,6 +2844,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "CREDENTIAL_WITHDRAWN",
       "EGRESS_PROVIDER_UNAVAILABLE",
       "GATEWAY_CREDENTIAL_DELIVERY_REFUSED",
+      "GITHUB_APP_CONFIGURATION_REQUIRED",
       "HARNESS_AUTH_REQUIRED",
       "HARNESS_AUTH_SOURCE_UNAVAILABLE",
       "INVALID_ACTIVE_REVISION",
@@ -2666,6 +2855,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "INVALID_REVISION_OWNER",
       "INVALID_TARGET",
       "KUBERNETES_SECRET_WRITE_FORBIDDEN",
+      "OAUTH_RECONNECT_REQUIRED",
       "PLUGIN_DRIVER_MISMATCH",
       "REPOSITORY_BINDING_UNAVAILABLE",
       "REPOSITORY_GIT_PROFILE_UNSUPPORTED",
@@ -2681,6 +2871,7 @@ test("Every failed deployment code has its own message and next step", async () 
       "SANDBOX_GATEWAY_UNAUTHORIZED",
       "SANDBOX_HARNESS_UNSUPPORTED",
       "SANDBOX_POD_LABELS_NOT_PERMITTED",
+      "SANDBOX_POLICY_REJECTED",
       "SANDBOX_RECREATION_REQUIRED",
       "SANDBOX_WORKLOAD_IMMUTABLE",
       "SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED",
@@ -2736,12 +2927,12 @@ test("Every failed deployment code has its own message and next step", async () 
   assert.equal(deploymentFailureStep(undefined), "logs");
 });
 
-// Codes that read "Deployment reconciliation failed." and got the generic logs advice before
-// finding 2537: the banner shows the code's own step, offers Deploy again only where deploying
-// again can help, and adds no logs advice to a failure that no runtime logged.
+// Show the recovery step for each failure. Offer Deploy again only when it can help.
 for (const c of [
   { code: "EXECUTION_ADMISSION_UNAVAILABLE", deployAgain: true },
   { code: "INVALID_REVISION_OWNER", deployAgain: false },
+  { code: "OAUTH_RECONNECT_REQUIRED", deployAgain: false },
+  { code: "GITHUB_APP_CONFIGURATION_REQUIRED", deployAgain: false },
 ]) {
   test(`A failed deployment's banner shows the ${c.code} step without logs advice`, async (t) => {
     const { fixture, namespace, agent, page } = await agentPage(t, `Step ${c.code}`, "Step Agent");
@@ -3540,6 +3731,25 @@ async function pendingDeploy(
   return { page, recordUrl, agent, pending, open };
 }
 
+// Pause just ahead of the page's own time so only the test advances subsequent polls.
+async function pauseDeploymentClock(page: Page) {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(new Date(now + 1000));
+}
+
+async function pollDeployment(
+  page: Page,
+  recordUrl: string,
+  intervalMs: number,
+  expectedStatus = 200,
+) {
+  const [response] = await Promise.all([
+    responseTo(page, "GET", recordUrl),
+    page.clock.runFor(intervalMs),
+  ]);
+  assert.equal(response.status(), expectedStatus);
+}
+
 test("Unchanged deployment polls preserve selected Draft readiness text", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { page, recordUrl, pending, open } = await pendingDeploy(
@@ -3567,18 +3777,14 @@ test("Unchanged deployment polls preserve selected Draft readiness text", async 
   await expectDeploymentOutcome(page, "Queued", { reveal: false });
   await waitForEnabled(deploy);
   await waitForIdleFetches(page);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await status.textContent(), queued);
   assert.equal(await deploy.isEnabled(), true);
   assert.equal(await deploy.getAttribute("aria-description"), queued);
 
   const poll = async (expectedStatus: number) => {
     statusCode = expectedStatus;
-    const read = page.waitForResponse(
-      (result) => result.url() === recordUrl && result.request().method() === "GET",
-    );
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    assert.equal((await read).status(), expectedStatus);
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS, expectedStatus);
     await waitForIdleFetches(page);
   };
   record = deploymentStatusResponse(pending, { status: "running" });
@@ -3637,14 +3843,12 @@ test("Draft shows deployment in progress for the selected version until it compl
   const running = "v1 was in progress at the last check.";
   await waitForEnabled(deploy);
   await waitForIdleFetches(page);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await status.textContent(), running);
   assert.equal(await deploy.getAttribute("aria-description"), running);
 
   deployment = deploymentStatusResponse(revision, { status: "succeeded" });
-  const read = responseTo(page, "GET", recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await expectDeploymentOutcome(page, "Completed", { reveal: false });
   await status.filter({ hasText: /^Ready to deploy\.$/ }).waitFor();
   assert.equal(await deploy.getAttribute("aria-description"), null);
@@ -3656,10 +3860,7 @@ test("Draft shows deployment in progress for the selected version until it compl
 // changed one only what changed, and the details keep their space until the deploy is over. Kept
 // after that, the space was an empty band under the outcome (finding 2369), so the settle gives
 // it back.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`deployment polls touch only what changed and keep Share Agent in place at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -3673,9 +3874,7 @@ for (const viewport of [
       await route.fulfill(deploymentStatusResponse(pending, record));
     });
     await open();
-    // Polls run only when the test advances the clock.
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     await page.evaluate(() => globalThis.document.fonts.ready);
     const summaryNote = page
       .getByRole("region", { name: "Agent state at a glance" })
@@ -3724,9 +3923,7 @@ for (const viewport of [
       });
     const firstTop = await shareTop();
     const poll = async () => {
-      const read = page.waitForResponse(recordUrl);
-      await page.clock.runFor(DEPLOYMENT_POLL_MS);
-      await read;
+      await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
       await waitForIdleFetches(page);
     };
 
@@ -3874,8 +4071,7 @@ for (const refreshDuring of ["terminal poll", "automatic overview reread"]) {
         await route.fulfill({ response, json: body });
       });
       await open();
-      const now = await page.evaluate(() => Date.now());
-      await page.clock.pauseAt(new Date(now + 1000));
+      await pauseDeploymentClock(page);
       await showDeploymentTab(page);
       const refresh = page.getByRole("button", { name: "Refresh deployment", exact: true });
       await refresh.hover();
@@ -3982,8 +4178,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
   let record: DeploymentResponseOptions = { status: "queued" };
   await page.route(recordUrl, (route) => route.fulfill(deploymentStatusResponse(pending, record)));
   await open("Queued");
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(new Date(now + 1000));
+  await pauseDeploymentClock(page);
   await page.evaluate(() => globalThis.document.fonts.ready);
   const measure = () =>
     page.evaluate(() => {
@@ -4007,9 +4202,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
   await page.getByText(/^Eligible for next attempt:/).waitFor();
 
   record = { status: "running" };
-  const read = page.waitForResponse(recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  await read;
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await waitForIdleFetches(page);
   await expectDeploymentOutcome(page, "In progress");
   assert.equal(await page.getByText(/^Eligible for next attempt:/).count(), 0);
@@ -4030,10 +4223,7 @@ test("a deploy's details keep their queued height when its first claim starts", 
 // scroll position unchanged. The browser anchors on the first box crossing the top of the view:
 // here the details at 390 and their "Latest visible deployment" label at 1440. Neither is an
 // anchor any more, so the page scrolls by the change and the record stays where it is read.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`a settling deploy keeps the version's record in place on the Deployment tab at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -4050,8 +4240,7 @@ for (const viewport of [
     await open("In progress", "deployment");
     await expectVersionRecord(page, "In progress");
     await page.getByText(/^Eligible for next attempt:/).waitFor();
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     await page.evaluate(() => globalThis.document.fonts.ready);
     // The reader scrolls the record's heading to 60% of the viewport, as the dogfood walk did.
     const heading = page.getByRole("heading", { name: "v2 deployment record", exact: true });
@@ -4068,9 +4257,7 @@ for (const viewport of [
     );
 
     record = { status: "succeeded" };
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
     await expectDeploymentOutcome(page, "Completed", { folded: false, reveal: false });
     await expectVersionRecord(page, "Completed");
@@ -4137,14 +4324,12 @@ test("Workspace preserves focus on Deployment when the first version activates",
     assert.equal(await strip.locator('[role="tab"][tabindex="0"]').textContent(), "Deployment");
   };
   await expectDeploymentFocus();
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
 
   // Only the worker outcome is modeled. The Agent read sees the fixture's real selection.
   await fixture.activateRevision(namespace.id, agent.id, pending.id);
   outcome = "succeeded";
-  const read = responseTo(page, "GET", recordUrl);
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await page.clock.resume();
   await page.waitForFunction((node) => !node.isConnected, before);
   await before.dispose();
@@ -4192,7 +4377,7 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
   await page.evaluate(() => globalThis.document.fonts.ready);
   await deployment.hover();
   assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   assert.equal(await configuration.getAttribute("aria-selected"), "true");
 
   // The poll delivers the failure before the permissions response can show recovery.
@@ -4200,11 +4385,7 @@ test("A failed deployment keeps a parked click on its Deployment tab", async (t)
     status: "failed",
     error: persistedDeploymentError("EXECUTION_ADMISSION_UNAVAILABLE"),
   });
-  const read = page.waitForResponse(
-    (response) => response.url() === recordUrl && response.request().method() === "GET",
-  );
-  await page.clock.runFor(DEPLOYMENT_POLL_MS);
-  assert.equal((await read).status(), 200);
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await page.clock.resume();
   await versionChooser(page)
     .locator("option:checked")
@@ -4269,14 +4450,7 @@ async function queuedReplacement(
   await waitForIdleFetches(page);
   const writes = apiRequests(page, fixture.origin);
 
-  const pausePoll = async () => {
-    await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
-  };
-  const poll = async () => {
-    const response = responseTo(page, "GET", recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    assert.equal((await response).status(), 200);
-  };
+  const poll = () => pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   const completeReplacement = async () => {
     // Let the worker outcome paint before the slower Agent read reports that v2 replaced v1.
     const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
@@ -4300,11 +4474,11 @@ async function queuedReplacement(
       assert.equal(await versionOption(page, 2).textContent(), "v2 · Selected for service");
     };
   };
-  return { fixture, namespace, agent, page, current, writes, pausePoll, poll, completeReplacement };
+  return { fixture, namespace, agent, page, current, writes, poll, completeReplacement };
 }
 
 test("A parked click opens Deployment after a replacement succeeds", async (t) => {
-  const { page, current, writes, pausePoll, completeReplacement } = await queuedReplacement(
+  const { page, current, writes, completeReplacement } = await queuedReplacement(
     t,
     "Replacement",
     "Parked tab",
@@ -4326,7 +4500,7 @@ test("A parked click opens Deployment after a replacement succeeds", async (t) =
       point,
     );
   assert.equal(await hitsDeployment(), true);
-  await pausePoll();
+  await pauseDeploymentClock(page);
   const showHistoricalSnapshot = await completeReplacement();
   assert.equal(
     await hitsDeployment(),
@@ -4352,7 +4526,7 @@ test("A parked click opens Deployment after a replacement succeeds", async (t) =
 
 test("A parked click opens Draft credentials after a replacement succeeds", async (t) => {
   const draftValues = nativeValues("v2", { providerModel: "gpt-5.1" });
-  const { fixture, namespace, agent, page, current, writes, pausePoll, poll, completeReplacement } =
+  const { fixture, namespace, agent, page, current, writes, poll, completeReplacement } =
     await queuedReplacement(t, "Reading v1", "Draft link", draftValues);
   const configuration = page.getByRole("tabpanel", { name: "Configuration", exact: true });
   const link = configuration.getByRole("link", { name: "Draft credentials", exact: true });
@@ -4378,14 +4552,14 @@ test("A parked click opens Draft credentials after a replacement succeeds", asyn
     );
   assert.equal(await hitsCredentials(), true);
 
-  await pausePoll();
+  await pauseDeploymentClock(page);
   await poll();
   await page.clock.resume();
   await waitForIdleFetches(page);
   await nextFrames(page);
   assert.equal(await hitsCredentials(), true, "an unchanged poll keeps the link under the pointer");
 
-  await pausePoll();
+  await pauseDeploymentClock(page);
   const showHistoricalSnapshot = await completeReplacement();
   assert.equal(await currentNotice.isVisible(), true);
   assert.equal(await hitsCredentials(), true, "completion keeps the link under the pointer");
@@ -4512,10 +4686,7 @@ test("A slow return to retained Draft credentials keeps the wait in view", async
 // sat under the open Deployment details, below the fold at 1440, and the failure's error showed
 // once more than after a reload, which put the card first (finding 2094). A watched failure now
 // renders as a reload of the same page does: the card leads the page and the details fold.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`a watched deploy that fails shows its recovery as a reload does at ${size}`, async (t) => {
     const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
@@ -4534,9 +4705,7 @@ for (const viewport of [
     await open();
     await page.evaluate(() => globalThis.document.fonts.ready);
     await nextFrames(page);
-    // Polls run only when the test advances the clock.
-    const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(new Date(now + 1000));
+    await pauseDeploymentClock(page);
     const recovery = page.getByRole("region", { name: "Deployment needs attention" });
     assert.equal(await recovery.isVisible(), false);
     // open() left the running deploy's details open, as the reader sees them before it fails.
@@ -4551,9 +4720,7 @@ for (const viewport of [
       status: "failed",
       error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED"),
     });
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     const failure = "v2 failed its startup model check (RUNTIME_MODEL_PROBE_FAILED).";
     await recovery.getByText(failure, { exact: false }).waitFor();
     await waitForIdleFetches(page);
@@ -5691,32 +5858,343 @@ test("Version picker retains selection and focus while deployment outcomes chang
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration"),
   );
   await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
-  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await pauseDeploymentClock(page);
   const chooser = versionChooser(page);
   const latestOption = chooser.locator("option").filter({ hasText: /^v3(?: ·|$)/ });
   await latestOption.filter({ hasText: "Queued" }).waitFor({ state: "attached" });
   await chooser.focus();
-  const poll = async () => {
-    const read = page.waitForResponse(recordUrl);
-    await page.clock.runFor(DEPLOYMENT_POLL_MS);
-    await read;
+  const pollAndCheckPicker = async (label: RegExp) => {
+    await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
     await waitForIdleFetches(page);
+    assert.match(required(await latestOption.textContent()), label);
+    assert.equal(await chooser.inputValue(), active.revision.id);
+    assert.equal(
+      await chooser.evaluate((node) => node === globalThis.document.activeElement),
+      true,
+    );
   };
   // Polling must update the newest version without browsing away from v1 or taking focus.
   record = deploymentStatusResponse(latest, { status: "running" });
-  await poll();
-  assert.match(required(await latestOption.textContent()), /In progress/);
-  assert.equal(await chooser.inputValue(), active.revision.id);
-  assert.equal(await chooser.evaluate((node) => node === globalThis.document.activeElement), true);
+  await pollAndCheckPicker(/In progress/);
   record = deploymentStatusResponse(latest, {
     status: "failed",
     error: persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED"),
   });
-  await poll();
-  assert.match(required(await latestOption.textContent()), /Failed/);
-  assert.equal(await chooser.inputValue(), active.revision.id);
-  assert.equal(await chooser.evaluate((node) => node === globalThis.document.activeElement), true);
+  await pollAndCheckPicker(/Failed/);
   await page.clock.resume();
   await chooser.selectOption(latest.id);
   await page.waitForURL("**revision=" + latest.id + "**");
 });
+
+// The in-memory Controller has no maintenance Worker. Keep the real Agent read, active
+// pointer and revision identities, supplying only the list outcomes and deployment records.
+async function retirementFixture(t: TestContext, name: string, initial: "succeeded" | "queued") {
+  const { fixture, namespace, agent, page } = await agentPage(t, name, "Viewed deployment");
+  const revision =
+    initial === "queued"
+      ? await fixture.deployAgent(namespace.id, agent.id)
+      : (await fixture.seedActiveAgentRevision(namespace.id, agent.id)).revision;
+  const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const listUrl = `${agentUrl}/revisions`;
+  const url = deploymentRecordUrl(fixture, namespace.id, agent.id, revision.id);
+  const path = new URL(url).pathname;
+  const code = initial === "queued" ? "REVISION_SUPERSEDED" : "CREDENTIAL_SOURCE_VERSION_CHANGED";
+  const healthy = deploymentStatusResponse(revision, { status: initial });
+  const failed = deploymentStatusResponse(revision, {
+    status: "failed",
+    error: persistedDeploymentError(code),
+  });
+  let retired = false;
+  await page.route(listUrl, async (route) => {
+    const response = await route.fetch();
+    const body = record(await response.json());
+    for (const row of records(body.data)) {
+      const lost = row.id === revision.id && retired;
+      const prior = row.id === revision.id ? initial : "succeeded";
+      row.deploymentStatus = lost ? "failed" : prior;
+      row.deploymentErrorCode = lost ? code : null;
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(url, (route) => route.fulfill(retired ? failed : healthy));
+  await trackSettledFetches(page);
+  const summary = page.getByRole("region", { name: "Agent state at a glance" });
+
+  async function retire() {
+    if (initial === "succeeded") {
+      const controller: unknown = fixture.controller;
+      assert.ok(controller instanceof OpenClawController);
+      const cleared = await controller.transact((unit) =>
+        unit.agents.compareAndClearActiveRevision(namespace.id, agent.id, revision.id),
+      );
+      assert.equal(cleared?.desiredRuntimeState, "running");
+    }
+    retired = true;
+  }
+
+  async function holdRecord(fulfill: ReturnType<typeof deploymentStatusResponse>) {
+    const held = await holdRequests(t, page, url, { once: true, method: "GET", fulfill });
+    return {
+      get requested() {
+        return held.requested;
+      },
+      async releaseAndCheck() {
+        const response = nextOverviewRead(page, url);
+        held.release();
+        const answer = await response;
+        assert.equal(answer.status(), 200);
+        assert.deepEqual(await answer.json(), fulfill.json);
+      },
+    };
+  }
+
+  return {
+    fixture,
+    namespace,
+    agent,
+    page,
+    revision,
+    agentUrl,
+    listUrl,
+    url,
+    path,
+    healthy,
+    failed,
+    summary,
+    retire,
+    holdRecord,
+  };
+}
+
+function waitForFailedV1(page: Page) {
+  return versionOption(page, 1)
+    .filter({ hasText: /^v1 · Failed$/ })
+    .waitFor({ state: "attached" });
+}
+
+async function viewedRetirement(
+  t: TestContext,
+  name: string,
+  initial: "succeeded" | "queued" = "succeeded",
+) {
+  const setup = await retirementFixture(t, name, initial);
+  const { page, fixture, namespace, agent, revision, summary, path } = setup;
+  await page.clock.install();
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment"));
+  const label = initial === "queued" ? "Queued" : "Completed";
+  await summary.getByText(`v1 · ${label}`, { exact: true }).waitFor();
+  const selected = await expectVersionRecord(page, label);
+  await waitForIdleFetches(page);
+  const before = await settledFetches(page, path);
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  return { ...setup, selected, before };
+}
+
+test("A new deployment releases the viewed version's pending retirement read", async (t) => {
+  await replaceViewedDeployment(t, "succeeded");
+});
+
+test("A new deployment supersedes a viewed queued record before its next poll", async (t) => {
+  await replaceViewedDeployment(t, "queued");
+});
+
+async function replaceViewedDeployment(t: TestContext, initial: "succeeded" | "queued") {
+  const setup = await viewedRetirement(t, `Replacing ${initial}`, initial);
+  const { fixture, namespace, agent, page, revision, path, summary, selected, before } = setup;
+  // Freeze both the shared-read fallback and the original queued record's poll.
+  await pauseDeploymentClock(page);
+  const outcome = initial === "queued" ? "Superseded" : "Failed";
+  const stale = initial === "succeeded" ? await setup.holdRecord(setup.healthy) : null;
+  await setup.retire();
+  if (stale) {
+    await refocusSandboxOverview(page);
+    await stale.requested;
+    await waitForReadmittedSandbox(page);
+    await selected.getByText("Recorded outcome: Loading…", { exact: true }).waitFor();
+    await waitForFailedV1(page);
+    await waitForIdleFetches(page, { except: path });
+  }
+
+  const owned = await setup.holdRecord(setup.failed);
+  const { revision: replacement } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const newUrl = deploymentRecordUrl(fixture, namespace.id, agent.id, replacement.id);
+  await page.route(newUrl, (route) =>
+    route.fulfill(deploymentStatusResponse(replacement, { status: "succeeded" })),
+  );
+  await refocusSandboxOverview(page);
+  await summary.getByText("v2 · Completed", { exact: true }).waitFor();
+  await waitForReadmittedSandbox(page);
+  await waitForIdleFetches(page, { except: path });
+  assert.equal(await versionOption(page, 1).textContent(), `v1 · ${outcome}`);
+  assert.equal(
+    await startedFetches(page, path),
+    before + (stale ? 2 : 1),
+    "one independent v1 read",
+  );
+  await owned.requested;
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  await selected.getByText("Recorded outcome: Loading…", { exact: true }).waitFor();
+  await owned.releaseAndCheck();
+  await expectVersionRecord(page, outcome);
+  assert.equal(await settledFetches(page, path), before + 1);
+
+  if (stale) {
+    // The old activity response arrives after the selected reader has learned the failure.
+    await stale.releaseAndCheck();
+  }
+  await waitForIdleFetches(page);
+  assert.equal(await settledFetches(page, path), before + (stale ? 2 : 1));
+  assert.equal(await versionChooser(page).inputValue(), revision.id);
+  await expectVersionRecord(page, outcome);
+  assert.equal(await summary.getByText("v2 · Completed", { exact: true }).isVisible(), true);
+  assert.equal(await page.getByRole("region", { name: "Deployment needs attention" }).count(), 0);
+}
+
+test("A refresh that sees a retired version discards its earlier successful record", async (t) => {
+  const setup = await viewedRetirement(t, "Retiring during refresh");
+  const { page, agentUrl, listUrl, path, summary, selected, before } = setup;
+  const activity = await openDeploymentActivity(page);
+  // Park the two overview requests before they reach the Controller. Release the original
+  // successful record first, so its generation has to reconcile the newer overview.
+  const gate = Promise.withResolvers<void>();
+  t.after(() => gate.resolve());
+  for (const address of [agentUrl, listUrl]) {
+    await page.route(
+      address,
+      async (route) => {
+        await gate.promise;
+        await route.fallback();
+      },
+      { times: 1 },
+    );
+  }
+  const agentRequest = page.waitForRequest(agentUrl);
+  const listRequest = page.waitForRequest(listUrl);
+  const stale = await setup.holdRecord(setup.healthy);
+  await activity.getByRole("button", { name: "Refresh deployment" }).click();
+  await Promise.all([agentRequest, listRequest, stale.requested]);
+  await stale.releaseAndCheck();
+  await waitForSettledFetches(page, path, before + 1);
+  await setup.retire();
+  const repeat = await setup.holdRecord(setup.failed);
+  const freshAgent = nextOverviewRead(page, agentUrl);
+  const freshList = nextOverviewRead(page, listUrl);
+  gate.resolve();
+  assert.equal(record(record(await (await freshAgent).json()).data).activeRevisionId, undefined);
+  const rows = records(record(await (await freshList).json()).data);
+  assert.equal(rows[0]?.deploymentStatus, "failed");
+  await waitForFailedV1(page);
+  await repeat.requested;
+  await waitForIdleFetches(page, { except: path });
+  assert.equal(await summary.getByText("v1 · Completed", { exact: true }).count(), 0);
+  assert.equal(await selected.getByText("Recorded outcome: Completed", { exact: true }).count(), 0);
+
+  await repeat.releaseAndCheck();
+  await summary.getByText("v1 · Failed", { exact: true }).waitFor();
+  await expectVersionRecord(page, "Failed");
+  await waitForIdleFetches(page);
+  assert.equal(await settledFetches(page, path), before + 2, "one bounded repair read");
+});
+
+// A new failure in the list can repair an earlier outage. It cannot undo a definitive refusal.
+for (const [status, code] of [
+  [503, "DEPENDENCY_UNAVAILABLE"],
+  [403, "FORBIDDEN"],
+  [404, "NOT_FOUND"],
+] as const) {
+  test(`Retirement after deployment refresh returned ${status}`, async (t) => {
+    const { page, url, path, before, summary, selected, retire } = await viewedRetirement(
+      t,
+      `Retiring after ${status}`,
+    );
+    await pauseDeploymentClock(page);
+    const activity = await openDeploymentActivity(page);
+    const rejected = apiErrorResponse(status, code, "Read failed.");
+    await page.route(url, (route) => route.fulfill(rejected), { times: 1 });
+    const first = nextOverviewRead(page, url);
+    await activity.getByRole("button", { name: "Refresh deployment" }).click();
+    assert.equal((await first).status(), status);
+    await summary.getByText("v1 · Unavailable", { exact: true }).waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(await settledFetches(page, path), before + 1);
+    const refusal = await selected.innerText();
+    assert.doesNotMatch(refusal, /Recorded outcome:/);
+
+    await retire();
+    await refocusSandboxOverview(page);
+    await waitForFailedV1(page);
+    await waitForReadmittedSandbox(page);
+    await waitForIdleFetches(page);
+    const repairs = (await startedFetches(page, path)) - before - 1;
+    assert.equal(repairs, status === 503 ? 1 : 0, "only a transient failure permits repair");
+    if (status === 503) {
+      await summary.getByText("v1 · Failed", { exact: true }).waitFor();
+      await expectVersionRecord(page, "Failed");
+      await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+    } else {
+      assert.equal(await selected.innerText(), refusal);
+      assert.equal(await summary.getByText("v1 · Unavailable", { exact: true }).isVisible(), true);
+    }
+  });
+}
+
+for (const phase of ["shared repair", "cleanup poll"] as const) {
+  test(`Contradictory deployment during ${phase} waits for manual refresh`, async (t) => {
+    const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+    const setup = await viewedRetirement(t, `Disagreement during ${phase}`);
+    const { page, url, path, revision, before, healthy, failed, selected, summary, retire } = setup;
+    await pauseDeploymentClock(page);
+    await retire();
+    const cleanup = phase === "cleanup poll";
+    if (cleanup) {
+      // A confirmed failure can still have cleanup pending, which normally arms a new poll.
+      const pending = {
+        ...failed.json,
+        data: { ...failed.json.data, cleanup: { status: "queued", nextAttemptAt: null } },
+      };
+      await page.route(url, (route) => route.fulfill({ json: pending }), { times: 1 });
+      await refocusSandboxOverview(page);
+      await expectVersionRecord(page, "Failed");
+      await waitForIdleFetches(page);
+    }
+
+    // Hold the reply so the list marks v1 failed first. A stale pending record also disagrees.
+    const conflict = cleanup ? deploymentStatusResponse(revision, { status: "running" }) : healthy;
+    const held = await setup.holdRecord(conflict);
+    if (cleanup) {
+      await page.clock.runFor(DEPLOYMENT_POLL_MS);
+    } else {
+      await refocusSandboxOverview(page);
+    }
+    await held.requested;
+    await waitForFailedV1(page);
+    await held.releaseAndCheck();
+    await waitForIdleFetches(page);
+    const seen = before + (cleanup ? 2 : 1);
+    assert.equal(await startedFetches(page, path), seen, "no immediate fallback GET");
+    await page.clock.runFor(2 * DEPLOYMENT_POLL_MS);
+    await waitForIdleFetches(page);
+    assert.equal(await startedFetches(page, path), seen, "no automatic poll after disagreement");
+    assert.match(await selected.innerText(), /disagree|does not match|inconsistent|conflict/i);
+    assert.equal(await summary.getByText("v1 · Completed", { exact: true }).count(), 0);
+
+    // A fresh, authorized shared read must win even if an older selected GET disagrees later.
+    const late = await setup.holdRecord(healthy);
+    await selected.getByRole("button", { name: "Refresh record" }).click();
+    await late.requested;
+    const activity = await openDeploymentActivity(page);
+    const current = nextOverviewRead(page, url);
+    await activity.getByRole("button", { name: "Refresh deployment" }).click();
+    const repaired = await current;
+    assert.equal(repaired.status(), 200);
+    assert.deepEqual(await repaired.json(), failed.json);
+    await expectVersionRecord(page, "Failed");
+    await waitForIdleFetches(page, { except: path });
+    await late.releaseAndCheck();
+    await waitForIdleFetches(page);
+    assert.equal(await startedFetches(page, path), seen + 2);
+    await expectVersionRecord(page, "Failed");
+    assert.equal(await summary.getByText("v1 · Failed", { exact: true }).isVisible(), true);
+    await page.getByRole("region", { name: "Deployment needs attention" }).waitFor();
+  });
+}
