@@ -199,8 +199,6 @@ export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
-  /** Current Source Templates used to admit this policy. */
-  readonly templates?: ReadonlyMap<string, ConnectionTemplateVersion>;
   /** Receives a refusal reason the Agent's owner can act on. The result alone decides support. */
   readonly explain?: (reason: string) => void;
 }) => boolean;
@@ -920,7 +918,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
-          templates,
           explain: (reason) => {
             refusal ??= reason;
           },
