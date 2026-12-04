@@ -6,11 +6,7 @@ import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import {
-  missingReleaseAssets,
-  releaseLdflags,
-  verifyDownload,
-} from "../../scripts/ci/cli-release.ts";
+import { missingReleaseAssets, verifyDownload } from "../../scripts/ci/cli-release.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type ReleasePlatform = {
@@ -29,7 +25,10 @@ const executableHeaders: Record<ReleasePlatform["os"], readonly number[]> = {
   linux: [0x7f, 0x45, 0x4c, 0x46],
 };
 
-async function stageSourceFixture(directory: string) {
+async function stageSourceFixture(
+  directory: string,
+  prepareSource?: (path: string) => Promise<void>,
+) {
   const main = join(directory, "main");
   const source = join(directory, "source");
   await mkdir(main);
@@ -57,6 +56,7 @@ async function stageSourceFixture(directory: string) {
     "deploy/helm/openclaw-enterprise/Chart.yaml",
     join(main, "deploy/helm/openclaw-enterprise/Chart.yaml"),
   );
+  await prepareSource?.(main);
   git("init", "--quiet", "--initial-branch=main");
   // Current-directory packaging on retry must leave the selected commit clean.
   await appendFile(join(main, ".git/info/exclude"), "\n/occ-v*\n/SHA256SUMS\n");
@@ -91,6 +91,7 @@ test("CLI release builds four installable platform binaries and rejects changed 
   const buildEnv: NodeJS.ProcessEnv = {
     ...process.env,
     SOURCE_SHA: sha,
+    GITHUB_WORKFLOW_REF: "",
     RELEASE_CONTROLLER_DIGEST: "",
     RELEASE_RUNTIME_DIGEST: "",
   };
@@ -206,7 +207,9 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
   const directory = await temporaryDirectory(t, "oce-cli-release-digests-");
   const { source, sha } = await stageSourceFixture(directory);
   const script = resolve("scripts/ci/cli-release.ts");
-  const baseEnv: NodeJS.ProcessEnv = { ...process.env, SOURCE_SHA: sha };
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, SOURCE_SHA: sha, GITHUB_WORKFLOW_REF: "" };
+  const releaseWorkflow =
+    "openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main";
   const controllerDigest = `sha256:${"a".repeat(64)}`;
   const runtimeDigest = `sha256:${"b".repeat(64)}`;
 
@@ -215,6 +218,15 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
     env: Record<string, string>;
     pattern: RegExp;
   }[] = [
+    {
+      name: "coordinated release without either digest",
+      env: {
+        GITHUB_WORKFLOW_REF: releaseWorkflow,
+        RELEASE_CONTROLLER_DIGEST: "",
+        RELEASE_RUNTIME_DIGEST: "",
+      },
+      pattern: /Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together/u,
+    },
     {
       name: "controller digest only",
       env: { RELEASE_CONTROLLER_DIGEST: controllerDigest, RELEASE_RUNTIME_DIGEST: "" },
@@ -286,6 +298,7 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
     cwd: source,
     env: {
       ...baseEnv,
+      GITHUB_WORKFLOW_REF: releaseWorkflow,
       RELEASE_CONTROLLER_DIGEST: controllerDigest,
       RELEASE_RUNTIME_DIGEST: runtimeDigest,
     },
@@ -300,112 +313,65 @@ test("CLI release stamps digest-pinned image refs and rejects partial or malform
   execFileSync(process.execPath, [script, "verify", defaultOutput], { cwd: source });
   execFileSync(process.execPath, [script, "verify", stampedOutput], { cwd: source });
 
-  const defaultSums = (await readFile(join(defaultOutput, "SHA256SUMS"), "utf8"))
-    .trimEnd()
-    .split("\n");
-  const stampedSums = (await readFile(join(stampedOutput, "SHA256SUMS"), "utf8"))
-    .trimEnd()
-    .split("\n");
-  assert.equal(defaultSums.length, releasePlatforms.length);
-  assert.equal(stampedSums.length, releasePlatforms.length);
-  for (let index = 0; index < releasePlatforms.length; index += 1) {
-    assert.notEqual(
-      stampedSums[index],
-      defaultSums[index],
-      "Digest-stamped binary must differ from unstamped binary.",
+  // Execute exactly what an operator downloads. A separate Go probe can keep
+  // linker targets alive even when the real command never reads them.
+  const nativeArch = process.arch === "x64" ? "amd64" : process.arch;
+  const native = `occ-v${version}-${process.platform}-${nativeArch}`;
+  const inspect = (output: string): unknown =>
+    JSON.parse(
+      execFileSync(join(output, native), ["version", "-o", "json"], {
+        encoding: "utf8",
+        env: { OCC_TIMEOUT_SECONDS: "invalid", OCC_SERVICE_KEY_FILE: "/no/such/key" },
+      }),
     );
-  }
-
-  // Go omits -ldflags from `go version -m` when `-trimpath` is enabled (golang/go#52372).
-  // Compile a probe without `-trimpath` using the exact releaseLdflags helper to verify
-  // both `go version -m` recording and real link-time stamping of internal/occdev vars.
-  const defaultFlags = releaseLdflags(`v${version}`, {});
-  const stampedFlags = releaseLdflags(`v${version}`, {
-    RELEASE_CONTROLLER_DIGEST: controllerDigest,
-    RELEASE_RUNTIME_DIGEST: runtimeDigest,
-  });
-  const expectedController = `ghcr.io/openclaw/openclaw-enterprise-controller@${controllerDigest}`;
-  const expectedRuntime = `ghcr.io/openclaw/openclaw-enterprise-runtime@${runtimeDigest}`;
-  const chartFlag = `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseChartVersion=${version}`;
-  const controllerFlag = `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${expectedController}`;
-  const runtimeFlag = `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${expectedRuntime}`;
-  assert.ok(defaultFlags.includes(chartFlag));
-  assert.ok(
-    !defaultFlags.includes("ReleaseControllerImage=") &&
-      !defaultFlags.includes("ReleaseRuntimeImage="),
-  );
-  assert.ok(
-    stampedFlags.includes(chartFlag) &&
-      stampedFlags.includes(controllerFlag) &&
-      stampedFlags.includes(runtimeFlag),
-  );
-
-  const probeDir = join(source, "cmd", "release-defaults-probe");
-  await mkdir(probeDir, { recursive: true });
-  await writeFile(
-    join(probeDir, "main.go"),
-    [
-      "package main",
-      "",
-      "import (",
-      '\t"encoding/json"',
-      '\t"fmt"',
-      '\t"github.com/openclaw/openclaw-enterprise/internal/occdev"',
-      ")",
-      "",
-      "func main() {",
-      "\tcontroller, runtime, imagesOK := occdev.ReleaseImages()",
-      "\tchartRepo, chartVersion, chartOK := occdev.ReleaseChartRef()",
-      "\tpayload, err := json.Marshal(map[string]any{",
-      '\t\t"controller": controller, "runtime": runtime, "imagesOK": imagesOK,',
-      '\t\t"chartRepo": chartRepo, "chartVersion": chartVersion, "chartOK": chartOK,',
-      "\t})",
-      "\tif err != nil {",
-      "\t\tpanic(err)",
-      "\t}",
-      "\tfmt.Println(string(payload))",
-      "}",
-      "",
-    ].join("\n"),
-  );
-  const runProbe = (name: string, ldflags: string) => {
-    const bin = join(directory, name);
-    execFileSync("go", ["build", "-ldflags", ldflags, "-o", bin, "./cmd/release-defaults-probe"], {
-      cwd: source,
-      env: { ...process.env, CGO_ENABLED: "0", GOTOOLCHAIN: "local" },
-    });
-    const buildInfo = execFileSync("go", ["version", "-m", bin], { encoding: "utf8" });
-    const output: unknown = JSON.parse(execFileSync(bin, [], { encoding: "utf8" }));
-    return { buildInfo, output };
+  const chart = {
+    version: `v${version}`,
+    chartRepository: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
+    chartVersion: version,
   };
+  const controllerImage = `ghcr.io/openclaw/openclaw-enterprise-controller@${controllerDigest}`;
+  const runtimeImage = `ghcr.io/openclaw/openclaw-enterprise-runtime@${runtimeDigest}`;
+  assert.deepEqual(inspect(defaultOutput), { ...chart, controllerImage: null, runtimeImage: null });
+  assert.deepEqual(inspect(stampedOutput), { ...chart, controllerImage, runtimeImage });
 
-  const defaultProbe = runProbe("probe-default", defaultFlags);
-  assert.ok(defaultProbe.buildInfo.includes(chartFlag));
-  assert.ok(
-    !defaultProbe.buildInfo.includes("ReleaseControllerImage=") &&
-      !defaultProbe.buildInfo.includes("ReleaseRuntimeImage="),
-  );
-  assert.deepEqual(defaultProbe.output, {
-    controller: "",
-    runtime: "",
-    imagesOK: false,
-    chartRepo: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
-    chartVersion: version,
-    chartOK: true,
-  });
+  // Cross-compiled targets cannot run here. Check the exact image strings
+  // in each artifact as well as the native command's interpreted values.
+  for (const { os, arch } of releasePlatforms) {
+    const name: string = `occ-v${version}-${os}-${arch}`;
+    const standalone = await readFile(join(defaultOutput, name));
+    const coordinated = await readFile(join(stampedOutput, name));
+    for (const image of [controllerImage, runtimeImage]) {
+      assert.ok(!standalone.includes(image), `${name} unexpectedly contains ${image}`);
+      assert.ok(coordinated.includes(image), `${name} is missing ${image}`);
+    }
+  }
+});
 
-  const stampedProbe = runProbe("probe-stamped", stampedFlags);
-  assert.ok(
-    stampedProbe.buildInfo.includes(chartFlag) &&
-      stampedProbe.buildInfo.includes(controllerFlag) &&
-      stampedProbe.buildInfo.includes(runtimeFlag),
-  );
-  assert.deepEqual(stampedProbe.output, {
-    controller: expectedController,
-    runtime: expectedRuntime,
-    imagesOK: true,
-    chartRepo: "oci://ghcr.io/openclaw/charts/openclaw-enterprise",
-    chartVersion: version,
-    chartOK: true,
+test("coordinated packaging rejects a selected source that loses a linker assignment", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-cli-release-missing-stamp-");
+  const { source, sha } = await stageSourceFixture(directory, async (checkout) => {
+    // Model a different source revision that renamed a linker target. Go still
+    // builds a working CLI but silently drops the tool's chart version stamp.
+    const path = join(checkout, "internal/occdev/release_defaults.go");
+    const original = await readFile(path, "utf8");
+    await writeFile(path, original.replaceAll("ReleaseChartVersion", "SelectedChartVersion"));
   });
+  const output = join(directory, "dist");
+  const result = spawnSync(
+    process.execPath,
+    [resolve("scripts/ci/cli-release.ts"), "package", output],
+    {
+      cwd: source,
+      env: {
+        ...process.env,
+        SOURCE_SHA: sha,
+        RELEASE_CONTROLLER_DIGEST: `sha256:${"a".repeat(64)}`,
+        RELEASE_RUNTIME_DIGEST: `sha256:${"b".repeat(64)}`,
+      },
+      encoding: "utf8",
+    },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Packaged CLI metadata differs from the coordinated release/u);
+  assert.equal(existsSync(join(output, "SHA256SUMS")), false);
 });

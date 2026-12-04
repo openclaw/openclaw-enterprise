@@ -2205,3 +2205,32 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		})
 	}
 }
+
+func TestVersionInspectsDevelopmentBuildOffline(t *testing.T) {
+	t.Setenv("OCC_TIMEOUT_SECONDS", "invalid")
+	t.Setenv("OCC_SERVICE_KEY_FILE", filepath.Join(t.TempDir(), "missing"))
+	out, _, err := runHelp(t, "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(strings.Fields(out), " "); got != "FIELD VALUE CLI version dev Chart repository - Chart version - Controller image - Runtime image -" {
+		t.Fatalf("development build table = %q", out)
+	}
+	out, _, err = runHelp(t, "version", "-o", "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := yaml.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"version": "dev", "chartRepository": nil, "chartVersion": nil, "controllerImage": nil, "runtimeImage": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("development build metadata = %#v, want %#v", got, want)
+	}
+	for _, args := range [][]string{{"version", "-o", "xml"}, {"version", "extra"}, {"version", "--url="}} {
+		if out, _, err := runHelp(t, args...); err == nil || out != "" {
+			t.Fatalf("occ %v returned %q, %v; want an error without output", args, out, err)
+		}
+	}
+}

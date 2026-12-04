@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chartPackage } from "./chart-package.ts";
 import {
   github,
   githubPages,
@@ -27,7 +28,7 @@ const releaseTagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const nativeArch = process.arch === "x64" ? "amd64" : process.arch;
 
-export function releaseLdflags(version: string, env: NodeJS.ProcessEnv = process.env) {
+function releaseBuild(version: string, env: NodeJS.ProcessEnv) {
   assert.match(version, releaseTagPattern, "Release version tag must match vX.Y.Z.");
   const chartVersion = version.slice(1);
   const flags = [
@@ -38,27 +39,43 @@ export function releaseLdflags(version: string, env: NodeJS.ProcessEnv = process
   ];
   const controllerDigest = env.RELEASE_CONTROLLER_DIGEST ?? "";
   const runtimeDigest = env.RELEASE_RUNTIME_DIGEST ?? "";
-  if (controllerDigest !== "" || runtimeDigest !== "") {
-    assert.ok(
-      controllerDigest !== "" && runtimeDigest !== "",
-      "Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together.",
-    );
-    assert.match(
-      controllerDigest,
-      digestPattern,
-      "RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest.",
-    );
-    assert.match(
-      runtimeDigest,
-      digestPattern,
-      "RELEASE_RUNTIME_DIGEST must be a lowercase sha256 digest.",
-    );
-    flags.push(
-      `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${controllerImageRepository}@${controllerDigest}`,
-      `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${runtimeImageRepository}@${runtimeDigest}`,
-    );
+  if (
+    controllerDigest === "" &&
+    runtimeDigest === "" &&
+    env.GITHUB_WORKFLOW_REF !== releaseWorkflow
+  ) {
+    return { ldflags: flags.join(" "), metadata: null };
   }
-  return flags.join(" ");
+  assert.ok(
+    controllerDigest !== "" && runtimeDigest !== "",
+    "Both RELEASE_CONTROLLER_DIGEST and RELEASE_RUNTIME_DIGEST must be set together.",
+  );
+  assert.match(
+    controllerDigest,
+    digestPattern,
+    "RELEASE_CONTROLLER_DIGEST must be a lowercase sha256 digest.",
+  );
+  assert.match(
+    runtimeDigest,
+    digestPattern,
+    "RELEASE_RUNTIME_DIGEST must be a lowercase sha256 digest.",
+  );
+  const controllerImage = `${controllerImageRepository}@${controllerDigest}`;
+  const runtimeImage = `${runtimeImageRepository}@${runtimeDigest}`;
+  flags.push(
+    `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${controllerImage}`,
+    `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${runtimeImage}`,
+  );
+  return {
+    ldflags: flags.join(" "),
+    metadata: {
+      version,
+      chartRepository: `oci://${chartPackage}`,
+      chartVersion,
+      controllerImage,
+      runtimeImage,
+    },
+  };
 }
 
 function assertRecord(value: unknown): asserts value is Record<string, unknown> {
@@ -164,7 +181,13 @@ async function packageCli(directory: string) {
     );
     assert.equal(command("go", ["env", "GOVERSION"]).trim(), "go1.27.3");
   }
-  const ldflags = releaseLdflags(version, process.env);
+  const { ldflags, metadata } = releaseBuild(version, process.env);
+  if (metadata) {
+    assert.ok(
+      platforms.some(([os, arch]) => process.platform === os && nativeArch === arch),
+      "Coordinated packaging requires a native release target to verify the embedded metadata.",
+    );
+  }
   await mkdir(directory, { recursive: true });
   const checksums = [];
   for (const [os, arch] of platforms) {
@@ -187,6 +210,16 @@ async function packageCli(directory: string) {
     if (process.platform === os && nativeArch === arch) {
       assert.equal(command(path, ["--version"]).trim(), `occ ${version}`);
       assert.match(command(path, ["--help"]), /Manage OpenClaw Control Plane resources/u);
+      // The selected source can predate the linker targets. Go silently ignores
+      // missing or unreachable -X symbols, so read back the packaged executable.
+      if (metadata) {
+        const actual: unknown = JSON.parse(command(path, ["version", "-o", "json"]));
+        assert.deepEqual(
+          actual,
+          metadata,
+          "Packaged CLI metadata differs from the coordinated release.",
+        );
+      }
     }
     const digest = createHash("sha256")
       .update(await readFile(path))
