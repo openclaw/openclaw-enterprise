@@ -34,6 +34,7 @@
     {
       "path": "tests/integration/postgres-openshell-github-app.test.ts",
       "expectedTests": [
+        "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
         "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
         "OpenShell registers a GitHub App before the Namespace has repository access",
         "GitHub registration pins the configured installation through rotation and registry changes",

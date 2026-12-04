@@ -6,6 +6,7 @@ import { isGitHubWireCredential } from "./wire-credential.ts";
 
 type InstallationTokenScope =
   | { readonly kind: "inherited" }
+  | { readonly kind: "metadata" }
   | {
       readonly kind: "selected";
       readonly permissions: Readonly<Record<string, string>>;
@@ -45,6 +46,33 @@ export function parseInstallationTokenResponse(body: Buffer): Readonly<{
   return { token: undefined, packet: undefined };
 }
 
+type InstallationTokenDetails = {
+  providerExpiresAt: number;
+  usableUntil: number;
+  repositories?: GitHubAppInstallationScope["repositories"];
+};
+
+type ValidatedToken<Credential> = Readonly<InstallationTokenDetails> & {
+  readonly kind: "validated";
+  readonly credential: Credential;
+};
+
+type UncertainToken = { readonly kind: "uncertain" };
+
+type ReauthorizationRequired = {
+  readonly kind: "reauthorization-required";
+  readonly code: "authority-unavailable";
+};
+
+type RejectedToken = {
+  readonly kind: "rejected";
+  readonly code: "scope-mismatch" | "invalid-response" | "insufficient-validity";
+  readonly expired?: InstallationTokenDetails;
+};
+
+type InstallationTokenValidation<Credential> =
+  ValidatedToken<Credential> | UncertainToken | ReauthorizationRequired | RejectedToken;
+
 /** Validate after capture so even a rejected grant retains a cleanup owner. */
 export function validateInstallationTokenResponse<Credential>(
   status: number,
@@ -53,25 +81,7 @@ export function validateInstallationTokenResponse<Credential>(
   observedWallMs: number,
   scope: InstallationTokenScope,
   minimumValidityMs: number,
-):
-  | Readonly<{
-      kind: "validated";
-      credential: Credential;
-      providerExpiresAt: number;
-      usableUntil: number;
-      repositories?: GitHubAppInstallationScope["repositories"];
-    }>
-  | Readonly<{ kind: "uncertain" }>
-  | Readonly<{ kind: "reauthorization-required"; code: "authority-unavailable" }>
-  | Readonly<{
-      kind: "rejected";
-      code: "scope-mismatch" | "invalid-response" | "insufficient-validity";
-      expired?: {
-        providerExpiresAt: number;
-        usableUntil: number;
-        repositories?: GitHubAppInstallationScope["repositories"];
-      };
-    }> {
+): InstallationTokenValidation<Credential> {
   if ([401, 403, 404, 422].includes(status)) {
     return { kind: "reauthorization-required", code: "authority-unavailable" };
   }
@@ -129,6 +139,14 @@ function verifyIssuedScope(
     permissions !== null && typeof permissions === "object" && !Array.isArray(permissions)
       ? Object.entries(permissions)
       : undefined;
+  if (scope.kind === "metadata") {
+    return reported?.length === 1 &&
+      reported[0]?.[0] === "metadata" &&
+      reported[0][1] === "read" &&
+      (selection === undefined || selection === "all" || selection === "selected")
+      ? {}
+      : undefined;
+  }
   if (scope.kind === "inherited") {
     // The empty POST selects inheritance. GitHub's 201 requires only token and expires_at;
     // any returned permissions, selection or repositories describe the installation, not a local grant.

@@ -76,7 +76,7 @@ export function configuredHarnessId(values: unknown): "codex" | "openclaw" | und
 }
 
 type AuthBinding = HarnessAuthBinding | null | undefined;
-type ModelSourcePurpose = "openai" | "codex-pat" | "builtin_codex";
+export type ModelSourcePurpose = "openai" | "codex-pat" | "builtin_codex";
 
 export const CODEX_SOURCE_DESTINATION_HINT =
   "An OpenAI Source requires the OpenAI Responses destination. The Console cannot check Codex's effective destination before saving; deployment checks it. If the Installation default differs, set Harness destination to an override with Provider base URL https://api.openai.com/v1 and Provider protocol Responses.";

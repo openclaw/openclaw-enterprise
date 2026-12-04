@@ -1,9 +1,16 @@
+import type { GitHubAssignment, RepositoryPicker } from "./live-repository-policy.ts";
+import type { GitHubRepositoryUpdate } from "./github-administration.ts";
 import type {
   CredentialSourceManagementMetadata,
   LegacyCredentialSourceMetadata,
 } from "./credential-source-metadata.ts";
 import { ScopeViolationError } from "./errors.ts";
-import type { TokenServiceDriver, RepositoryNetworkGrant } from "@openclaw-enterprise/contracts";
+import type { GitHubAppIntegration } from "./ports/github-app.ts";
+import type {
+  GitHubAppInstallation,
+  RepositoryNetworkGrant,
+  TokenServiceDriver,
+} from "@openclaw-enterprise/contracts";
 import {
   createControllerComposition,
   type ControllerComposition,
@@ -123,7 +130,6 @@ import type {
   PluginDriver,
   ChannelDirectoryResult,
   ChannelProviderDriver,
-  RepositoryOptions,
   ResourceRef,
   Role,
   SecretDetail,
@@ -151,7 +157,6 @@ import { type AgentCredentialSourceInput } from "./agent-credential-withdrawal.t
 import { type HarnessResolver } from "./agent-harness-topology.ts";
 import type { RuntimeLogPage, RuntimeLogQuery } from "./runtime-logs/index.ts";
 import {
-  type ConfiguredGitHubApp,
   type CreateManagedCredentialSourceInput,
   type ManagedCredentialSources,
   type UpdateManagedCredentialSourceInput,
@@ -380,11 +385,13 @@ export class OpenClawController {
     principalId: string,
     namespaceId: string,
     agentId?: string,
-  ): Promise<Readonly<RepositoryOptions & { notConfigured?: true }>> {
+    query?: Partial<GitHubAssignment>,
+  ): Promise<RepositoryPicker> {
     return this.composition.repositoryPolicy.listRepositoryOptions(
       principalId,
       namespaceId,
       agentId,
+      query,
     );
   }
 
@@ -853,8 +860,25 @@ export class OpenClawController {
     );
   }
 
-  bindGitHubApp(owner: TokenServiceDriver, app: ConfiguredGitHubApp | undefined) {
-    this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, app);
+  bindGitHubApp(owner: TokenServiceDriver, integration: GitHubAppIntegration) {
+    this.composition.credentials.managedCredentialSources.bindGitHubApp(owner, integration);
+  }
+
+  /** Worker activation must check the candidate and caller after acquiring the Client lock. */
+  verifyGitHubMembership(
+    clientId: string,
+    installationId: string,
+    signal: AbortSignal,
+    actorId: string,
+    beforeRead: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.managedCredentialSources.verifyGitHubMembership(
+      clientId,
+      installationId,
+      signal,
+      actorId,
+      beforeRead,
+    );
   }
 
   async listCredentialClients(principalId: string) {
@@ -862,9 +886,86 @@ export class OpenClawController {
       await this.composition.credentials.credentialClientAdministration.listCredentialClients(
         principalId,
       );
-    const githubAppRegistration =
-      this.composition.credentials.managedCredentialSources.githubAppRegistration();
-    return { clients, githubAppRegistration };
+    const driver = this.composition.drivers.hasSelection("token_service")
+      ? this.selectedDriver("token_service")
+      : undefined;
+    return {
+      clients,
+      ...this.composition.credentials.managedCredentialSources.githubOptions(),
+      githubAppScopes: driver?.clientScopes["github-app"],
+    };
+  }
+
+  previewGitHubApp(
+    actor: string,
+    input: { appId: string; privateKey: string; namespaceId?: string },
+    hold?: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.credentialClientAdministration.previewGitHubApp(
+      actor,
+      input,
+      hold,
+    );
+  }
+  listGitHubAppInstallations(
+    actor: string,
+    id: string,
+    savedOnly: boolean,
+    hold?: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.credentialClientAdministration.listGitHubAppInstallations(
+      actor,
+      id,
+      savedOnly,
+      hold,
+    );
+  }
+  updateGitHubAppInstallations(
+    actor: string,
+    id: string,
+    input: { version: string; installations: readonly GitHubAppInstallation[] },
+    audit: AuditEvent,
+    hold?: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.credentialClientAdministration.updateGitHubAppInstallations(
+      actor,
+      id,
+      input,
+      audit,
+      hold,
+    );
+  }
+  listGitHubAppRepositories(
+    actor: string,
+    id: string,
+    installationId: string,
+    savedOnly: boolean,
+    hold?: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.credentialClientAdministration.listGitHubAppRepositories(
+      actor,
+      id,
+      installationId,
+      savedOnly,
+      hold,
+    );
+  }
+  updateGitHubAppRepositories(
+    actor: string,
+    id: string,
+    installationId: string,
+    input: GitHubRepositoryUpdate,
+    audit: AuditEvent,
+    hold?: (state: PlatformUnitOfWork) => Promise<void>,
+  ) {
+    return this.composition.credentials.credentialClientAdministration.updateGitHubAppRepositories(
+      actor,
+      id,
+      installationId,
+      input,
+      audit,
+      hold,
+    );
   }
 
   async createCredentialClient(
@@ -1717,18 +1818,34 @@ export class OpenClawController {
     );
   }
 
+  /** @internal Fastify completes GitHub discovery before opening its audited mutation. */
+  prepareCreateAgent(
+    principalId: string,
+    input: CreateAgentInput,
+    resolveHarness?: HarnessResolver,
+    configurationPreparation?: AgentConfigurationPreparation,
+  ) {
+    return this.composition.agentDrafts.prepareCreateAgent(
+      principalId,
+      { ...input },
+      resolveHarness,
+      configurationPreparation,
+    );
+  }
+
   async createAgent(
     principalId: string,
     input: CreateAgentInput,
     resolveHarness?: HarnessResolver,
     configurationPreparation?: AgentConfigurationPreparation,
   ): Promise<Readonly<Agent>> {
-    return this.composition.agentDrafts.createAgent(
+    const create = await this.prepareCreateAgent(
       principalId,
       input,
       resolveHarness,
       configurationPreparation,
     );
+    return create();
   }
 
   /**
@@ -1791,7 +1908,21 @@ export class OpenClawController {
     input: UpdateAgentInput,
     resolveHarness?: HarnessResolver,
   ): Promise<Readonly<Agent>> {
-    return this.composition.agentDrafts.updateAgent(principalId, input, resolveHarness);
+    const update = await this.prepareUpdateAgent(principalId, input, resolveHarness);
+    return update();
+  }
+
+  /** @internal As for create, never accept a caller-supplied discovery result. */
+  prepareUpdateAgent(
+    principalId: string,
+    input: UpdateAgentInput,
+    resolveHarness?: HarnessResolver,
+  ) {
+    return this.composition.agentDrafts.prepareUpdateAgent(
+      principalId,
+      { ...input },
+      resolveHarness,
+    );
   }
 
   async recoverAgentFirstDeployment(

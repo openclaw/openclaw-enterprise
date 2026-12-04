@@ -1707,6 +1707,7 @@ async function canonicalData(db) {
     ],
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
+    installation: ["github_policy_version"],
     namespaces: ["participants_ran"],
   };
   const hasPresets =
@@ -1843,7 +1844,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preServiceAccountSource"],
+      [113, "preGitHubDiscovery"],
+      [114, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3297,7 +3299,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preServiceAccountSource"],
+      [113, "preGitHubDiscovery"],
+      [114, "preServiceAccountSource"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3494,6 +3497,17 @@ test(
         }
         if (history === "preHumanAuthenticationResults") {
           await assertSignInResultStorage(db.app);
+        }
+        if (history === "preGitHubDiscovery") {
+          // The upgrade gives the existing Installation a review version.
+          // Reapplying migrations must keep a pending administrator review valid.
+          const readVersion = async () =>
+            (await db.app.query("SELECT github_policy_version FROM occ.installation")).rows[0]
+              .github_policy_version;
+          const version = await readVersion();
+          assert.equal(typeof version, "string");
+          assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
+          assert.equal(await readVersion(), version);
         }
         if (history === "preGatewayManagedMode") {
           await db.app.query(
@@ -4203,7 +4217,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 113 });
+    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 114 });
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
     const instanceId = randomUUID();
@@ -5766,7 +5780,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preServiceAccountSource"],
+      [113, "preGitHubDiscovery"],
+      [114, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -5925,7 +5940,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preServiceAccountSource"],
+      [113, "preGitHubDiscovery"],
+      [114, "preServiceAccountSource"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6158,7 +6174,8 @@ test(
       [110, "preDirectTemplateCredentialSources"],
       [111, "preSandboxAudit"],
       [112, "preGitHubSourceLifecycle"],
-      [113, "preServiceAccountSource"],
+      [113, "preGitHubDiscovery"],
+      [114, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6187,6 +6204,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [114, "CREATE TRIGGER"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
                 [111, "GRANT"],
@@ -6238,6 +6256,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubDiscovery") {
+          // Fail the final revision guard after the approval tables and grants exist.
+          failAt =
+            "IF to_regprocedure('occ.guard_github_revision_identity()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubSourceLifecycle") {
           // Reject the cleanup index after 0113 changes the Source constraints and grants.
           failAt = "";
