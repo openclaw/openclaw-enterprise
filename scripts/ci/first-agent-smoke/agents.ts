@@ -31,6 +31,7 @@ import {
   signInConsole,
   wireField,
   withDelayedToolAudit,
+  delayedArgumentDisposition,
   type KubernetesAccess,
   type LocalSetup,
   type SmokeStack,
@@ -1698,17 +1699,29 @@ export async function proveEmbeddedFileToolAudit(
             e.details.toolCallId === link.details.toolCallId,
         );
         assert.ok(request && result);
+        const disposition =
+          scenario === "audit-delayed"
+            ? await delayedArgumentDisposition(stack, request.id)
+            : "saved";
+        assert.ok(disposition === "saved" || disposition === "reported");
+        const expected: [AuditContentKind, string, string][] = [
+          ["tool_result", marker, "agent.tool_call.result_observed"],
+        ];
+        if (disposition === "saved") {
+          expected.push(["tool_arguments", file, request.id]);
+        }
         await assertSavedRuntime(
           reader,
           revisionId,
           link.details.turnId,
-          [
-            ["tool_arguments", file, request.id],
-            ["tool_result", marker, "agent.tool_call.result_observed"],
-          ],
+          expected,
           link.details.toolCallId,
         );
-        log(`${agent.label}: saved tool arguments and result matched the ${scenario} read`);
+        log(
+          disposition === "saved"
+            ? `${agent.label}: saved tool arguments and result matched the ${scenario} read`
+            : `${agent.label}: recovered tool metadata and result, with a gap naming the affected request`,
+        );
       }
       const content = await readMessage(link.id);
       assert.deepEqual(wireField(content, "event"), link);

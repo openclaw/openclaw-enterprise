@@ -611,6 +611,33 @@ export async function withDelayedToolAudit<T>(
   }
 }
 
+// Only the induced outage admits a gap. Require the affected immutable ID;
+// unrelated counters or an empty page cannot explain missing arguments.
+export async function delayedArgumentDisposition(stack: InstalledAuditStack, eventId: string) {
+  assert.match(eventId, /^aud_[0-9a-f-]{36}$/u);
+  const check = () =>
+    queryAudit(
+      stack,
+      { event_id: eventId },
+      `SELECT CASE
+    WHEN EXISTS(SELECT 1 FROM occ.audit_content_descriptors
+      WHERE event_id=:'event_id' AND kind='tool_arguments' AND ref IS NOT NULL)
+      THEN 'saved'
+    WHEN EXISTS(SELECT 1 FROM occ.audit_events WHERE action='audit.collection_gap.observed'
+      AND details->>'affectedEventId'=:'event_id' AND details->>'lostEventCount'='1')
+      THEN 'reported'
+    ELSE 'pending' END;`,
+    );
+  return waitFor(
+    "recovered arguments or an exact loss record after the outage",
+    async () => {
+      const value = await check();
+      return { done: value === "saved" || value === "reported", value };
+    },
+    minute,
+  );
+}
+
 export async function expectPersistedRuntimeAudit(
   stack: InstalledAuditStack,
   revisionId: string,
