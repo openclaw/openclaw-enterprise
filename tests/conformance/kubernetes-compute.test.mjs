@@ -1374,6 +1374,24 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       assert.equal(frozen.workspace.mode, mode);
       assert.match(frozen.workspace.url, /\/node$/);
       fixture.driver.validateRepositoryCredentials(fixture.revision.harness, sandbox.id);
+      // A missing Pod remains a required source in legacy mode. In service mode the
+      // provider owns the Harness and Compute can only offer the Gateway container.
+      const binding = {
+        namespace: tenant,
+        agent: { id: fixture.revision.agentId },
+        revision: fixture.revision,
+      };
+      const runtime = await fixture.driver.describeAgentRuntime(
+        binding,
+        AbortSignal.timeout(5000),
+        {
+          events: false,
+        },
+      );
+      assert.deepEqual(
+        runtime.sources.map(({ id }) => id),
+        mode === "service" ? ["gateway"] : ["agent", "gateway"],
+      );
       // Revision activation must recheck the frozen route before it provisions the Sandbox.
       const originalInputs = fixture.revision.compute.runtimeInputs;
       fixture.revision.compute.runtimeInputs = encodeReplacementRuntime({
@@ -1482,17 +1500,45 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         "unknown",
         "a session-backed revision has no OpenShell owner here",
       );
+      const otherRevision = {
+        ...fixture.revision,
+        credentialDeployment: {
+          ...fixture.revision.credentialDeployment,
+          driver: { ...registration.ref, configurationId: "b".repeat(64) },
+        },
+      };
       assert.equal(
-        await disposition({
-          ...fixture.revision,
-          credentialDeployment: {
-            ...fixture.revision.credentialDeployment,
-            driver: { ...registration.ref, configurationId: "b".repeat(64) },
-          },
-        }),
+        await disposition(otherRevision),
         "unknown",
         "another credential delivery registration is not this owner",
       );
+      if (mode === "service") {
+        // Omitting the Agent from the full description requires the pinned registration.
+        const previous = { ...binding, revision: otherRevision };
+        const signal = AbortSignal.timeout(5000);
+        const legacyRevision = {
+          ...binding.revision,
+          compute: { ...binding.revision.compute, admission: undefined },
+        };
+        await assert.rejects(
+          fixture.driver.describeAgentRuntime({ ...binding, revision: legacyRevision }, signal, {
+            events: false,
+          }),
+          /Harness storage mode differs/,
+        );
+        await assert.rejects(
+          fixture.driver.describeAgentRuntime(previous, signal, { events: false }),
+          /pinned to another staged Driver registration/,
+        );
+        const gatewayOnly = await fixture.driver.describeAgentRuntime(previous, signal, {
+          source: "gateway",
+          events: false,
+        });
+        assert.deepEqual(
+          gatewayOnly.sources.map(({ id }) => id),
+          ["gateway"],
+        );
+      }
       assert.equal(
         await disposition({
           ...fixture.revision,
@@ -2667,7 +2713,7 @@ function stagedDriverSelection(sandboxDriver, proxyDriver, configurationId) {
 
 function stagedReconfigurationDrivers() {
   const events = [];
-  const targets = { provisioned: undefined, removed: undefined };
+  const targets = { provisioned: undefined, removed: undefined, labels: undefined };
   const sandboxDriver = {
     ...nativeSandboxIdentity(),
     async workspaceNodePeerLabels({ revision }) {
@@ -2677,8 +2723,9 @@ function stagedReconfigurationDrivers() {
       assert.fail("staged deployment cannot use ordinary Sandbox provisioning");
     },
     validateWorkspaceSetup() {},
-    async provisionStagedHarness({ revision }) {
+    async provisionStagedHarness({ revision, requirements }) {
       events.push("provision-idle");
+      targets.labels = requirements.labels;
       targets.provisioned = {
         namespaceId: revision.namespaceId,
         agentId: revision.agentId,
@@ -2807,6 +2854,8 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
     prepare,
     read,
     revision,
+    namespace,
+    state,
     context,
   } = stagedReconfigurationFixture(sandboxDriver, proxyDriver);
   await prepare();
@@ -2849,6 +2898,70 @@ test("staged standalone driver reconfiguration refuses launch of older revisions
     reconfiguredDriver.observeRevision(revision, new AbortController().signal),
     /pinned to another staged Driver registration/,
   );
+  // Both legacy Pods stay inspectable after the Sandbox registration changes.
+  const binding = { namespace: tenant, agent: { id: revision.agentId }, revision };
+  state.providerPod = readyNativeHarnessPod(namespace, targets.labels);
+  state.providerPod.metadata.uid = "harness-uid";
+  state.providerPod.spec = { containers: [{ name: "supervisor" }] };
+  const listPods = clients.core.listNamespacedPod;
+  const gatewaySpec = read("Deployment", gatewayName).spec.template.spec;
+  clients.core.listNamespacedPod = async (request) => {
+    const page = await listPods(request);
+    for (const pod of page.items) {
+      if (pod.metadata.labels["openclaw.dev/workload-role"] === "gateway") {
+        pod.spec = gatewaySpec;
+      }
+    }
+    return page;
+  };
+  const reads = [];
+  clients.core.readNamespacedPodLog = async ({ name, container }) => {
+    reads.push([name, container]);
+    return "2026-12-04T12:00:00Z still running\n";
+  };
+  const signal = AbortSignal.timeout(5000);
+  for (const [source, container] of [
+    ["agent", "supervisor"],
+    ["gateway", "gateway"],
+  ]) {
+    const runtime = await reconfiguredDriver.describeAgentRuntime(binding, signal, {
+      source,
+      events: false,
+    });
+    assert.deepEqual(
+      runtime.sources.map(({ id }) => id),
+      [source],
+    );
+    const stream = runtime.sources[0].pods.find((pod) => pod.container === container);
+    assert.ok(stream);
+    const request = {
+      source,
+      pod: stream.name,
+      podUid: stream.uid,
+      container,
+      previous: false,
+      tailLines: 1,
+      limitBytes: 1024,
+      signal,
+    };
+    const logs = await reconfiguredDriver.readAgentRuntimeLogs(binding, request);
+    assert.deepEqual(logs.lines, [{ time: "2026-12-04T12:00:00Z", raw: "still running" }]);
+    await assert.rejects(
+      reconfiguredDriver.readAgentRuntimeLogs(binding, { ...request, podUid: "different" }),
+      /runtime log Pod is no longer available/,
+    );
+  }
+  assert.deepEqual(reads, [
+    [state.providerPod.metadata.name, "supervisor"],
+    ["gateway-pod", "gateway"],
+  ]);
+  state.providerPod = undefined;
+  const missing = await reconfiguredDriver.describeAgentRuntime(binding, signal, { events: false });
+  assert.deepEqual(
+    missing.sources.map(({ id }) => id),
+    ["agent", "gateway"],
+  );
+  assert.equal(missing.sources[0].unavailableCode, "NO_POD");
   assert.equal(events.length, eventsBeforeRefused);
 
   await reconfiguredDriver.withdrawHarnessExposure(revision, new AbortController().signal);

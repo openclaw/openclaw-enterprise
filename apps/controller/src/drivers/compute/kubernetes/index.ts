@@ -5811,9 +5811,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const sources: AgentRuntimeLogSource[] = [];
     // A log read (every follow poll) asks for one source and no Events, which keeps
     // it to the Namespace read and one Pod list.
-    const roles = this.runtimeStatusContainers(revision).filter(
-      (role) => options.source === undefined || role === options.source,
-    );
+    const roles = this.runtimeLogContainers(revision, options.source);
     for (const role of roles) {
       const target = role === "gateway" ? this.gatewayNamespace(revision, namespace) : namespace;
       // Terminating Pods are being replaced; their output is not offered as a source.
@@ -5869,7 +5867,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   ): Promise<AgentRuntimeLogChunk> {
     const revision = this.runtimeLogRevision(binding);
     const role = request.source;
-    if (!this.runtimeStatusContainers(revision).includes(role)) {
+    if (!this.runtimeLogContainers(revision, role).includes(role)) {
       throw new ResourceConflictError("The runtime log request does not match the revision.");
     }
     const signal = request.signal;
@@ -5958,6 +5956,29 @@ export class KubernetesComputeDriver implements ComputeDriver {
       lines: lines.map(kubernetesRuntimeLogLine),
       truncated,
     };
+  }
+
+  private runtimeLogContainers(
+    revision: AgentRevision,
+    source?: RuntimeLogContainerSourceId,
+  ): readonly RuntimeLogContainerSourceId[] {
+    return this.runtimeStatusContainers(revision).filter((role) => {
+      if (source !== undefined && role !== source) {
+        return false;
+      }
+      if (role === "gateway" || revision.sandboxDriverId === undefined) {
+        return true;
+      }
+      // Legacy Pods stay inspectable across configuration changes. Switching
+      // storage owners is unsupported, and only a pinned managed Harness can
+      // replace the Agent container as the source of readiness.
+      if (!(this.selectedHarness instanceof ManagedOpenShellHarnessRuntime)) {
+        this.validateHarnessStorage(revision);
+        return true;
+      }
+      this.sandboxDriverForRevision(revision);
+      return false;
+    });
   }
 
   private runtimeLogRevision(binding: ComputeAgentRevisionBinding): AgentRevision {

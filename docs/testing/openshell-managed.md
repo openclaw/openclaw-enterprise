@@ -57,7 +57,9 @@ Use absolute paths for the root certificate and for `certificatePath` and
 
 The service key needs permission to read the Namespace, use the model Source,
 manage the test Agent and grant its identity permission to operate that Source.
-The test checks the Sandbox ID from the Pod against the OpenShell Gateway.
+Enable runtime logs. Grant Agent `read` and `operate` and AgentRevision `read`.
+The test checks the container sources and Harness status of the active revision.
+It also checks the Sandbox ID from the Pod against the OpenShell Gateway.
 
 Disable OpenShell's `allow_driver_config` permission for the managed installation.
 The test first deploys through OCE, then sends a negative-control create request

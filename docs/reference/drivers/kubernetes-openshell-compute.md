@@ -79,7 +79,9 @@ podSelector:
 ```
 
 The Worker does not need Kubernetes Pod-read access in OpenShell-managed
-namespaces. For Source-backed Git, Compute checks delivery readiness through
+namespaces. [Runtime status](../../guides/topics/agent-logs.md) lists the Gateway
+as the only Compute container source. OpenShell reports the Harness lifecycle
+and supplies the Sandbox log separately. For Source-backed Git, Compute checks delivery readiness through
 the Sandbox and Credential Proxy. See the
 [Source delivery flow](../../flows/credential-source-lifecycle.md).
 
