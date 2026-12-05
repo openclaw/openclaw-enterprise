@@ -380,8 +380,17 @@ const InstallationPluginDiscoverySchema = Type.Object(
 
 const InstallationCapabilitiesSchema = Type.Object(
   {
+    development: Type.Optional(
+      Type.Literal(true, {
+        description:
+          "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
+      }),
+    ),
     nativeAdmin: Type.Optional(Type.Literal(true)),
     deviceAuthorization: Type.Optional(Type.Literal(true)),
+    dedicatedModelDelivery: Type.Optional(
+      Type.Union([Type.Literal("direct"), Type.Literal("interceptor"), Type.Literal("proxy")]),
+    ),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
     ),
@@ -937,6 +946,16 @@ export const AgentCallerPermissionsResponse = Type.Object(
   {
     data: Type.Object(
       {
+        modelDelivery: Type.Optional(
+          Type.Pick(
+            InstallationCapabilitiesSchema,
+            ["development", "dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            {
+              description:
+                "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
+            },
+          ),
+        ),
         update: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent update now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
@@ -976,7 +995,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         }),
         agentSourcesOperate: Type.Boolean({
           description:
-            "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
+            "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
         sandboxPolicyRead: Type.Boolean({
           description:
@@ -1002,12 +1021,11 @@ export const AgentSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret.",
+            "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Other callers receive an empty list.",
         }),
         unreadableOperateDenied: Type.Integer({
           minimum: 0,
-          description:
-            "Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count.",
+          description: "Always zero. Models now use Credential Sources.",
         }),
       },
       { additionalProperties: false },
@@ -1025,7 +1043,7 @@ export const NamespaceSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice.",
+            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Only callers with Agent create permission receive this advice.",
         }),
       },
       { additionalProperties: false },
