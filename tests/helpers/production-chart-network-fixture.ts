@@ -39,15 +39,15 @@ export const protectedRepositoryValues = {
 export const gatewayRoutingValues = {
   "gatewayRouting.enabled": "true",
   "gatewayRouting.gatewayClassName": "private-envoy-gateway",
-  "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+  "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
 };
 
 export const gatewaySandboxValues = {
   ...gatewayRoutingValues,
-  "gatewayRouting.sandbox.enabled": "true",
-  "gatewayRouting.sandbox.domain": "previews.example.test",
-  "gatewayRouting.sandbox.tlsSecretName": "preview-wildcard",
-  "gatewayRouting.sandbox.ingressPeers[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
+  "gatewayRouting.public.domains[0].purpose": "sandbox",
+  "gatewayRouting.public.domains[0].hostname": "*.previews.example.test",
+  "gatewayRouting.public.tlsSecretName": "preview-wildcard",
+  "gatewayRouting.public.ingressPeers[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
     "public-ingress",
 };
 

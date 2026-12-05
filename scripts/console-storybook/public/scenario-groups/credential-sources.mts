@@ -23,6 +23,10 @@ export const previewModelSources = [
   source(sourceId, "Research model"),
   source(replacementId, "Replacement model"),
 ] as const;
+export const previewChannelProxyCredential: StaticSource = {
+  ...source("cs_00000000-0000-4000-8000-000000000029", "Channel proxy credential (simulated)"),
+  config: {},
+};
 const templateSourceId = "cs_00000000-0000-4000-8000-000000000022";
 const previewTemplateSource: StaticSource = {
   ...source(templateSourceId, "Reporting credential"),

@@ -9,7 +9,7 @@ Configuration `secretBindings` entry for gateway-only credentials.
 The [SecretDriver base contract](secret.md) defines the shared interface, IAM, and
 lifecycle. This page owns Kubernetes setup and operator procedures.
 
-The Driver delivers Namespace Secrets to approved workloads. Active Slack
+Compute delivers Namespace Secrets to approved workloads. Active Slack
 credentials and directory lookup use ready static Credential Sources in the
 same Namespace.
 OCC TokenService uses the Driver's [private custody](#tokenservice-private-custody). OCC stores
@@ -81,9 +81,11 @@ OCC-owned metadata.
 
 Helm provisions a Kubernetes namespace for private Source and credential Client material. Outside Helm, select a dedicated namespace with `OCC_INSTALLATION_SECRET_NAMESPACE`. The Driver defaults to `oce-installation-secrets`. Grant the API permission to get, create, update, and delete Secrets there. Grant the Worker get and delete. Keep tenant workloads and tenant RoleBindings out of this namespace.
 
-The Driver creates one Opaque Secret per private address. A Source address identifies the owning Namespace and Source. A Client address identifies the Client in its registered scope. The Kubernetes namespace is the shared physical store. Before using or deleting the Secret, the Driver checks the Installation ID, private address, and Driver identity. Kubernetes resource versions fence replacements and deletes.
+The Driver creates one Opaque Secret per private address. A Source address identifies its Namespace and Source. A Client address identifies the Client in its registered scope. Before using or deleting a Secret, the Driver checks the Installation ID, private address and Driver identity. Kubernetes checks the resource version on replacement and deletion.
 
-If Kubernetes confirms creation but returns an object that fails these checks, the Driver attempts to delete the requested object with the returned UID and resourceVersion. A replacement or changed object is preserved. Confirmed removal keeps the original refusal; missing preconditions or an unconfirmed delete report an unknown outcome. OCC retains its hidden registration until the cleanup worker confirms that the private object is absent.
+The Driver checks for absence after a requested deletion. While Kubernetes holds the object for deletion, the Driver refuses to use or replace it. See [how OCC retires Source material](secret.md#source-and-client-storage).
+
+If Kubernetes returns a new object that fails ownership checks, the Driver attempts cleanup with the returned UID and resource version. This protects a replacement or changed object. This failed-create path does not wait for deletion. If cleanup is uncertain, check the original address and ownership before taking action.
 
 ## Create a Namespace-owned Secret
 

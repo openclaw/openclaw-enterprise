@@ -72,6 +72,7 @@ export async function gatewaySourceWorkerFixture(
     channelRuntime?: boolean;
     paired?: "occ" | "openshell";
     operatorTls?: boolean;
+    channelEgress?: typeof channelEgressOptions;
   } = {},
 ) {
   const paired = options.paired && buildSandboxInstallation();
@@ -98,7 +99,9 @@ export async function gatewaySourceWorkerFixture(
         envoyNamespace: "envoy",
       },
     });
-    Object.assign(configuration.runtime, { channelEgress: channelEgressOptions });
+    Object.assign(configuration.runtime, {
+      channelEgress: options.channelEgress ?? channelEgressOptions,
+    });
   }
   const owner = options.paired ?? "occ";
   Object.assign(installation.drivers, {

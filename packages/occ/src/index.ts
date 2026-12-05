@@ -123,7 +123,9 @@ export type { OperationRefusalHintCode } from "./deployment-work-status.ts";
 export {
   ActivationFailedError,
   ComputePreparationFailedError,
+  CredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
+  RepositoryCredentialAuthorityError,
   RepositoryExecutionRequiresRedeployError,
   ActivationPendingError,
   agentEntryMessage,
@@ -215,6 +217,8 @@ export {
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
   SecretDriverOwnershipError,
+  SecretBackendMissingError,
+  SecretBackendUnavailableError,
   SecretStorageDriverError,
   SecretValueError,
   StoredCredentialSourceConfigError,

@@ -112,12 +112,6 @@
             "port": 8080
           }
         },
-        "gatewayRouting": {
-          "gatewayName": "oce-agent-gateways",
-          "gatewayNamespace": "oce-system",
-          "envoyNamespace": "envoy-gateway-system",
-          "hostname": $hostname
-        },
         "servicePrincipalCredentials": {
           "mode": "disabled"
         },

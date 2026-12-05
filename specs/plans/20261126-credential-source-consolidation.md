@@ -2,14 +2,57 @@
 rfc: ../rfcs/20261126-credential-source-consolidation.md
 ---
 
-# Gateway delivery and guided provisioning
+# Replace public Namespace Secrets with Credential Sources
 
-[Gateway delivery](https://github.com/openclaw/openclaw-enterprise/pull/7486)
-extends the existing dedicated Gateway path. Public Namespace Secrets still
-serve other callers. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939)
-proposes a separate change to the Secret Driver contract.
+<a id="gateway-delivery-and-guided-provisioning"></a>
 
-## Qualify OpenShell-owned Gateway credentials
+[Slack Channels](https://github.com/openclaw/openclaw-enterprise/pull/7478)
+use Credential Sources. [Dedicated Gateway startup](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
+supports static Sources from both OCC and OpenShell. The Worker authorizes the
+read and Compute stages a copy for one revision. A managed redeploy picks up a
+replacement value.
+
+[Channel proxy accounts](../../docs/reference/agents/network-proxy.md) also use
+Sources from either owner ([#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)).
+Only Envoy receives the value for this binding.
+
+TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
+directly for Source and Client values ([#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)).
+The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
+until the last workload stops using public Secrets.
+
+[ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
+[#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
+
+## Remaining work
+
+Retire the public resource after the last caller moves.
+
+- [ ] **Models.** [#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)
+      covers direct delivery of static keys to Embedded OpenClaw. Require a
+      Credential Proxy for Dedicated models. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+      proposes how Strands Box can enforce the Agent's approved requests. Verify
+      startup, denial and renewal. Reject unsupported placements before deployment.
+- [ ] **Configuration and provisioning.** Move remaining environment bindings
+      and their Console, CLI, Preset and Worker callers to Sources. Check saved
+      drafts and resumed provisioning.
+- [ ] **Retirement.** Once no caller needs a public Secret, settle affected
+      revisions and remove obsolete values through their original Driver. Confirm
+      deletion before dropping ownership records. Retain enough state to retry if
+      deletion is uncertain. Remove public Secret controls, routes, permissions,
+      storage references, schema and `resolve`. Verify Namespace deletion and
+      Source management. Preserve private Source and Client values and any
+      revision copies still in use.
+
+## Gateway verification
+
+[#7486](https://github.com/openclaw/openclaw-enterprise/pull/7486) checked
+OpenShell export and Worker staging with a Kubernetes fixture. An earlier live
+Gateway run checked replacement on redeploy and cleanup. Workspace DNS blocked
+full Agent readiness. Verify the combined Helm installation with a real Gateway
+and an OpenShell-owned Source.
+
+### Qualify OpenShell-owned Gateway credentials
 
 Follow the [operator authority decision](../rfcs/20261126-credential-source-consolidation.md#openshell-owned-gateway-credentials)
 with Kubernetes Compute and the paired
@@ -19,7 +62,7 @@ OpenShell Sandbox and Credential Proxy.
    existing `operatorSecretName` in the API and Worker and use the same
    `operatorTls` paths. Verify the chart keeps this Secret separate from
    management and out of Agent Pods. Explain the expanded Worker access on
-   upgrade. Leave upstream proxy authorization unchanged.
+   upgrade. The Channel proxy change follows separately.
 2. Keep the existing IAM checks. Saving requires Configuration create or update
    and `operate` on each exact same-Namespace Source. Directory lookup requires
    bot Source `operate` and Agent create, Agent update or Configuration update
@@ -50,8 +93,23 @@ Extend the existing OpenShell and Gateway integration workflows.
   key. Verify withdrawal blocks managed reuse. After the Pods exit, verify
   retirement or Stop removes their copy and leaves the Provider usable.
 
-## Guided provisioning
+### Guided provisioning
 
 Submit the Slack team Preset with its fixed model Source. Verify that OCC
 accepts the guided request and Worker admits a revision. If access or model
 policy changes before execution, verify that resumed work refuses the write.
+
+## Per-Agent Channel proxy accounts
+
+Follow the [proxy decision](../rfcs/20261126-credential-source-consolidation.md#per-agent-channel-proxy-accounts).
+Switch the Console, API and stored selection together. Refuse incompatible
+Agent drafts, retained revisions or pending work before upgrade stops Agents.
+Users must retire those selections and recreate credentials as Sources.
+
+- With OCC and OpenShell, exercise authorized delivery to Envoy and denial
+  after grant loss. Check the pinned owner and the route. Confirm the proxy
+  binding puts no credential in Gateway or Harness.
+- Exercise the real authenticated forwarding path. Verify a denied destination
+  stays blocked and the credential cannot reach the destination.
+- Check rotation on redeploy, failed preparation, withdrawal with and without
+  a staged route, and cleanup after drain.

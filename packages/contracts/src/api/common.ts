@@ -10,8 +10,11 @@ import {
 import {
   BACKEND_ID_MAX_CHARACTERS,
   BACKEND_ID_PATTERN,
+  CREDENTIAL_SOURCE_ID_PATTERN,
   NAME_MAX_CHARACTERS,
   PLAIN_TEXT_PATTERN,
+  SECRET_ID_PATTERN,
+  UUID_V4,
 } from "./plain-text.ts";
 
 // The Name and Backend ID text rules live in a module with no dependencies, so the
@@ -25,8 +28,6 @@ export {
   NAME_RULE,
 } from "./plain-text.ts";
 
-const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-
 export const InstallationId = Type.String({ pattern: `^ins_${UUID_V4}$` });
 export const NamespaceId = Type.String({ pattern: `^ns_${UUID_V4}$` });
 export const PresetId = Type.String({ pattern: `^pre_${UUID_V4}$` });
@@ -38,9 +39,9 @@ export const ModelProviderId = Type.String({
 });
 export const ConfigurationId = Type.String({ pattern: `^cfg_${UUID_V4}$` });
 export const ServiceAccountId = Type.String({ pattern: `^sa_${UUID_V4}$` });
-export const SecretId = Type.String({ pattern: `^sec_${UUID_V4}$` });
+export const SecretId = Type.String({ pattern: SECRET_ID_PATTERN });
 export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
-export const CredentialSourceId = Type.String({ pattern: `^cs_${UUID_V4}$` });
+export const CredentialSourceId = Type.String({ pattern: CREDENTIAL_SOURCE_ID_PATTERN });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
 export const CredentialClientDisplayName = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMRoleId = Type.String({ minLength: 1, maxLength: 200 });
@@ -687,37 +688,12 @@ export const UpdateConfigurationBody = Type.Object(
   { additionalProperties: false },
 );
 
-export const ServiceAccountCredentialSchema = Type.Object(
-  {
-    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
-    secretRef: Type.Object(
-      {
-        name: Type.String({
-          maxLength: 253,
-          pattern: "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:[.][a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-        }),
-        key: Type.String({ maxLength: 253, pattern: "^(?![.]{1,2}$)[-._a-zA-Z0-9]+$" }),
-      },
-      { additionalProperties: false },
-    ),
-  },
-  { additionalProperties: false },
-);
-
 export const CreateServiceAccountBody = Type.Object(
   { name: Name },
   { additionalProperties: false },
 );
 
 export const CreateServiceAccountCredentialBody = Type.Object({}, { additionalProperties: false });
-
-export const UpdateServiceAccountCredentialBody = Type.Object(
-  {
-    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
-    secretRef: ServiceAccountCredentialSchema.properties.secretRef,
-  },
-  { additionalProperties: false },
-);
 
 const RepositoryBindingSelector = Type.String({
   minLength: 1,
@@ -812,7 +788,7 @@ export const AgentNetworkProxySchema = Type.Object(
       description:
         "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
     }),
-    credentialSecretId: Type.Optional(SecretId),
+    credentialSourceId: Type.Optional(CredentialSourceId),
   },
   { additionalProperties: false },
 );
@@ -1346,9 +1322,6 @@ export type UpdateConfigurationBody = Type.Static<typeof UpdateConfigurationBody
 export type CreateServiceAccountBody = Type.Static<typeof CreateServiceAccountBody>;
 export type CreateServiceAccountCredentialBody = Type.Static<
   typeof CreateServiceAccountCredentialBody
->;
-export type UpdateServiceAccountCredentialBody = Type.Static<
-  typeof UpdateServiceAccountCredentialBody
 >;
 export type CreateAgentBody = Type.Static<typeof CreateAgentBody>;
 export type ProvisionAgentBody = Type.Static<typeof ProvisionAgentBody>;

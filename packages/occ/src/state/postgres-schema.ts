@@ -21,7 +21,6 @@ import type {
   PresetTemplate,
   RepositoryAccess,
   SecretBindings,
-  ServiceAccountCredential,
 } from "@openclaw-enterprise/contracts";
 import { sql } from "drizzle-orm";
 import {
@@ -228,10 +227,7 @@ export const serviceAccounts = occSchema.table(
       .notNull()
       .references(() => namespaces.id, { onDelete: "restrict", onUpdate: "restrict" }),
     name: collatedText("name").notNull(),
-    credential: jsonb("credential").$type<ServiceAccountCredential>(),
-    credentialSourceId: text("credential_source_id").generatedAlwaysAs(
-      sql`CASE WHEN credential->>'kind' = 'access_token' THEN credential->>'sourceId' END`,
-    ),
+    credentialSourceId: text("credential_source_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     unique("service_accounts_namespace_id_id_unique").on(table.namespaceId, table.id),
@@ -245,33 +241,6 @@ export const serviceAccounts = occSchema.table(
     check(
       "service_accounts_name_normalized",
       sql`${table.name} = btrim(${table.name}) AND ${table.name} !~ '[[:cntrl:]]'`,
-    ),
-    check(
-      "service_accounts_credential_valid",
-      sql`${table.credential} IS NULL OR (
-        jsonb_typeof(${table.credential}) = 'object'
-        AND (${table.credential} ?& ARRAY['kind', 'sourceId'])
-        AND (${table.credential} - 'kind' - 'sourceId') = '{}'::jsonb
-        AND ${table.credential}->>'kind' = 'access_token'
-        AND jsonb_typeof(${table.credential}->'sourceId') = 'string'
-        AND ${table.credential}->>'sourceId' ~ ${identifierPatterns.credentialSource}
-      ) OR (
-        jsonb_typeof(${table.credential}) = 'object'
-        AND (${table.credential} ?& ARRAY['kind', 'secretRef'])
-        AND (${table.credential} - 'kind' - 'secretRef') = '{}'::jsonb
-        AND jsonb_typeof(${table.credential}->'kind') = 'string'
-        AND (${table.credential}->>'kind') IN ('api_key', 'oauth_access_token')
-        AND jsonb_typeof(${table.credential}->'secretRef') = 'object'
-        AND ((${table.credential}->'secretRef') ?& ARRAY['name', 'key'])
-        AND ((${table.credential}->'secretRef') - 'name' - 'key') = '{}'::jsonb
-        AND jsonb_typeof(${table.credential} #> '{secretRef,name}') = 'string'
-        AND char_length(${table.credential} #>> '{secretRef,name}') BETWEEN 1 AND 253
-        AND (${table.credential} #>> '{secretRef,name}') ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
-        AND jsonb_typeof(${table.credential} #> '{secretRef,key}') = 'string'
-        AND char_length(${table.credential} #>> '{secretRef,key}') BETWEEN 1 AND 253
-        AND (${table.credential} #>> '{secretRef,key}') ~ '^[-._a-zA-Z0-9]+$'
-        AND (${table.credential} #>> '{secretRef,key}') NOT IN ('.', '..')
-      )`,
     ),
     foreignKey({
       name: "service_accounts_credential_source_owner",
@@ -343,7 +312,7 @@ export const agents = occSchema.table(
     executionMode: text("execution_mode").$type<HarnessExecutionMode>().notNull(),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
-    networkProxySecretId: text("network_proxy_secret_id"),
+    networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
     sandboxPolicyEditing: boolean("sandbox_policy_editing").notNull().default(false),
     plugins: jsonb("plugins").$type<PluginDesiredState>(),
     pluginDriver: jsonb("plugin_driver").$type<PluginDriverIdentity>(),
@@ -373,7 +342,7 @@ export const agents = occSchema.table(
   (table): PgTableExtraConfigValue[] => [
     check(
       "agents_network_proxy_shape",
-      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxySecretId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxySecretId} IS NULL OR ${table.networkProxySecretId} <> ''))`,
+      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
     ),
     unique("agents_namespace_id_id_unique").on(table.namespaceId, table.id),
     unique("agents_namespace_id_name_unique").on(table.namespaceId, table.name),
@@ -842,16 +811,21 @@ export const agentRevisions = occSchema.table(
     backendId: text("backend_id"),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
-    networkProxySecretId: text("network_proxy_secret_id"),
+    networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
     firstDeploymentDigest: text("first_deployment_digest"),
     networkProxyAdmission: text("network_proxy_admission"),
+    networkProxyTokenServiceInstanceId: uuid("network_proxy_token_service_instance_id"),
     admittedSpec: jsonb("admitted_spec").$type<Record<string, unknown>>().notNull(),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     check(
       "agent_revisions_network_proxy_shape",
-      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxySecretId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxySecretId} IS NULL OR ${table.networkProxySecretId} <> ''))`,
+      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
+    ),
+    check(
+      "agent_revisions_network_proxy_source_owner_shape",
+      sql`(${table.networkProxyCredentialSourceId} IS NULL) = (${table.networkProxyTokenServiceInstanceId} IS NULL)`,
     ),
     check(
       "agent_revisions_network_proxy_admission_shape",

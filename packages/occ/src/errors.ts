@@ -284,6 +284,10 @@ export class RuntimeDiagnosticsTransportError extends DependencyUnavailableError
  */
 export class PersistedStateInvalidError extends DependencyUnavailableError {}
 
+export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+/** The storage address is absent. An unknown read or write outcome must not report absence. */
+export class SecretBackendMissingError extends SecretBackendUnavailableError {}
+
 /**
  * A Secret the selected Secret Driver cannot serve, typically one stored through a driver the
  * Installation no longer selects. Each subclass is raised only after the caller's grant and the
@@ -291,15 +295,6 @@ export class PersistedStateInvalidError extends DependencyUnavailableError {}
  * the fix for its own path. HTTP returns that message; every other 503 keeps the generic text.
  */
 export abstract class SecretDriverOwnershipError extends DependencyUnavailableError {}
-
-export class NetworkProxySecretDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own the Network proxy credential Secret. Select a Secret stored through the current driver.",
-    );
-    this.name = "NetworkProxySecretDriverError";
-  }
-}
 
 /**
  * A Configuration Secret binding the selected Secret Driver cannot serve. Only a Configuration
@@ -551,13 +546,11 @@ export class ConfigurationHarnessError extends ScopeViolationError {
   }
 }
 
-/** Proxy validation discloses only fixed rules, never submitted values or Secret state. */
+/** Proxy validation discloses only fixed rules, never submitted values or Source state. */
 export class NetworkProxyValidationError extends ScopeViolationError {
-  constructor(reason: "selection" | "credential") {
+  constructor() {
     super(
-      reason === "selection"
-        ? "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Secret reference."
-        : "The Network proxy credential Secret must contain a valid Basic authorization value.",
+      "Invalid Network proxy selection. Use an HTTP or HTTPS endpoint without credentials and an exact Credential Source reference.",
     );
     this.name = "NetworkProxyValidationError";
   }
@@ -1344,6 +1337,30 @@ export class CredentialDeploymentFailedError extends Error {
     super("The Credential Proxy refused the staged deployment.");
     this.name = "CredentialDeploymentFailedError";
     this.code = code;
+  }
+}
+
+/**
+ * A staged credential deployment's IAM authorization check failed while resolving
+ * or handing off a credential. Credential Proxy Drivers must preserve this refusal
+ * rather than replacing it with a generic delivery error so the Worker can finalize
+ * and audit the attributable IAM denial.
+ */
+export class CredentialDeploymentAuthorizationError extends Error {
+  constructor(message = "The staged Agent revision is no longer authorized.") {
+    super(message);
+    this.name = "CredentialDeploymentAuthorizationError";
+  }
+}
+
+/** A revision's repository credential authority or scoped deployment grant no longer holds. */
+export class RepositoryCredentialAuthorityError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.code = code;
+    this.name = "RepositoryCredentialAuthorityError";
   }
 }
 
