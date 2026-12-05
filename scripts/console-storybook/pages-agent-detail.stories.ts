@@ -434,6 +434,9 @@ export const ConfigurationSaveReadDenied = {
 };
 
 export const HarnessOverrides = story("harnessOverrides");
+export const HarnessStartupDestination = story("harnessStartupDestination");
+export const HarnessEmbeddedDestination = story("harnessEmbeddedDestination");
+export const HarnessDeliveryUnavailable = story("harnessDeliveryUnavailable");
 
 export const HarnessDeploymentPending = story("harnessDeploymentPending");
 export const HarnessDeploymentDenied = story("harnessDeploymentDenied");

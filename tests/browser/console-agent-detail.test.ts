@@ -58,6 +58,7 @@ import {
 import {
   settledFetches,
   trackSettledFetches,
+  waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
@@ -737,7 +738,7 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   );
   const revoke = grantInstallationAdministration(fixture, account.principal);
   const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
+  await trackSettledFetches(page);
   const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/iam/**`);
   await login(
     page,
@@ -761,9 +762,17 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
 
   // After administration and Agent update are revoked, this reader cannot refresh IAM.
   // The rebuilt card must report current authority rather than carry an unverified grant claim.
+  await waitForIdleFetches(page);
   revoke();
-  requests.length = 0;
+  // Access was visible under the prior permission answer. The real IAM route refuses this read
+  // after revocation, and the Console must discard the unverified missing-grant claim.
+  const rolesRead = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === `/namespaces/${namespace.id}/iam/roles`,
+  );
   await page.getByRole("tab", { name: "Access", exact: true }).click();
+  assert.equal((await rolesRead).status(), 403);
   await page.getByRole("tab", { name: "Configuration", selected: true }).waitFor();
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   const updateDenied =
@@ -771,10 +780,6 @@ test("the Proxy missing-grant warning follows the saved Source across tab and se
   await page.getByText(updateDenied, { exact: true }).waitFor();
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
   assert.equal(await save.isDisabled(), true);
-  assert.deepEqual(
-    requests.filter(({ method, path }) => method === "GET" && path.includes("/iam/")),
-    [],
-  );
 });
 
 test("a refused Proxy grant read does not falsely hold Deploy", async (t) => {
@@ -2843,8 +2848,14 @@ test("a deployer without update keeps the draft checklist", async (t) => {
   const deployer = await fixture.createNamespaceMember("draft-deployer", namespace.id, [
     ...AGENT_READ,
     ["deploy", "agent"],
-    ["operate", "credential_source"],
   ]);
+  assert.equal(agent.harnessAuth?.method, "credential_source");
+  grantRole(fixture.policy, deployer.principal.id, {
+    id: `source-operate-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: agent.harnessAuth.sourceId },
+  });
   const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -2867,7 +2878,7 @@ test("a deployer without update keeps the draft checklist", async (t) => {
   await page.getByText("Harness destination", { exact: true }).click();
   await page
     .getByText(
-      "Startup model credentials use the Installation-configured provider destination. Model provider overrides are unavailable.",
+      "Startup API keys use the Installation-configured provider destination. Codex PATs use their fixed destination. Model provider overrides are unavailable.",
       { exact: true },
     )
     .waitFor();

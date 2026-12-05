@@ -129,6 +129,7 @@
         "the Worker permanently refuses Gateway credentials that exceed one Kubernetes Secret",
         "the Worker rechecks the exact Source grant after OCC TokenService reads custody and before Gateway launch",
         "the Worker removes an abandoned Gateway Source copy after Deployment retries and Pod termination",
+        "the Worker resumes direct Harness delivery after refusing a newer deployment",
         "the Worker reports a withdrawn Gateway Source before resolving or staging credentials",
         "the Worker refuses Gateway launch when the Envoy Source is withdrawn after preparation",
         "Deploy rechecks the saved proxy Source grant and withdrawal needs no Stop without channels",

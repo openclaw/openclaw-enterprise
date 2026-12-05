@@ -120,7 +120,7 @@ export const CODEX_SOURCE_DESTINATION_HINT =
   "An OpenAI Source requires the OpenAI Responses destination. The Console cannot check Codex's effective destination before saving; deployment checks it. If the Installation default differs, set Harness destination to an override with Provider base URL https://api.openai.com/v1 and Provider protocol Responses.";
 
 export const STARTUP_MODEL_DESTINATION_HINT =
-  "Startup model credentials use the Installation-configured provider destination. Model provider overrides are unavailable.";
+  "Startup API keys use the Installation-configured provider destination. Codex PATs use their fixed destination. Model provider overrides are unavailable.";
 
 export const EMBEDDED_SOURCE_HINT =
   "Embedded OpenClaw is a testing mode. The Gateway and its tools can read and use the model key directly. Updating the Credential Source requires a managed redeploy.";

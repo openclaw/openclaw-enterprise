@@ -985,11 +985,13 @@ async function repositoryPolicyConsole(
     issuer,
     live = false,
     stateOwnedIAM = live,
+    agentProvisioning = true,
     modelCredentialSourcePresets,
   }: {
     appId?: string;
     live?: boolean;
     stateOwnedIAM?: boolean;
+    agentProvisioning?: boolean;
     issuer?: ConstructorParameters<typeof OCCTokenServiceDriver>[7];
     modelCredentialSourcePresets?: ReturnType<
       typeof installationControllerOptions
@@ -1119,7 +1121,7 @@ async function repositoryPolicyConsole(
         ports: [{ from: 443, to: 443 }],
       },
     ],
-    agentProvisioning: true,
+    agentProvisioning,
     stateOwnedIAM,
     recordOperations: live,
     provisionedPeople: [],
@@ -1451,6 +1453,8 @@ async function discoveryConsole(t: TestContext) {
   const apiOrigin = await listen(t, githubServer);
   const setup = await repositoryPolicyConsole(t, {
     live: true,
+    // Clearing the account should still save a model-only draft when guided deployment is unavailable.
+    agentProvisioning: false,
     issuer: { apiOrigin, ca: tls.cert, clock },
   });
   return { ...setup, github, githubServer, apiOrigin };
@@ -1844,8 +1848,12 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   ]);
 });
 
-test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {
-  const { fixture, page, mode, agents, namespaceId, requests } = await openRepositoryCreate(t);
+test("Without guided deployment, Create Agent saves a Source-backed draft with no repositories selected", async (t) => {
+  const setup = await repositoryPolicyConsole(t, { agentProvisioning: false });
+  const { fixture, page, mode, agents, namespaceId, requests } = await openRepositoryCreate(
+    t,
+    setup,
+  );
   assert.equal(await mode.inputValue(), "scoped");
   const created = responseTo(page, "POST", `${fixture.origin}${agents}`);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
@@ -2008,7 +2016,8 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   const remove = page.getByRole("button", { name: `Remove ${tooling.repository}`, exact: true });
   await remove.press("Enter");
   await waitForEnabled(create);
-  assert.equal(await warning.count(), 0);
+  // Removing the last repository switches back to guided deployment without a repository policy.
+  await warning.waitFor();
   const undo = page.getByRole("button", { name: "Undo", exact: true });
   assert.equal(await undo.evaluate((button) => button === document.activeElement), true);
   await undo.press("Enter");
@@ -3090,13 +3099,6 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
   assert.equal(revisions.status, 200);
   assert.equal(items(revisions.data).length, 0, "a refused deployment creates no version");
 
-  // The caller's own denial names the grant deploy checked on the Agent the request named, and
-  // who grants it (finding 2534); a Restriction reads as a missing grant. The console shows it.
-  restrict(fixture.policy, "deploy", "agent", { namespaceId: namespace.id, resourceId: agent.id });
-  const ownDenial = await refusal(403);
-  assert.equal(ownDenial, callerDenied("Agent deploy", `Agent ${agent.id}`));
-  await page.getByText(ownDenial, { exact: true }).waitFor();
-  await waitForEnabled(deploy);
   // An older API's generic denial names nothing, so the console keeps its guidance about the
   // grants deploy needs. Granting them writes IAM policy, which only an Installation
   // administrator can do (finding 2260).
@@ -3112,7 +3114,6 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
     .waitFor();
   await page.unroute(`${fixture.origin}${path}/deploy`);
   await waitForEnabled(deploy);
-  fixture.policy.restrictions.pop();
 
   // Deploys against a routed 409 with `body` and waits for `text`, with Deploy enabled again.
   async function routedConflict(body: string, text: string, exact: boolean) {
@@ -3147,6 +3148,14 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
     NAMESPACE_NOT_READY_MESSAGE,
     true,
   );
+
+  // The caller's own denial names the grant deploy checked on the Agent the request named, and
+  // who grants it (finding 2534); a Restriction reads as a missing grant. The console shows it.
+  restrict(fixture.policy, "deploy", "agent", { namespaceId: namespace.id, resourceId: agent.id });
+  const ownDenial = await refusal(403);
+  assert.equal(ownDenial, callerDenied("Agent deploy", `Agent ${agent.id}`));
+  await page.getByText(ownDenial, { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Deploy new version", disabled: true }).waitFor();
 });
 
 test("Agent deployment waits for authentication writes and their recovery", async (t) => {

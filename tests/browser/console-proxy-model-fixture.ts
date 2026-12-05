@@ -7,6 +7,7 @@ import {
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
+import type { ComputeDriver } from "../../packages/contracts/src/index.ts";
 import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
@@ -16,8 +17,15 @@ import {
   loadSelectedOpenShellAgentInstallation,
 } from "../integration/sandbox-driver-installation-fixture.ts";
 
+type LoadedOptions = Parameters<typeof loadSelectedOpenShellAgentInstallation>[1];
 type Options = NonNullable<Parameters<typeof createConsoleAppFixture>[1]> & {
   installTokenService?: boolean;
+  computeDriver?: ComputeDriver;
+  sandboxInstallation?: LoadedOptions["installation"];
+  gatewayClient?: LoadedOptions["gatewayClient"];
+  computeDriverFactory?: (
+    runtime: Awaited<ReturnType<typeof loadSelectedOpenShellAgentInstallation>>,
+  ) => ComputeDriver;
 };
 
 // The Console and Fastify use the selected production Proxy, Sandbox and TokenService
@@ -27,20 +35,28 @@ export async function createProxyModelFixture(
   label: string,
   options: Options = {},
 ) {
-  const { installTokenService = true, ...appOptions } = options;
+  const {
+    installTokenService = true,
+    sandboxInstallation = buildSandboxInstallation(),
+    gatewayClient = workspaceGatewayClient(),
+    computeDriverFactory,
+    ...appOptions
+  } = options;
   const core = new FakeSecretCoreV1Api();
   const runtime = await loadSelectedOpenShellAgentInstallation(t, {
-    installation: buildSandboxInstallation(),
+    installation: sandboxInstallation,
     computeId: "console-model-proxy-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: workspaceGatewayClient(),
+    gatewayClient,
   });
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
+  const computeDriver = computeDriverFactory?.(runtime) ?? appOptions.computeDriver;
   const { fixture, namespace, installation } = await createReadyConsoleNamespace(t, label, {
     ...installationControllerOptions(runtime.installation),
     ...appOptions,
+    ...(computeDriver === undefined ? {} : { computeDriver }),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -53,11 +69,13 @@ export async function createProxyModelFixture(
   const placed = core.addNamespace(namespace.id);
   Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
   assert.ok(state);
-  fixture.controller.registerDriver(runtime.computeDriver);
-  fixture.controller.selectDriver("compute", runtime.computeDriver.id);
+  if (computeDriver === undefined) {
+    fixture.controller.registerDriver(runtime.computeDriver);
+    fixture.controller.selectDriver("compute", runtime.computeDriver.id);
+  }
   if (installTokenService) {
     await installTokenServiceDriver(fixture.controller, runtime, state);
   }
   installSelectedSandboxDrivers(fixture.controller, runtime);
-  return { fixture, namespace, installation };
+  return { fixture, namespace, installation, state };
 }

@@ -58,9 +58,6 @@ const browser = fileBrowser();
 // grant they need; Agent-side saves are disabled up front when the permission answer denies
 // Agent update.
 
-const AGENT_CONFIGURATION_READ_DENIED =
-  "Saving these settings needs read access to this Agent's Configuration, which your access does not include. Ask an Installation administrator for Configuration read on it.";
-
 // A member who can read the Namespace's Agents and Configurations but change nothing.
 const READER = "save-refusal-reader";
 function createReader(
@@ -336,39 +333,36 @@ test("an Agent editor without operate on the bound Source sees the Agent-side sa
   assert.equal(answer.data.agentSourcesOperate, false);
 });
 
-// An Agent that uses a ServiceAccount for Harness authentication: each update also reads it. A
-// member with every operate grant but no read on that account was asked only for operate, which
-// an administrator could grant without effect (finding 2459). The note names both grants.
-// Each Agent update also needs Configuration read. When that read is the missing grant, the note
-// names it instead of source operate, which this member has. The permission answer is held until
-// the draft has read the Configuration, and the read is revoked meanwhile, so the real answer
-// arrives after the editors are drawn.
-test("an Agent editor whose Configuration read was revoked is told to ask for it", async (t) => {
+// Agent updates also authorize Configuration read. When that access is revoked after the
+// Credentials editor opens, the real save and Console feedback must identify that grant.
+test("saving authentication after Configuration read is revoked names the missing grant", async (t) => {
   const { fixture, namespace, agent, member, page } = await readOnlyMember(t, "Read Revoked");
   grantMember(fixture, READER, [
     ["update", "agent"],
     ["operate", "credential_source"],
   ]);
-  const answer = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    { once: true },
-  );
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, "draft", "credentials").href,
     member.credentials,
   );
-  await answer.requested;
   const save = page.getByRole("button", { name: "Save authentication source", exact: true });
-  await save.waitFor();
+  await waitForEnabled(save);
+  // The stale editor can still submit; the API, not the old permission answer, owns authorization.
   revokeMemberGrant(fixture, READER, ["read", "configuration"]);
-  answer.release();
-  await page.getByRole("status").filter({ hasText: AGENT_CONFIGURATION_READ_DENIED }).waitFor();
+  const path = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const refused = responseTo(page, "PATCH", path);
+  await save.click();
+  const response = await refused;
+  assert.equal(response.status(), 403);
+  assert.match((await response.json()).error.message, /Configuration read on Configuration/);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Save was refused:.*Configuration read/ })
+    .waitFor();
   assert.equal(await page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED }).count(), 0);
-  assert.equal(await save.isDisabled(), true);
+  await waitForEnabled(save);
 });
 
 test("a member without Agent update cannot edit repository access", async (t) => {

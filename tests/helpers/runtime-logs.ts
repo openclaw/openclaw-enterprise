@@ -375,7 +375,10 @@ export function createRuntimeLogComputeDriver(options: RuntimeLogComputeOptions 
  * `state.harnessError`) answers the Harness observation, such as a Sandbox a node restart left
  * stopped. OCC's handling of both is the production code path.
  */
-export function createProviderSandboxDriver({ id = "console-sandbox" }: { id?: string } = {}) {
+export function createProviderSandboxDriver({
+  id = "console-sandbox",
+  profile = "gateway",
+}: { id?: string; profile?: "gateway" | "startup" } = {}) {
   const state: {
     lines: SandboxLogLine[];
     error: Error | undefined;
@@ -392,8 +395,16 @@ export function createProviderSandboxDriver({ id = "console-sandbox" }: { id?: s
   const driver = {
     id,
     capability: "sandbox",
-    implementation: "openshell",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
+    implementation: profile === "startup" ? "in-memory-startup-sandbox-test" : "openshell",
+    supportsHarnessExecutionMode:
+      profile === "startup"
+        ? Object.freeze({
+            openclaw: Object.freeze({
+              embedded: Object.freeze({ supported: false }),
+              dedicated: Object.freeze({ supported: false }),
+            }),
+          })
+        : DEDICATED_OPENCLAW_SUPPORT,
     facets: ["networking", "filesystem", "process"],
     async provisionHarness(context) {
       return {

@@ -194,6 +194,7 @@ type DetailContext = Omit<ConsolePageContext, "onRechecked"> & {
   agentId: string;
   onProtectedReadDenied(error: unknown, receipt: HTMLElement): void;
   isPageCurrent?(): boolean;
+  sourceListOwner?: object;
 };
 type Permissions = Static<typeof AgentCallerPermissionsResponse>["data"];
 const unconfirmedPermissions: Permissions = {
@@ -4195,10 +4196,12 @@ export async function renderAgentDetail(
     let snapshot: Configuration = found;
     let values = snapshot.values;
     const executionMode = agent.executionMode;
+    const embeddedStartup =
+      executionMode === "embedded" && configuredHarnessId(values) === "openclaw";
     const harnessSourceId =
       agent.harnessAuth?.method === "credential_source" &&
-      executionMode === "dedicated" &&
-      configuredHarnessId(values) === "codex"
+      (embeddedStartup ||
+        (executionMode === "dedicated" && configuredHarnessId(values) === "codex"))
         ? agent.harnessAuth.sourceId
         : undefined;
     let sourceDestinationChecking = harnessSourceId !== undefined;
@@ -5524,7 +5527,7 @@ export async function renderAgentDetail(
             return;
           }
           const delivery = permissions.modelDelivery?.dedicatedModelDelivery;
-          if (delivery === "direct" || delivery === "interceptor" || delivery === undefined) {
+          if (embeddedStartup || delivery === "direct" || delivery === "interceptor") {
             harnessChoice.querySelector('option[value="retain"]')?.remove();
             const custom = harnessChoice.querySelector<HTMLOptionElement>('option[value="custom"]');
             if (custom) {
@@ -5533,10 +5536,15 @@ export async function renderAgentDetail(
             harnessChoice.value = "default";
             harnessSettingsField.hidden = true;
             providerFields.hidden = true;
+            sourceDestinationHint.textContent = embeddedStartup
+              ? "Embedded OpenClaw uses its saved Configuration. Model provider overrides are unavailable."
+              : STARTUP_MODEL_DESTINATION_HINT;
+            sourceDestinationHint.hidden = false;
+            return;
+          }
+          if (delivery === undefined) {
             sourceDestinationHint.textContent =
-              delivery === undefined
-                ? "Model credential delivery could not be checked. Use the Installation default until it is available."
-                : STARTUP_MODEL_DESTINATION_HINT;
+              "Model credential delivery could not be checked. Refresh this Agent to check the available destination settings. Deployment validates the requested overrides.";
             sourceDestinationHint.hidden = false;
             return;
           }
@@ -6096,6 +6104,7 @@ export async function renderAgentDetail(
     mountedTab = state;
     const tabContext: DetailContext = {
       ...context,
+      sourceListOwner: context,
       isCurrent: () => context.isCurrent() && mountedTab === state,
       isPageCurrent: () => context.isCurrent(),
       request: async (readPath, options) => {

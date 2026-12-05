@@ -250,6 +250,7 @@ export async function gatewaySourceWorkerFixture(
     },
   );
   const stagedWrites: string[] = [];
+  const harnessWrites: string[] = [];
   const createSecret = transport.clients.core.createNamespacedSecret!;
   Reflect.set(
     compute,
@@ -262,6 +263,8 @@ export async function gatewaySourceWorkerFixture(
         async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
           if (request.body.metadata.name.startsWith("gateway-secrets-")) {
             stagedWrites.push(request.body.metadata.name);
+          } else if (request.body.metadata.name.startsWith("harness-secrets-")) {
+            harnessWrites.push(request.body.metadata.name);
           }
           return createSecret(request);
         },
@@ -295,5 +298,6 @@ export async function gatewaySourceWorkerFixture(
     transport,
     placeholder,
     stagedWrites,
+    harnessWrites,
   };
 }
