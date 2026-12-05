@@ -129,6 +129,41 @@ of the block before confirming admission. HTTP `202` confirms admission only.
 After Worker or reply loss, adopt only the authenticated original Pod and release. A replacement
 Pod or restarted launcher rejects the predecessor's challenge, projections, and `-release`.
 
+### Driver-owned retirement and retained status
+
+A `CredentialProxyDriver` that cannot detach staged bindings in place declares
+`requiresRuntimeRetirementForWithdrawal: true`. Worker uses that Driver capability—never a
+hardcoded implementation name—for staged retirement semantics:
+
+- **Read retained status while pending.** A pending withdrawal of a staged non-model Source refuses
+  active maintenance until retirement. Before that refusal, Worker can call the optional
+  `ComputeDriver.observeCredentialDeployment(revision, signal)`. Compute returns the paired
+  CredentialProxy's `getDeploymentStatus` for the revision's retained target and expected
+  configuration. It never configures, refreshes, releases, or authorizes delivery, and refuses
+  another Compute's revision.
+  - `failed` records `failed_permanent` on the maintenance work with the returned code, matching an
+    unblocked pass.
+  - `ready`, `pending`, or `undefined` (absent Namespace) keeps the pending withdrawal outcome.
+  - Without `observeCredentialDeployment`, Worker skips the read.
+  - Worker aborts and stops waiting at 5 seconds (racing the Driver promise against the deadline
+    and claim signal), treats deadline expiry or any thrown error as unavailable, and discards any
+    late result, including a late `failed` status. Claim loss supersedes the outcome and ends the
+    pass.
+- **Automatic runtime retirement.** When `requiresRuntimeRetirementForWithdrawal: true`, a terminal
+  `CredentialDeploymentFailedError` during first activation, recovery, or maintenance—or a first
+  activation that a pending staged withdrawal stops, when its retries end or at the convergence
+  deadline—records failure (`CREDENTIAL_WITHDRAWN` for the stopped activation) and queues
+  terminal-runtime retirement in the same transaction. The deadline reads the withdrawals in that
+  transaction, under the Namespace and Agent locks.
+  - Stale-lease recovery adds no rule. A published deployment that loses its final lease gets its
+    one recovery pass through Worker, which applies the rule above.
+  - Limit: after a second lost lease, the revision stays active with its withdrawal pending until
+    Stop, as for a withdrawal filed after activation.
+- **Atomic late-withdrawal settlement.** After Compute confirms Pod and credential removal, both
+  retirement cleanup and explicit Agent Stop re-scan pending staged withdrawals under the Namespace
+  and Agent locks using a Read Committed snapshot and record `revoked`
+  (`WITHDRAWAL_REVISION_RETIRED`) before clearing the matching active revision pointer.
+
 ### Withdraw in place (stretch goal only)
 
 On the same running execution, verify the reduced policy on every serving copy before acknowledging
@@ -206,3 +241,4 @@ Kubernetes bootstrap hardening and any future proxy Pod.
 - 2026-11-18 — Propose a generic held-start observation and release boundary for RFC-20261118-strands-box.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
 - 2026-11-30 — Align with `#7641` staged activation across multi-Source revisions, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
+- 2026-12-04 — Define `CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal`, the 5-second bounded `ComputeDriver.observeCredentialDeployment` read, automatic retirement on failed credentials or withdrawal-blocked activation, and atomic Read Committed late-withdrawal settlement.

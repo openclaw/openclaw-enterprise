@@ -686,6 +686,7 @@ export async function attachStagedBoxKubernetesHarness(
       return posts;
     },
     retainedObjects: transport.objects,
+    hasPod: () => pods.some((pod) => pod.metadata?.uid === podUid),
     materialCreates: () => materialCreates,
     releaseCreates: () => releaseCreates,
     firstGatewayStart: () => firstGatewayStart?.(),

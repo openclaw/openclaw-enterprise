@@ -773,7 +773,8 @@ class CredentialDeploymentAuthorizationError extends BaseCredentialDeploymentAut
 }
 
 type RevisionTransition =
-  | { readonly kind: "attempt-recorded" }
+  // `resolved` is set when the failing transaction replaced the observed result.
+  | { readonly kind: "attempt-recorded"; readonly resolved?: RevisionDispatchResult }
   | {
       readonly kind: "retry";
       readonly code: "ACTIVE_REVISION_CHANGED" | "REPOSITORY_BINDING_UNAVAILABLE";
@@ -793,6 +794,38 @@ function repositoryFailure(error: RepositoryCredentialAuthorityError): RevisionD
   return error instanceof ScopedDeploymentRefusal
     ? error.result
     : { outcome: "permanent", code: error.code };
+}
+
+/** Maximum wall time Worker waits on Compute's read-only retained credential status check. */
+const OBSERVE_CREDENTIAL_DEPLOYMENT_TIMEOUT_MS = 5_000;
+
+/**
+ * Race an abortable Driver observation against `signal`. Stops waiting immediately when
+ * `signal` aborts (deadline or claim loss) and discards any late Driver settlement.
+ */
+async function raceWithAbortSignal<T>(
+  signal: AbortSignal,
+  operation: () => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () =>
+      reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void aborted.catch(() => {});
+  try {
+    const pending = operation();
+    void pending.catch(() => {});
+    const result = await Promise.race([pending, aborted]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
 }
 
 type RuntimeSuccessor =
@@ -2795,12 +2828,9 @@ export class ControllerWorker {
     }
     await this.recheckRevokedCredentialSources(claim, revision);
     if (revision.credentialDeployment !== undefined) {
-      // Retained Box maintenance can update DNS grants but never configures
-      // credentials. Authorize even if the execution proves unready.
-      if (
-        context.existingHarnessOnly &&
-        revision.credentialDeployment.driver.implementation === "strands-box"
-      ) {
+      // Retained maintenance for a Proxy that cannot detach or reconfigure staged bindings in
+      // place never calls configureDeployment. Authorize even if the execution proves unready.
+      if (context.existingHarnessOnly && this.requiresRuntimeRetirementForWithdrawal(revision)) {
         const authorized = await this.withClaimHeartbeat(claim, (signal) =>
           this.authorizedCredentialDeployment(claim, revision, signal),
         );
@@ -2966,6 +2996,12 @@ export class ControllerWorker {
     cleanupRevisionId: string,
     effect: RepositoryCleanupEffect,
   ): Promise<RepositoryCleanupSettlement> {
+    // A withdrawal can commit while we wait for the Namespace lock without changing the
+    // Namespace or Agent row. A final withdrawal scan needs a fresh snapshot after that wait.
+    const settleWithdrawals =
+      effect.runtime?.kind === "stopped"
+        ? this.retiredWithdrawalSettlement(effect.runtime.revision)
+        : undefined;
     return this.state.transactWithQueue(async (unit, queue) => {
       const expiry = effect.runtime?.kind === "expiry" ? effect.runtime : undefined;
       let { settled } = effect;
@@ -2984,10 +3020,12 @@ export class ControllerWorker {
         // Record a confirmed runtime stop even when session disposal is still pending.
         // A newer active revision and the Agent's desired run state are left intact.
         if (agent?.servicePrincipalId === stoppedRevision.servicePrincipalId) {
-          await unit.agents.compareAndClearActiveRevision(
-            claim.namespaceId,
-            agent.id,
+          await this.settleWithdrawalsAndClearActiveRevision(
+            unit,
+            claim,
+            agent,
             stoppedRevision.id,
+            settleWithdrawals,
           );
         }
       }
@@ -3114,7 +3152,7 @@ export class ControllerWorker {
       }
       await queue.complete(claim, {});
       return { settled: true, code: "REPOSITORY_CLEANUP_COMPLETE" };
-    }, this.queueOptions);
+    }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
   }
 
   private async withdrawExpiredRepositoryAccess(
@@ -3935,6 +3973,7 @@ export class ControllerWorker {
   private async processAgentStop(claim: ClaimedWork): Promise<void> {
     let result: AgentStopDispatchResult;
     let stoppingRevisionId: string | undefined;
+    let stoppedActive: Readonly<AgentRevision> | undefined;
     try {
       if (
         claim.agentId === undefined ||
@@ -4070,6 +4109,7 @@ export class ControllerWorker {
         stoppingRevisionId = revision.id;
         await this.stopYieldingDrain(claim, revision);
       }
+      stoppedActive = active;
       result = {
         outcome: "success",
         code: active === undefined ? "AGENT_ALREADY_STOPPED" : "AGENT_STOPPED",
@@ -4082,7 +4122,7 @@ export class ControllerWorker {
           ? { outcome: "pending", code: "AGENT_STOP_YIELDED", revisionId: stoppingRevisionId }
           : agentTeardownFailure(error);
     }
-    await this.finalizeAgentStop(claim, result);
+    await this.finalizeAgentStop(claim, result, stoppedActive);
   }
 
   /**
@@ -4108,64 +4148,175 @@ export class ControllerWorker {
     await this.retireRevisionCredentials(claim, revision);
   }
 
+  /**
+   * True when the revision's selected Credential Proxy declares that withdrawing a staged
+   * binding requires retiring the runtime instead of detaching the binding in place.
+   */
+  private requiresRuntimeRetirementForWithdrawal(
+    revision: Readonly<AgentRevision> | undefined,
+  ): boolean {
+    const policy = revision?.credentialDeployment;
+    const proxy = this.credentialDeploymentProxy;
+    return (
+      policy !== undefined &&
+      proxy?.requiresRuntimeRetirementForWithdrawal === true &&
+      policy.proxyDriverId === proxy.id &&
+      policy.driver.id === proxy.id &&
+      policy.driver.implementation === proxy.implementation
+    );
+  }
+
+  /**
+   * A published revision whose Credential Proxy requires runtime retirement can fail its
+   * credential check on first activation, recovery, or maintenance. Stop its runtime to retire
+   * staged bindings. Repository revisions already transfer retirement automatically on permanent
+   * failure, so only revisions without repository access need explicit cleanup registration here.
+   */
+  private failedCredentialResult(
+    claim: ClaimedWork,
+    error: CredentialDeploymentFailedError,
+    active: Readonly<AgentRevision> | undefined,
+  ): RevisionDispatchResult {
+    const retire =
+      active !== undefined &&
+      this.requiresRuntimeRetirementForWithdrawal(active) &&
+      active.repositoryCredentials === undefined &&
+      (claim.idempotencyKey.startsWith(`agent_revision:${active.id}:maintenance:`) ||
+        matchesRevisionDeployment(claim, active));
+    return {
+      outcome: "permanent",
+      code: error.code,
+      ...(retire ? { cleanupFailedPreparation: true as const } : {}),
+    };
+  }
+
+  /**
+   * A Proxy that drops staged bindings only with the runtime cannot finish first activation once
+   * a pending withdrawal exists for any of the revision's staged Sources. The failure names the
+   * withdrawal. Repository revisions transfer retirement on permanent failure, so only a
+   * revision without Repository access registers it here.
+   */
+  private async withdrawnActivationFailure(
+    unit: PlatformUnitOfWork,
+    revision: Readonly<AgentRevision>,
+  ): Promise<Pick<RevisionDispatchResult, "code" | "cleanupFailedPreparation"> | undefined> {
+    if (!this.requiresRuntimeRetirementForWithdrawal(revision)) {
+      return undefined;
+    }
+    const staged = new Set(
+      revision.credentialDeployment!.bindings.map(({ sourceRef }) => sourceRef.id),
+    );
+    const withdrawn = (
+      await unit.credentialSources.listCredentialWithdrawals(revision.namespaceId, revision.id)
+    ).some(
+      ({ state, credentialSourceId }) => state === "pending" && staged.has(credentialSourceId),
+    );
+    return withdrawn
+      ? {
+          code: "CREDENTIAL_WITHDRAWN",
+          ...(revision.repositoryCredentials === undefined
+            ? { cleanupFailedPreparation: true as const }
+            : {}),
+        }
+      : undefined;
+  }
+
+  private retiredWithdrawalSettlement(revision: Readonly<AgentRevision>) {
+    // Proxies that cannot detach staged credentials individually keep withdrawals pending
+    // until Compute confirms shutdown of the exact execution and its projections.
+    if (!this.requiresRuntimeRetirementForWithdrawal(revision)) {
+      return undefined;
+    }
+    const deployment = revision.credentialDeployment!;
+    return (unit: PlatformUnitOfWork, claim: ClaimedWork) =>
+      this.settleRetiredCredentialWithdrawals(unit, claim, revision, deployment);
+  }
+
+  private queueOptionsForWithdrawalSettlement(
+    settleWithdrawals: ReturnType<ControllerWorker["retiredWithdrawalSettlement"]>,
+  ) {
+    return this.revisionQueueOptions(undefined, settleWithdrawals !== undefined);
+  }
+
+  private async settleWithdrawalsAndClearActiveRevision(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    agent: Readonly<Agent>,
+    stoppedRevisionId: string,
+    settleWithdrawals: ReturnType<ControllerWorker["retiredWithdrawalSettlement"]>,
+  ): Promise<void> {
+    // Admission may have committed another withdrawal after the first retirement scan while this
+    // transaction waited for the Namespace lock. Settle under the Namespace and Agent locks
+    // (with a Read Committed snapshot) before clearing the active revision pointer.
+    if (agent.activeRevisionId === stoppedRevisionId) {
+      await settleWithdrawals?.(unit, claim);
+    }
+    await unit.agents.compareAndClearActiveRevision(claim.namespaceId, agent.id, stoppedRevisionId);
+  }
+
+  private async settleRetiredCredentialWithdrawals(
+    unit: PlatformUnitOfWork,
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+    deployment: NonNullable<AgentRevision["credentialDeployment"]>,
+  ): Promise<void> {
+    if (
+      revision.executionAdmission.version !== 8 ||
+      deployment.bindings.length === 0 ||
+      deployment.bindings.some((binding) => binding.sourceRef.namespaceId !== revision.namespaceId)
+    ) {
+      throw new Error("Unexpected credential scope for a retired staged execution.");
+    }
+    const sourceIds = [...new Set(deployment.bindings.map((binding) => binding.sourceRef.id))];
+    const at = new Date().toISOString();
+    const code = "WITHDRAWAL_REVISION_RETIRED";
+    const revokedSourceIds: string[] = [];
+    for (const sourceId of sourceIds) {
+      const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
+        revision.namespaceId,
+        revision.id,
+        sourceId,
+        { reason: code, at },
+      );
+      if (recorded === undefined) {
+        continue;
+      }
+      await unit.credentialSources.markCredentialWithdrawalRevoked(
+        revision.namespaceId,
+        revision.id,
+        sourceId,
+        at,
+      );
+      revokedSourceIds.push(sourceId);
+    }
+    if (revokedSourceIds.length === 0) {
+      return;
+    }
+    // Attribute retirement to the actor whose lifecycle operation stopped
+    // this execution, even if someone else requested withdrawal.
+    await this.appendCredentialWithdrawalAudit(
+      unit,
+      { ...claim, revisionId: revision.id },
+      {
+        actorId: claim.actorId,
+        outcome: "success",
+        code,
+        credentialSourceIds: revokedSourceIds,
+      },
+    );
+  }
+
   private async retireRevisionCredentials(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
   ): Promise<void> {
-    // Box cannot detach staged credentials individually. Withdrawals remain pending
-    // until Compute confirms shutdown of the exact Pod and its projections.
-    const deployment = revision.credentialDeployment;
-    if (deployment?.driver.implementation === "strands-box") {
-      if (
-        revision.executionAdmission.version !== 8 ||
-        deployment.bindings.length === 0 ||
-        deployment.bindings.some(
-          (binding) => binding.sourceRef.namespaceId !== revision.namespaceId,
-        )
-      ) {
-        throw new Error("Unexpected credential scope for a retired Box execution.");
-      }
-      const sourceIds = [...new Set(deployment.bindings.map((binding) => binding.sourceRef.id))];
+    const settleWithdrawals = this.retiredWithdrawalSettlement(revision);
+    if (settleWithdrawals) {
       await this.state.transactWithQueue(async (unit, queue) => {
         await this.lockClaimScope(unit, claim);
         requireClaimRenewal(await queue.heartbeat(claim));
-        const at = new Date().toISOString();
-        const code = "WITHDRAWAL_REVISION_RETIRED";
-        const revokedSourceIds: string[] = [];
-        for (const sourceId of sourceIds) {
-          const recorded = await unit.credentialSources.recordCredentialWithdrawalAttempt(
-            revision.namespaceId,
-            revision.id,
-            sourceId,
-            { reason: code, at },
-          );
-          if (recorded === undefined) {
-            continue;
-          }
-          await unit.credentialSources.markCredentialWithdrawalRevoked(
-            revision.namespaceId,
-            revision.id,
-            sourceId,
-            at,
-          );
-          revokedSourceIds.push(sourceId);
-        }
-        if (revokedSourceIds.length === 0) {
-          return;
-        }
-        // Attribute retirement to the actor whose lifecycle operation stopped
-        // this execution, even if someone else requested withdrawal.
-        await this.appendCredentialWithdrawalAudit(
-          unit,
-          { ...claim, revisionId: revision.id },
-          {
-            actorId: claim.actorId,
-            outcome: "success",
-            code,
-            credentialSourceIds: revokedSourceIds,
-          },
-        );
-      }, this.queueOptions);
+        await settleWithdrawals(unit, claim);
+      }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
     }
     const gatewaySources = gatewaySourceIds(revision);
     if (revision.egressPlan !== undefined) {
@@ -4455,7 +4606,12 @@ export class ControllerWorker {
   private async finalizeAgentStop(
     claim: ClaimedWork,
     observed: AgentStopDispatchResult,
+    stoppedActive?: Readonly<AgentRevision>,
   ): Promise<void> {
+    const settleWithdrawals =
+      observed.outcome === "success" && stoppedActive !== undefined
+        ? this.retiredWithdrawalSettlement(stoppedActive)
+        : undefined;
     const result = await this.state.transactWithQueue(async (unit, queue) => {
       let settled = observed;
       requireClaimRenewal(await queue.heartbeat(claim));
@@ -4471,10 +4627,12 @@ export class ControllerWorker {
           observed.revisionId !== undefined &&
           agent.activeRevisionId === observed.revisionId
         ) {
-          await unit.agents.compareAndClearActiveRevision(
-            claim.namespaceId,
-            agent.id,
+          await this.settleWithdrawalsAndClearActiveRevision(
+            unit,
+            claim,
+            agent,
             observed.revisionId,
+            settleWithdrawals,
           );
         }
       }
@@ -4483,7 +4641,7 @@ export class ControllerWorker {
         result: settled,
       });
       return settled;
-    }, this.queueOptions);
+    }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
     this.passOutcome = this.outcomeWithAttemptLimit(claim, result.outcome);
     if (result.outcome === "success" && result.code !== "STOP_SUPERSEDED") {
       this.metrics?.observeAgentOperation("stop", this.workAgeMs(claim) / 1000);
@@ -5381,6 +5539,7 @@ export class ControllerWorker {
     let refusalWaitRead = false;
     let claimAgent: Readonly<Agent> | undefined;
     let supervisedRevision: Readonly<AgentRevision> | undefined;
+    let maintainedRevision: Readonly<AgentRevision> | undefined;
     try {
       if (
         claim.agentId === undefined ||
@@ -5599,10 +5758,15 @@ export class ControllerWorker {
         await this.processRepositoryCleanup(claim, revision);
         return;
       }
+      const activeMaintenance = active && maintenance;
+      if (activeMaintenance) {
+        maintainedRevision = revision;
+        // Before the repository authority check, which a pending withdrawal also refuses.
+        await this.assertRetainedCredentialDeploymentUnexpiredBehindWithdrawal(claim, revision);
+      }
       if (revision.repositoryCredentials !== undefined) {
         await this.assertCurrentRepositoryAuthority(claim, revision);
       }
-      const activeMaintenance = active && maintenance;
       if (activeMaintenance && revision.harnessAuth.method === "credential_source") {
         if (await this.requiredModelCredentialWithdrawn(revision)) {
           await this.completeWithdrawnRevisionMaintenance(claim, revision);
@@ -5768,13 +5932,14 @@ export class ControllerWorker {
           error instanceof RepositoryGitProfileUnsupportedError ||
           error instanceof SandboxRevisionUnsupportedError ||
           error instanceof CredentialSourceRevisionError ||
-          error instanceof CredentialDeploymentFailedError ||
           error instanceof ActivationFailedError ||
           // Finding 1770: Kubernetes refused a private Secret write with 403. An operator must
           // change a grant, admission policy or quota first, so no retry can succeed.
           error instanceof KubernetesSecretWriteForbiddenError
         ) {
           result = { outcome: "permanent", code: error.code };
+        } else if (error instanceof CredentialDeploymentFailedError) {
+          result = this.failedCredentialResult(claim, error, maintainedRevision);
         } else if (error instanceof ComputeStopYieldedError) {
           // A predecessor's or a stopped Agent's revision stop yielded to other Work; the next
           // pass repeats it.
@@ -6003,9 +6168,16 @@ export class ControllerWorker {
       }
       // As for a lost repository credential authority, this ends a maintenance
       // claim's chain too: the revision cannot activate without a new one.
+      if (error instanceof CredentialDeploymentFailedError) {
+        await this.finalizeRevision(
+          claim,
+          this.failedCredentialResult(claim, error, revision),
+          revisionFailureLogFields(error),
+        );
+        return;
+      }
       if (
         error instanceof ActivationFailedError ||
-        error instanceof CredentialDeploymentFailedError ||
         error instanceof CredentialSourceRevisionError ||
         // Finding 2265: a 403 on a private Secret write fails the deployment at once here as
         // in preparation (finding 1770). A maintenance pass keeps the running revision's
@@ -6221,6 +6393,72 @@ export class ControllerWorker {
       });
     }
     return completed;
+  }
+
+  /**
+   * When a Proxy drops withdrawn bindings only at runtime retirement, a pending withdrawal of one
+   * of the revision's staged Sources refuses its maintenance until then. Meanwhile, read only
+   * whether an OAuth token in the retained execution expired without a newer delivery: that fails
+   * the maintenance work as an unblocked pass does. Nothing is delivered, pushed, refreshed,
+   * released, or authorized. Worker stops waiting at 5 seconds, treats deadline expiry or errors
+   * as unavailable, discards any late result, and preserves claim loss.
+   */
+  private async assertRetainedCredentialDeploymentUnexpiredBehindWithdrawal(
+    claim: ClaimedWork,
+    revision: Readonly<AgentRevision>,
+  ): Promise<void> {
+    if (
+      !this.requiresRuntimeRetirementForWithdrawal(revision) ||
+      this.compute.observeCredentialDeployment === undefined
+    ) {
+      return;
+    }
+    const policy = revision.credentialDeployment!;
+    // The model Source is left out. Without Repository access it has its own withdrawal path
+    // (requiredModelCredentialWithdrawn); with it, the authority check refuses first. Either way
+    // chat is already blocked.
+    const harnessSourceId = revisionHarnessSourceId(revision);
+    const sourceIds = new Set(
+      policy.bindings.map(({ sourceRef }) => sourceRef.id).filter((id) => id !== harnessSourceId),
+    );
+    if (sourceIds.size === 0) {
+      return;
+    }
+    const withdrawals = await this.state.read((view) =>
+      view.credentialSources.listCredentialWithdrawals(revision.namespaceId, revision.id),
+    );
+    if (
+      !withdrawals.some(
+        ({ state, credentialSourceId }) => state === "pending" && sourceIds.has(credentialSourceId),
+      )
+    ) {
+      return;
+    }
+    const status = await this.withClaimHeartbeat(claim, async (claimSignal) => {
+      const timeout = new AbortController();
+      const timer = setTimeout(() => {
+        timeout.abort(
+          new DOMException("The credential deployment observation timed out.", "TimeoutError"),
+        );
+      }, OBSERVE_CREDENTIAL_DEPLOYMENT_TIMEOUT_MS);
+      const observationSignal = AbortSignal.any([claimSignal, timeout.signal]);
+      try {
+        return await raceWithAbortSignal(observationSignal, () =>
+          this.compute.observeCredentialDeployment!(revision, observationSignal),
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    }).catch((error: unknown) => {
+      if (error instanceof WorkClaimLostError) {
+        throw error;
+      }
+      // An unavailable status or deadline timeout keeps today's outcome for the pending withdrawal.
+      return undefined;
+    });
+    if (status?.state === "failed") {
+      throw new CredentialDeploymentFailedError(status.code);
+    }
   }
 
   private async requiredModelCredentialWithdrawn(
@@ -7486,12 +7724,19 @@ export class ControllerWorker {
         }
       }
     }
-    if (
-      resolved.outcome === "retry" &&
-      claim.attemptCount >= this.maxAttempts &&
-      (await this.continueExhaustedActiveRevision(claim, resolved.code, failureLogFields))
-    ) {
-      return;
+    if (resolved.outcome === "retry" && claim.attemptCount >= this.maxAttempts) {
+      const exhausted = await this.continueExhaustedActiveRevision(
+        claim,
+        resolved.code,
+        failureLogFields,
+      );
+      if (exhausted === true) {
+        return;
+      }
+      if (exhausted !== false) {
+        // The last retry's outage code would hide why the deployment ends: name the withdrawal.
+        resolved = { ...resolved, ...exhausted };
+      }
     }
     if (
       resolved.code === "REPOSITORY_GIT_TOKEN_QUARANTINED" &&
@@ -7575,8 +7820,24 @@ export class ControllerWorker {
         ...(await this.finishYieldedPredecessorStops(claim, "wait")),
       };
     }
-    const transition = await this.commitRevisionTransition(claim, resolved, refusedStopRecheckMs);
-    await this.finishRevisionTransition(claim, transition, resolved, outcome, failureLogFields);
+    const transition = await this.commitRevisionTransition(
+      claim,
+      resolved,
+      refusedStopRecheckMs,
+      // A blocked activation without Repository access waits (it never exhausts retries), so
+      // its deadline failure reads the staged withdrawals in the transaction that records it.
+      expired &&
+        isCandidateDeployment(claim) &&
+        this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true &&
+        resolved.cleanupFailedPreparation !== true,
+    );
+    await this.finishRevisionTransition(
+      claim,
+      transition,
+      (transition.kind === "attempt-recorded" ? transition.resolved : undefined) ?? resolved,
+      outcome,
+      failureLogFields,
+    );
   }
 
   private async finishRevisionTransition(
@@ -7687,10 +7948,17 @@ export class ControllerWorker {
           );
           return;
         }
+        if (error instanceof CredentialDeploymentFailedError) {
+          await this.finalizeRevision(
+            claim,
+            this.failedCredentialResult(claim, error, activated),
+            revisionFailureLogFields(error),
+          );
+          return;
+        }
         await this.finalizeRevision(
           claim,
           error instanceof ActivationFailedError ||
-            error instanceof CredentialDeploymentFailedError ||
             error instanceof KubernetesSecretWriteForbiddenError
             ? { outcome: "permanent", code: error.code }
             : activationPendingResult(error),
@@ -7743,21 +8011,24 @@ export class ControllerWorker {
     });
   }
 
-  private revisionQueueOptions(revision?: Readonly<AgentRevision>) {
+  private revisionQueueOptions(revision?: Readonly<AgentRevision>, readCommitted = false) {
     // The heartbeat runs before the Namespace and Agent locks. A withdrawal
     // that commits during that wait can insert work without changing those rows.
     // Read its marker after the lock, even on Repeatable Read pools.
-    return this.repositoryAdmission?.live && revision?.repositoryCredentials
+    return readCommitted || (this.repositoryAdmission?.live && revision?.repositoryCredentials)
       ? { ...this.queueOptions, readCommitted: true }
       : this.queueOptions;
   }
 
   private commitRevisionTransition(
     claim: ClaimedWork,
-    resolved: RevisionDispatchResult,
+    observed: RevisionDispatchResult,
     refusedStopRecheckMs: number | undefined,
+    deadlineWithdrawal = false,
   ): Promise<RevisionTransition> {
+    const options = this.revisionQueueOptions(observed.revision, deadlineWithdrawal);
     return this.state.transactWithQueue(async (unit, queue) => {
+      let resolved = observed;
       requireClaimRenewal(await queue.heartbeat(claim));
       if (resolved.supersededBy !== undefined && resolved.outcome === "success") {
         const revision = await unit.revisions.findRevision(
@@ -7850,6 +8121,16 @@ export class ControllerWorker {
               : {},
         );
       } else if (resolved.outcome === "permanent" || claim.attemptCount >= this.maxAttempts) {
+        if (deadlineWithdrawal) {
+          // The withdrawal API takes the same locks: a withdrawal either commits before this
+          // read and is named and retired here, or waits until the failure is recorded.
+          const continuing = await this.lockContinuingRevision(unit, queue, claim);
+          const withdrawn =
+            continuing && (await this.withdrawnActivationFailure(unit, continuing.revision));
+          if (withdrawn) {
+            resolved = { outcome: "permanent", ...withdrawn };
+          }
+        }
         if (resolved.cleanupFailedPreparation === true) {
           // Register retirement while the source claim is still held. Both rows
           // commit together, so cleanup survives a crash after deployment failure.
@@ -7876,8 +8157,8 @@ export class ControllerWorker {
           code: resolved.code,
         });
       }
-      return { kind: "attempt-recorded" };
-    }, this.revisionQueueOptions(resolved.revision));
+      return { kind: "attempt-recorded", ...(resolved === observed ? {} : { resolved }) };
+    }, options);
   }
 
   /**
@@ -8450,7 +8731,7 @@ export class ControllerWorker {
     claim: ClaimedWork,
     code: string,
     failureLogFields?: Readonly<Record<string, string | number>>,
-  ): Promise<boolean> {
+  ): Promise<boolean | Pick<RevisionDispatchResult, "code" | "cleanupFailedPreparation">> {
     const revisionId = claim.revisionId;
     if (
       claim.agentId === undefined ||
@@ -8474,6 +8755,10 @@ export class ControllerWorker {
         (state) => state === "ready",
         () => false,
       ));
+    const checkStagedWithdrawal =
+      !maintenance &&
+      this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true;
+    const options = this.revisionQueueOptions(undefined, checkStagedWithdrawal);
     const continued = await this.state.transactWithQueue(async (unit, queue) => {
       const continuing = await this.lockContinuingRevision(unit, queue, claim);
       if (
@@ -8487,14 +8772,20 @@ export class ControllerWorker {
       ) {
         return false;
       }
+      const withdrawn = checkStagedWithdrawal
+        ? await this.withdrawnActivationFailure(unit, continuing.revision)
+        : undefined;
+      if (withdrawn !== undefined) {
+        return withdrawn;
+      }
       await queue.fail(claim, { code }, { continuingRevision: true });
       if (maintenance) {
         await this.enqueueMaintenance(queue, claim, continuing.revision);
       }
       return true;
-    }, this.queueOptions);
-    if (!continued) {
-      return false;
+    }, options);
+    if (continued !== true) {
+      return continued;
     }
     this.passOutcome = "permanent";
     this.emit({
