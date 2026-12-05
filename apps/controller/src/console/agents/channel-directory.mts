@@ -3,7 +3,7 @@ import type {
   ChannelDirectoryResult,
 } from "@openclaw-enterprise/contracts";
 import { type RequestOptions, requestFailure } from "../api-client.mjs";
-import { button, element, statusBlock } from "../dom.mjs";
+import { button, element, patchChildren, statusBlock } from "../dom.mjs";
 import { createRequestTurns, type RequestInTurn } from "../request-turns.mjs";
 import { notIncluded } from "./access-reasons.mjs";
 import { namedRefusal, namespacePath } from "./list.mjs";
@@ -331,6 +331,7 @@ export function createChannelDirectoryField(
   let namesActive = !lazyNames;
   let boundScope = scopeOf(lookupInput());
   let workspaceIdentity: string | null = null;
+  let renderedIds: readonly string[] = [];
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let requestController: AbortController | null = null;
@@ -368,6 +369,9 @@ export function createChannelDirectoryField(
   };
 
   function updateWorkspace(page: Workspace) {
+    if (workspaceIdentity && workspaceIdentity !== page.workspaceId) {
+      renderedIds = [];
+    }
     workspaceIdentity = page.workspaceId;
     if (nameState.workspaceId && nameState.workspaceId !== page.workspaceId) {
       nameState = { names: new Map(), workspaceId: page.workspaceId };
@@ -394,10 +398,22 @@ export function createChannelDirectoryField(
     activeOption = -1;
     nameStatus.style.visibility = "visible";
   }
+  function renderChips(ids: readonly string[], next: HTMLSpanElement[]) {
+    // Patching keeps a focused or pressed Remove button connected. Its listener closes over
+    // the selected ID, so reuse it only when every position still removes the same selection.
+    if (ids.length === renderedIds.length && ids.every((id, i) => id === renderedIds[i])) {
+      patchChildren(chips, next);
+    } else {
+      chips.replaceChildren(...next);
+    }
+    renderedIds = ids;
+  }
   function renderValues() {
     let resolvingNames = false;
-    chips.replaceChildren(
-      ...values().map((id, index) => {
+    const ids = values();
+    renderChips(
+      ids,
+      ids.map((id, index) => {
         const target = provider.target(id, kind);
         const candidate =
           target && (!target.teamId || target.teamId === nameState.workspaceId)
@@ -436,7 +452,7 @@ export function createChannelDirectoryField(
     if (control.disabled) {
       close();
     }
-    const mismatched = values().some((id) => {
+    const mismatched = ids.some((id) => {
       const target = provider.target(id, kind);
       return target?.teamId && nameState.workspaceId && target.teamId !== nameState.workspaceId;
     });
@@ -485,6 +501,7 @@ export function createChannelDirectoryField(
     const scope = scopeOf(lookupInput());
     if (boundScope !== scope) {
       boundScope = scope;
+      renderedIds = [];
       nameState = { names: new Map() };
       workspaceIdentity = null;
       workspace.textContent = "";
@@ -735,15 +752,23 @@ export function createChannelDirectoryField(
     }, 300);
   });
   search.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) {
+      // Leave navigation to the IME without submitting a form or dismissing its dialog.
+      if (
+        (event.key === "Enter" && search.form) ||
+        (event.key === "Escape" && search.closest("dialog"))
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (
       panel.hidden &&
       event.key === "ArrowDown" &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      event.keyCode !== 229
+      !event.shiftKey
     ) {
       event.preventDefault();
       void startSearch(true);

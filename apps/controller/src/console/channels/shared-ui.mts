@@ -211,7 +211,7 @@ export function createChannelCredentialPickers(
       label: binding.label,
       initial: credentialSourceForBinding(bindings()[binding.key], context.namespaceId),
       inputClassName: "channel-field",
-      deliveryHint: `${provider.name} delivery currently requires OCC TokenService and Kubernetes Compute.`,
+      deliveryHint: `${provider.name} delivery requires Kubernetes Compute. With OpenShell TokenService, configure operator access for the API and Worker.`,
       onChange(source) {
         const next = { ...bindings() };
         if (source) {

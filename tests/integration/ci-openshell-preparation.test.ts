@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawnSync } from "node:child_process";
-import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -122,7 +124,7 @@ test("prepareOpenShell rejects mutable OpenShell image overrides before kubectl 
           assert.fail("OpenShell must refuse before image registration");
         },
         env: {
-          OCC_TEST_OPENSHELL_GATEWAY_IMAGE: "ghcr.io/nvidia/openshell/gateway:latest",
+          OCC_TEST_OPENSHELL_GATEWAY_IMAGE: "quay.io/ai-openshell/gateway:latest",
         },
       }),
     /OCC_TEST_OPENSHELL_GATEWAY_IMAGE must be an immutable image@sha256 reference/,
@@ -226,11 +228,11 @@ test("OpenShell stock selection accepts empty selectors and mirrors of released 
     },
     {
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE:
-        "localhost/mirror/gateway@sha256:1fd9e1e807990e66c9486a28d3ce9d649fd7528df48d0e830d2de2148b52dfe5",
+        "localhost/mirror/gateway@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE:
-        "localhost/mirror/sandbox@sha256:e57d07cd6cc1fc314b80368d6b51ec6fbf825fb62cd8f081312941180846866f",
+        "localhost/mirror/sandbox@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE:
-        "localhost/mirror/supervisor@sha256:f1ec231b5dbe5b6a40c33acb2ac847995aabb959a56134ef6d7d7aa4f43199d3",
+        "localhost/mirror/supervisor@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
     },
   ]) {
     assert.equal(await validateOpenShellSelection(env, execFile), null);
@@ -842,5 +844,146 @@ test("Agent Sandbox installed verification binds readiness and CRI identity to t
       source: agentSandboxControllerForNodes(controllerNodes("arm64")).source,
     }),
     /node platform release/,
+  );
+});
+
+async function startSequenceServer(
+  t: TestContext,
+  responses: readonly { status: number; body?: string }[],
+) {
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    const entry = responses[Math.min(requests, responses.length - 1)] ?? { status: 500 };
+    requests += 1;
+    res.writeHead(entry.status, { "content-type": "application/octet-stream" });
+    res.end(entry.body ?? "");
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${address.port}/artifact`,
+    requests: () => requests,
+  };
+}
+
+test("OpenShell downloads reuse pinned retry (including HTTP 618), timeout signal, and SHA-256 verification", async (t) => {
+  const realFetch = globalThis.fetch;
+
+  await t.test(
+    "acquireOpenShellCharts retries HTTP 618 and rejects mismatched digest without writing file",
+    async (t) => {
+      const clusterName = "openclaw-k8s-openshell-retry";
+      const root = await openShellTestDirectory(t, clusterName);
+      const server = await startSequenceServer(t, [
+        { status: 618 },
+        { status: 200, body: "corrupt-source-archive" },
+      ]);
+      const seenUrls: string[] = [];
+      const seenSignals: boolean[] = [];
+      t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
+        const target =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seenUrls.push(target);
+        seenSignals.push(init?.signal instanceof AbortSignal);
+        return realFetch(server.url, init);
+      });
+
+      await assert.rejects(
+        prepareOpenShell({
+          cluster: ownedCluster(root, clusterName),
+          execFile: async (command, args) => {
+            if (command === "kubectl" && args.includes("--dry-run=server")) {
+              throw Object.assign(new Error("rejected"), {
+                stderr: 'Error: violates PodSecurity "restricted:latest"',
+              });
+            }
+            return { stdout: "", stderr: "" };
+          },
+          registerImage: async () => assert.fail("must fail before image registration"),
+          env: {
+            OCC_TEST_KUBERNETES_AGENT_IMAGE: `localhost/agent@sha256:${"a".repeat(64)}`,
+          },
+        }),
+        /OpenShell source archive .* SHA256 mismatch/,
+      );
+      assert.equal(server.requests(), 2);
+      assert.equal(seenUrls.length, 2);
+      assert.ok(
+        seenUrls.every((url) =>
+          url.startsWith("https://codeload.github.com/ai-openshell/openshell/"),
+        ),
+      );
+      assert.deepEqual(seenSignals, [true, true]);
+      await assert.rejects(stat(join(root, "openshell", "source", "openshell-v0.1.11.tar.gz")), {
+        code: "ENOENT",
+      });
+    },
+  );
+
+  await t.test(
+    "acquireOpenShellCharts fails immediately on HTTP 404 without retrying",
+    async (t) => {
+      const clusterName = "openclaw-k8s-openshell-404";
+      const root = await openShellTestDirectory(t, clusterName);
+      const server = await startSequenceServer(t, [{ status: 404 }, { status: 200, body: "late" }]);
+      t.mock.method(globalThis, "fetch", (_input: string | URL | Request, init?: RequestInit) =>
+        realFetch(server.url, init),
+      );
+
+      await assert.rejects(
+        prepareOpenShell({
+          cluster: ownedCluster(root, clusterName),
+          execFile: async (command, args) => {
+            if (command === "kubectl" && args.includes("--dry-run=server")) {
+              throw Object.assign(new Error("rejected"), {
+                stderr: 'Error: violates PodSecurity "restricted:latest"',
+              });
+            }
+            return { stdout: "", stderr: "" };
+          },
+          registerImage: async () => assert.fail("must fail before image registration"),
+          env: {
+            OCC_TEST_KUBERNETES_AGENT_IMAGE: `localhost/agent@sha256:${"a".repeat(64)}`,
+          },
+        }),
+        /OpenShell source archive download failed: HTTP 404 after 1 attempt\(s\)/,
+      );
+      assert.equal(server.requests(), 1);
+    },
+  );
+
+  await t.test(
+    "prepareOpenShellClusterBootstrap default downloader retries HTTP 618 and verifies SHA-256",
+    async (t) => {
+      const root = await openShellTestDirectory(t, "openshell-kubectl-retry");
+      const server = await startSequenceServer(t, [
+        { status: 618 },
+        { status: 200, body: "wrong-kubectl-bytes" },
+      ]);
+      const seenSignals: boolean[] = [];
+      t.mock.method(globalThis, "fetch", (_input: string | URL | Request, init?: RequestInit) => {
+        seenSignals.push(init?.signal instanceof AbortSignal);
+        return realFetch(server.url, init);
+      });
+
+      await assert.rejects(
+        prepareOpenShellClusterBootstrap({
+          directory: root,
+          execFile: async () => assert.fail("must not execute unverified kubectl"),
+          hostPlatform: "linux",
+          hostArch: "x64",
+        }),
+        /kubectl v1\.36\.4 SHA256 mismatch/,
+      );
+      assert.equal(server.requests(), 2);
+      assert.deepEqual(seenSignals, [true, true]);
+      await assert.rejects(stat(join(root, "bin", "kubectl-linux-amd64-v1.36.4")), {
+        code: "ENOENT",
+      });
+    },
   );
 });

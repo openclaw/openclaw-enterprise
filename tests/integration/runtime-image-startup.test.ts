@@ -131,7 +131,7 @@ test(
 );
 
 test(
-  "runtime image routes sandboxed Git through stock Codex and a development token sender",
+  "runtime image routes sandboxed Git through stock Codex and the prepared broker",
   imageTestOptions,
   (t) => verifyStockBroker(t, requiredImage(), controller, seccompOptions),
 );
@@ -155,7 +155,7 @@ test(
   async (t) => {
     // Synthetic credentials never leave the network-disabled container. This proves
     // packaging and JWT rejection, not Microsoft tenant access or a model reply.
-    const { logs, containerName, pluginList } = await runGatewaySmoke(t, "openclaw", {
+    const { containerName, pluginList } = await runGatewaySmoke(t, "openclaw", {
       collectPlugins: true,
       configuration: createAdmittedRuntimeImageConfiguration("openclaw", { enableTeams: true }),
       extraEnvironment: ["MSTEAMS_APP_PASSWORD=synthetic-teams-password"],
@@ -184,8 +184,7 @@ await new Promise((resolve, reject) => {
 `;
     assert.ok(containerName);
     await runDocker(["exec", containerName, "node", "--input-type=module", "-e", probe]);
-    assert.ok(logs !== undefined);
-    assertNoPackagingFailure(logs);
+    assertNoPackagingFailure((await gatewayLogsThroughReady(containerName)).logs);
   },
 );
 

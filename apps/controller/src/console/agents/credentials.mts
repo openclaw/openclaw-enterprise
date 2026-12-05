@@ -1342,7 +1342,7 @@ export function createChannelSecretsPanel({
     );
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (!canEnterChannelCredentials()) {
+      if (section.inert || !canEnterChannelCredentials()) {
         return;
       }
       // The console's own errors under each field, not the browser's bubble (UX plan C3).

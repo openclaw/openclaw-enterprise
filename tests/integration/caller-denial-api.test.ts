@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { AuditEvent, CredentialSourceReference } from "../../packages/contracts/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import type {
@@ -305,7 +305,6 @@ test("a staged credential source refuses an ungranted Agent principal before rev
   assert.ok(sourceState);
   const namespace = await fixture.createNamespace("Staged principal denial", { ready: true });
   const { driver } = useInstallationSecretDriver(fixture.controller);
-  assert.ok(driver.privateSecrets);
   const instanceId = await fixture.controller.activateTokenServiceInstance(
     "selected-owner",
     randomUUID(),
@@ -313,7 +312,7 @@ test("a staged credential source refuses an ungranted Agent principal before rev
   const owner = new OCCTokenServiceDriver(
     "selected-owner",
     fixture.controller.installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     sourceState,
   );

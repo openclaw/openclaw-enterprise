@@ -50,6 +50,7 @@ const upgradeScript = fileURLToPath(
 );
 
 test("quickstart Installation updates preserve the bound Secret and stop on unsafe outcomes", async (t) => {
+  const toolPath = process.env.PATH ?? "";
   let kubectl: string;
   try {
     kubectl = (
@@ -173,13 +174,13 @@ case "$*" in
     done
     cp "$patch" "$RUN_DIR/submitted-patch.json"
     if [[ $FAILURE == patch ]]; then exit 9; fi
-    "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
     cp "$RUN_DIR/merged.json" "$RUN_DIR/secret.json"
     cat "$RUN_DIR/secret.json" ;;
   *"create secret generic"*)
     # Keep the old implementation runnable: its actual client-side create loses identity.
     while [[ $1 != generic ]]; do shift; done
-    "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
   *"rollout status"*) ;;
   *) exit 91 ;;
 esac
@@ -226,7 +227,9 @@ esac
           cwd: repository,
           env: {
             ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
+            PATH: toolPath ? `${bin}:${toolPath}` : bin,
+            // A command proxy must resolve its target without reentering this fixture.
+            ORIGINAL_TOOL_PATH: toolPath,
             REAL_KUBECTL: kubectl,
             SNIPPET: snippet,
             RUN_DIR: directory,
@@ -328,8 +331,8 @@ test("production image upgrades preserve controller/runtime ownership and wait f
 
   const bin = join(directory, "bin");
   await mkdir(bin);
-  // Use real JSON operations for the run's dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json ]]; then
+  // Use real JSON operations for the comparison files, dispatch journal and receipts.
+  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -418,7 +421,7 @@ if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
   exit $?
 fi
 if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
-      "$1" == scripts/upgrade-preflight-state.py ||
+      "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
@@ -591,6 +594,77 @@ fi
     },
   );
 
+  // Direct callers bypass the profile. Refuse even an empty fleet and a rehearsal
+  // before reserving evidence or dispatch state, regardless of the selected digest.
+  const stockInstallation = JSON.stringify({
+    drivers: {
+      sandbox: {
+        id: "strands-box-sandbox",
+        configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+      },
+      compute: {
+        configuration: { images: { gateway: runtimeImage, agent: baselineRuntimeImage } },
+      },
+    },
+  });
+  await writeFile(protectedFiles.installation, stockInstallation);
+  await writeFile(liveInstallation, stockInstallation);
+  for (const [name, flags] of [
+    ["apply", []],
+    ["preflight", ["--preflight-only"]],
+  ] as const) {
+    const evidence = join(directory, "stock-" + name);
+    await assert.rejects(
+      execute(upgradeScript, [...upgradeArguments(evidence, ["runtime"]), ...flags], {
+        cwd: repository,
+        env: environment,
+      }),
+      /separate Gateway and Agent images.*production-installation-changes.md/u,
+    );
+    for (const path of [evidence, evidence + ".dispatch-state"]) {
+      await assert.rejects(stat(path), { code: "ENOENT" });
+    }
+  }
+  // The initial input can change before the protected copy is made. Simulate the
+  // operator replacing it with the actual split baseline just before that copy.
+  await writeFile(protectedFiles.installation, installationDocument);
+  const copy = await writeCommand(
+    bin,
+    "cp",
+    `if [ "$1" = "$BASELINE" ]; then
+  command -p cp "$LIVE_INSTALLATION_FILE" "$BASELINE" || exit 1
+fi
+command -p cp "$@"
+`,
+  );
+  const swapped = join(directory, "stock-replaced");
+  try {
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(swapped, ["runtime"]), {
+        cwd: repository,
+        env: { ...environment, BASELINE: protectedFiles.installation },
+      }),
+      /separate Gateway and Agent images/u,
+    );
+    assert.equal(
+      await readFile(join(swapped, "before-live-installation.yaml"), "utf8"),
+      stockInstallation,
+    );
+    await assert.rejects(stat(join(swapped, "candidate-installation.yaml")), { code: "ENOENT" });
+  } finally {
+    await rm(copy);
+  }
+  // Controller-only still reaches the fixture's Helm template failure.
+  await assert.rejects(
+    execute(upgradeScript, upgradeArguments(join(directory, "stock-controller"), ["controller"]), {
+      cwd: repository,
+      env: environment,
+    }),
+    { code: 47 },
+  );
+  await writeFile(protectedFiles.installation, installationDocument);
+  await writeFile(liveInstallation, installationDocument);
+
   // The baseline yq branch cats JSON streams; jq's object validation is real.
   // Explicit null is the JSON output real yq emits for a trailing empty document.
   // Preserve ordered mapping documents, but refuse non-mappings anywhere.
@@ -609,6 +683,23 @@ fi
         return true;
       },
     );
+
+    // A later document cannot supply routing for the first document's Compute
+    // selection. Refuse the conversion before Helm can submit the candidate.
+    const extraRouting = JSON.stringify({
+      drivers: { compute: { configuration: { gatewayRouting: { gatewayName: "other" } } } },
+    });
+    const ambiguous = `${installationDocument}\n${extraRouting}\n`;
+    await writeFile(liveInstallation, ambiguous);
+    await writeFile(protectedFiles.installation, ambiguous);
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(join(directory, "ambiguous-routing-evidence")), {
+        cwd: repository,
+        env: environment,
+      }),
+      /Gateway conversion requires one mapping/,
+    );
+    await writeFile(liveInstallation, installationDocuments);
 
     // Two valid maps in a different order remain a genuine baseline difference.
     await writeFile(

@@ -397,6 +397,22 @@ function redactDetailText(text: unknown, secrets: RedactionSecrets, root: string
   const raw = dropCredentialLines(
     stripControl(filtered.slice(0, failureInputLimit)).replace(privateKeyShape, "[redacted]"),
   );
+  if (raw.length > failureInputLimit) {
+    // Credential-line markers can expand the bounded reporter input. If the
+    // next input cut would split a registered line value, omit the field
+    // before formatting can expose or duplicate the incomplete match.
+    const input = withoutStructuredLogLines(raw);
+    const splitsValue = secrets.some(([value]) => {
+      if (value.includes("\n")) {
+        return false;
+      }
+      const start = input.indexOf(value, Math.max(0, failureInputLimit - value.length + 1));
+      return start >= 0 && start < failureInputLimit;
+    });
+    if (splitsValue) {
+      return undefined;
+    }
+  }
   return redactText(raw, failureInputLimit, secrets, root, cut, dropCredentialLines);
 }
 

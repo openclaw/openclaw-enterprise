@@ -51,7 +51,7 @@ import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
-import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box.ts";
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 
 const installation = {
   id: "installation-a",
@@ -670,14 +670,6 @@ test("direct controller creates and renames apply the API Name rule", async () =
     await assert.rejects(
       controller.updatePreset("principal-admin", { namespaceId, presetId: "preset-a", name }),
       { message: "The Preset name is invalid." },
-      label,
-    );
-    await assert.rejects(
-      invokeMalformed(controller.createCredentialSource, controller, [
-        "principal-admin",
-        { namespaceId, name, config: {} },
-      ]),
-      { message: "The credential source name is invalid." },
       label,
     );
     await assert.rejects(

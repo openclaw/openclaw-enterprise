@@ -7,11 +7,15 @@ import {
   type ErrorDetail,
   type JSONSchema,
   type NetworkDestinationRule,
+  type OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 import {
   ChannelCredentialError,
   ChannelDirectoryError,
+  ConfigurationHarnessError,
+  configurationSettingMessage,
   secretInputReference,
+  secretInputShorthandName,
 } from "@openclaw-enterprise/occ";
 import { asRecord, deepFreeze, GUID_PATTERN, isGuid } from "@openclaw-enterprise/utils";
 import { match } from "ts-pattern";
@@ -32,6 +36,14 @@ const STORAGE_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:sharepoint(?:-df)?\.com|1drv\.com|onedrive\.com|blob\.core\.windows\.net)$/;
 const CHANNEL = /^19:[^\s]{1,170}@thread\.(?:tacv2|skype)$/;
 const MAX_PAGES = 3;
+// The native plugin's handler on the Gateway's main HTTP port.
+const CALLBACK_PATH = "/api/messages";
+// Settings that make the native plugin authenticate without the app password that OCC checks.
+const FEDERATED_SETTINGS = ["certificatePath", "useManagedIdentity", "managedIdentityClientId"];
+// Environment names the native plugin reads when the setting is absent. The bound
+// MSTEAMS_APP_PASSWORD is the only one OCC delivers.
+const NATIVE_ENVIRONMENT =
+  /^MSTEAMS_(?:AUTH_TYPE|APP_ID|TENANT_ID|CERTIFICATE_PATH|USE_MANAGED_IDENTITY|MANAGED_IDENTITY_CLIENT_ID)$/;
 
 /** Teams lookups need the bot's app and tenant and the Entra group UUID of one Team. */
 const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
@@ -44,6 +56,22 @@ const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
     teamId: { type: "string", pattern: GUID_PATTERN },
   },
 });
+
+function isReference(value: unknown): boolean {
+  return (
+    typeof value !== "string" ||
+    value.includes("${") ||
+    secretInputShorthandName(value) !== undefined
+  );
+}
+
+function publicServiceUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !URL.canParse(value)) {
+    return false;
+  }
+  const url = new URL(value);
+  return url.protocol === "https:" && url.hostname === BOT_HOSTS[2] && url.port === "";
+}
 
 /** The Microsoft hosts that OCC credential checks and directory lookups reach. */
 export function teamsDirectoryDestinations(): readonly NetworkDestinationRule[] {
@@ -126,6 +154,87 @@ export class TeamsChannelDriver implements ChannelDriver {
     return httpsDestinations([...DIRECTORY_HOSTS, ...BOT_HOSTS, ...this.fileHosts], ["exact"]);
   }
 
+  /**
+   * The Teams callback: one bot on the channel's own settings, on the main port's handler path,
+   * authenticated with the app password on Microsoft's public cloud. Refuses every setting that
+   * would move the handler or change how it authenticates.
+   */
+  publicCallbackPath(configuration: Readonly<OpenClawConfigurationDocument>): `/${string}` {
+    const teams = asRecord(asRecord(configuration.channels)?.msteams);
+    const refuse = (setting: string, requirement: string) =>
+      new ConfigurationHarnessError(configurationSettingMessage(setting, requirement));
+    // The native runtime merges `accounts.default` over the channel's settings and serves any
+    // other account at its own callback path.
+    for (const key of ["accounts", "defaultAccount"]) {
+      if (teams?.[key] !== undefined) {
+        throw refuse(
+          `channels.msteams.${key}`,
+          "must not be set: OCE serves one Teams bot, configured on channels.msteams",
+        );
+      }
+    }
+    const webhook = asRecord(teams?.webhook);
+    if (
+      teams?.webhook !== undefined &&
+      (webhook === undefined || (webhook.path !== undefined && webhook.path !== CALLBACK_PATH))
+    ) {
+      throw refuse("channels.msteams.webhook.path", `must be ${CALLBACK_PATH}`);
+    }
+    if (teams?.legacyWebhook !== undefined && teams.legacyWebhook !== false) {
+      throw refuse("channels.msteams.legacyWebhook", "must be false");
+    }
+    if (teams?.cloud !== undefined && teams.cloud !== "Public") {
+      throw refuse("channels.msteams.cloud", "must be Public");
+    }
+    if (teams?.authType !== undefined && teams.authType !== "secret") {
+      throw refuse("channels.msteams.authType", "must be secret");
+    }
+    for (const key of FEDERATED_SETTINGS) {
+      if (teams?.[key] !== undefined && teams[key] !== false) {
+        throw refuse(`channels.msteams.${key}`, "must not be set: OCE checks the app password");
+      }
+    }
+    // A service URL selects the Bot Connector of another cloud.
+    if (teams?.serviceUrl !== undefined && !publicServiceUrl(teams.serviceUrl)) {
+      throw refuse("channels.msteams.serviceUrl", `must be on ${BOT_HOSTS[2]}`);
+    }
+    // This Driver verifies and looks up with the IDs as written; a `${VAR}` cannot reach Microsoft.
+    for (const key of ["appId", "tenantId"]) {
+      if (teams?.[key] !== undefined && !isGuid(teams[key])) {
+        throw refuse(`channels.msteams.${key}`, "must be a literal GUID");
+      }
+    }
+    // Access lists name who reaches the Agent. A reference would resolve only in the Gateway,
+    // where it could widen them to anyone.
+    const teamsMap = asRecord(teams?.teams) ?? {};
+    for (const [setting, ids] of [
+      ["allowFrom", teams?.allowFrom],
+      ["groupAllowFrom", teams?.groupAllowFrom],
+      ["teams", Object.keys(teamsMap)],
+      [
+        "teams",
+        Object.values(teamsMap).flatMap((team) =>
+          Object.keys(asRecord(asRecord(team)?.channels) ?? {}),
+        ),
+      ],
+    ] as const) {
+      if (ids !== undefined && (!Array.isArray(ids) || ids.some(isReference))) {
+        throw refuse(`channels.msteams.${setting}`, "must use literal IDs");
+      }
+    }
+    const env = asRecord(configuration.env);
+    for (const [parent, values] of [
+      ["env", env],
+      ["env.vars", asRecord(env?.vars)],
+    ] as const) {
+      const name = Object.keys(values ?? {}).find((key) => NATIVE_ENVIRONMENT.test(key));
+      if (name !== undefined) {
+        throw refuse(`${parent}.${name}`, "must not be set: configure Teams on channels.msteams");
+      }
+    }
+    return CALLBACK_PATH;
+  }
+
   async validateCredentials(
     values: Readonly<Record<string, unknown>>,
     withSecret: ChannelCredentialReader,
@@ -140,25 +249,19 @@ export class TeamsChannelDriver implements ChannelDriver {
     if (ref === undefined || !("variable" in ref)) {
       throw new ChannelCredentialError("binding_required", field);
     }
-    // Kubernetes Compute admits only literal GUIDs here; other values cannot reach Microsoft.
+    // The native plugin needs both IDs, and only literal GUIDs can reach Microsoft.
     const appId = teams.appId;
     const tenantId = teams.tenantId;
     if (!isGuid(appId)) {
       throw new ChannelCredentialError("credentials_rejected", "/channels/msteams/appId");
     }
-    if (tenantId !== undefined && !isGuid(tenantId)) {
+    if (!isGuid(tenantId)) {
       throw new ChannelCredentialError("credentials_rejected", "/channels/msteams/tenantId");
     }
     await withSecret(ref.variable, field, async (password) => {
       try {
         // Use the messaging scope. Directory consent is optional for a messaging-only bot.
-        await accessToken(
-          request,
-          tenantId ?? "botframework.com",
-          appId,
-          password.trim(),
-          BOT_CONNECTOR,
-        );
+        await accessToken(request, tenantId, appId, password.trim(), BOT_CONNECTOR);
       } catch (error) {
         throw new ChannelCredentialError(
           error instanceof ChannelDirectoryError && error.reason === "credentials_rejected"
@@ -179,6 +282,10 @@ export class TeamsChannelDriver implements ChannelDriver {
     // next links with the lowercase Team ID.
     const { appId = "", tenantId = "" } = input.context ?? {};
     const teamId = (input.context?.teamId ?? "").toLowerCase();
+    // The IDs become URL path segments; OCC's schema check is not the only caller's guard.
+    if (![appId, tenantId, teamId].every(isGuid)) {
+      throw new ChannelDirectoryError("invalid_request");
+    }
     const path = `/v1.0/teams/${teamId}/${input.kind === "users" ? "members" : "channels"}`;
     const query = (input.query ?? "").trim().toLocaleLowerCase();
     const scope = JSON.stringify([appId, tenantId, teamId, input.kind, query]);

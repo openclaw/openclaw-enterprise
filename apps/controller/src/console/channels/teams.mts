@@ -135,6 +135,12 @@ function support(values: ChannelValues): ChannelSupport<TeamsConfig> {
     ),
   );
   const supported =
+    // The native runtime applies an account's settings over these, and these settings select
+    // another way to authenticate. Deployment refuses them; a disabled Teams draft can hold them.
+    config.accounts === undefined &&
+    config.defaultAccount === undefined &&
+    !config.managedIdentityClientId &&
+    config.serviceUrl === undefined &&
     (config.appPassword === undefined || refsEqual(config.appPassword, PASSWORD_REF)) &&
     (config.cloud === undefined || config.cloud === "Public") &&
     (config.authType === undefined || config.authType === "secret") &&

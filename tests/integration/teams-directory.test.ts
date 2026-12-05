@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { ChannelDirectoryLookupResponse } from "../../packages/contracts/src/api/resources.ts";
 import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";

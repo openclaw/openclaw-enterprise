@@ -64,6 +64,8 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
         primary(),
         requirement("update", "credential_source", "requested", "bound_credential_source"),
       ];
+    case "getAgentAuditEventMessage":
+      return [requirement("read_audit", "agent"), requirement("read_audit_content", "agent")];
     case "recoverAgentFirstDeployment":
       return [requirement("deploy", "agent"), requirement("read", "configuration")];
     case "deleteCredentialSource":
@@ -327,7 +329,10 @@ function permissionDescription(
   operationId: OccApiRoute["operationId"],
 ): string {
   if (operationId === "listAgentAuditEvents") {
-    return "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected audit metadata from the preceding 24 hours.";
+    return "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.";
+  }
+  if (operationId === "getAgentAuditEventMessage") {
+    return "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.";
   }
   if (operationId === "recoverAgentFirstDeployment") {
     return "Requires deploy permission on the exact Agent and read permission on the reviewed Configuration named in the request path. These current permissions are checked for both receipts and misses. Recovery performs no admission or credential preparation.";
@@ -378,7 +383,7 @@ function permissionDescription(
         return `Requires ${action} permission on the ${name} when the request changes the Agent's saved gatewayManagedMode setting.`;
       }
       if (condition === "github_app_client_selection") {
-        return `Requires ${action} permission on the ${name} when selecting or changing the Agent's GitHub App Client.`;
+        return `Requires ${action} permission on the ${name} to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment.`;
       }
       if (condition === "github_app_source_for_deployment") {
         return `Requires ${action} permission on the exact ${name} used for the Agent's saved GitHub App repository access.`;

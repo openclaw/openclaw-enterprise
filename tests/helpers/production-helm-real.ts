@@ -50,33 +50,33 @@ type RepositoryCredentialsValues = {
 
 type GatewayRoutingValues = {
   enabled?: boolean;
-  hostname?: string;
   gatewayClassName?: string;
   gatewayName?: string;
   envoyNamespace?: string;
-  apiKeySecretName?: string;
-  caSecretName?: string;
-  caSecretKey?: string;
-  tlsSecretName?: string;
   serviceType?: "ClusterIP" | "LoadBalancer" | "NodePort";
-  remoteNodeCidrs?: readonly string[];
   tenantGatewayPort?: number;
-  envoyHttpsTargetPort?: number;
-  channels?: {
-    enabled: boolean;
-    hostname: string;
-    tlsSecretName: string;
-    ingressPeers: readonly V1NetworkPolicyPeer[];
+  envoyGatewayPodLabels?: Labels;
+  private?: {
+    hostname?: string;
+    apiKeySecretName?: string;
+    caSecretName?: string;
+    caSecretKey?: string;
+    tlsSecretName?: string;
+    remoteNodeCidrs?: readonly string[];
+    listenerPort?: number;
+    endpointPort?: number;
+    targetPort?: number;
+    issuerRef?: { name?: string; kind?: string; group?: string };
   };
-  sandbox?: {
-    enabled?: boolean;
-    domain?: string;
+  public?: {
+    domains?: readonly { hostname: string; purpose: "sandbox" | "channels" }[];
     tlsSecretName?: string;
     listenerPort?: number;
+    externalPort?: number;
     ingressPeers?: readonly V1NetworkPolicyPeer[];
   };
-  issuerRef?: { name?: string; kind?: string; group?: string };
-  envoyGatewayPodLabels?: Labels;
+  // The channel upgrade fixture installs the previous release before switching charts.
+  apiKeySecretName?: string;
 };
 
 type HelmOverrides = {

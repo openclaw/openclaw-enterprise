@@ -575,10 +575,12 @@ test("runtime resource deletion rejects foreign resources and retains exact UID 
         .slice(0, foreign === undefined ? undefined : orderedDeletes.indexOf(foreign))
         .map((pathname) => {
           const { uid, resourceVersion } = fixture.observed(pathname).metadata;
+          // Both shared names can survive a cutover with the same UID.
+          const shared = pathname === deploymentPath || pathname === servicePath;
           return {
             pathname,
             body: {
-              preconditions: { uid, ...(pathname === deploymentPath ? { resourceVersion } : {}) },
+              preconditions: { uid, ...(shared ? { resourceVersion } : {}) },
             },
           };
         });

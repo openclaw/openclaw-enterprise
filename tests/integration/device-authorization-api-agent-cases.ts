@@ -7,6 +7,7 @@ import {
   CredentialSourceListResponse,
   CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { ANY_EXECUTABLE } from "../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole } from "../helpers/iam-grants.ts";
 import {
@@ -137,7 +138,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       resource: login.source,
     });
     const agentPath = `/namespaces/${fixture.namespace.id}/agents/${agent.id}`;
-    // The Installation ceiling qualifies the stock preset without an Agent-authored rule.
+    // The preset approves its requests for every process, with no Agent rule or ceiling entry.
     const deployment = await fixture.request("POST", `${agentPath}/deploy`, { body: {} });
     assert.equal(deployment.status, 202, JSON.stringify(deployment.body));
     const publicRevision = fixture.fixtureResponse(
@@ -153,22 +154,27 @@ export function registerDeviceAuthorizationAgentCases(): void {
     assert.equal(deployed.credentialDeployment.bindings.length, 1);
     assert.deepEqual(deployed.sandboxPolicy?.additions ?? [], []);
     const requests = deployed.credentialDeployment.injectionPolicies[0]?.allowedRequests;
-    assert.deepEqual(deployed.credentialDeployment.networkAccessPolicy.allowed, requests);
+    assert.ok(requests);
+    const networkRequests = requests.map(({ presentation, ...request }) => {
+      assert.deepEqual(presentation, { header: "authorization" });
+      return request;
+    });
+    assert.deepEqual(deployed.credentialDeployment.networkAccessPolicy.allowed, networkRequests);
     assert.deepEqual(
-      requests?.map(({ binary, host, requestPolicy }) => [binary, host, requestPolicy]),
+      requests.map(({ binary, host, requestPolicy }) => [binary, host, requestPolicy]),
       [
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "POST", path: "/backend-api/codex/responses" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "GET", path: "/backend-api/wham/accounts/check" },
         ],
         [
-          grant.binary,
+          ANY_EXECUTABLE,
           grant.host,
           { type: "http", method: "GET", path: "/backend-api/wham/config/bundle" },
         ],
@@ -195,10 +201,7 @@ export function registerDeviceAuthorizationAgentCases(): void {
       ),
       custody,
     );
-    assert.equal(
-      await fixture.secretDriver.privateSecrets.withValue(custody.secret, async () => true),
-      true,
-    );
+    assert.equal(await fixture.secretDriver.withValue(custody.secret, async () => true), true);
     assertNoCredentials(fixture);
   });
 

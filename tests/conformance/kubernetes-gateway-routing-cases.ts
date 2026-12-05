@@ -634,77 +634,6 @@ export async function checkGatewayEndpointsAndRoutes() {
     }
   }
 
-  // Teams callbacks reach the Gateway only as an exact POST on the separate public channels
-  // listener, rewritten to the Teams SDK's /api/messages. Bot Framework's signed token in
-  // Authorization passes for the SDK to verify. Cookies, OCC identity, scope and credential
-  // headers and Tailscale identity claims are removed and none is set, so a public caller cannot
-  // claim the Gateway's trusted-proxy identity or present an OCC credential.
-  assert.equal(
-    driver["gatewayRoute"](revision, ownership, namespace, service, "msteams"),
-    undefined,
-  );
-  const teamsDriver = createKubernetesComputeDriver(
-    routedOptions({
-      gatewayRouting: { ...gatewayRouting, channels: { hostname: "callbacks.example.test" } },
-      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-    }),
-  );
-  const teamsRoute = teamsDriver["gatewayRoute"](
-    revision,
-    ownership,
-    namespace,
-    service,
-    "msteams",
-  );
-  assert.equal(teamsRoute?.metadata.name, `${name}-msteams`);
-  assert.deepEqual(teamsRoute.spec, {
-    hostnames: ["callbacks.example.test"],
-    parentRefs: [
-      {
-        group: "gateway.networking.k8s.io",
-        kind: "Gateway",
-        namespace: gatewayRouting.gatewayNamespace,
-        name: gatewayRouting.gatewayName,
-        sectionName: "channels",
-      },
-    ],
-    rules: [
-      {
-        matches: [
-          { method: "POST", path: { type: "Exact", value: `${routePath}/channels/msteams` } },
-        ],
-        filters: [
-          {
-            type: "URLRewrite",
-            urlRewrite: { path: { type: "ReplaceFullPath", replaceFullPath: "/api/messages" } },
-          },
-          {
-            type: "RequestHeaderModifier",
-            requestHeaderModifier: {
-              set: [
-                { name: "x-real-ip", value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" },
-              ],
-              remove: [
-                "cookie",
-                "forwarded",
-                "x-forwarded-for",
-                "x-occ-browser-key",
-                "x-api-key",
-                "tailscale-user-login",
-                "tailscale-user-name",
-                "tailscale-user-profile-pic",
-                "tailscale-funnel-request",
-                "x-openclaw-scopes",
-                "x-occ-identity",
-              ],
-            },
-          },
-        ],
-        backendRefs: gatewayBackend,
-      },
-    ],
-  });
-
   const ingress = resourceRecords(
     driver["networkPolicies"](ownership, namespace),
     "Gateway network policies",
@@ -981,6 +910,9 @@ async function checkGatewayRefusalsBeforeClusterAccess(
   }
 }
 
+const previewDomain = { hostname: "*.previews.example.test", purpose: "sandbox" } as const;
+const channelsDomain = { hostname: "channels.previews.example.test", purpose: "channels" } as const;
+
 export function checkNativeGatewayListenerPorts() {
   const runtime = { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" };
   // Plugin status serves on 18791 without a native runtime too, so 18791 is refused either way.
@@ -994,7 +926,7 @@ export function checkNativeGatewayListenerPorts() {
       network: { gatewayPort },
       gatewayRouting: {
         ...gatewayRouting,
-        ...(sandbox ? { sandbox: { domain: "previews.example.test" } } : {}),
+        ...(sandbox ? { public: { domains: [previewDomain] } } : {}),
       },
     });
     assert.throws(
@@ -1014,7 +946,7 @@ export function checkNativeGatewayListenerPorts() {
       network: { gatewayPort },
       gatewayRouting: {
         ...gatewayRouting,
-        ...(sandbox ? { sandbox: { domain: "previews.example.test" } } : {}),
+        ...(sandbox ? { public: { domains: [previewDomain] } } : {}),
       },
     });
     assert.doesNotThrow(() => createKubernetesComputeDriver(configured));
@@ -1070,7 +1002,7 @@ export function checkSandboxPreviewRouting() {
       runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
       gatewayRouting: {
         ...gatewayRouting,
-        sandbox: { domain: "previews.example.test", publicPort: 9443 },
+        public: { domains: [channelsDomain, previewDomain], externalPort: 9443 },
       },
     }),
   );
@@ -1079,7 +1011,10 @@ export function checkSandboxPreviewRouting() {
   const origin = new URL(sandboxSettings(document).sandboxOrigin);
   assert.equal(origin.protocol, "https:");
   assert.equal(origin.port, "9443");
-  assert(origin.hostname.endsWith(".previews.example.test"));
+  assert.equal(
+    origin.hostname,
+    `agent-${digest(`${revision.namespaceId}/${revision.agentId}`, 32)}.previews.example.test`,
+  );
   assert.notEqual(origin.hostname, gatewayRouting.hostname);
   assert.deepEqual(document.gateway, revision.configuration.gateway);
   const embeddedConfiguration = {
@@ -1125,13 +1060,13 @@ export function checkSandboxPreviewRouting() {
     name: kubernetesNamespaceName(tenant.id),
     plane: "control",
   };
-  const service = driver["service"]("gateway-test", ownership, namespace, {});
+  const service = driver["service"]("gateway-test", ownership, namespace, {}, revision);
   const route = driver["gatewayRoute"](revision, ownership, namespace, service, "sandbox");
   const spec = route?.spec;
   assert.deepEqual(spec?.hostnames, [origin.hostname]);
   const parentRefs = spec?.parentRefs;
   assert.ok(Array.isArray(parentRefs));
-  assert.equal(asRecord(parentRefs[0])?.sectionName, "sandbox");
+  assert.equal(asRecord(parentRefs[0])?.sectionName, "public");
 
   function firstRule(routeSpec: typeof spec) {
     const rules = routeSpec?.rules;
@@ -1169,17 +1104,63 @@ export function checkSandboxPreviewRouting() {
   const setHeaders = headers?.set;
   assert.ok(Array.isArray(removedHeaders));
   assert.ok(Array.isArray(setHeaders));
-  for (const name of ["cookie", "authorization", "x-api-key", "x-occ-identity"]) {
+  assert.deepEqual(setHeaders, [
+    { name: "x-real-ip", value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" },
+  ]);
+  for (const name of [
+    "cookie",
+    "authorization",
+    "x-api-key",
+    "x-occ-identity",
+    "x-occ-browser-key",
+    "x-openclaw-scopes",
+    "tailscale-user-login",
+    "tailscale-user-name",
+    "tailscale-user-profile-pic",
+    "tailscale-funnel-request",
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-forwarded-client-cert",
+  ]) {
     assert.ok(removedHeaders.includes(name));
-    assert.ok(!setHeaders.some((header: unknown) => asRecord(header)?.name === name));
   }
   const servicePorts = service.spec?.ports;
   assert.ok(Array.isArray(servicePorts));
   assert.ok(servicePorts.some((servicePort: unknown) => asRecord(servicePort)?.port === port));
-  const disabled = createKubernetesComputeDriver(routedOptions());
+  // Embedded Agents keep their own native settings. Neither their Gateway nor a
+  // revision-specific private chat Service exposes the installation preview port.
+  const embedded = { ...revision, harness: { ...revision.harness, mode: "embedded" as const } };
+  assert.equal(
+    driver["gatewayRoute"](embedded, ownership, namespace, service, "sandbox"),
+    undefined,
+  );
+  for (const other of [
+    driver["service"]("gateway-test", ownership, namespace, {}, embedded),
+    driver["service"]("chat-test", ownership, namespace, {}),
+  ]) {
+    assert.ok(
+      !resourceRecords(other.spec?.ports, "private Service ports").some(
+        (entry) => entry.port === port,
+      ),
+    );
+  }
+  // A channels domain by itself never enables previews or reserves the preview port.
+  const disabled = createKubernetesComputeDriver(
+    routedOptions({
+      network: { gatewayPort: PLUGIN_RUNTIME_STATUS_PORT - 1 },
+      gatewayRouting: { ...gatewayRouting, public: { domains: [channelsDomain] } },
+    }),
+  );
   assert.equal(
     disabled["gatewayRoute"](revision, ownership, namespace, service, "sandbox"),
     undefined,
+  );
+  assert.deepEqual(
+    disabled["gatewaySandboxConfiguration"](revision, revision.configuration),
+    revision.configuration,
   );
 }
 
@@ -1192,7 +1173,7 @@ export function checkRenderedGatewaySettingsAdmission() {
       runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
       gatewayRouting: {
         ...gatewayRouting,
-        sandbox: { domain: "previews.example.test", publicPort: 9443 },
+        public: { domains: [channelsDomain, previewDomain], externalPort: 9443 },
       },
     }),
     { nodeEnrollment: unexpectedNodeEnrollment() },
@@ -1313,7 +1294,7 @@ export function checkRenderedGatewaySettingsAdmission() {
     ...appServer,
     nativeHookRelay: { url: "https://hooks.example.test" },
   });
-  // Without gatewayRouting.sandbox the caller's own preview settings stay too.
+  // Without a sandbox domain the caller's own preview settings stay too.
   const previews = {
     ...relayed,
     mcp: { apps: { sandboxOrigin: "https://preview.example.test", sandboxPort: 1234 } },
@@ -1445,13 +1426,87 @@ export function checkHarnessRoutingSettings() {
   );
 }
 
+export function checkPublicRoutingDomains() {
+  const runtime = { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" };
+  const configure = (domains: readonly unknown[]) => ({
+    ...routedOptions({ runtime }),
+    gatewayRouting: { ...gatewayRouting, public: { domains } },
+  });
+  for (const domains of [[], [previewDomain, channelsDomain]]) {
+    assert.doesNotThrow(() =>
+      createKubernetesComputeDriver(
+        routedOptions({
+          runtime,
+          gatewayRouting: { ...gatewayRouting, public: { domains } },
+        }),
+      ),
+    );
+  }
+  for (const domain of [
+    { ...previewDomain, hostname: "previews.example.test" },
+    { ...previewDomain, hostname: "*.*.example.test" },
+    { ...previewDomain, hostname: "*.example.internal" },
+    { ...channelsDomain, hostname: gatewayRouting.hostname },
+    ...[
+      "*.example.test",
+      "Upper.example",
+      "host.test.",
+      "host.test:443",
+      "https://host.test",
+      "host.test/path",
+      "192.0.2.1",
+      "channels.127",
+      "channels.0x1",
+      `${"a".repeat(64)}.test`,
+      Array(5).fill("a".repeat(52)).join("."),
+    ].map((hostname) => ({ ...channelsDomain, hostname })),
+  ]) {
+    assertConfigurationRefusal(
+      configure([domain]),
+      "/gatewayRouting/public/domains/0/hostname",
+      "INVALID_FORMAT",
+    );
+  }
+  assertConfigurationRefusal(
+    configure([{ ...channelsDomain, purpose: "webhooks" }]),
+    "/gatewayRouting/public/domains/0/purpose",
+    "INVALID_VALUE",
+  );
+  assertConfigurationRefusal(
+    configure([{ ...channelsDomain, path: "/" }]),
+    "/gatewayRouting/public/domains/0",
+    "UNKNOWN_FIELD",
+  );
+  for (const domain of [previewDomain, channelsDomain]) {
+    assertConfigurationRefusal(
+      configure([domain, domain]),
+      "/gatewayRouting/public/domains/1/purpose",
+      "INVALID_FORMAT",
+    );
+  }
+  const reserved = { ...channelsDomain, hostname: `agent-${"f".repeat(32)}.previews.example.test` };
+  assertConfigurationRefusal(
+    configure([reserved, previewDomain]),
+    "/gatewayRouting/public/domains/0/hostname",
+    "INVALID_FORMAT",
+  );
+  assertConfigurationRefusal(
+    configure([previewDomain, reserved]),
+    "/gatewayRouting/public/domains/1/hostname",
+    "INVALID_FORMAT",
+  );
+}
+
 export function checkSandboxRoutingDomainLimits() {
   const label = "a".repeat(63);
   const sandboxDriver = (domain: string) =>
     createKubernetesComputeDriver(
       routedOptions({
         runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-        gatewayRouting: { ...gatewayRouting, sandbox: { domain } },
+        gatewayRouting: {
+          ...gatewayRouting,
+          public: { domains: [{ hostname: `*.${domain}`, purpose: "sandbox" }] },
+        },
       }),
     );
   const longest = [label, label, "a".repeat(22), label].join(".");

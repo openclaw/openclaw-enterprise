@@ -1430,7 +1430,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       resource,
       resources,
       waitFor,
-      startPortForwardTarget,
+      assertDeniedConnection,
     };
     await ensureEnvoyGatewayControllers(gatewayHelpers);
     workspaceGateway = await createEnvoyWorkspaceGatewayPlan(
@@ -1524,7 +1524,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           ...(managedChannelEgress === undefined ? {} : { channelEgress: managedChannelEgress }),
         },
   );
-  if (slack !== undefined) {
+  if (slack !== undefined || managedChannelEgress !== undefined) {
     workerConfiguration.drivers.token_service = { id: "occ", configuration: {} };
   }
   // Cases share an Installation, so keep its policy after the Default user case
@@ -5159,11 +5159,13 @@ export async function readDedicatedNativeChildEvidence(
             const children = new Set([...starts.map((item) => item.agentThreadId), ...receivers]);
             observation.childCount = children.size;
             assert.ok(children.size <= 1, "expected one actual native child");
-            if (observation.parentTurnCompleted && (!spawn || spawnCompleted) && children.size === 1) {
+            if (children.size === 1) {
               const [candidate] = children;
               assert.ok(typeof candidate === "string" && candidate !== "" && candidate !== parent.id);
               if (childId !== undefined) assert.equal(candidate, childId, "native child identity must stay fixed");
               childId = candidate;
+            }
+            if (observation.parentTurnCompleted && (!spawn || spawnCompleted) && children.size === 1) {
               observation.stage = "child-read";
               const child = (await request("thread/read", { threadId: childId, includeTurns: true })).thread;
               assert.equal(child.id, childId, "read must return the selected native child");
@@ -5177,6 +5179,8 @@ export async function readDedicatedNativeChildEvidence(
               assert.ok(child.turns.length <= 1, "expected one turn for the fresh native child");
               const turn = child.turns[0];
               observation.childTaskCompleted = turn?.status === "completed" && turn.error == null;
+              assert.ok(turn?.status !== "failed" && turn?.status !== "interrupted",
+                "the linked native child turn must succeed");
               if (observation.childTaskCompleted) {
                 const messages = turn.items.filter((item) => item.type === "agentMessage");
                 const finals = messages.filter((item) => item.phase === "final_answer");
@@ -5458,7 +5462,7 @@ async function kubectlInReadyAgentPod(topology, ...args) {
 }
 
 async function waitForReadyGatewayPod(topology, revisionId, previousUid) {
-  return waitFor(`embedded OpenClaw gateway Pod for revision ${revisionId}`, async () =>
+  return waitFor(`OpenClaw gateway Pod for revision ${revisionId}`, async () =>
     (await resources("pods", topology.gatewayPlacement)).find(
       (pod) =>
         (previousUid === undefined || pod.metadata.uid !== previousUid) &&
@@ -5471,7 +5475,34 @@ async function waitForReadyGatewayPod(topology, revisionId, previousUid) {
   );
 }
 
-async function deployEmbeddedAgentAndWait(topology, agentId, description, options = {}) {
+// Deploy a second Dedicated Agent through OCC in the same tenant. It needs its
+// own transport credentials and route, but uses the same Helm-owned Envoy policy.
+export async function deployPreviewPeer(topology) {
+  const base = `/namespaces/${topology.agent.namespaceId}`;
+  const configuration = await topology.request("POST", `${base}/configurations`, {
+    kind: "agent",
+    values: topology.secretApi.configuration.values,
+  });
+  assert.equal(configuration.status, 201, JSON.stringify(configuration.error));
+  const agent = await topology.request("POST", `${base}/agents`, {
+    name: `preview-peer-${randomUUID()}`,
+    configurationId: configuration.data.id,
+    executionMode: "dedicated",
+    harnessAuth: topology.agent.harnessAuth,
+  });
+  assert.equal(agent.status, 201, JSON.stringify(agent.error));
+  await provisionAgentTransportSecret(topology.directory, topology.placement, agent.data.id);
+  const deployed = await deployAgentAndWait(topology, agent.data.id, "preview peer");
+  return topology.workspaceGateway.connect({
+    ...topology,
+    agent: agent.data,
+    gatewayServiceName: `gateway-${hash(agent.data.id)}`,
+    gatewayPod: deployed.gatewayPod,
+    revision: deployed.revision,
+  });
+}
+
+async function deployAgentAndWait(topology, agentId, description, options = {}) {
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${agentId}/deploy`,
@@ -5892,7 +5923,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     agent.data.id,
     { executionMode: "embedded" },
   );
-  const deployed = await deployEmbeddedAgentAndWait(
+  const deployed = await deployAgentAndWait(
     { ...topology, agent: agent.data },
     agent.data.id,
     "shared Secret consumer",
@@ -6011,7 +6042,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     ]),
   );
 
-  const peerRedeployed = await deployEmbeddedAgentAndWait(
+  const peerRedeployed = await deployAgentAndWait(
     { ...topology, agent: agent.data },
     agent.data.id,
     "shared Secret consumer redeploy",
@@ -6038,7 +6069,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   ]);
   await assertActualModelTurn(peerTopology);
 
-  const primaryRedeployed = await deployEmbeddedAgentAndWait(
+  const primaryRedeployed = await deployAgentAndWait(
     topology,
     topology.agent.id,
     "primary shared Secret consumer redeploy",
@@ -6258,7 +6289,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.equal(retained.status, 409, "active and sibling consumers must retain the former source");
   topology.agent = rebound.data;
 
-  const secondRevision = await deployEmbeddedAgentAndWait(
+  const secondRevision = await deployAgentAndWait(
     topology,
     topology.agent.id,
     "Secret-backed embedded redeploy",

@@ -24,9 +24,10 @@ It rejects conflicting runtime settings and catalog rows without a matching
 Save and deployment report these errors in the same order. A draft can still
 omit a required model or runtime until deployment.
 OCC also applies [the settings rules](../../../packages/occ/src/configuration-settings.ts).
-These rules reject unsupported Codex approval policies, a literal
-`gateway.auth.password` or a password SecretRef OpenClaw cannot read
-(`gatewayPasswordRequirement`), and retired settings such as `security.preset`.
+These reject unsupported Codex approval policies, a literal `gateway.auth.password`
+or unreadable password reference (`gatewayPasswordRequirement`), retired
+settings such as `security.preset`, and startup-invalid `utilityModel` shapes
+(empty strings, aliases, and older stored rows remain allowed).
 OCC also calls the selected Compute Driver's optional
 [`validateConfiguration`](../../reference/drivers/compute-admission.md). On
 Kubernetes, this check refuses unsupported channels, model credentials outside the Harness
@@ -253,14 +254,12 @@ authorizing a different Configuration. A stale tuple, existing history, or read 
 ends the request from that snapshot. Only preparation after a valid fresh tuple can
 fall back to locked recovery.
 
-`prepareDeploymentChannels` shares ordinary deployment's Configuration and Channel
-validation outside the transaction. It captures the Namespace, Agent, and reviewed
-Configuration IDs before asynchronous work. `validateChannelCredentials` enforces
-exact Secret scope. Before `withValue` reads the backend and again before its value
-callback dispatches to the provider, OCC rechecks exact Agent `deploy`, reviewed
-Configuration `read`, and Secret `operate`. Revocation at either boundary prevents
-the next credential operation. Ordinary deployment uses the same checks and
-credential reader. Concurrent fresh submissions can repeat preparation.
+`prepareDeploymentChannels` validates the reviewed Configuration outside the
+admission transaction. As in ordinary deployment, OCC checks Agent `deploy`,
+Configuration `read` and exact Source `operate`. It asks the selected TokenService
+to resolve the ready static Source in that Namespace. OCC checks access again
+before the Channel Driver sends the value to the provider. Revocation blocks
+the next step. Concurrent submissions can repeat preparation.
 
 The private `admitAgentDeployment` reuses ordinary admission's Namespace and Agent
 locks. Under the Agent lock it rechecks current exact receipt permissions and performs

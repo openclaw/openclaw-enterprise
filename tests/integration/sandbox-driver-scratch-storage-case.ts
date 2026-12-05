@@ -3,7 +3,7 @@ import test from "node:test";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
