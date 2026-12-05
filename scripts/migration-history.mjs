@@ -229,6 +229,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 116 && completedCount > 116) {
     return "preGitHubRepositoryReads";
   }
+  if (count === 117 && completedCount > 117) {
+    return "preStrandsBoxGitHubRepositoryReads";
+  }
   if (count === completedCount) {
     return "completed";
   }

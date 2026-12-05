@@ -1862,6 +1862,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preStrandsBoxGitHubRepositoryReads"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3314,6 +3315,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preStrandsBoxGitHubRepositoryReads"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5888,6 +5890,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preStrandsBoxGitHubRepositoryReads"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6050,6 +6053,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preStrandsBoxGitHubRepositoryReads"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6714,6 +6718,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preStrandsBoxGitHubRepositoryReads"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6746,6 +6751,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [117, "CREATE FUNCTION"],
                 [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
@@ -6796,9 +6802,18 @@ test(
               ].find(([minimum]) => prefix >= minimum)[1];
         // A fresh install fails inside 0085 after its table exists. Drizzle must
         // roll back the whole install so retry starts from empty history.
+        let rollbackEvent = "ddl_command_start";
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preGitHubRepositoryReads") {
           // Abort the second replacement after the numeric read validator is installed.
           failAt =
@@ -6903,7 +6918,7 @@ test(
           db,
           db.name,
           `CREATE FUNCTION public.reject_migration_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN ${failAt} RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
-        CREATE EVENT TRIGGER reject_migration_ddl ON ddl_command_start WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
+        CREATE EVENT TRIGGER reject_migration_ddl ON ${rollbackEvent} WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
         );
         assert.deepEqual(
           await runHistoryMigration(

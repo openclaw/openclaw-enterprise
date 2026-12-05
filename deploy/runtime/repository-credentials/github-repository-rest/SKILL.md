@@ -21,7 +21,7 @@ if [ -z "$marker" ]; then
 fi
 ```
 
-## Read private issues and pull requests on OpenShell
+## Read private issues and pull requests
 
 Use the placeholder prepared above. Set `repo` to lowercase `owner/repo` from
 the Agent's reviewed Repositories selection. For a detail, set `number` to its

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9"
+last_updated_session: "authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b"
 ---
 
 # Agent repository credential flow
@@ -176,7 +176,7 @@ TokenService, a reviewed Agent with Write on every repository on the token
 can also create issues if the App permits Issues write. OpenShell and Box
 admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
 all issue fields, including parent links. Verify uncertain writes before retrying.
-Eligible OpenShell revisions also get [private issue and pull request reads](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+Eligible OpenShell and Box revisions can [read private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
 on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
 OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
@@ -277,7 +277,7 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-With PR authority, Compute loads `github-repository-rest` from
+When the revision can read or create issues or pull requests, Compute loads `github-repository-rest` from
 `/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
 catalog. Codex calls `skills_read`. The binding supplies the placeholder.
 A retained revision with the skill keeps its ConfigMap.
@@ -383,6 +383,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 15:18: Include Box in the GitHub read flow. (authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b - 01cea51b914cc79c5040b55ab726bc60474f6978)
 - 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
