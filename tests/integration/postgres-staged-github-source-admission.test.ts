@@ -4767,6 +4767,10 @@ const boxGitCases = [
     { kind: "recheck", during: "activation", change: "revoke-agent-repo" },
   ],
   [
+    "Strands Box grants issue and pull request reads by name and ID until repository withdrawal",
+    { kind: "discovery", when: "serving", reduction: "reader" },
+  ],
+  [
     "Box omits issue creation without the API host",
     { kind: "discovery", when: "serving", reduction: "pull_request", omit: "api.github.com" },
   ],
@@ -4876,6 +4880,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
 
+    const reader =
+      scenario.kind === "discovery" &&
+      scenario.when === "serving" &&
+      scenario.reduction === "reader";
     const permissions = {
       metadata: "read",
       contents: "write",
@@ -4964,6 +4972,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", pull_requests: "write", issues: "write" },
         { metadata: "read", contents: "read" },
+        { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
         { metadata: "read", contents: "write" },
       ],
     });
@@ -5279,7 +5288,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         registrationId: randomUUID(),
         installations: preview.json().data.installations,
       });
-      await changeAccess(liveClient, "publish");
+      await changeAccess(liveClient, reader ? "read" : "publish");
       const pair = { githubAppClientId: liveClient, githubInstallationId: fixtureInstallationId };
       const assigned = { defaultProfile: "github-repository", ...pair, repositories: [] };
       const body = (repositoryAccess: object) => ({
@@ -5371,8 +5380,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(option.repositoryRef, fixtureRepositoryId);
       assert.equal(option.displayName, fixtureRepository);
       assert.equal(option.githubSelection.repository, fixtureRepository);
-      assert.equal(option.githubSelection.access, "write");
-      assert.deepEqual(option.githubSelection.apiLimits, { pull_requests: "write" });
+      assert.equal(option.githubSelection.access, reader ? "read" : "write");
+      assert.deepEqual(
+        option.githubSelection.apiLimits,
+        reader ? undefined : { pull_requests: "write" },
+      );
       assert.equal(option.githubAccess, undefined);
       const selected = {
         ...assigned,
@@ -5381,13 +5393,27 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             repositoryRef: option.repositoryRef,
             repository: option.githubSelection.repository,
             review: option.githubSelection.review,
-            access: "write",
+            access: reader ? "read" : "write",
           },
         ],
       };
       const saved = await edit("PATCH", agentPath, body(selected));
       assert.equal(saved.statusCode, 200, saved.body);
       assert.deepEqual(saved.json().data.repositoryAccess, selected);
+      if (reader) {
+        const foreign = await edit(
+          "PATCH",
+          agentPath,
+          body({
+            ...selected,
+            repositories: [{ ...selected.repositories[0], repositoryRef: "999" }],
+          }),
+        );
+        assert.equal(foreign.statusCode, 409, foreign.body);
+        const retained = await edit("GET", agentPath);
+        assert.equal(retained.statusCode, 200, retained.body);
+        assert.deepEqual(retained.json().data.repositoryAccess, selected);
+      }
       // Dropping access under the assigned account works without a GitHub read.
       const afterSave = github.issuesOfTokens.length;
       const removed = await edit("PATCH", agentPath, body(assigned));
@@ -5538,7 +5564,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       "model",
       "repository",
     ]);
-    // The Source can publish. Only the configured API endpoint admits REST on this revision.
+    // Only the configured API endpoint admits REST on this revision.
     const api = omit !== "api.github.com";
     const request = (host: string, method: "GET" | "POST", path: string) => ({
       subject: "agent",
@@ -5551,10 +5577,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const repository = [
       request("github.com", "GET", `${gitPath}/info/refs`),
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
-      request("github.com", "POST", `${gitPath}/git-receive-pack`),
-      ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
-      ...(api && scenario.kind === "discovery"
+      ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
+      ...(api && !reader
+        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)]
+        : []),
+      ...(api && !reader && scenario.kind === "discovery"
         ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`)]
+        : []),
+      ...(api && scenario.kind === "discovery"
+        ? [
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/issues/**`),
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/pulls/**`),
+            request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/issues/**`),
+            request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/pulls/**`),
+          ]
         : []),
     ];
     const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
@@ -5601,7 +5637,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
     assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
 
-    // Dedicated Codex enables the github-repository-rest skill for subject:"agent" PR publication.
+    // Dedicated Codex enables the github-repository-rest skill for admitted GitHub API operations.
     const projected = Reflect.get(active.runtime.computeDriver, "projectGatewayRevision").call(
       active.runtime.computeDriver,
       revision,
@@ -6204,7 +6240,16 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             (x) => x.index === github.authenticationAttempts.at(-1)?.tokenIndex,
           );
           assert.ok(token);
-          assert.equal(token.permissions.issues, api ? "write" : undefined);
+          if (reader) {
+            assert.deepEqual(token.permissions, {
+              metadata: "read",
+              contents: "read",
+              issues: "read",
+              pull_requests: "read",
+            });
+          } else {
+            assert.equal(token.permissions.issues, api ? "write" : undefined);
+          }
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.
             // That local edit must not reduce Write or PR publication on the original Client.
@@ -6245,6 +6290,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             );
             assert.equal(options.statusCode, 200, options.body);
             assert.equal(options.json().data[0].githubSelection.access, "read");
+          } else if (reader) {
+            await updatePolicy(liveClient, { changes: [{ ...identity, namespaces: [] }] });
+            assert.ok(await state.read((view) => view.operations.findWork(removal)));
           } else {
             // A narrower API grant must stop delivery even though Git Write still fits.
             await changeAccess(liveClient, "write");
@@ -6258,6 +6306,15 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(github.issuesOfTokens.length, before);
           assert.equal((await settled(removal)).state, "succeeded");
           await waitFor("withdrawn Box release", () => release() === undefined || undefined);
+          if (reader) {
+            // A new approval does not extend the old revision or restore its release.
+            await changeAccess(liveClient, "publish");
+            const retained = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, agentId, revisionId),
+            );
+            assert.deepEqual(retained?.credentialDeployment, deployment);
+            assert.equal(release(), undefined);
+          }
         }
         return;
       }

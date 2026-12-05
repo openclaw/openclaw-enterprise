@@ -13,6 +13,7 @@ import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/str
 import {
   githubCredentialRule,
   githubIssueCreationRequest,
+  githubRepositoryReadForAgent,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
@@ -102,19 +103,20 @@ export function admitStrandsBoxRepositoryCredentials(
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
     const apiEndpointConfigured = hasGitHubApiEndpoint(sandbox);
-    const publication = apiEndpointConfigured
+    const apiRequests = apiEndpointConfigured
       ? [
           ...eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest),
           ...eligibility.issueRepositories.map((repository) =>
             githubIssueCreationRequest(repository, { subject: "agent" }),
           ),
+          ...eligibility.reads.map(githubRepositoryReadForAgent),
         ]
       : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [...gitRequests, ...apiRequests].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {
