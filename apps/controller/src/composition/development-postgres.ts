@@ -196,7 +196,7 @@ export async function composePostgresDevelopment(
       {
         oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
-        ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
+        ...installationControllerOptions(drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,

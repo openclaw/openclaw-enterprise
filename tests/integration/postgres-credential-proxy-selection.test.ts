@@ -7,13 +7,14 @@ import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kuberne
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { ResourceStateConflictError } from "../../packages/occ/src/index.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
+import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { composeProduction } from "../helpers/password-hasher.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
@@ -25,7 +26,7 @@ const renamedProxy = "openshell-renamed-delivery";
 const restoreOwner = /Restore the recorded Credential Proxy selection/;
 
 test(
-  "production startup preserves the Proxy selected by outstanding staged Agent work",
+  "production pins the Credential Proxy while staged revisions remain",
   requiresPostgres,
   async (t) => {
     const connectionString = databaseUrl;
@@ -34,7 +35,7 @@ test(
       label: "credential-proxy-restart",
       authSecret,
     });
-    const { controller, inject, pool, principal, state } = fixture;
+    const { adminAccount, controller, inject, pool, principal, state } = fixture;
     const { core, driver: secretDriver } = useInstallationSecretDriver(controller);
     const configurationDriver = controller.selectedDriver("configuration");
     const computeId = controller.selectedDriver("compute").id;
@@ -44,27 +45,35 @@ test(
       host: "api.openai.com",
       ports: [{ from: 443, to: 443 }],
     };
-    const namespaceResponse = await inject("POST", "/namespaces", {
-      name: "Credential Proxy restart",
-    });
-    assert.equal(namespaceResponse.statusCode, 201, namespaceResponse.body);
-    const namespaceId = namespaceResponse.json().data.id;
-    await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
-    const namespace = core.addNamespace(namespaceId);
-    const namespaceObject = core.namespaces.get(namespace);
-    assert.ok(namespaceObject);
-    Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
+    const namespaceIds = new Map<string, string>();
+    const createNamespace = async (name: string) => {
+      const response = await inject("POST", "/namespaces", { name });
+      assert.equal(response.statusCode, 201, response.body);
+      const id: string = response.json().data.id;
+      await controller.handleNamespaceLifecycle(principal.id, id, "ready");
+      const namespace = core.addNamespace(id);
+      const object = core.namespaces.get(namespace);
+      assert.ok(object);
+      Object.assign(object, { apiVersion: "v1", kind: "Namespace" });
+      namespaceIds.set(namespace, id);
+      return { id, namespace, object };
+    };
+    const firstNamespace = await createNamespace("Original Proxy Agent");
+    const secondNamespace = await createNamespace("Competing Proxy Agent");
 
     const gatewayClient = completeOpenShellGatewayClient({
-      async getWorkspace() {
-        return {
-          id: "credential-proxy-restart-workspace",
-          name: namespace,
-          labels: {
-            "app.kubernetes.io/managed-by": "openclaw-enterprise",
-            "openclaw.dev/namespace-id": namespaceId,
-          },
-        };
+      async getWorkspace(name) {
+        const id = namespaceIds.get(name);
+        return id === undefined
+          ? undefined
+          : {
+              id: "credential-proxy-restart-workspace",
+              name,
+              labels: {
+                "app.kubernetes.io/managed-by": "openclaw-enterprise",
+                "openclaw.dev/namespace-id": id,
+              },
+            };
       },
       async getSandbox() {
         return undefined;
@@ -135,69 +144,135 @@ test(
       }
     };
 
-    // Keep a separately started API on the omitted selection.
-    // It must recheck outstanding work before replacing a Source.
+    // Both APIs start before the Installation has saved a Proxy-backed revision.
     const staleApi = await startApi(await loadDrivers(null));
     t.after(() => staleApi.close());
     await startWorker(await loadDrivers(null));
-    const cleanRenamed = await loadDrivers(renamedProxy);
-    await (await startApi(cleanRenamed)).close();
-    await startWorker(cleanRenamed);
-    const original = await loadDrivers(originalProxy);
-    const api = await startApi(original);
-    t.after(() => api.close());
-    const request = async (
-      method: string,
-      path: string,
-      status: number,
-      body?: object,
-      selectedApp = api,
+    await startWorker(await loadDrivers(renamedProxy));
+    const originalApi = await startApi(await loadDrivers(originalProxy));
+    t.after(() => originalApi.close());
+    const renamedApi = await startApi(await loadDrivers(renamedProxy));
+    t.after(() => renamedApi.close());
+
+    function requestFor(id: string, api: Awaited<ReturnType<typeof startApi>>) {
+      return async (
+        method: string,
+        path: string,
+        status: number,
+        body?: object,
+        selectedApp = api,
+      ) => {
+        const response = await inject(method, `/namespaces/${id}${path}`, body, selectedApp);
+        assert.equal(response.statusCode, status, response.body);
+        return response.json().data;
+      };
+    }
+    const draftAgent = async (
+      placed: Awaited<ReturnType<typeof createNamespace>>,
+      proxyId: string,
+      api: Awaited<ReturnType<typeof startApi>>,
     ) => {
-      const response = await inject(method, `/namespaces/${namespaceId}${path}`, body, selectedApp);
-      assert.equal(response.statusCode, status, response.body);
-      return response.json().data;
+      const request = requestFor(placed.id, api);
+      const configuration = await request("POST", "/configurations", 201, {
+        kind: "agent",
+        values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+      });
+      const source = await request("POST", "/credential-sources", 201, {
+        name: "OpenAI model",
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: randomUUID(),
+      });
+      const agent = await request("POST", "/agents", 201, {
+        name: "Staged Agent",
+        configurationId: configuration.id,
+        executionMode: "dedicated",
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
+      });
+      const path = `/agents/${agent.id}`;
+      const policyPath = `${path}/sandbox-policy/networking`;
+      await request("PATCH", `${policyPath}/editing`, 200, { enabled: true });
+      await request("PUT", policyPath, 200, { expectedVersion: 1, additions: [grant] });
+      return { placed, proxyId, api, request, agent, path, source };
     };
-    const configuration = await request("POST", "/configurations", 201, {
-      kind: "agent",
-      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
-    });
-    const source = await request("POST", "/credential-sources", 201, {
-      name: "OpenAI model",
-      type: "static",
-      config: { provider_preset: "openai" },
-      secret: randomUUID(),
-    });
-    const agent = await request("POST", "/agents", 201, {
-      name: "Queued staged Agent",
-      configurationId: configuration.id,
-      executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: source.id },
-      credentialSources: [{ sourceId: source.id }],
-    });
-    const agentPath = `/agents/${agent.id}`;
-    const policyPath = `${agentPath}/sandbox-policy/networking`;
-    await request("PATCH", `${policyPath}/editing`, 200, { enabled: true });
-    await request("PUT", policyPath, 200, { expectedVersion: 1, additions: [grant] });
-    const deployment = await request("POST", `${agentPath}/deploy`, 202, {});
+    const candidates = [
+      await draftAgent(firstNamespace, originalProxy, originalApi),
+      await draftAgent(secondNamespace, renamedProxy, renamedApi),
+    ];
+    // Each request needs its own session so it reaches the staged admission lock
+    // without first blocking on the other request's authentication session.
+    const sessions = await Promise.all(
+      candidates.map(({ api }) => signInToControllerApp(api, adminAccount)),
+    );
+    const barrier = await pool.connect();
+    const submitted = [];
+    try {
+      await barrier.query("BEGIN");
+      await barrier.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        `occ:credential-proxy-admission:${controller.installation.id}`,
+      ]);
+      // Let both requests reach the commit boundary while each owns a different Namespace.
+      for (const [index, { placed, path, api }] of candidates.entries()) {
+        submitted.push(
+          api.inject({
+            method: "POST",
+            url: `/namespaces/${placed.id}${path}/deploy`,
+            headers: { host: "127.0.0.1", ...authenticatedHeaders(sessions[index]!) },
+            payload: {},
+          }),
+        );
+      }
+      await waitUntil("both staged admissions to wait for the same Installation lock", async () => {
+        const { rows } = await barrier.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting
+           FROM pg_locks AS waiter
+           JOIN pg_locks AS held USING (locktype, database, classid, objid, objsubid)
+           WHERE held.pid = pg_backend_pid() AND held.locktype = 'advisory'
+             AND held.granted AND NOT waiter.granted`,
+        );
+        return rows[0]?.waiting === 2;
+      });
+    } finally {
+      await barrier.query("ROLLBACK");
+      barrier.release();
+    }
+    const responses = await Promise.all(submitted);
+    assert.deepEqual(responses.map(({ statusCode }) => statusCode).sort(), [202, 409]);
+    const winningIndex = responses.findIndex(({ statusCode }) => statusCode === 202);
+    const winning = candidates[winningIndex]!;
+    const losing = candidates[1 - winningIndex]!;
+    const rejected = responses[1 - winningIndex]!.json();
+    assert.match(rejected.error.message, restoreOwner);
+    assert.deepEqual(
+      await state.read((view) => view.revisions.listRevisions(losing.placed.id, losing.agent.id)),
+      [],
+    );
+    const { request, agent, path: agentPath, source, proxyId: recordedProxy } = winning;
+    const { id: namespaceId, namespace, object: namespaceObject } = winning.placed;
+    const deployment = responses[winningIndex]!.json().data;
     const revision = await state.read((view) =>
       view.revisions.findRevision(namespaceId, agent.id, deployment.id),
     );
-    assert.equal(revision?.credentialDeployment?.proxyDriverId, originalProxy);
+    assert.equal(revision?.credentialDeployment?.proxyDriverId, recordedProxy);
     const reconcileKey = `agent_revision:${deployment.id}:reconcile`;
     assert.equal(
       (await state.read((view) => view.operations.findWork(reconcileKey)))?.state,
       "queued",
     );
 
-    for (const selector of [null, renamedProxy]) {
-      const reject = { name: ResourceStateConflictError.name, message: restoreOwner };
-      await assert.rejects(
-        async () => (await startApi(await loadDrivers(selector))).close(),
-        reject,
-      );
-      await assert.rejects(async () => startWorker(await loadDrivers(selector)), reject);
-    }
-    const drifted = await loadDrivers(originalProxy, "changed-baseline.example.test");
+    const refuseOtherSelectors = async () => {
+      for (const selector of [null, losing.proxyId]) {
+        const reject = { name: ResourceStateConflictError.name, message: restoreOwner };
+        await assert.rejects(
+          async () => (await startApi(await loadDrivers(selector))).close(),
+          reject,
+        );
+        await assert.rejects(async () => startWorker(await loadDrivers(selector)), reject);
+      }
+    };
+    await refuseOtherSelectors();
+    const drifted = await loadDrivers(recordedProxy, "changed-baseline.example.test");
     assert.notEqual(
       drifted.credentialDeliveryRegistration?.ref.configurationId,
       revision?.credentialDeployment?.driver.configurationId,
@@ -233,7 +308,7 @@ test(
       staleApi,
     );
 
-    const restored = await loadDrivers(originalProxy);
+    const restored = await loadDrivers(recordedProxy);
     const transport = createDedicatedDeployKubernetesFixture(
       {
         namespace,
@@ -297,5 +372,49 @@ test(
     const stopped = await request("GET", agentPath, 200);
     assert.equal(stopped.desiredRuntimeState, "stopped");
     assert.equal(stopped.activeRevisionId, undefined);
+    assert.ok(
+      await state.read((view) => view.revisions.findRevision(namespaceId, agent.id, deployment.id)),
+    );
+    await refuseOtherSelectors();
+
+    await request("DELETE", agentPath, 202);
+    await startWorker(restored, async () => {
+      await waitUntil("the original Proxy Worker to finish Agent deletion", async () => {
+        const { rows } = await pool.query<{ done: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM occ.audit_events
+             WHERE resource_id = $1 AND namespace_id = $2 AND outcome = 'success'
+               AND details->>'reasonCode' = 'AGENT_DELETED'
+           ) AS done`,
+          [agent.id, namespaceId],
+        );
+        return rows[0]?.done;
+      });
+    });
+    await request("GET", agentPath, 404);
+    assert.equal(
+      await state.read((view) => view.revisions.findRevision(namespaceId, agent.id, deployment.id)),
+      undefined,
+    );
+
+    // The replacement now starts and admits a staged revision on the same Installation.
+    await (await startApi(await loadDrivers(null))).close();
+    await startWorker(await loadDrivers(losing.proxyId));
+    const replacementApi = await startApi(await loadDrivers(losing.proxyId));
+    try {
+      const replacement = await losing.request(
+        "POST",
+        `${losing.path}/deploy`,
+        202,
+        {},
+        replacementApi,
+      );
+      const admitted = await state.read((view) =>
+        view.revisions.findRevision(losing.placed.id, losing.agent.id, replacement.id),
+      );
+      assert.equal(admitted?.credentialDeployment?.proxyDriverId, losing.proxyId);
+    } finally {
+      await replacementApi.close();
+    }
   },
 );

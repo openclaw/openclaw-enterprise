@@ -25,13 +25,12 @@ import {
   admitStrandsBoxRepositoryCredentials,
   hasGitHubApiEndpoint,
   strandsBoxAgentModelGrant,
-  supportsStrandsBoxCredentialDeployment,
+  supportsStrandsBoxPair,
 } from "./strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import type { NamespaceLifecycleBinding } from "@openclaw-enterprise/occ";
 import { githubRepositoryConfiguration } from "../drivers/repo/github/installation.ts";
-import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverSelection,
@@ -156,6 +155,7 @@ export interface StartupConfigurationSnapshot {
 
 export interface SelectedDriverConfiguration<T = ConfigurationRecord> {
   readonly id: string;
+  readonly configuredDriverId?: string;
   readonly implementation: string;
   readonly package?: string;
   readonly configuration: T;
@@ -210,6 +210,9 @@ export function installationDriverConfigurations(
       {
         capability: capability as import("@openclaw-enterprise/contracts").DriverCapability,
         driverId: selection.id,
+        ...(selection.configuredDriverId === undefined
+          ? {}
+          : { configuredDriverId: selection.configuredDriverId }),
         implementation: selection.implementation,
         definition: selection.definition,
         ...(startupConfiguration === undefined ? {} : { startupConfiguration }),
@@ -223,8 +226,8 @@ export function installationDriverConfigurations(
  * compositions spread them unchanged, so a startup setting cannot be dropped before OCC.
  */
 export function installationControllerOptions(
-  installation: InstallationStartupConfiguration | undefined,
-  repositoryRegistry?: GitHubRepositoryRegistry,
+  drivers: InstallationRuntimeDrivers | undefined,
+  repositoryRegistry = drivers?.repositoryRegistry,
 ): Pick<
   ControllerOptions,
   | "driverConfigurations"
@@ -242,6 +245,8 @@ export function installationControllerOptions(
   | "supportsStagedRepositoryRecipient"
   | "supportsCredentialDeployment"
 > {
+  const installation = drivers?.installation;
+  const pair = drivers?.nativeCredentialDelivery;
   const tokenService = installation?.drivers.token_service?.implementation;
   const modelCredentialSourcePresets =
     tokenService === OCCTokenServiceDriver.implementation ||
@@ -251,10 +256,14 @@ export function installationControllerOptions(
   return {
     modelCredentialSourcePresets,
     modelCredentialPreset: resolveModelCredentialPreset,
-    repositoryCredentialAdmission: (input) =>
-      input.sandbox instanceof StrandsBoxSandboxDriver
+    repositoryCredentialAdmission: (input) => {
+      if (!pair || input.sandbox !== pair.sandbox) {
+        return undefined;
+      }
+      return pair.kind === "strands-box"
         ? admitStrandsBoxRepositoryCredentials(repositoryRegistry, input)
-        : admitOpenShellRepositoryCredentials(repositoryRegistry, input),
+        : admitOpenShellRepositoryCredentials(repositoryRegistry, input);
+    },
     ...(repositoryRegistry && {
       stagedRepositoryCeiling: (input) =>
         openShellRepositorySourceCeiling(repositoryRegistry, input),
@@ -264,21 +273,21 @@ export function installationControllerOptions(
         resolveOpenShellRepositoryBinding(repositoryRegistry, input),
     }),
     supportsStagedRepositoryRecipient: ({ compute, sandbox, proxy, harness }) => {
-      if (!(compute instanceof KubernetesComputeDriver)) {
+      if (
+        !(compute instanceof KubernetesComputeDriver) ||
+        !pair ||
+        sandbox !== pair.sandbox ||
+        proxy !== pair.proxy
+      ) {
         return false;
       }
-      const openShellPair =
-        sandbox instanceof OpenShellSandboxDriver &&
-        proxy instanceof OpenShellCredentialProxyDriver &&
-        proxy.isPairedWith(sandbox);
-      const strandsBoxPair =
-        sandbox instanceof StrandsBoxSandboxDriver &&
-        proxy instanceof StrandsBoxCredentialProxyDriver &&
-        sandbox.agentResponsesGrant?.allowRepositoryAccess === true &&
-        harness.id === "codex" &&
-        harness.mode === "dedicated" &&
-        proxy.isPairedWith(sandbox);
-      if (!openShellPair && !strandsBoxPair) {
+      if (
+        pair.kind === "strands-box" &&
+        (!pair.grant.allowRepositoryAccess ||
+          harness.id !== "codex" ||
+          harness.mode !== "dedicated" ||
+          !pair.proxy.isPairedWith(pair.sandbox))
+      ) {
         return false;
       }
       try {
@@ -289,8 +298,14 @@ export function installationControllerOptions(
       }
     },
     agentModelGrant: strandsBoxAgentModelGrant,
-    supportsCredentialDeployment: (input) =>
-      supportsOpenShellCredentialDeployment(input) || supportsStrandsBoxCredentialDeployment(input),
+    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain }) => {
+      if (!pair || sandbox !== pair.sandbox || proxy !== pair.proxy) {
+        return false;
+      }
+      return pair.kind === "openshell"
+        ? supportsOpenShellCredentialDeployment({ ...pair, policy })
+        : supportsStrandsBoxPair({ ...pair, policy, explain });
+    },
     driverConfigurations: installationDriverConfigurations(installation),
     sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
     repositoryNetworkPolicyCeiling: installation?.repositoryNetworkPolicyCeiling ?? [],
@@ -321,6 +336,18 @@ export interface InstallationRuntimeDrivers {
   readonly sandboxDriver?: SandboxDriver;
   readonly sandboxRegistration?: InstalledDriver;
   readonly credentialDeliveryRegistration?: InstalledDriver;
+  readonly nativeCredentialDelivery?:
+    | {
+        readonly kind: "openshell";
+        readonly sandbox: OpenShellSandboxDriver;
+        readonly proxy: OpenShellCredentialProxyDriver;
+      }
+    | {
+        readonly kind: "strands-box";
+        readonly sandbox: StrandsBoxSandboxDriver;
+        readonly proxy: StrandsBoxCredentialProxyDriver;
+        readonly grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
+      };
   readonly openShellTokenServiceBackend?: Backend<OpenShellGateway>;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
   readonly pluginDrivers?: readonly PluginDriver[];
@@ -352,18 +379,17 @@ export function credentialSourceDeliveryBinding(
   if (!drivers?.credentialDeliveryRegistration) {
     return undefined;
   }
-  return async (proxy, namespace, source, signal) => {
-    const compute = drivers.computeDriver;
-    if (
-      (!(proxy instanceof OpenShellCredentialProxyDriver) &&
-        !(proxy instanceof StrandsBoxCredentialProxyDriver)) ||
-      !compute.resolveSandboxNamespace
-    ) {
+  const proxy = drivers.nativeCredentialDelivery?.proxy;
+  const resolveNamespace = drivers.computeDriver.resolveSandboxNamespace?.bind(
+    drivers.computeDriver,
+  );
+  return async (selected, namespace, source, signal) => {
+    if (!proxy || selected !== proxy || resolveNamespace === undefined) {
       throw new DependencyUnavailableError(
         "The selected credential delivery Proxy cannot retire this Source.",
       );
     }
-    const placed = await compute.resolveSandboxNamespace(namespace);
+    const placed = await resolveNamespace(namespace);
     signal.throwIfAborted();
     await proxy.retireSource(placed, source, signal);
   };
@@ -466,7 +492,7 @@ interface BundledOpenShellSandboxDriverModule extends DriverImplementation {
   readonly OpenShellSandboxDriver: new (
     configuration: ConfigurationRecord,
     selection: OpenShellSandboxDriverSelection,
-  ) => SandboxDriver;
+  ) => OpenShellSandboxDriver;
 }
 
 const IAM_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -1198,6 +1224,7 @@ async function composeInstallationConfiguration(
     // Pin the saved revision to this credential boundary before a worker can prepare it.
     sandbox = Object.freeze({
       ...sandbox,
+      configuredDriverId: sandbox.id,
       id: launcher.agentGrants ? STRANDS_STAGED_MODEL_ID : STRANDS_STOCK_MODEL_ID,
       ...(launcher.agentGrants && {
         definition: {
@@ -1243,39 +1270,18 @@ async function composeInstallationConfiguration(
   if (launcher?.agentGrants && credentialProxy === undefined) {
     throw new Error("Staged Strands Box requires an explicit drivers.credential_proxy selection.");
   }
-  let credentialProxySelection: SelectedDriverConfiguration | undefined;
-  if (credentialProxy !== undefined) {
-    if (sandbox === undefined || tokenServiceSelection === undefined) {
-      throw new Error(
-        "drivers.credential_proxy requires drivers.sandbox and drivers.token_service.",
-      );
-    }
-    let compatible: boolean;
-    if (sandboxPackage) {
-      compatible =
-        credentialProxy.id === sandbox.id &&
-        credentialProxy.implementation === sandbox.implementation;
-    } else if (boxPackage) {
-      compatible =
-        launcher?.agentGrants !== undefined &&
-        credentialProxy.id === sandboxSelection?.id &&
-        credentialProxy.implementation === "strands-box";
-    } else {
-      compatible = credentialProxy.implementation === "openshell" && openShellBackend !== undefined;
-    }
-    if (!compatible || options.createSandboxDriver !== undefined) {
+  if (credentialProxy && (!sandbox || !tokenServiceSelection)) {
+    throw new Error("drivers.credential_proxy requires drivers.sandbox and drivers.token_service.");
+  }
+  const requireCompatibleProxy = (implementation: string, sharedId?: string) => {
+    if (
+      credentialProxy &&
+      (credentialProxy.implementation !== implementation ||
+        (sharedId !== undefined && sharedId !== credentialProxy.id))
+    ) {
       throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
     }
-    credentialProxySelection = selected(
-      { id: boxPackage ? sandbox.id : credentialProxy.id, configuration: {} },
-      "credential_proxy",
-      credentialProxy.implementation,
-      {
-        configurationSchema: { type: "object", properties: {}, additionalProperties: false },
-        validateConfiguration: () => [],
-      },
-    );
-  }
+  };
   const openShellServiceIntegration =
     kubernetesCompute &&
     sandbox !== undefined &&
@@ -1327,7 +1333,7 @@ async function composeInstallationConfiguration(
   const createOpenShellSandbox = (
     configuration: Readonly<Record<string, unknown>>,
     selection: OpenShellSandboxDriverSelection,
-  ): SandboxDriver =>
+  ): OpenShellSandboxDriver =>
     openShellServiceIntegration
       ? new ManagedOpenShellSandbox(
           configuration as unknown as OpenShellSandboxDriverOptions,
@@ -1356,12 +1362,11 @@ async function composeInstallationConfiguration(
       !sandboxSelection ||
       sandboxPackage !== undefined ||
       !tokenServiceSelection ||
-      !credentialProxySelection ||
       options.createSandboxDriver !== undefined ||
       !isOpenShellGatewayEligible(openShellBackend)
     ) {
       throw new Error(
-        "A preprovisioned Namespace requires single-cluster bundled Kubernetes and OpenShell Drivers with Credential Proxy and gateway routing.",
+        "A preprovisioned Namespace requires single-cluster bundled Kubernetes and OpenShell Drivers with gateway routing.",
       );
     }
     const workspace = (sandboxSelection.configuration as unknown as OpenShellSandboxDriverOptions)
@@ -1430,16 +1435,6 @@ async function composeInstallationConfiguration(
     );
   }
   if (
-    sandbox !== undefined &&
-    sandboxPackage === undefined &&
-    !boxPackage &&
-    openShellBackend === undefined
-  ) {
-    throw new Error(
-      "The bundled OpenShell drivers.sandbox requires a backend entry with type openshell.",
-    );
-  }
-  if (
     openShellBackend !== undefined &&
     (sandbox === undefined ||
       sandboxPackage !== undefined ||
@@ -1476,6 +1471,205 @@ async function composeInstallationConfiguration(
       ]);
     }
   }
+  // One gateway object serves both member Drivers, so they share clients and naming.
+  const openShell =
+    openShellBackend === undefined
+      ? undefined
+      : (options.createOpenShellBackend?.(openShellBackend) ??
+        createOpenShellBackend(openShellBackend));
+  const secretDriver = new KubernetesSecretDriver(
+    secret.configuration as unknown as KubernetesSecretDriverOptions,
+    {
+      id: secret.id,
+      implementation: secret.implementation,
+      preprovisionedNamespace,
+      installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
+    },
+  );
+  let sandboxRegistration: InstalledDriver | undefined;
+  let credentialDeliveryRegistration: InstalledDriver | undefined;
+  let nativeCredentialDelivery: InstallationRuntimeDrivers["nativeCredentialDelivery"];
+  const sandboxDriver: SandboxDriver | undefined = await (async () => {
+    if (sandbox === undefined) {
+      return undefined;
+    }
+    if (options.createSandboxDriver !== undefined) {
+      if (credentialProxy) {
+        throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
+      }
+      return validateCreatedSandboxDriver(options.createSandboxDriver(sandbox, openShell), sandbox);
+    }
+    if (boxPackage) {
+      requireCompatibleProxy(sandbox.implementation, sandbox.configuredDriverId ?? sandbox.id);
+      const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
+      if (!kubernetes.gatewayRouting) {
+        throw new Error("Strands Box requires a single cluster with Gateway routing.");
+      }
+      const readiness = environment.OCC_CHART_STRANDS_BOX_WORKER_READINESS;
+      if (readiness !== undefined && readiness !== "enabled") {
+        throw new ChartListenerMismatchError(
+          "Strands Box requires Helm strandsBox.workerReadiness and gatewayRouting.enabled to be true so the worker can read ReplicaSets and reach TCP 18791.",
+          "drivers.sandbox.id",
+        );
+      }
+      const driver = new boxPackage.StrandsBoxSandboxDriver(
+        sandbox.configuration as unknown as StrandsBoxOptions,
+        {
+          id: sandbox.id,
+          authentication: kubernetes.authentication,
+          dns: kubernetes.network.dns,
+          routing: kubernetes.gatewayRouting,
+        },
+      );
+      if (credentialProxy) {
+        const grant = driver.agentResponsesGrant;
+        if (!grant) {
+          throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
+        }
+        const proxy = new StrandsBoxCredentialProxyDriver(driver);
+        nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy, grant };
+        sandboxRegistration = new InstalledDriver(sandbox, {
+          capabilities: { sandbox: driver, credential_proxy: proxy },
+        });
+        credentialDeliveryRegistration = sandboxRegistration;
+      }
+      return driver;
+    }
+    if (sandboxPackage !== undefined) {
+      requireCompatibleProxy(sandbox.implementation, sandbox.id);
+      const external = await createExternalSandboxDriver(sandboxPackage.module, sandbox);
+      if (!(external instanceof InstalledDriver)) {
+        if (credentialProxy) {
+          throw new Error("The selected Sandbox package does not provide Credential Proxy.");
+        }
+        return external;
+      }
+      loaded.externalOwner = external;
+      sandboxRegistration = external;
+      if (credentialProxy) {
+        external.require("credential_proxy");
+        credentialDeliveryRegistration = external;
+      }
+      return external.require("sandbox");
+    }
+    if (!openShell || !openShellBackend) {
+      throw new Error(
+        "The bundled OpenShell drivers.sandbox requires a backend entry with type openshell.",
+      );
+    }
+    const driver = createOpenShellSandbox(sandbox.configuration, {
+      id: sandbox.id,
+      implementation: sandbox.implementation,
+      backend: openShell,
+      operatorOwnedKubernetesResources: preprovisionedNamespace !== undefined,
+      stagedRepositoryPolicy: repositoryDeliveryMode === "token-service",
+    });
+    if (credentialProxy && tokenServiceSelection) {
+      const proxy = new OpenShellCredentialProxyDriver({
+        ...credentialProxy,
+        tokenServiceImplementation: tokenServiceSelection.implementation,
+        backend: openShell,
+        sandbox: driver,
+      });
+      nativeCredentialDelivery = { kind: "openshell", sandbox: driver, proxy };
+      const configuration = { sandbox: sandbox.configuration, backend: openShellBackend };
+      const shared = proxy.id === driver.id;
+      credentialDeliveryRegistration = new InstalledDriver(
+        { id: proxy.id, implementation: proxy.implementation, configuration },
+        { capabilities: { ...(shared && { sandbox: driver }), credential_proxy: proxy } },
+      );
+      if (shared) {
+        sandboxRegistration = credentialDeliveryRegistration;
+      }
+    }
+    return driver;
+  })();
+  const selectsOpenShellTokenService =
+    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
+  if (
+    openShellBackend?.drivers.token_service !==
+    (selectsOpenShellTokenService ? tokenServiceSelection?.id : undefined)
+  ) {
+    throw new Error(
+      "The OpenShell Backend token_service member must match the selected OpenShell TokenService.",
+    );
+  }
+  let openShellTokenServiceBackend: Backend<OpenShellGateway> | undefined;
+  if (selectsOpenShellTokenService) {
+    if (
+      !openShell ||
+      !openShellBackend?.configuration.endpoint ||
+      !isOpenShellGatewayEligible(openShellBackend) ||
+      nativeCredentialDelivery?.kind !== "openshell" ||
+      !kubernetesCompute
+    ) {
+      throw new Error(
+        "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
+      );
+    }
+    openShellTokenServiceBackend = openShell;
+  }
+  const repositoryBackend = backends.find((backend) => backend.type === "github");
+  let repositoryRuntime;
+  if (repoSelection !== undefined && repositoryBackend !== undefined) {
+    if (repositoryBackend.configuration.registryPath === undefined) {
+      if (
+        repositoryDeliveryMode !== "token-service" ||
+        configuration.repositoryNetworkPolicyCeiling !== undefined
+      ) {
+        throw new Error(
+          "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
+        );
+      }
+      const openShellGitHubApi =
+        tokenServiceId === "occ" && nativeCredentialDelivery?.kind === "openshell";
+      const strandsGitHubApi =
+        tokenServiceId === "occ" &&
+        nativeCredentialDelivery?.kind === "strands-box" &&
+        nativeCredentialDelivery.grant.allowRepositoryAccess === true &&
+        hasGitHubApiEndpoint(nativeCredentialDelivery.sandbox);
+      repositoryRuntime = composeLiveRepositoryPolicy(
+        { backend: repositoryBackend, selection: repoSelection },
+        () => openShellGitHubApi || strandsGitHubApi,
+        () => openShellGitHubApi,
+      );
+    } else if (nativeRepositorySelection !== undefined) {
+      const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
+      repositoryRuntime = await composeRepositoryAccess(
+        { backend: repositoryBackend, selection: repoSelection },
+        nativeRepositorySelection,
+      );
+    } else {
+      repositoryRuntime = await loadRepositoryPolicy(
+        { backend: repositoryBackend, selection: repoSelection },
+        { allowNameOnlyNativeRepositories: repositoryDeliveryMode === "token-service" },
+      );
+      if (
+        tokenServiceId === "openshell" &&
+        repositoryRuntime.repositoryRegistry.repositories.some((entry) => !entry.repositoryId)
+      ) {
+        throw new Error(
+          "OpenShell requires the full repository name and numeric repositoryId for each GitHub registry entry.",
+        );
+      }
+    }
+  }
+  const credentialProxySelection =
+    credentialProxy && credentialDeliveryRegistration
+      ? ({
+          id: credentialDeliveryRegistration.ref.id,
+          implementation: credentialDeliveryRegistration.ref.implementation,
+          ...(credentialProxy.id === credentialDeliveryRegistration.ref.id
+            ? {}
+            : { configuredDriverId: credentialProxy.id }),
+          configuration: {},
+          definition: {
+            configurationSchema: { type: "object", properties: {}, additionalProperties: false },
+            validateConfiguration: () => [],
+          },
+          startupConfiguration: {},
+        } satisfies SelectedDriverConfiguration)
+      : undefined;
   const installation = Object.freeze({
     occ: Object.freeze({ cluster }),
     ...(sandboxNetworkPolicyCeiling === undefined ? {} : { sandboxNetworkPolicyCeiling }),
@@ -1509,184 +1703,6 @@ async function composeInstallationConfiguration(
           { id: configured.id, implementation: configured.implementation, preprovisionedNamespace },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
-  // One gateway object serves both member Drivers, so they share clients and naming.
-  const openShell =
-    openShellBackend === undefined
-      ? undefined
-      : (options.createOpenShellBackend?.(openShellBackend) ??
-        createOpenShellBackend(openShellBackend));
-  const repositoryBackend = backends.find((backend) => backend.type === "github");
-  let repositoryRuntime;
-  if (repoSelection !== undefined && repositoryBackend !== undefined) {
-    if (repositoryBackend.configuration.registryPath === undefined) {
-      if (
-        repositoryDeliveryMode !== "token-service" ||
-        configuration.repositoryNetworkPolicyCeiling !== undefined
-      ) {
-        throw new Error(
-          "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
-        );
-      }
-      const openShellGitHubApi = () =>
-        tokenServiceId === "occ" &&
-        sandboxDriver instanceof OpenShellSandboxDriver &&
-        stagedOpenShellGit &&
-        credentialDeliveryRegistration !== undefined;
-      repositoryRuntime = composeLiveRepositoryPolicy(
-        {
-          backend: repositoryBackend,
-          selection: repoSelection,
-        },
-        () =>
-          openShellGitHubApi() ||
-          (tokenServiceId === "occ" &&
-            sandboxDriver instanceof StrandsBoxSandboxDriver &&
-            sandboxDriver.agentResponsesGrant?.allowRepositoryAccess === true &&
-            hasGitHubApiEndpoint(sandboxDriver)),
-        openShellGitHubApi,
-      );
-    } else if (nativeRepositorySelection !== undefined) {
-      const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
-      repositoryRuntime = await composeRepositoryAccess(
-        { backend: repositoryBackend, selection: repoSelection },
-        nativeRepositorySelection,
-      );
-    } else {
-      repositoryRuntime = await loadRepositoryPolicy(
-        { backend: repositoryBackend, selection: repoSelection },
-        { allowNameOnlyNativeRepositories: repositoryDeliveryMode === "token-service" },
-      );
-      if (
-        tokenServiceId === "openshell" &&
-        repositoryRuntime.repositoryRegistry.repositories.some((entry) => !entry.repositoryId)
-      ) {
-        throw new Error(
-          "OpenShell requires the full repository name and numeric repositoryId for each GitHub registry entry.",
-        );
-      }
-    }
-  }
-  const secretDriver = new KubernetesSecretDriver(
-    secret.configuration as unknown as KubernetesSecretDriverOptions,
-    {
-      id: secret.id,
-      implementation: secret.implementation,
-      preprovisionedNamespace,
-      installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
-    },
-  );
-  let sandboxRegistration: InstalledDriver | undefined;
-  const sandboxDriver: SandboxDriver | undefined = await (async () => {
-    if (sandbox === undefined) {
-      return undefined;
-    }
-    if (options.createSandboxDriver !== undefined) {
-      return validateCreatedSandboxDriver(options.createSandboxDriver(sandbox, openShell), sandbox);
-    }
-    if (boxPackage) {
-      const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
-      if (kubernetes.executionCluster || !kubernetes.gatewayRouting) {
-        throw new Error("Strands Box requires a single cluster with Gateway routing.");
-      }
-      const readiness = environment.OCC_CHART_STRANDS_BOX_WORKER_READINESS;
-      if (readiness !== undefined && readiness !== "enabled") {
-        throw new ChartListenerMismatchError(
-          "Strands Box requires Helm strandsBox.workerReadiness and gatewayRouting.enabled to be true so the worker can read ReplicaSets and reach TCP 18791.",
-          "drivers.sandbox.id",
-        );
-      }
-      return new boxPackage.StrandsBoxSandboxDriver(
-        sandbox.configuration as unknown as StrandsBoxOptions,
-        {
-          id: sandbox.id,
-          authentication: kubernetes.authentication,
-          dns: kubernetes.network.dns,
-          routing: kubernetes.gatewayRouting,
-        },
-      );
-    }
-    if (sandboxPackage !== undefined) {
-      const external = await createExternalSandboxDriver(sandboxPackage.module, sandbox);
-      if (!(external instanceof InstalledDriver)) {
-        return external;
-      }
-      loaded.externalOwner = external;
-      sandboxRegistration = external;
-      return external.require("sandbox");
-    }
-    return createOpenShellSandbox(sandbox.configuration, {
-      id: sandbox.id,
-      implementation: sandbox.implementation,
-      backend: openShell!,
-      operatorOwnedKubernetesResources: preprovisionedNamespace !== undefined,
-      stagedRepositoryPolicy: repositoryDeliveryMode === "token-service",
-    });
-  })();
-  let credentialDeliveryRegistration: InstalledDriver | undefined;
-  if (credentialProxySelection !== undefined) {
-    if (sandboxPackage !== undefined) {
-      if (sandboxRegistration === undefined) {
-        throw new Error("The selected Sandbox package does not provide Credential Proxy.");
-      }
-      sandboxRegistration.require("credential_proxy");
-      credentialDeliveryRegistration = sandboxRegistration;
-    } else if (sandboxDriver instanceof StrandsBoxSandboxDriver) {
-      const proxy = new StrandsBoxCredentialProxyDriver(sandboxDriver);
-      sandboxRegistration = new InstalledDriver(sandbox!, {
-        capabilities: { sandbox: sandboxDriver, credential_proxy: proxy },
-      });
-      credentialDeliveryRegistration = sandboxRegistration;
-    } else if (sandboxDriver instanceof OpenShellSandboxDriver && openShell !== undefined) {
-      const proxy = new OpenShellCredentialProxyDriver({
-        id: credentialProxySelection.id,
-        implementation: credentialProxySelection.implementation,
-        tokenServiceImplementation: tokenServiceSelection!.implementation,
-        backend: openShell,
-        sandbox: sandboxDriver,
-      });
-      const configuration = { sandbox: sandbox!.configuration, backend: openShellBackend };
-      if (proxy.id === sandboxDriver.id) {
-        // Preserve the reference used by revisions admitted before selection became explicit.
-        sandboxRegistration = new InstalledDriver(
-          { id: sandboxDriver.id, implementation: sandboxDriver.implementation, configuration },
-          { capabilities: { sandbox: sandboxDriver, credential_proxy: proxy } },
-        );
-        credentialDeliveryRegistration = sandboxRegistration;
-      } else {
-        credentialDeliveryRegistration = new InstalledDriver(
-          { id: proxy.id, implementation: proxy.implementation, configuration },
-          { capabilities: { credential_proxy: proxy } },
-        );
-      }
-    } else {
-      throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
-    }
-  }
-  const selectsOpenShellTokenService =
-    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
-  if (
-    openShellBackend?.drivers.token_service !==
-    (selectsOpenShellTokenService ? tokenServiceSelection?.id : undefined)
-  ) {
-    throw new Error(
-      "The OpenShell Backend token_service member must match the selected OpenShell TokenService.",
-    );
-  }
-  if (
-    selectsOpenShellTokenService &&
-    (!openShell ||
-      !openShellBackend?.configuration.endpoint ||
-      !isOpenShellGatewayEligible(openShellBackend) ||
-      !(
-        credentialDeliveryRegistration?.require("credential_proxy") instanceof
-        OpenShellCredentialProxyDriver
-      ) ||
-      !kubernetesCompute)
-  ) {
-    throw new Error(
-      "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
-    );
-  }
   const channelOptions = (compute.configuration as unknown as KubernetesComputeDriverOptions)
     .runtime?.channelEgress;
   const channelHost =
@@ -1807,7 +1823,8 @@ async function composeInstallationConfiguration(
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
     ...(sandboxRegistration === undefined ? {} : { sandboxRegistration }),
     ...(credentialDeliveryRegistration === undefined ? {} : { credentialDeliveryRegistration }),
-    ...(selectsOpenShellTokenService && { openShellTokenServiceBackend: openShell! }),
+    ...(nativeCredentialDelivery === undefined ? {} : { nativeCredentialDelivery }),
+    ...(openShellTokenServiceBackend === undefined ? {} : { openShellTokenServiceBackend }),
     createIAMDriver,
     pluginDrivers: plugins.map(({ driver }) => driver),
     ...repositoryServices,

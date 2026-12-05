@@ -16,7 +16,7 @@ export async function requireCredentialProxySelection(
   selection: DriverRegistrationRef | undefined,
   source?: CredentialSourceReference,
 ): Promise<void> {
-  if (await revisions.hasConflictingCredentialProxyWork(selection, source)) {
+  if (await revisions.hasConflictingCredentialProxyRevision(selection, source)) {
     throw new ResourceStateConflictError(CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE);
   }
 }

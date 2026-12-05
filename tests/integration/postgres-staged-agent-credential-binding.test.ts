@@ -1664,7 +1664,7 @@ test(
     function selectedController(drivers: typeof runtime, tokenServiceId?: string) {
       const selected = new OpenClawController(controller.installation, {
         state,
-        ...installationControllerOptions(drivers.installation),
+        ...installationControllerOptions(drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         ...(tokenServiceId !== undefined && {
           gatewayStartupSourceDelivery: gatewayStartupSourceDelivery({
@@ -5250,7 +5250,7 @@ test(
         }) {
           const staged = new OpenClawController(controller.installation, {
             state,
-            ...installationControllerOptions(directRuntime.installation),
+            ...installationControllerOptions(directRuntime),
             oauthIssuer,
             credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
             namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
@@ -6955,7 +6955,7 @@ test(
         );
         const manualGrantController = new OpenClawController(controller.installation, {
           state,
-          ...installationControllerOptions(directRuntime.installation),
+          ...installationControllerOptions(directRuntime),
           oauthIssuer,
           credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
           namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,
@@ -7310,7 +7310,7 @@ test(
         // checks against real PostgreSQL 18.6 for direct OAuth and static Credential Sources.
         const openShellController = new OpenClawController(controller.installation, {
           state,
-          ...installationControllerOptions(directRuntime.installation),
+          ...installationControllerOptions(directRuntime),
           oauthIssuer,
           credentialSourceDelivery: credentialSourceDeliveryBinding(directRuntime),
           namespaceLifecycleBindings: directRuntime.namespaceLifecycleBindings,

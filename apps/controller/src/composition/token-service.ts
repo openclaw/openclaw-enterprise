@@ -31,13 +31,11 @@ import {
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import {
   kubernetesNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../drivers/compute/kubernetes/index.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
@@ -147,7 +145,7 @@ export async function installTokenServiceDriver(
     return;
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy");
-  const sandbox = drivers.sandboxDriver;
+  const pair = drivers.nativeCredentialDelivery;
   const live = drivers.repositoryAdmission?.live;
   const githubApp = drivers.repositoryRegistry && {
     registry: drivers.repositoryRegistry,
@@ -156,14 +154,10 @@ export async function installTokenServiceDriver(
   const policy = live ?? githubApp;
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
-    if (
-      !backend ||
-      sandbox === undefined ||
-      !(delivery instanceof OpenShellCredentialProxyDriver) ||
-      !delivery.isPairedWith(sandbox)
-    ) {
+    if (!backend || pair?.kind !== "openshell") {
       throw new Error("The OpenShell TokenService requires its paired native Credential Proxy.");
     }
+    const { proxy: delivery } = pair;
     const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(
       backend,
       AbortSignal.timeout(30_000),
@@ -251,7 +245,7 @@ export async function installTokenServiceDriver(
     ),
     options.githubAppIssuerOptions,
     policy,
-    delivery instanceof StrandsBoxCredentialProxyDriver,
+    pair?.kind === "strands-box",
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
@@ -301,15 +295,8 @@ export async function installTokenServiceDriver(
   ) =>
     requireCredentialProxySelection(revisions, drivers.credentialDeliveryRegistration?.ref, source);
 
-  if (delivery instanceof StrandsBoxCredentialProxyDriver) {
-    if (
-      !(sandbox instanceof StrandsBoxSandboxDriver) ||
-      !sandbox.agentResponsesGrant ||
-      !delivery.isPairedWith(sandbox)
-    ) {
-      throw new DependencyUnavailableError("The selected delivery pair has no Agent grant.");
-    }
-    const grant = sandbox.agentResponsesGrant;
+  if (pair?.kind === "strands-box") {
+    const { sandbox, proxy: delivery, grant } = pair;
     owner.bindStaticUpdateGuard(async (sourceRef, agents, signal, revisions) => {
       await checkProxySelection(sourceRef, revisions);
       if (kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace) {
@@ -499,10 +486,8 @@ export async function installTokenServiceDriver(
       checkProxySelection(sourceRef, revisions),
     );
   }
-  if (delivery instanceof OpenShellCredentialProxyDriver) {
-    if (sandbox === undefined || !delivery.isPairedWith(sandbox)) {
-      throw new DependencyUnavailableError("The selected OpenShell delivery pair is unavailable.");
-    }
+  if (pair?.kind === "openshell") {
+    const { sandbox, proxy: delivery } = pair;
     const sandboxId = sandbox.id;
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell/pushed-provider.ts");

@@ -634,6 +634,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         signal.throwIfAborted();
         return found;
       },
+      { readCommitted: true },
     );
     if (version) {
       await this.notifyCredentialUpdated(source, version, signal);

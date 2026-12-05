@@ -1115,7 +1115,7 @@ async function repositoryPolicyConsole(
           backendId: repositoryAdmission.backendId,
           policy: repositoryAdmission.policy,
         },
-    ...installationControllerOptions(installation.installation, repositoryRegistry),
+    ...installationControllerOptions(installation, repositoryRegistry),
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
     ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [

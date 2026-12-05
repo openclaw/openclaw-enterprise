@@ -15,7 +15,10 @@ import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
-import { createCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
+import {
+  createCredentialProxyInstallationConfiguration,
+  createStrandsCredentialProxyInstallationConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   persistedDeploymentError,
@@ -1625,6 +1628,44 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
     [],
     "inspection does not change startup configuration",
   );
+});
+
+test("Settings distinguishes the configured Strands Box Proxy from its revision ID", async (t) => {
+  const drivers = await loadInstallationFile(
+    t,
+    createStrandsCredentialProxyInstallationConfiguration(),
+  );
+  assert.ok(drivers);
+  const revisionId = "strands-box-sandbox-stock-model-source-v1";
+  assert.equal(drivers.credentialDeliveryRegistration?.ref.id, revisionId);
+  assert.equal(drivers.sandboxRegistration, drivers.credentialDeliveryRegistration);
+  const fixture = await createConsoleAppFixture(t, {
+    driverConfigurations: installationDriverConfigurations(drivers.installation).filter(
+      ({ capability }) => capability === "sandbox" || capability === "credential_proxy",
+    ),
+  });
+  await fixture.bootstrap();
+  assert.ok(fixture.controller);
+  installSelectedSandboxDrivers(fixture.controller, drivers);
+  const { page } = await newPage(t, fixture);
+  const discovery = responseTo(page, "GET", `${fixture.origin}/installation/driver-configurations`);
+  await login(page, fixture, "/console/settings");
+  const response = await discovery;
+  assert.equal(response.status(), 200);
+  const { data } = await response.json();
+  const proxy = data.configurations.find(
+    ({ capability }: { capability: string }) => capability === "credential_proxy",
+  );
+  assert.equal(proxy.configuredDriverId, "strands-box-sandbox");
+  assert.equal(proxy.driverId, revisionId);
+  const summary = page.locator("summary").filter({
+    has: page.getByText("Credential proxy", { exact: true }),
+  });
+  await summary.getByText("strands-box-sandbox · startup", { exact: true }).waitFor();
+  await summary.getByText(`Revision Driver ID: ${revisionId}`, { exact: true }).waitFor();
+  await summary.getByText("Implementation: strands-box", { exact: true }).waitFor();
+  await summary.click();
+  await page.getByText("No startup values to display.", { exact: true }).waitFor();
 });
 
 // Settle all the Installation reads on Settings before revoking the administrator. A pending

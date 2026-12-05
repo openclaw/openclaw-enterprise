@@ -3321,6 +3321,12 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return session.rowCount === 1;
       },
+      holdCredentialProxyAdmission: async () => {
+        const installation = await this.requireInitialized(context);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          `occ:credential-proxy-admission:${installation.id}`,
+        ]);
+      },
       holdIAMConfiguration: async (mode) => {
         // A transaction-scoped advisory lock: no row stands for the whole configuration.
         await client.query(
@@ -5235,7 +5241,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           (await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow),
         ),
-      hasConflictingCredentialProxyWork: async (selection, source) => {
+      hasConflictingCredentialProxyRevision: async (selection, source) => {
         const sourceBinding =
           source === undefined
             ? null
@@ -5254,23 +5260,20 @@ export class PostgresPlatformState implements PlatformStateStore {
           `SELECT EXISTS (
              SELECT 1
              FROM occ.agent_revisions AS r
-             JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
-             JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL
              WHERE r.admitted_spec ? 'credential_deployment'
                AND ($1::text IS NULL OR
                  (r.admitted_spec #>> '{credential_deployment,driver,id}',
                   r.admitted_spec #>> '{credential_deployment,driver,implementation}')
                    IS DISTINCT FROM ($1::text, $2::text))
-               AND ($3::jsonb IS NULL OR (r.admitted_spec->'credential_deployment') @> $3::jsonb)
-               AND (a.active_revision_id = r.id OR EXISTS (
-                 SELECT 1 FROM occ.controller_work AS w
-                 WHERE w.namespace_id = r.namespace_id AND w.agent_id = r.agent_id
-                   AND w.state IN ('queued', 'claimed')
-                   AND (w.revision_id = r.id OR (w.revision_id IS NULL AND
-                     w.agent_target IN ('stopped', 'deleted')))
-               ))
+               AND ($3::text IS NULL OR (r.namespace_id = $3 AND
+                 (r.admitted_spec->'credential_deployment') @> $4::jsonb))
            ) AS present`,
-          [selection?.id ?? null, selection?.implementation ?? null, sourceBinding],
+          [
+            selection?.id ?? null,
+            selection?.implementation ?? null,
+            source?.namespaceId ?? null,
+            sourceBinding,
+          ],
         );
         return decodeQueryRows(found)[0]?.present === true;
       },

@@ -757,7 +757,7 @@ export function registerStartupDriverResolutionCases(
         ...withoutProxy,
         credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
       }),
-      /drivers\.credential_proxy is incompatible with the selected Sandbox/,
+      /Native credential delivery requires the selected OpenShell Sandbox/,
     );
   });
 

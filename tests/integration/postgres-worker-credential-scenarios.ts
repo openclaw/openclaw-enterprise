@@ -142,7 +142,7 @@ export async function gatewaySourceWorkerFixture(
   };
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
     ...(paired && {
       nativeWorkerSupport: "custom-image",

@@ -43,6 +43,37 @@ export const settingsScenarios = {
       "Scroll the long page from top to bottom. The account control must stay at the viewport bottom; open it and select Settings without scrolling back. Repeat with Debug mode enabled. At phone width, values fit and the navigation drawer still opens.",
     ],
   },
+  settingsStrandsProxy: {
+    group: "Pages/Settings",
+    name: "Strands Box Credential Proxy",
+    path: "/console/settings",
+    description: "Inspect the configured Proxy selector and the ID recorded in Agent revisions.",
+    steps: [
+      "Find Credential Proxy and read the configured ID, separate Revision Driver ID, and implementation.",
+      "Expand Credential Proxy. Switch between Fields and JSON to inspect the empty startup values.",
+    ],
+    rules: [
+      {
+        path: "/installation/driver-configurations",
+        data: {
+          configurations: [
+            {
+              capability: "credential_proxy",
+              driverId: "strands-box-sandbox-stock-model-source-v1",
+              configuredDriverId: "strands-box-sandbox",
+              implementation: "strands-box",
+              scope: "installation",
+              key: "startup",
+              binding: "installation-startup",
+              configurationSchema: { type: "object", additionalProperties: false, properties: {} },
+              startupConfiguration: {},
+              actions: {},
+            },
+          ],
+        },
+      },
+    ],
+  },
   settingsDebugEnabled: {
     group: "Pages/Settings",
     name: "Debug mode enabled",

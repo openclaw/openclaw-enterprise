@@ -3,12 +3,14 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
-Before removing or replacing a Credential Proxy that has delivered credentials,
-keep its selector in place until the recorded owner confirms retirement of its
-bindings and copies at the original placement. The settings-only preflight
-loads the candidate settings. It does not verify retirement. If startup reports
-a conflicting owner, restore the selection used for the affected work. Confirm
-retirement with that owner before trying again.
+Keep the Credential Proxy ID and implementation while any affected Agent
+revision exists, including stopped history. To remove or replace the selector,
+use the original selection to stop and delete the affected Agents. Confirm
+retirement of their bindings and copies at the original placement. Plan for
+control-plane downtime. Stop the API and Worker processes that use the old
+selector before starting any with the new one. Restore the recorded selection
+if startup reports a conflict. The settings-only preflight checks startup
+settings. The operator confirms retirement.
 See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
 and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
 

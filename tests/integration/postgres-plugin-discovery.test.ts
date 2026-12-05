@@ -513,7 +513,7 @@ test(
     assert.ok(delivery);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: delivery,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,

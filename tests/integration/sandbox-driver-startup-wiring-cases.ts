@@ -158,7 +158,7 @@ export function registerSandboxDriverStartupWiringCases() {
     const controller = new OpenClawController(
       { id: "ins_native", name: "Native", createdAt: "2026-11-20T00:00:00Z" },
       {
-        ...installationControllerOptions(runtime.installation),
+        ...installationControllerOptions(runtime),
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
         backends: runtime.installation.backend,
       },

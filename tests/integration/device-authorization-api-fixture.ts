@@ -105,7 +105,7 @@ export async function createFixture(
   const fixture = await createConsoleAppFixture(t, {
     ...(runtime
       ? {
-          ...installationControllerOptions(runtime.installation),
+          ...installationControllerOptions(runtime),
           namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
           credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
         }

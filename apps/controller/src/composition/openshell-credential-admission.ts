@@ -6,6 +6,7 @@ import {
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
+  type DeploymentPolicy,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
@@ -17,7 +18,7 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
@@ -46,21 +47,15 @@ import {
 } from "../connections/github-app-enrollment.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
-export const supportsOpenShellCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
-  if (
-    !(sandbox instanceof OpenShellSandboxDriver) ||
-    !(proxy instanceof OpenShellCredentialProxyDriver) ||
-    !proxy.isPairedWith(sandbox) ||
-    typeof sandbox.provisionStagedHarness !== "function" ||
-    typeof sandbox.prepareStagedHarness !== "function" ||
-    typeof sandbox.activateStagedHarness !== "function" ||
-    typeof sandbox.applyNetworkPolicy !== "function" ||
-    typeof sandbox.observeNetworkPolicy !== "function"
-  ) {
-    return false;
-  }
+export function supportsOpenShellCredentialDeployment({
+  sandbox,
+  proxy,
+  policy,
+}: {
+  sandbox: OpenShellSandboxDriver;
+  proxy: OpenShellCredentialProxyDriver;
+  policy: DeploymentPolicy;
+}): boolean {
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
@@ -93,7 +88,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
   } catch {
     return false;
   }
-};
+}
 
 type OpenShellRepositorySourceSelection = {
   readonly namespaceId: string;

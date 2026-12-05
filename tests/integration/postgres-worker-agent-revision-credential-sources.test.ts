@@ -1782,7 +1782,7 @@ async function stagedCredentialScenario(
   });
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     nativeWorkerSupport: "custom-image",
     sandboxNetworkPolicyCeiling: [grant],
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -3638,7 +3638,7 @@ cases.revisionTest(
     const wireController = async (runtime: typeof runtimeA, compute: ComputeDriver) => {
       const controller = new OpenClawController(fixture.installation, {
         state: fixture.state,
-        ...installationControllerOptions(runtime.installation),
+        ...installationControllerOptions(runtime),
         nativeWorkerSupport: "custom-image",
         sandboxNetworkPolicyCeiling: [grant],
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,

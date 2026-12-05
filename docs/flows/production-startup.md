@@ -279,7 +279,7 @@ Below 1.35, the API logs both versions (`compute.preflight-warning`) and continu
 Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
 API and Worker check the [selected Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
-against active revisions and queued work. The Worker emits `worker.started`
+against retained revisions. The Worker emits `worker.started`
 before polling. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`

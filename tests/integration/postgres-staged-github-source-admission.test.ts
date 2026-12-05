@@ -788,7 +788,7 @@ function openShellGitCase(mode: "configured" | "live") {
       controller.installation,
       {
         state,
-        ...installationControllerOptions(runtime.installation, runtime.repositoryRegistry),
+        ...installationControllerOptions(runtime),
         credentialSourceDelivery: delivery,
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
         backends: runtime.installation.backend,
@@ -4178,7 +4178,7 @@ test(
       controller.installation,
       {
         state,
-        ...installationControllerOptions(runtime.installation, runtime.repositoryRegistry),
+        ...installationControllerOptions(runtime),
         credentialSourceDelivery: delivery,
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
         backends: runtime.installation.backend,
@@ -4462,10 +4462,7 @@ test(
         controller.installation,
         {
           state,
-          ...installationControllerOptions(
-            ceilingRuntime.installation,
-            ceilingRuntime.repositoryRegistry,
-          ),
+          ...installationControllerOptions(ceilingRuntime),
           credentialSourceDelivery: ceilingDelivery,
           namespaceLifecycleBindings: ceilingRuntime.namespaceLifecycleBindings,
           backends: ceilingRuntime.installation.backend,
@@ -5091,7 +5088,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         controller.installation,
         {
           state,
-          ...installationControllerOptions(runtime.installation, runtime.repositoryRegistry),
+          ...installationControllerOptions(runtime),
           credentialSourceDelivery: delivery,
           namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
           backends: runtime.installation.backend,
@@ -8020,7 +8017,7 @@ test(
       controller.installation,
       {
         state,
-        ...installationControllerOptions(runtime.installation, runtime.repositoryRegistry),
+        ...installationControllerOptions(runtime),
         credentialSourceDelivery: delivery,
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
         backends: runtime.installation.backend,

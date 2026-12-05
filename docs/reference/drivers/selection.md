@@ -89,6 +89,10 @@ Startup refuses incompatible implementations and the retired protected sender
 configuration shape. Without a Proxy selection, credential-free Sandbox
 deployments remain available. OCC refuses deployments that require a Proxy.
 Inspect the selected Proxy in **Settings → Installation Driver configuration**.
+Strands Box shows the configured ID and the separate ID recorded in Agent revisions.
+Keep the Proxy ID and implementation for as long as any affected revision exists,
+including stopped history. Follow the [Installation change procedure](../../guides/deploy/production-installation-changes.md)
+before replacing or removing the selector.
 For an existing Installation that used implicit delivery, see the
 [upgrade restriction](../../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
 

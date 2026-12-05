@@ -204,9 +204,7 @@
     },
     {
       "path": "tests/integration/postgres-credential-proxy-selection.test.ts",
-      "expectedTests": [
-        "production startup preserves the Proxy selected by outstanding staged Agent work"
-      ]
+      "expectedTests": ["production pins the Credential Proxy while staged revisions remain"]
     },
     {
       "path": "tests/integration/postgres-staged-agent-credential-binding.test.ts",

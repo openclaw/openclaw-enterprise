@@ -789,6 +789,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
+  delete configuration.drivers.credential_proxy;
   configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
     "openshell.ai/openclaw-workspace": "true",
   };
@@ -847,6 +848,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
       },
     }),
   });
+  assert.equal(drivers.credentialDeliveryRegistration, undefined);
   const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
   const ns = {
     apiVersion: "v1",

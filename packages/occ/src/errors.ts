@@ -772,7 +772,7 @@ export class ResourceConflictError extends ScopeViolationError {
 }
 
 export const CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE =
-  "Restore the recorded Credential Proxy selection and settle its Agent revisions and pending work before changing it.";
+  "Restore the recorded Credential Proxy selection. Stop and delete the affected Agents and confirm credential retirement before changing the selection.";
 
 /**
  * A conflict raised only after the caller was authorized on the resource, whose message

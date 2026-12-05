@@ -584,7 +584,7 @@ test(
       secretDriver,
       authSecret,
       controllerOptions: {
-        ...installationControllerOptions(runtime.installation),
+        ...installationControllerOptions(runtime),
         recordOperations: true,
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
         credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),

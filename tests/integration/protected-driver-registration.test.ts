@@ -148,10 +148,7 @@ test("an installed delivery-only Driver owns the staged Sandbox without legacy e
     name: "installation",
     createdAt: "2026-10-01T00:00:00Z",
   };
-  const controller = new OpenClawController(
-    installation,
-    installationControllerOptions(api.installation),
-  );
+  const controller = new OpenClawController(installation, installationControllerOptions(api));
   installSelectedSandboxDrivers(controller, api);
   const compute = createReadyComputeDriver("namespace-contract-compute");
   controller.registerDriver(compute);

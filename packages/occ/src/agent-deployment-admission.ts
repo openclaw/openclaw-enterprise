@@ -124,6 +124,7 @@ import {
   ConfigurationHarnessError,
   DependencyUnavailableError,
   NamespaceNotReadyError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ResourceStateConflictError,
   RepositoryPolicyDeploymentConflict,
   ScopeViolationError,
@@ -202,6 +203,7 @@ export type SupportsCredentialDeployment = (input: {
 
 export interface DeploymentAdmissionDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
+  readonly pinCredentialProxySelection: true | undefined;
   readonly authority: Pick<
     ControllerAuthority,
     "authorize" | "authorizeAgentPrincipal" | "holdAuthority"
@@ -2052,6 +2054,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         }
       }
       assertRepositoryPolicyCurrent();
+      if (delivery !== undefined && dependencies.pinCredentialProxySelection) {
+        // Namespace locks alone cannot serialize owners admitted by overlapping API processes.
+        await state.installations.holdCredentialProxyAdmission();
+        if (await state.revisions.hasConflictingCredentialProxyRevision(delivery.owner.ref)) {
+          throw new ResourceStateConflictError(CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE);
+        }
+      }
       const revision = await state.revisions.createRevision(
         candidate,
         first?.digest,
