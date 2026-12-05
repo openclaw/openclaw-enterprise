@@ -8,7 +8,7 @@ AgentRevision.
 ## Set files when creating an Agent
 
 1. Open **Agents** in the intended Namespace and start creating an Agent.
-2. Open **Advanced settings**. In **Workspace files**, review the prefilled
+2. Select the **Workspace files** tab. Review the prefilled
    OpenClaw defaults and edit the files you want to customize. Leaving the text
    unchanged submits that default; clearing a field submits an empty file. Each
    field accepts up to 16 KiB of UTF-8 text. The browser uses LF newlines.
@@ -57,11 +57,14 @@ for credential values.
 
 ## If files cannot be loaded or saved
 
-- **Immediately after deployment:** the gateway may still be starting. Confirm
-  OCC selected the expected [version](agent-revisions.md) and its gateway is
-  reachable, then reload. If
-  access stays unavailable, have an operator check
-  [workspace routing](../deploy/workspace-routing.md#agent-workspace-files).
+- **After deployment or a gateway restart:** confirm OCC selected the expected
+  [version](agent-revisions.md) and its gateway is reachable. If a separate node
+  serves the workspace, it may still be reconnecting even when the gateway is
+  Ready. Use **Retry** for the files listed in the notice. If the console says
+  a file could not be reread, it may still show the old text. Copy any edits,
+  then select **Reload** for that file before you continue editing. Compare
+  your copy with the current contents before saving. If access stays
+  unavailable, ask an operator to check [workspace routing](../deploy/workspace-routing.md#troubleshooting).
 - **A save has an unknown outcome:** it may have succeeded. Keep a copy of your
   edit before you select **Reload** for the affected file. Compare the result
   with your copy before deciding whether to save again. A failure for one file

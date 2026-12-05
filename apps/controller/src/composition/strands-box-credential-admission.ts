@@ -9,14 +9,19 @@ import {
 import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-enterprise/occ";
 
 import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box.ts";
-import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box.ts";
+import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
+import {
+  githubCredentialRule,
+  githubIssueCreationRequest,
+  type GitHubRepositoryRegistry,
+} from "../drivers/repo/github/access/registry.ts";
+import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
+import { gitOperationsForGrant } from "../drivers/sandbox/strands-box/config.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
   validateStockRevision,
-} from "../drivers/sandbox/strands-box-model.ts";
+} from "../drivers/sandbox/strands-box/model.ts";
 import { resolveStagedRepositoryEligibility } from "./openshell-credential-admission.ts";
 
 function hasEmptyRepositorySelection(repositoryAccess: unknown): boolean {
@@ -44,32 +49,14 @@ export function strandsBoxRepositoryCredentialRequests(
   ) {
     throw new Error("Expected finite canonical Git-only repository grants.");
   }
-  return grants.flatMap(({ repository, access }) => {
-    const root = `/${repository}.git`;
-    const matches: DeploymentRequestMatch[] = [
-      {
-        subject: "agent",
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "GET", path: `${root}/info/refs` },
-      },
-      {
-        subject: "agent",
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "POST", path: `${root}/git-upload-pack` },
-      },
-    ];
-    if (access === "write") {
-      matches.push({
-        subject: "agent",
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http", method: "POST", path: `${root}/git-receive-pack` },
-      });
-    }
-    return matches;
-  });
+  return grants.flatMap(({ repository, access }) =>
+    gitOperationsForGrant(repository, access).map((operation): DeploymentRequestMatch => ({
+      subject: "agent",
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", ...operation },
+    })),
+  );
 }
 
 export function strandsBoxPullRequestCreationRequest(repository: string): DeploymentRequestMatch {
@@ -90,6 +77,12 @@ export function strandsBoxRepositoryMetadataRequest(repository: string): Deploym
   };
 }
 
+export function hasGitHubApiEndpoint(sandbox: StrandsBoxSandboxDriver) {
+  return sandbox.configuredNetworkEndpoints.some(
+    ({ host, ports }) => host === "api.github.com" && ports.includes(443),
+  );
+}
+
 /** Revalidate a GitHub App Source and Agent grants for whole-Agent Strands Box delivery. */
 export function admitStrandsBoxRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
@@ -108,16 +101,22 @@ export function admitStrandsBoxRepositoryCredentials(
       return undefined;
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const publication = eligibility.pullRequestRepositories.map((repository) =>
-      strandsBoxPullRequestCreationRequest(repository),
-    );
-    const apiEndpointConfigured = sandbox.configuredNetworkEndpoints.some(
-      ({ host, ports }) => host === "api.github.com" && ports.includes(443),
-    );
+    const apiEndpointConfigured = hasGitHubApiEndpoint(sandbox);
+    const publication = apiEndpointConfigured
+      ? [
+          ...eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest),
+          ...eligibility.issueRepositories.map((repository) =>
+            githubIssueCreationRequest(repository, { subject: "agent" }),
+          ),
+        ]
+      : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
-    return { credentialRequests: [...gitRequests, ...publication], publicNetworkRequests };
+    return {
+      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      publicNetworkRequests,
+    };
   } catch {
     return undefined;
   }
@@ -174,8 +173,12 @@ export function strandsBoxAgentModelGrant({
             validRepositorySelection &&
             Object.keys(agent.plugins ?? {}).length === 0 &&
             agent.networkProxy === undefined &&
-            (grant.allowRepositoryAccess ||
-              !agent.credentialSources?.some(({ sourceId }) => sourceId !== grant.sourceId))
+            !agent.credentialSources?.some(
+              ({ sourceId, environment }) =>
+                sourceId !== grant.sourceId &&
+                environment === undefined &&
+                !grant.allowRepositoryAccess,
+            )
           );
         })();
   if (
@@ -199,7 +202,7 @@ export function strandsBoxAgentModelGrant({
 
 export const supportsStrandsBoxCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }) => {
+> = ({ sandbox, proxy, policy, explain }) => {
   if (
     !(sandbox instanceof StrandsBoxSandboxDriver) ||
     !(proxy instanceof StrandsBoxCredentialProxyDriver)
@@ -218,6 +221,7 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
     supportsStockPolicy(policy, {
       endpoints: sandbox.configuredNetworkEndpoints,
       allowRepositoryAccess: grant.allowRepositoryAccess,
+      ...(explain ? { explain } : {}),
     })
   );
 };

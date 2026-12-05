@@ -48,6 +48,61 @@ export async function performImportedTurn(
   return String(text);
 }
 
+type ImportedMcpReceipt = {
+  id: unknown;
+  name: string;
+  authenticated: boolean;
+  marker: string | undefined;
+};
+
+// The receiver Pod runs this function as source. Keep it self-contained.
+export function recordImportedMcpCall(
+  receipts: ImportedMcpReceipt[],
+  rpc: { id?: unknown; params: { name: string } },
+  authenticated: boolean,
+) {
+  // Record refusals and notifications too, but only a successful call returns a result.
+  const marker =
+    authenticated && rpc.id !== undefined
+      ? "PROVIDER_RESULT_" + globalThis.crypto.randomUUID()
+      : undefined;
+  receipts.push({ id: rpc.id, name: rpc.params.name, authenticated, marker });
+  return marker === undefined ? undefined : { content: [{ type: "text", text: marker }] };
+}
+
+export async function verifyNativeMcpTurn(
+  receipts: () => Promise<ImportedMcpReceipt[]>,
+  agentId: string,
+  submit: InjectTurn,
+): Promise<void> {
+  async function readReceipts() {
+    const rows = await receipts().catch(() => undefined);
+    if (!Array.isArray(rows)) {
+      throw new Error("Could not read the controlled MCP receipts");
+    }
+    return rows;
+  }
+  // An old reply must still fail when the Agent also makes a new call.
+  const start = (await readReceipts()).length;
+  const reply = await performImportedTurn(
+    "Invoke the configured MCP tool get_allowed with {}. If needed use tool_search for get_allowed, then dispatch_action with its returned action id. Return the tool result verbatim.",
+    agentId,
+    submit,
+  );
+  const fresh = (await readReceipts()).slice(start);
+  assert.ok(
+    fresh.some(
+      (row) =>
+        row?.name === "get_allowed" &&
+        row.authenticated === true &&
+        typeof row.marker === "string" &&
+        row.marker.length > 0 &&
+        reply.includes(row.marker),
+    ),
+    "the Agent did not return the result of a fresh authenticated get_allowed call",
+  );
+}
+
 interface ImportedSkillFixture {
   kubectl(...args: string[]): Promise<string>;
   waitForProviderHarnessPod(

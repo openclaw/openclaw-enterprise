@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-11-21
-last_updated_session: authoring-run/b9e0b8fc-0057-44bd-b184-c3de7be3267b
+updated: 2026-12-04
+last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
 ---
 
 # Channel egress flow
@@ -106,7 +106,10 @@ GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
 ownership; incompatible configuration requires the owner's repair.
 
-`scripts/upgrade-channel-egress:prepare` patches actual legacy input files.
+`scripts/upgrade-channel-egress:prepare` builds candidates from the installed
+files. For flat Gateway routing it also runs
+`scripts/upgrade-gateway-routing.py:convert`. See
+[Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
 reads a private regular file once and checks the first physical line for
 `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
@@ -158,8 +161,10 @@ evidence, denied reads, an unsupported CLI, or a receipt with different Namespac
 Agent or revision IDs refuses the pass before another Stop. The receipt contains
 those IDs and `canRetainHarnessOverrides: true`, without override values.
 Before Stop, the helper also reads each Agent and its current Configuration through
-the OCC CLI. It refuses the pass if enabled Slack settings reference a binding
-whose source is a public Namespace Secret. It reads no credential values.
+the OCC CLI. For enabled Slack and its active accounts, it refuses a policy
+reference where the destination requires a literal user or channel ID. It also
+refuses a Slack credential bound to a public Namespace Secret. The helper reads
+the settings and binding references without reading credential values.
 
 Each Stop still compares the original active revision. Completion requires the
 Agent to be stopped with no active revision. `stopped_inventory` checks the
@@ -176,6 +181,9 @@ Disabled channels skip Agent transitions. Follow [One Off
 Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
 
 ### 1. Resolve one coherent set of requirements
+
+A public `channels` domain does not change outbound validation. Compute
+publishes no inbound callback route. Slack Socket Mode needs none.
 
 `apps/controller/src/drivers/channel/routing.ts:resolveChannelRouting`
 
@@ -299,6 +307,11 @@ and remaining acceptance evidence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 14:58: Keep outbound channel checks independent of public domains. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
+- 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+- 2026-12-03 16:49: Record transport admission and Gateway conversion. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
+- 2026-11-26 17:37: Refuse legacy Slack policy references before stopping Agents for the one-off channel transition (authoring-run/a45d74f8-81b7-44d8-af7a-db566e79ea5f - 972a2335)
 
 - 2026-11-23 16:55: Check the original revision again before recording each one-off Deploy as sending.
 

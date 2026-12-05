@@ -4,8 +4,8 @@ import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compu
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import type { OpenShellSandboxCreateRequest } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellSandboxCreateRequest } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   type HarnessWorkloadRequirements,
   type SandboxNamespaceContext,
