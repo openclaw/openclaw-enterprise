@@ -5442,10 +5442,14 @@ export class ControllerWorker {
       refusalWaitRead = true;
       // Only explicit admission decisions before runtime handoff may certify an untouched candidate.
       const refuseAdmission = async (result: RevisionDispatchResult) => {
+        // A shared candidate refused on its first claim also leaves no runtime to stop.
+        // Keep the exclusive predecessor sweep and incompatible-history refusal unchanged.
         if (
           result.outcome === "permanent" &&
-          isScopedDeployment(claim, revision) &&
-          this.untouchedCandidate === claim
+          this.untouchedCandidate === claim &&
+          (isScopedDeployment(claim, revision) ||
+            (result.code !== INCOMPATIBLE_REPOSITORY_HISTORY &&
+              this.compute.requiresStoppedPredecessors?.(revision) !== true))
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
         } else if (result.code === INCOMPATIBLE_REPOSITORY_HISTORY) {
@@ -6723,15 +6727,11 @@ export class ControllerWorker {
         revision.agentId,
         revision.id,
       );
-      const newest = (
-        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
-      ).at(-1);
       if (
         namespace?.status !== "ready" ||
         agent?.status !== "active" ||
         agent.desiredRuntimeState !== "running" ||
         agent.servicePrincipalId !== revision.servicePrincipalId ||
-        (newest?.id !== revision.id && agent.activeRevisionId !== revision.id) ||
         stored?.configurationId !== revision.configurationId
       ) {
         return undefined;
@@ -6814,18 +6814,15 @@ export class ControllerWorker {
           : `The ${destination} credential revision or Source is no longer current.`,
       );
     }
-    if (current.activeRevisionId === revision.id) {
-      const successor = await this.runtimeSuccessor(revision, true);
-      if (
-        successor.kind === "blocked" ||
-        successor.kind === "eligible" ||
-        (successor.kind === "legacy-held" &&
-          this.compute.requiresStoppedPredecessors?.(revision) === true)
-      ) {
-        throw new DependencyUnavailableError(
-          `A successor fences ${destination} credential delivery.`,
-        );
-      }
+    const successor = await this.runtimeSuccessor(
+      revision,
+      current.activeRevisionId === revision.id,
+      "startup",
+    );
+    if (successor.kind !== "none") {
+      throw new DependencyUnavailableError(
+        `A successor fences ${destination} credential delivery.`,
+      );
     }
     const denied =
       exactSource === undefined
@@ -8745,13 +8742,20 @@ export class ControllerWorker {
   private async runtimeSuccessor(
     revision: Readonly<AgentRevision>,
     active: boolean,
+    purpose: "reconcile" | "startup" = "reconcile",
   ): Promise<RuntimeSuccessor> {
+    // Before an unpublished candidate receives credentials, every newer deployment
+    // must have stopped or recorded that admission refused its first claim before launch.
+    const requireRetired = purpose === "startup" && !active;
     const { namespaceId, agentId } = revision;
     return this.state.read(async (view) => {
       const {
         revisions: [newest],
       } = await view.revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 });
-      if (newest === undefined || newest.revision <= revision.revision) {
+      if (newest === undefined) {
+        return { kind: requireRetired ? "blocked" : "none" };
+      }
+      if (newest.revision <= revision.revision) {
         return { kind: "none" };
       }
       const later =
@@ -8776,7 +8780,7 @@ export class ControllerWorker {
         const runtimeAcknowledged =
           deployment?.state === "succeeded" &&
           (deployment.reasonCode === "REVISION_STOPPED" ||
-            controllerWorkDeploymentStatus(deployment) === "succeeded");
+            (!requireRetired && controllerWorkDeploymentStatus(deployment) === "succeeded"));
         if (
           runtimeAcknowledged &&
           !predecessorStopping &&
@@ -8790,6 +8794,9 @@ export class ControllerWorker {
           candidate.compute.id !== this.compute.id ||
           candidate.compute.implementation !== this.compute.implementation
         ) {
+          if (requireRetired) {
+            return { kind: "blocked" };
+          }
           continue;
         }
         const exclusive = this.compute.requiresStoppedPredecessors?.(candidate) === true;
@@ -8810,7 +8817,9 @@ export class ControllerWorker {
           if (held && !active && candidate.id === newest.id && !candidate.repositoryCredentials) {
             legacyHeld = candidate;
           }
-          continue;
+          if (!requireRetired) {
+            continue;
+          }
         }
         // Placement can change after a lost claim. Only a terminal admission
         // refusal attested by the first claimant rules out an outstanding write.

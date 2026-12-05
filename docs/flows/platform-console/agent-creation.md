@@ -155,8 +155,8 @@ available repositories, **Create Agent** warns that adding access later can requ
 a new Agent. Deployment rejects stale policy versions with `409`.
 
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
-fixed Preset model Sources and Configuration bindings. Picking a model Source,
-setting `agent.credentialSources` directly or adding scoped Git saves a draft.
+a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
+account, setting other `agent.credentialSources` directly or adding scoped Git saves a draft.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
 Recovery reuses the request ID. Retrying a failed job after `409` uses a new ID.
 

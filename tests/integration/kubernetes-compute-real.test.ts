@@ -2059,11 +2059,12 @@ test(
     assert.equal(survivingOwner.data?.id, sourceBoundAgent.gatewaySource!.id);
 
     if (runtimeImage === undefined) {
-      // Block the fixture's native readiness using the retained workspace, then
-      // prove a failed candidate and recovery both keep the same volume and data.
+      // Queue the revision while the Worker is stopped so only that candidate fails
+      // readiness. It must write to the retained workspace before OCC retires its model copy.
       await worker.stop();
       delete lifecycle.worker;
       delete lifecycle.workerPool;
+      const failed = await deploy(primaryNamespaceId, first.id);
       await kubectl(
         "exec",
         `deployment/${revisionName(replacement)}`,
@@ -2074,9 +2075,8 @@ test(
         "--",
         "node",
         "-e",
-        "require('node:fs').writeFileSync('/home/node/workspace/.fixture-unready', 'blocked')",
+        `require('node:fs').writeFileSync('/home/node/workspace/.fixture-unready', ${JSON.stringify(revisionName(failed))})`,
       );
-      const failed = await deploy(primaryNamespaceId, first.id);
       await startWorker({ convergenceTimeoutMs: 20_000 });
       const failedWork = await waitFor(
         "replacement to fail native readiness",
@@ -2097,23 +2097,13 @@ test(
         first.id,
         replacementClaim.metadata.uid,
       );
-      await kubectl(
-        "exec",
-        `deployment/${revisionName(failed)}`,
-        "-n",
-        placement,
-        "-c",
-        "agent",
-        "--",
-        "node",
-        "-e",
-        "const fs=require('node:fs'); fs.writeFileSync('/home/node/workspace/failed-candidate.txt', 'preserved'); fs.unlinkSync('/home/node/workspace/.fixture-unready')",
+      assert.equal(await missing("deployment", revisionName(failed), placement), true);
+      assert.equal(
+        await missing("secret", `harness-secrets-${hash(first.id)}-${hash(failed.id)}`, placement),
+        true,
       );
       const recovered = await deploy(primaryNamespaceId, first.id);
       await waitForActive(primaryNamespaceId, first.id, recovered.id);
-      await waitFor("failed candidate to release its workspace", () =>
-        missing("deployment", revisionName(failed), placement),
-      );
       await assertHarnessWorkspaceClaim(
         placement,
         primaryNamespaceId,

@@ -2735,6 +2735,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin: var(--space-4) 0 0;
 }
 @media (max-width: 520px) {
+  /* Phone: keep the next deployment action close to its checklist. */
+  .agent-draft-actions .card-actions {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
   /* Phone: Deploy is full width, its status under it. */
   .agent-draft-actions .card-actions > button {
     flex: 1 1 100%;

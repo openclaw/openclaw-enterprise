@@ -30,6 +30,7 @@ import {
 import {
   type AgentWire,
   type ConfigurationWire,
+  AgentResponse,
   CredentialSourceResponse,
   PresetResponse,
   PresetListResponse,
@@ -101,6 +102,7 @@ import { createNativeConsoleFixture, nativeBrowserSupported } from "./console-na
 import { normalizeProvisioningConfiguration } from "../../packages/occ/src/agent-provisioning.ts";
 import { resolveConfiguredHarnessId } from "../../packages/occ/src/index.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   configurationPostRequests,
   routeInstallationWithoutProvisioning,
@@ -3351,6 +3353,133 @@ test("Preset launch reuses a model Credential Source in the Agent draft", async 
   assert.deepEqual(saved.data.credentialSources, [{ sourceId: source.id }]);
 });
 
+test("A fixed model Source Preset uses the draft path after selecting a Slack Plugin account", async (t) => {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Preset Plugin account", {
+    agentProvisioning: true,
+    filesystemConfiguration: true,
+  });
+  const driver = new OCCPluginDriver();
+  fixture.controller.registerDriver(driver);
+  fixture.controller.selectDriver("plugin", driver.id);
+  const sourcesPath = `/namespaces/${namespace.id}/credential-sources`;
+  const model = fixture.fixtureResponse(
+    await fixture.request("POST", sourcesPath, {
+      body: {
+        name: "Preset model",
+        type: "static",
+        secret: randomUUID(),
+        config: { provider_preset: "openai" },
+      },
+    }),
+    201,
+    CredentialSourceResponse,
+    "create model Source",
+  ).data;
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Slack account",
+      mode: "static",
+      destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
+    },
+  });
+  assert.equal(template.status, 201);
+  const account = fixture.fixtureResponse(
+    await fixture.request("POST", sourcesPath, {
+      body: {
+        name: "Saved Slack account",
+        type: "static",
+        secret: randomUUID(),
+        connectionTemplateId: template.data.id,
+      },
+    }),
+    201,
+    CredentialSourceResponse,
+    "create Slack account Source",
+  ).data;
+  const harnessAuth = { method: "credential_source", sourceId: model.id } as const;
+  const preset = await createPreset(fixture, namespace.id, {
+    name: "fixed-model-plugin-account",
+    template: {
+      variables: {},
+      agent: { name: "Preset Plugin Agent", executionMode: "dedicated", harnessAuth },
+      configuration: { values: createHarnessConfiguration("openclaw", "gpt-4.1") },
+    },
+  });
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+
+  // Model-only plans can use the guided caller. In-memory state cannot admit its durable job.
+  const guided = await submitCreateAgent(page, fixture, namespace.id, {
+    path: "agents/provision",
+    status: 503,
+  });
+  assert.deepEqual(guided.request().postDataJSON().harnessAuth, harnessAuth);
+  assert.equal(agentPostRequests(requests, namespace.id).length, 0);
+
+  // Start a fresh variation rather than relying on the guided caller's 503 recovery state.
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+  await page.getByRole("button", { name: "Use Preset", exact: true }).click();
+  // A managed Plugin account belongs to the full Agent draft, which preserves its exact Source.
+  await openCreateTab(page, "plugins");
+  await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  await dialog.getByRole("button", { name: "Slack", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add Slack", exact: true }).click();
+  await dialog.getByLabel("Slack user account", { exact: true }).selectOption(account.id);
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  const agentPath = `/namespaces/${namespace.id}/agents`;
+  const preflight = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      [`${agentPath}/validate`, `${agentPath}/provision`].includes(
+        new URL(response.url()).pathname,
+      ),
+  );
+  const configuration = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      [`/namespaces/${namespace.id}/configurations`, `${agentPath}/provision`].includes(
+        new URL(response.url()).pathname,
+      ),
+  );
+  const submitted = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      [agentPath, `${agentPath}/provision`].includes(new URL(response.url()).pathname),
+  );
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  const validated = await preflight;
+  assert.equal(new URL(validated.url()).pathname, `${agentPath}/validate`);
+  assert.equal(validated.status(), 204, await validated.text());
+  const configured = await configuration;
+  assert.equal(configured.status(), 201, await configured.text());
+  const reply = await submitted;
+  assert.equal(
+    new URL(reply.url()).pathname,
+    agentPath,
+    `Plugin account submission: ${reply.status()}`,
+  );
+  const created = (await createdReply(fixture, reply, AgentResponse)).data;
+  assert.deepEqual(created.harnessAuth, harnessAuth);
+  assert.ok(isRecord(created.plugins));
+  const plugin = created.plugins["occ-plugin:slack@1.0.0"];
+  assert.ok(isRecord(plugin));
+  assert.ok(isRecord(plugin.driverPolicy));
+  assert.deepEqual(plugin.driverPolicy.credentials, { account: account.id });
+  assert.match(String(plugin.driverPolicy.releaseSha256), /^[a-f0-9]{64}$/u);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
+    1,
+  );
+  const saved = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${created.id}`);
+  assert.deepEqual(saved.data.plugins, created.plugins);
+});
+
 test("embedded OpenClaw enrolls and replaces its model Credential Source without a Namespace Secret", async (t) => {
   const secretDriver = createTestSecretDriver({ id: "embedded-model-custody" });
   const computeDriver = Object.assign(
@@ -3493,6 +3622,14 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   assert.deepEqual(created.credentialSources, [{ sourceId: source.id }]);
 
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
+  await page.getByText("Harness destination", { exact: true }).click();
+  await page
+    .getByText(
+      "Embedded OpenClaw uses its saved Configuration. Model provider overrides are unavailable.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await page.getByLabel("Harness settings", { exact: true }).isVisible(), false);
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
   await waitForInputValue(hook, replacement.id);

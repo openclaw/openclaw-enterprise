@@ -80,7 +80,7 @@ import {
   NEW_VERSIONS_READ,
   PLUGINS_READ_ONLY,
 } from "../helpers/refusal-access.ts";
-import { restrict } from "../helpers/iam-grants.ts";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -102,8 +102,14 @@ async function createModelSourceAgent(
   namespaceId: string,
   name: string,
   sourceName: string,
+  modelPreset?: "openai" | "codex-pat",
 ) {
-  const source = await fixture.createStaticSource(namespaceId, sourceName, "synthetic-model-key");
+  const source = await fixture.createStaticSource(
+    namespaceId,
+    sourceName,
+    "synthetic-model-key",
+    modelPreset,
+  );
   const agent = await fixture.createAgent(
     namespaceId,
     name,
@@ -1078,7 +1084,8 @@ test("Agent detail preserves a model Source without sending an unauthorized meta
   await trackSettledFetches(admin);
   await login(admin, fixture, url);
   await waitForIdleFetches(admin);
-  assert.equal(adminRequests.filter(({ path }) => path === sourcePath).length, 1);
+  // Direct startup delivery already determines the destination; even an administrator needs no metadata read.
+  assert.equal(adminRequests.filter(({ path }) => path === sourcePath).length, 0);
 });
 
 // Finding 2619. Backends need Installation administration. A member's Backends page shows the
@@ -1751,66 +1758,64 @@ test("A first Credentials open after a revoke reads the grant policy once, audit
   await openCredentialsAfterRevoke(again);
 });
 
-// Finding 2637. A Restriction refuses an administrator's model Source read, and the permission
-// answer that would confirm her administration fails (here a 503). A failed answer is unknown, not
-// a refusal: she keeps the Observability link and the Access tab, and the next page load asks again.
+// Finding 2637. A failed permission answer cannot settle Installation administration after a
+// real administrator-only refusal. The managed Source grant read is refused by IAM; the failed
+// confirmation leaves the cached Observability link and the Access tab available.
 test("A failed permission answer after a Restriction refusal keeps an administrator's answer", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, {
-    observabilityUrl: url,
-    dedicatedModelDelivery: () => "direct" as const,
-  });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Permission outage", { ready: true });
-  const { source, agent } = await createModelSourceAgent(
+  const { fixture, namespace, installation } = await createProxyModelFixture(
+    t,
+    "Permission outage",
+    {
+      observabilityUrl: url,
+    },
+  );
+  const { agent } = await createModelSourceAgent(
     fixture,
     namespace.id,
     "Restricted Agent",
     "Restricted model key",
+    "openai",
   );
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const observability = page.getByRole("link", { name: "Observability", exact: true });
-  await login(page, fixture, `/console/settings?namespace=${namespace.id}`);
-  await page.getByRole("heading", { name: "Installation Driver configuration" }).waitFor();
+  await login(
+    page,
+    fixture,
+    String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")),
+  );
+  await page.getByRole("heading", { name: "Restricted Agent" }).waitFor();
+  await waitForIdleFetches(page);
   assert.equal(await observability.getAttribute("href"), url);
 
-  restrict(fixture.policy, "read", "credential_source", { namespaceId: namespace.id });
+  const denied = restrict(fixture.policy, "administer", "installation", {
+    resourceId: installation.id,
+  });
   const permissionsPath = `/namespaces/${namespace.id}/permissions`;
   const isPermissions = (address: string | URL) => new URL(address).pathname === permissionsPath;
   await page.route(isPermissions, (route) =>
     route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again.")),
   );
-  // The page load asks the permission answer first; the Restriction refusal asks it again.
-  const failedAnswers = [];
-  page.on("response", (response) => {
-    if (isPermissions(response.url()) && response.status() === 503) {
-      failedAnswers.push(response.url());
-    }
-  });
-  const refusal = responseTo(
-    page,
-    "GET",
-    `${fixture.origin}/namespaces/${namespace.id}/credential-sources/${source.id}`,
-  );
-  await page.goto(String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration")));
+  const refusal = responseTo(page, "GET", `${fixture.origin}/namespaces/${namespace.id}/iam/roles`);
+  const failedAnswer = responseTo(page, "GET", `${fixture.origin}${permissionsPath}`);
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   assert.equal((await refusal).status(), 403);
-  await page
-    .getByText("Deployment will check whether the requested Harness destination is compatible.", {
-      exact: false,
-    })
-    .waitFor();
+  assert.equal((await failedAnswer).status(), 503);
   await waitForIdleFetches(page);
-  assert.ok(failedAnswers.length >= 1, "the permission answer failed");
   assert.equal(await observability.getAttribute("href"), url);
   assert.equal(await page.getByRole("tab", { name: "Access", exact: true }).count(), 1);
   assert.deepEqual(
-    authorizationDenials(
-      fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|credential_sources|installation)\./,
-    ).map((event: AuditEvent) => event.action),
-    ["openclaw.credential_sources.read"],
+    authorizationDenials(fixture.auditSink, /^openclaw\.(observability|iam|installation)\./).map(
+      (event: AuditEvent) => event.action,
+    ),
+    ["openclaw.iam.roles.list"],
   );
+
+  liftRestriction(fixture.policy, denied);
+  await page.unroute(isPermissions);
+  await page.getByRole("tab", { name: "Access", exact: true }).click();
+  await page.getByText("Current policy loaded.", { exact: true }).waitFor();
 });
 
 // Finding 2643. The reads that wait behind the first administration read belong to its page.
@@ -2506,12 +2511,20 @@ async function loginAsRevocableAdministrator(
   return { page, requests, revoke };
 }
 
-async function openAsRevocableAdministrator(t: TestContext, name: string, version = "active") {
+async function openAsRevocableAdministrator(
+  t: TestContext,
+  name: string,
+  version = "active",
+  options: { denyPolicyRead?: boolean } = {},
+) {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace(name, { ready: true });
   const agent = await fixture.createAgent(namespace.id, `${name} Agent`, nativeValues("x"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  if (options.denyPolicyRead) {
+    restrict(fixture.policy, "read", "sandbox_policy", { namespaceId: namespace.id });
+  }
   const account = await fixture.createNamespaceMember("reread", namespace.id, AGENT_READ);
   const { page, requests, revoke } = await loginAsRevocableAdministrator(t, fixture, account, {
     namespaceId: namespace.id,
@@ -2640,15 +2653,13 @@ test("An older permission reread that answers after a newer one leaves the newer
 // API refuses and audits.
 test("Plugins opened while a newer permission reread is in flight waits for it", async (t) => {
   const { fixture, page, requests, revoke, stop, remove, permissionsUrl, permissionsPath } =
-    await openAsRevocableAdministrator(t, "Pending newer reread", "draft");
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  const reload = page.getByRole("button", { name: "Reload authentication source", exact: true });
-  await waitForEnabled(reload);
-  await waitForIdleFetches(page);
-
-  // The older reread, from the draft refresh: the server answers it before the revoke.
+    await openAsRevocableAdministrator(t, "Pending newer reread", "draft", {
+      denyPolicyRead: true,
+    });
   const older = await holdRequests(t, page, permissionsUrl, { once: true, afterServer: true });
-  await reload.click();
+  // A remembered policy-read denial asks for a newer permission answer when Policy opens.
+  // Unlike reloading authentication, opening this read-only tab does not lock navigation.
+  await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
   await older.requested;
   await waitForIdleFetches(page, { except: permissionsPath });
   revoke();
@@ -2684,42 +2695,35 @@ test("Plugins opened while a newer permission reread is in flight waits for it",
 // Finding D792. A refusal after the page confirmed administration settles nothing until the
 // permission answer, which audits nothing, says so: a Restriction can refuse one read to an
 // administrator. Opened on the Access tab, the sharing reads confirm her administration; the
-// Configuration tab's Source metadata read, sent after them, is refused. She is still an
+// Source metadata read is held until those sharing reads confirm administration. She is still an
 // administrator, so she keeps the Observability link and the Access tab, and that refusal is the
 // only audited one.
 test("A Restriction refusal after confirmed administration keeps an administrator's answer", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, {
+  const { fixture, namespace } = await createProxyModelFixture(t, "Confirmed then restricted", {
     observabilityUrl: url,
-    dedicatedModelDelivery: () => "direct" as const,
   });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Confirmed then restricted", { ready: true });
   const { source, agent } = await createModelSourceAgent(
     fixture,
     namespace.id,
     "Confirmed Agent",
     "Confirmed model key",
+    "openai",
   );
   restrict(fixture.policy, "read", "credential_source", { namespaceId: namespace.id });
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const observability = page.getByRole("link", { name: "Observability", exact: true });
+  const sourceUrl = `${fixture.origin}/namespaces/${namespace.id}/credential-sources/${source.id}`;
+  // Detail starts its exact Source metadata read while the Access tab loads. Hold the real
+  // refused response until policy loading first confirms Installation administration.
+  const held = await holdRequests(t, page, sourceUrl, { once: true, afterServer: true });
   await login(page, fixture, String(detailUrl(fixture, namespace.id, agent.id, "draft", "access")));
+  await held.requested;
   await page.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await waitForIdleFetches(page);
-  const refusal = responseTo(
-    page,
-    "GET",
-    `${fixture.origin}/namespaces/${namespace.id}/credential-sources/${source.id}`,
-  );
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const refusal = responseTo(page, "GET", sourceUrl);
+  held.release();
   assert.equal((await refusal).status(), 403);
-  await page
-    .getByText("Deployment will check whether the requested Harness destination is compatible.", {
-      exact: false,
-    })
-    .waitFor();
   await waitForIdleFetches(page);
   assert.equal(await observability.getAttribute("href"), url);
   assert.equal(await page.getByRole("tab", { name: "Access", exact: true }).count(), 1);

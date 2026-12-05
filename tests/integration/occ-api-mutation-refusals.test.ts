@@ -264,7 +264,7 @@ test("a state conflict names what blocks the request, after authorization only",
 
 // Create Agent's preflight (#2830) applies Configuration create's content rules and Agent
 // create's Namespace and plugin checks to an unsaved Configuration, so the console reports a
-// refusal before it saves the Secret or Configuration. It writes nothing.
+// refusal before it saves the Source or Configuration. It writes nothing.
 test("Create Agent's preflight refuses what Configuration and Agent create would, writing nothing", async () => {
   const controller = await configuredController();
   await bootstrap(controller);
@@ -446,7 +446,7 @@ test("OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB
   assertOnlyDefaultNamespace(untouched);
 });
 
-test("Configuration and Agent writes reject invalid Secret bindings as invalid requests", async () => {
+test("Configuration and Agent writes reject invalid Source bindings", async () => {
   const controller = await configuredController();
   const { fixture } = controller;
   await bootstrap(controller, "Binding validation installation");

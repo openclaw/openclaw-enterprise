@@ -2251,7 +2251,7 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
     }
     assert.ok(Math.abs((await page.evaluate(() => globalThis.scrollY)) - top) < 2);
     await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-    const credential = page.getByLabel("Model credential");
+    const credential = page.getByLabel("Model credential", { exact: true });
     await credential.waitFor();
     // Back keeps a tab only after its credential discovery reads finish.
     await waitForIdleFetches(page);
@@ -2261,7 +2261,7 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
     await page.getByText(WORKSPACE_FILES_UNAVAILABLE).waitFor();
     assert.equal(await credentialElement.evaluate((node) => node.isConnected), false);
     await page.goBack();
-    await page.getByLabel("Model credential").waitFor();
+    await page.getByLabel("Model credential", { exact: true }).waitFor();
     assert.equal(
       await credentialElement.evaluate((node) => node.isConnected),
       true,
@@ -3518,9 +3518,14 @@ export function registerSharingCredentialsAndChannelsCases(
     const bindingsPath = `/namespaces/${namespace.id}/iam/access-bindings`;
     const { page } = await newPage(t, fixture);
     const requests = apiRequests(page, fixture.origin);
+    await trackSettledFetches(page);
     const probe = page.waitForResponse(`${fixture.origin}/observability`);
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
     assert.equal((await probe).status(), 200);
+    await page.getByLabel("Model credential", { exact: true }).waitFor();
+    // Let the initial managed-grant policy read settle before revoking administration. The
+    // refusal under test belongs to the later save, not that background read.
+    await waitForIdleFetches(page);
     // Native IAM refuses Installation administration while the Agent update remains permitted.
     const deniedGrant = restrict(fixture.policy, "administer", "installation", {
       resourceId: resourceId(installation),
@@ -3542,10 +3547,12 @@ export function registerSharingCredentialsAndChannelsCases(
     // A partial save survives navigation without repeating PATCH or enabling deployment.
     await page.getByRole("link", { name: "Namespaces", exact: true }).click();
     await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
+    // Administration returns before reopening the retained page, whose IAM policy reads are
+    // revalidated on Back. Reopening while still revoked would settle a nonadministrator view.
+    liftRestriction(fixture.policy, deniedGrant);
     await page.goBack();
     await page.getByRole("button", { name: "Retry credential access" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
-    liftRestriction(fixture.policy, deniedGrant);
     const rolesPath = `/namespaces/${namespace.id}/iam/roles`;
     const broader = await fixture.request("POST", rolesPath, {
       body: {
@@ -3633,7 +3640,7 @@ export function registerSharingCredentialsAndChannelsCases(
     await page.unroute(`**${agentPath}`);
     await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
     await waitForLiveControls(page, ["harness-auth-method"]);
-    await waitForInputValue(page.getByLabel("Model credential"), replacement);
+    await waitForInputValue(page.getByLabel("Model credential", { exact: true }), replacement);
     await page.getByRole("button", { name: "Save authentication source" }).click();
     await waitForLiveControls(page, ["harness-auth-method"]);
     assert.equal(
@@ -4358,42 +4365,13 @@ export function registerSharingCredentialsAndChannelsCases(
   });
 
   test("Credentials preserves an existing OpenClaw credential source without offering Codex login", async (t) => {
-    let state: PlatformStateStore | undefined;
-    const fixture = await createConsoleAppFixture(t, {
-      wrapState(platform: PlatformStateStore) {
-        state = platform;
-        return platform;
-      },
-    });
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("OpenClaw source", { ready: true });
-    const controller: unknown = fixture.controller;
-    assert.ok(controller instanceof OpenClawController && state);
-    const { driver } = useInstallationSecretDriver(controller);
-    const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
-    const owner = new OCCTokenServiceDriver(
-      "occ",
-      controller.installation.id,
-      driver,
-      instance,
-      state,
+    const { fixture, namespace } = await createProxyModelFixture(t, "OpenClaw source");
+    const source = await fixture.createStaticSource(
+      namespace.id,
+      "OpenAI API key",
+      "synthetic-openclaw-key",
+      "openai",
     );
-    controller.registerDriver(owner);
-    controller.selectDriver("token_service", owner.id);
-    const enrollment = await fixture.request(
-      "POST",
-      `/namespaces/${namespace.id}/credential-sources`,
-      {
-        body: {
-          name: "OpenAI API key",
-          type: "static",
-          config: { provider_preset: "openai" },
-          secret: randomUUID(),
-        },
-      },
-    );
-    assert.equal(enrollment.status, 201, JSON.stringify(enrollment.body));
-    const source = enrollment.data;
     const harnessAuth = { method: "credential_source", sourceId: source.id };
     const agent = await fixture.createAgent(
       namespace.id,

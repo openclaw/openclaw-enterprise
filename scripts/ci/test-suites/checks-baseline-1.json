@@ -612,12 +612,11 @@
       "expectedTests": [
         "credential withdrawal routes authorize the Agent, not the credential source",
         "credential source registration checks Namespace readiness before TokenService availability",
-        "a duplicate Secret name answers 409 naming the taken Secret name",
-        "Secret values with an unpaired surrogate are refused as an invalid value",
+        "Source values with an unpaired surrogate are refused as an invalid value",
         "a state conflict names what blocks the request, after authorization only",
         "Create Agent's preflight refuses what Configuration and Agent create would, writing nothing",
         "OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB limit",
-        "Configuration and Agent writes reject invalid Secret bindings as invalid requests"
+        "Configuration and Agent writes reject invalid Source bindings"
       ]
     },
     {

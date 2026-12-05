@@ -4,22 +4,28 @@ import {
   readCredentialSourceMetadata,
   type CredentialSourceSummary,
 } from "./credential-source-metadata.mjs";
-import { button, element, field, replaceChildrenIfChanged, setUnavailable } from "./dom.mjs";
+import {
+  button,
+  element,
+  field,
+  replaceChildrenIfChanged,
+  setDescription,
+  setUnavailable,
+} from "./dom.mjs";
 import type { createDraftStore } from "./drafts.mjs";
 import type { NamespacePageContext } from "./namespaces.mjs";
 
 type PickerContext = Pick<NamespacePageContext, "request" | "isCurrent" | "onExpired"> & {
   namespaceId: string;
+  sourceListOwner?: object;
 };
 
-// A panel can render one picker for every referenced Slack credential. Share only the pending
-// list read; a later explicit refresh must still make a fresh authorized request.
-const pendingSourceLists = new WeakMap<
-  PickerContext,
-  { namespaceId: string; read: Promise<unknown> }
->();
+// The Agent page and its active tab wrap requests separately. Their pickers can share
+// an in-flight read on that page. A later refresh checks access again.
+const pendingSourceLists = new WeakMap<object, { namespaceId: string; read: Promise<unknown> }>();
 function readSourceList(context: PickerContext) {
-  const pending = pendingSourceLists.get(context);
+  const owner = context.sourceListOwner ?? context;
+  const pending = pendingSourceLists.get(owner);
   if (pending?.namespaceId === context.namespaceId) {
     return pending.read;
   }
@@ -27,11 +33,11 @@ function readSourceList(context: PickerContext) {
   const read = context
     .request(`/namespaces/${encodeURIComponent(namespaceId)}/credential-sources`)
     .finally(() => {
-      if (pendingSourceLists.get(context)?.read === read) {
-        pendingSourceLists.delete(context);
+      if (pendingSourceLists.get(owner)?.read === read) {
+        pendingSourceLists.delete(owner);
       }
     });
-  pendingSourceLists.set(context, { namespaceId, read });
+  pendingSourceLists.set(owner, { namespaceId, read });
   return read;
 }
 
@@ -84,8 +90,8 @@ export function createCredentialSourcePicker<Criteria>(
   let disabled = false;
   let disabledReason: HTMLElement | null = null;
   let required = true;
+  const hint = element("p", { id: `${options.id}-status`, className: "hint", role: "status" });
   const select = element("select", { id: options.id });
-  const hint = element("p", { className: "hint", role: "status" });
   const listLabel = options.listLabel ?? "Source list";
   const retry = button(`Retry ${listLabel}`, () => void load(true), { tone: "ghost", size: "sm" });
   retry.hidden = true;
@@ -147,6 +153,7 @@ export function createCredentialSourcePicker<Criteria>(
     }
     replaceChildrenIfChanged(select, choices);
     select.value = creating ? addNewValue : (selected?.id ?? "");
+    setDescription(select, hint.id, !disabled);
     setUnavailable(
       select,
       disabled || (!loaded && !selected && addNewLabel === undefined),

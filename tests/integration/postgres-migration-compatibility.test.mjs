@@ -8257,45 +8257,6 @@ test(
   "Preset migration upgrades only unchanged built-in administrators and preserves custom policy",
   requiresOwnedPostgres,
   async (context) => {
-    const fixture = await ownedPostgres();
-    const database = `openclaw_presets_upgrade_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    const databaseCommand = (sql, target = "postgres") =>
-      runCommand(fixture, "docker", [
-        ...fixture.composeArgs,
-        "psql",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "postgres",
-        "-d",
-        target,
-        "-c",
-        sql,
-      ]);
-    let pool;
-    context.after(async () => {
-      try {
-        await pool?.end();
-      } finally {
-        await databaseCommand(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-      }
-    });
-    await databaseCommand(`CREATE DATABASE ${database}`);
-    await databaseCommand(
-      `GRANT CREATE ON DATABASE ${database} TO occ_migrator; CREATE SCHEMA occ AUTHORIZATION occ_migrator; CREATE SCHEMA drizzle AUTHORIZATION occ_migrator; REVOKE CREATE ON SCHEMA public FROM PUBLIC;`,
-      database,
-    );
-    const migrationUrl = new URL(fixture.migrationUrl);
-    migrationUrl.pathname = `/${database}`;
-    pool = new pg.Pool({ connectionString: migrationUrl.toString(), max: 1 });
-    const priorMigrations = (await readdir(migrationsDirectory))
-      .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name < "0024_agent_presets.sql")
-      .sort();
-    assert.equal(priorMigrations.at(-1), "0023_runtime_failure_timestamp_validation.sql");
-    for (const name of priorMigrations) {
-      await pool.query(await readFile(join(migrationsDirectory, name), "utf8"));
-    }
-
     // Freeze the historical policy: future seed-policy edits must not alter this upgrade fixture.
     const legacyPermissions = [
       ["installation", ["administer", "read"]],
@@ -8310,18 +8271,7 @@ test(
       action,
       resourceKind: "preset",
     }));
-    const installationId = `ins_${randomUUID()}`;
-    const namespaceId = `ns_${randomUUID()}`;
-    await pool.query("INSERT INTO occ.installation VALUES ($1, 'Upgrade', now())", [
-      installationId,
-    ]);
-    await pool.query(
-      "INSERT INTO occ.namespaces (id, name, status, created_at) VALUES ($1, 'Upgrade', 'ready', now())",
-      [namespaceId],
-    );
-    await assertPresetPolicyUpgrade(pool, migrationsDirectory, {
-      installationId,
-      namespaceId,
+    await assertPresetPolicyUpgrade(context, historicalMigrationDependencies, {
       legacyPermissions,
       presetPermissions,
     });
@@ -8332,46 +8282,6 @@ test(
   "Credential source grant migration upgrades only unchanged built-in administrators",
   requiresOwnedPostgres,
   async (context) => {
-    const fixture = await ownedPostgres();
-    const database = `openclaw_cs_grants_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-    const databaseCommand = (sql, target = "postgres") =>
-      runCommand(fixture, "docker", [
-        ...fixture.composeArgs,
-        "psql",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "postgres",
-        "-d",
-        target,
-        "-c",
-        sql,
-      ]);
-    let pool;
-    context.after(async () => {
-      try {
-        await pool?.end();
-      } finally {
-        await databaseCommand(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-      }
-    });
-    await databaseCommand(`CREATE DATABASE ${database}`);
-    await databaseCommand(
-      `GRANT CREATE ON DATABASE ${database} TO occ_migrator; CREATE SCHEMA occ AUTHORIZATION occ_migrator; CREATE SCHEMA drizzle AUTHORIZATION occ_migrator; REVOKE CREATE ON SCHEMA public FROM PUBLIC;`,
-      database,
-    );
-    const migrationUrl = new URL(fixture.migrationUrl);
-    migrationUrl.pathname = `/${database}`;
-    pool = new pg.Pool({ connectionString: migrationUrl.toString(), max: 1 });
-    const migration = "0048_administrator_credential_source_grants.sql";
-    const priorMigrations = (await readdir(migrationsDirectory))
-      .filter((name) => /^\d{4}_.+\.sql$/.test(name) && name < migration)
-      .sort();
-    assert.equal(priorMigrations.at(-1), "0047_provisioning_configuration_release.sql");
-    for (const name of priorMigrations) {
-      await pool.query(await readFile(join(migrationsDirectory, name), "utf8"));
-    }
-
     // Freeze the historical seeds: future seed edits must not alter this upgrade fixture.
     const permissions = (entries) =>
       entries.flatMap(([resourceKind, actions]) =>
@@ -8397,17 +8307,7 @@ test(
     const currentGrants = permissions([
       ["credential_source", ["create", "read", "update", "delete", "operate"]],
     ]);
-    const installationId = `ins_${randomUUID()}`;
-    const namespaceId = `ns_${randomUUID()}`;
-    await pool.query("INSERT INTO occ.installation VALUES ($1, 'Upgrade', now())", [
-      installationId,
-    ]);
-    await pool.query(
-      "INSERT INTO occ.namespaces (id, name, status, created_at) VALUES ($1, 'Upgrade', 'ready', now())",
-      [namespaceId],
-    );
-    await assertAdministratorGrantUpgrade(pool, migrationsDirectory, migration, {
-      namespaceId,
+    await assertAdministratorGrantUpgrade(context, historicalMigrationDependencies, {
       presetSeed,
       releaseSeed,
       currentGrants,
