@@ -13,7 +13,6 @@ import {
   CREDENTIAL_SOURCE_ID_PATTERN,
   NAME_MAX_CHARACTERS,
   PLAIN_TEXT_PATTERN,
-  SECRET_ID_PATTERN,
   UUID_V4,
 } from "./plain-text.ts";
 
@@ -39,7 +38,6 @@ export const ModelProviderId = Type.String({
 });
 export const ConfigurationId = Type.String({ pattern: `^cfg_${UUID_V4}$` });
 export const ServiceAccountId = Type.String({ pattern: `^sa_${UUID_V4}$` });
-export const SecretId = Type.String({ pattern: SECRET_ID_PATTERN });
 export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
 export const CredentialSourceId = Type.String({ pattern: CREDENTIAL_SOURCE_ID_PATTERN });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
@@ -210,11 +208,6 @@ export const ServiceAccountParams = Type.Object(
   { additionalProperties: false },
 );
 
-export const SecretParams = Type.Object(
-  { namespaceId: NamespaceId, secretId: SecretId },
-  { additionalProperties: false },
-);
-
 export const CredentialSourceParams = Type.Object(
   { namespaceId: NamespaceId, credentialSourceId: CredentialSourceId },
   { additionalProperties: false },
@@ -377,15 +370,6 @@ export const ConfigurationValues = Type.Object(
   },
 );
 
-export const SecretReference = Type.Object(
-  { kind: Type.Literal("secret"), namespaceId: NamespaceId, id: SecretId },
-  {
-    additionalProperties: false,
-    description:
-      'Exact OCC Secret reference. Shape: `{ "kind": "secret", "namespaceId": "ns_...", "id": "sec_..." }`.',
-  },
-);
-
 export const HarnessAuthBindingSchema = Type.Union([
   Type.Object({ method: Type.Literal("runtime") }, { additionalProperties: false }),
   Type.Object(
@@ -498,16 +482,6 @@ export const SecretValue = Type.String({
     "Protected Secret value. It must be nonempty UTF-8 without NUL; OCC accepts at most 65,536 UTF-8 bytes and still enforces the route request body limit.",
 });
 
-export const CreateSecretBody = Type.Object(
-  { name: Name, value: SecretValue },
-  { additionalProperties: false },
-);
-
-export const UpdateSecretBody = Type.Object(
-  { value: SecretValue },
-  { additionalProperties: false },
-);
-
 export const AgentRuntimeCredentialsBody = Type.Object({}, { additionalProperties: false });
 
 export const DiscoverAgentModelsBody = Type.Object(
@@ -611,7 +585,6 @@ export const ResourceKindSchema = Type.Union([
   Type.Literal("configuration"),
   Type.Literal("preset"),
   Type.Literal("service_account"),
-  Type.Literal("secret"),
   Type.Literal("agent"),
   Type.Literal("agent_revision"),
   Type.Literal("credential_source"),
@@ -626,7 +599,6 @@ export const NamespacePolicyResourceKindSchema = Type.Union([
   Type.Literal("credential_source"),
   Type.Literal("sandbox_policy"),
   Type.Literal("preset"),
-  Type.Literal("secret"),
   Type.Literal("service_account"),
 ]);
 
@@ -1270,7 +1242,6 @@ export type InstallationId = Type.Static<typeof InstallationId>;
 export type NamespaceId = Type.Static<typeof NamespaceId>;
 export type ConfigurationId = Type.Static<typeof ConfigurationId>;
 export type ServiceAccountId = Type.Static<typeof ServiceAccountId>;
-export type SecretId = Type.Static<typeof SecretId>;
 export type IAMRoleId = Type.Static<typeof IAMRoleId>;
 export type IAMAccessBindingId = Type.Static<typeof IAMAccessBindingId>;
 export type IAMServicePrincipalId = Type.Static<typeof IAMServicePrincipalId>;
@@ -1291,7 +1262,6 @@ export type EmptyQuery = Type.Static<typeof EmptyQuery>;
 export type NamespaceParams = Type.Static<typeof NamespaceParams>;
 export type ConfigurationParams = Type.Static<typeof ConfigurationParams>;
 export type ServiceAccountParams = Type.Static<typeof ServiceAccountParams>;
-export type SecretParams = Type.Static<typeof SecretParams>;
 export type IAMRoleParams = Type.Static<typeof IAMRoleParams>;
 export type IAMAccessBindingParams = Type.Static<typeof IAMAccessBindingParams>;
 export type IAMServicePrincipalParams = Type.Static<typeof IAMServicePrincipalParams>;
@@ -1308,8 +1278,6 @@ export type CreateIAMRoleBody = Type.Static<typeof CreateIAMRoleBody>;
 export type CreateIAMAccessBindingBody = Type.Static<typeof CreateIAMAccessBindingBody>;
 export type CreateIAMServicePrincipalBody = Type.Static<typeof CreateIAMServicePrincipalBody>;
 export type ConfigurationValues = Type.Static<typeof ConfigurationValues>;
-export type CreateSecretBody = Type.Static<typeof CreateSecretBody>;
-export type UpdateSecretBody = Type.Static<typeof UpdateSecretBody>;
 export type CreateConfigurationBody = Type.Static<typeof CreateConfigurationBody>;
 export type UpdateConfigurationBody = Type.Static<typeof UpdateConfigurationBody>;
 export type CreateServiceAccountBody = Type.Static<typeof CreateServiceAccountBody>;

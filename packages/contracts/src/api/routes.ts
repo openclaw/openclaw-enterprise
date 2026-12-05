@@ -94,7 +94,6 @@ import {
   CreateNamespaceBody,
   ProvisionAgentBody,
   ValidateAgentCreateBody,
-  CreateSecretBody,
   AgentCredentialSourceParams,
   CredentialSourceParams,
   CreateServiceAccountBody,
@@ -110,12 +109,10 @@ import {
   NamedResourceBody,
   NamespaceParams,
   RevisionParams,
-  SecretParams,
   ServiceAccountDeleteQuery,
   ServiceAccountParams,
   UpdateAgentBody,
   UpdateConfigurationBody,
-  UpdateSecretBody,
   UpdateWorkspaceFileBody,
   WorkspaceFileParams,
 } from "./common.ts";
@@ -144,10 +141,8 @@ import {
   AgentRuntimeImagesResponse,
   AgentHarnessStatusResponse,
   AgentCallerPermissionsResponse,
-  AgentSecretPermissionsResponse,
   NamespaceAgentCapabilitiesResponse,
   NamespaceCallerPermissionsResponse,
-  NamespaceSecretPermissionsResponse,
   AgentResponse,
   AgentReadResponse,
   AgentRevisionListResponse,
@@ -167,8 +162,6 @@ import {
   BackendListResponse,
   ObservabilityResponse,
   RepositoryOptionListResponse,
-  SecretDetailResponse,
-  SecretListResponse,
   CredentialSourceListResponse,
   CredentialWithdrawalResponse,
   ServiceAccountListResponse,
@@ -179,7 +172,6 @@ import {
 } from "./resources.ts";
 
 const ErrorResponseRef = Type.Ref("ErrorResponse");
-const SecretResponseRef = Type.Ref("SecretResponse");
 const CredentialSourceResponseRef = Type.Ref("CredentialSourceResponse");
 
 const readErrors = {
@@ -957,23 +949,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "getNamespaceSecretPermissions",
-    method: "GET",
-    path: "/namespaces/:namespaceId/permissions/secrets",
-    action: "openclaw.namespaces.permissions.read",
-    iamAction: "read",
-    resourceKind: "namespace",
-    authorizationTarget: "namespace",
-    summary:
-      "Report the readable Secrets that the caller may not bind to a new Agent, not authorization for a later operation",
-    tags: ["Namespaces"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      response: { 200: NamespaceSecretPermissionsResponse, ...readErrors },
-    },
-  },
-  {
     operationId: "deleteNamespace",
     method: "DELETE",
     path: "/namespaces/:namespaceId",
@@ -1231,88 +1206,6 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: ConfigurationParams,
-      response: { 204: Type.Null(), ...mutationErrors },
-    },
-  },
-  {
-    operationId: "createSecret",
-    method: "POST",
-    path: "/namespaces/:namespaceId/secrets",
-    action: "openclaw.secrets.create",
-    iamAction: "create",
-    resourceKind: "secret",
-    authorizationTarget: "namespace_collection",
-    summary: "Create exact Namespace-owned Secret material and return metadata only",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      body: CreateSecretBody,
-      response: { 201: SecretResponseRef, ...createErrors },
-    },
-  },
-  {
-    operationId: "listSecrets",
-    method: "GET",
-    path: "/namespaces/:namespaceId/secrets",
-    action: "openclaw.secrets.read",
-    iamAction: "read",
-    resourceKind: "secret",
-    authorizationTarget: "namespace_and_secret_candidates",
-    summary: "List readable Namespace-owned Secret metadata without revealing material",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: NamespaceParams,
-      response: { 200: SecretListResponse, ...readErrors },
-    },
-  },
-  {
-    operationId: "getSecret",
-    method: "GET",
-    path: "/namespaces/:namespaceId/secrets/:secretId",
-    action: "openclaw.secrets.read",
-    iamAction: "read",
-    resourceKind: "secret",
-    authorizationTarget: "secret",
-    summary: "Get exact Namespace-owned Secret metadata and its readable consumers",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: SecretParams,
-      response: { 200: SecretDetailResponse, ...readErrors },
-    },
-  },
-  {
-    operationId: "updateSecret",
-    method: "PATCH",
-    path: "/namespaces/:namespaceId/secrets/:secretId",
-    action: "openclaw.secrets.update",
-    iamAction: "update",
-    resourceKind: "secret",
-    authorizationTarget: "secret",
-    summary: "Replace exact Namespace-owned Secret material and return stable metadata",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: SecretParams,
-      body: UpdateSecretBody,
-      response: { 200: SecretResponseRef, ...createErrors },
-    },
-  },
-  {
-    operationId: "deleteSecret",
-    method: "DELETE",
-    path: "/namespaces/:namespaceId/secrets/:secretId",
-    action: "openclaw.secrets.delete",
-    iamAction: "delete",
-    resourceKind: "secret",
-    authorizationTarget: "secret",
-    summary: "Delete exact unbound Namespace-owned Secret material",
-    tags: ["Secrets"],
-    schema: {
-      querystring: EmptyQuery,
-      params: SecretParams,
       response: { 204: Type.Null(), ...mutationErrors },
     },
   },
@@ -1765,7 +1658,7 @@ export const occApiRoutes = [
     resourceKind: "agent",
     authorizationTarget: "agent",
     summary:
-      "List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Secret or Source with the corresponding caller and Agent operate grants",
+      "List or search plugins for an active Agent; caller needs Agent read/update. Hosted discovery uses the Agent's bound Source with the corresponding caller and Agent operate grants",
     tags: ["Agents"],
     schema: {
       querystring: EmptyQuery,
@@ -2325,7 +2218,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: AgentProvisioningParams,
-      // A failed plan whose Secret or ServiceAccount was deleted, or whose Harness
+      // A failed plan whose Source or ServiceAccount was deleted, or whose Harness
       // authentication no longer fits, is a conflict naming the cause.
       response: { 200: AgentProvisioningStatusResponse, ...readErrors, 409: ErrorResponseRef },
     },
@@ -2425,23 +2318,6 @@ export const occApiRoutes = [
       querystring: EmptyQuery,
       params: AgentParams,
       response: { 200: AgentCallerPermissionsResponse, ...readErrors },
-    },
-  },
-  {
-    operationId: "getAgentSecretPermissions",
-    method: "GET",
-    path: "/namespaces/:namespaceId/agents/:agentId/permissions/secrets",
-    action: "openclaw.agents.permissions.read",
-    iamAction: "read",
-    resourceKind: "agent",
-    authorizationTarget: "agent",
-    summary:
-      "Report the readable Secrets that the caller may not bind to a readable Agent, not authorization for a later operation",
-    tags: ["Agents"],
-    schema: {
-      querystring: EmptyQuery,
-      params: AgentParams,
-      response: { 200: AgentSecretPermissionsResponse, ...readErrors },
     },
   },
   {

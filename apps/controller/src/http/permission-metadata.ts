@@ -9,7 +9,6 @@ export interface RequiredPermission {
     | "associated_service_account"
     | "existing_namespace"
     | "directory_lookup"
-    | "selected_secret"
     | "iam_binding_target"
     | "provisioning_work"
     | "gateway_managed_mode_disabled"
@@ -46,7 +45,6 @@ const IAM_BINDING_TARGETS: readonly ResourceKind[] = [
   "credential_source",
   "namespace",
   "preset",
-  "secret",
   "service_account",
 ];
 
@@ -107,18 +105,14 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     case "discoverAgentPlugins":
       return [
         primary("namespace"),
-        requirement("operate", "secret", "request_body", "selected_secret"),
         requirement("operate", "credential_source", "request_body", "selected_plugin_source"),
         requirement("read", "credential_source", "each_returned", "plugin_source_choices"),
       ];
     case "discoverAgentPluginDetails":
       return [
         primary("namespace"),
-        requirement("operate", "secret", "request_body", "selected_secret"),
         requirement("operate", "credential_source", "request_body", "selected_plugin_source"),
       ];
-    case "createSecret":
-      return [primary("namespace")];
     case "lookupChannelDirectory":
       return [
         requirement("operate", "credential_source", "request_body", "directory_lookup"),
@@ -176,14 +170,12 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [
         primary(),
         requirement("read", "agent"),
-        requirement("operate", "secret", "requested", "authenticated_plugin_discovery"),
         requirement("operate", "credential_source", "requested", "authenticated_plugin_discovery"),
       ];
     case "discoverSavedAgentPluginDetails":
       return [
         primary(),
         requirement("read", "agent"),
-        requirement("operate", "secret", "requested", "authenticated_plugin_discovery"),
         requirement("operate", "credential_source", "requested", "authenticated_plugin_discovery"),
         requirement("operate", "credential_source", "request_body", "managed_plugin_discovery"),
       ];
@@ -319,7 +311,6 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [primary("each_returned")];
     case "namespace_and_agent_candidates":
     case "namespace_and_service_account_candidates":
-    case "namespace_and_secret_candidates":
     case "namespace_and_preset_candidates":
     case "namespace_and_credential_source_candidates":
       return [requirement("read", "namespace"), primary("each_returned")];
@@ -354,7 +345,6 @@ function permissionDescription(
     configuration: "Configuration",
     preset: "Preset",
     service_account: "ServiceAccount",
-    secret: "Secret",
     agent: "Agent",
     agent_revision: "Agent revision",
     credential_source: "CredentialSource",
@@ -396,9 +386,6 @@ function permissionDescription(
       }
       if (condition === "github_app_source_missing") {
         return `Requires ${action} permission on the ${name} collection when deployment needs to create a GitHub App Source.`;
-      }
-      if (condition === "selected_secret") {
-        return `Requires ${action} permission on the exact same-Namespace ${name} when a Secret reference is supplied.`;
       }
       if (condition === "bound_credential_source") {
         if (operationId === "createConfiguration") {
