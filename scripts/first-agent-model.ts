@@ -44,17 +44,30 @@ type RecordSelection = {
   controlUi: boolean;
 };
 
-/**
- * The saved record of a repeated first-agent run, checked against this run's selection.
- * A saved record this helper cannot read (not version 3, or version 3 without
- * authMethod) is unsupported. Do not infer that it is older, and do not treat
- * choosing a new Agent name as the way to recover the existing Agent. Still
- * refuse it instead of claiming the selection differs (finding 1756) or that a
- * PAT needs OpenShell (finding 1798).
- */
+// Version 4 exists only while a model key replacement needs confirmation.
+export const FIRST_AGENT_REPLACING_KEY_VERSION = 4;
+
+// Older helpers must refuse a known create conflict even when the peer's bindings match.
+export const FIRST_AGENT_CREATE_CONFLICT_VERSION = 5;
+
+// Check the saved record before allowing a repeat run to change its resources.
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
   const saved = optionalFields(existing);
-  if (saved?.version !== 3 || saved.authMethod === undefined) {
+  if (
+    saved?.version === FIRST_AGENT_CREATE_CONFLICT_VERSION &&
+    saved.agentCreateConflict === true
+  ) {
+    throw new Error(
+      "First Agent could not create this Agent because the name was taken. Keep the record and choose a different name, or manage the existing Agent through OCC.",
+    );
+  }
+  if (
+    !saved ||
+    saved.authMethod === undefined ||
+    (saved.version !== 3 &&
+      (saved.version !== FIRST_AGENT_REPLACING_KEY_VERSION ||
+        saved.pendingKeyReplacement === undefined))
+  ) {
     throw new Error(
       "This Agent name has a saved record this helper does not recognize. The recorded resources were not changed. To keep using that Agent, recover the record with a helper that understands it. Choosing a new Agent name starts a different Agent.",
     );

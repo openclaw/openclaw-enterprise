@@ -140,42 +140,45 @@ execution topology.
 `internal/occdev/kubernetes.go:openShellInstallationConfiguration`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
-The [tool](../../scripts/first-agent.ts) needs this checkout's v3 Kubernetes
-state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
-OCC endpoint. Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell requires
+[First Agent](../../scripts/first-agent.ts) reads this checkout's v3 Kubernetes
+state and marker, HTTPS Console origin and port, Agent domain, and loopback OCC endpoint.
+Embedded OpenClaw uses `sandboxDriver: "none"`. OpenShell requires
 `--harness codex` and alone supports `--control-ui`.
 `loadLocalInstallation` clears inherited Docker TLS settings. Compose uses the
-recorded engine socket to find the controller port and run psql. k3d reads the
-saved API port and runs psql through `kubectl`.
-First Agent verifies Installation ID, reads the service-key file's `data.key`,
-and creates Configuration and Agent through OCC. `OPENCLAW_FIRST_AGENT_MODEL`
-selects the initial authorized plain model ID (default `openai/gpt-6-astra`).
-Reruns reject conflicting model choices.
+recorded engine socket for controller port and psql. k3d uses its saved port and
+`kubectl`. The helper checks Installation ID and reads the service key's
+`data.key` before provisioning through OCC. `OPENCLAW_FIRST_AGENT_MODEL` sets
+the initial authorized plain model ID (default `openai/gpt-6-astra`) and retries
+reject conflicts.
 
-Without OpenShell, enroll only on PostgreSQL lookup result `[]`. If output is
-missing or invalid, check Local Setup and retry the same name. A malformed saved
-Secret ID blocks lookup and `--replace-key`. Keep the record. In the same
-Installation, run `occ namespace list` to find the default Namespace. Check the
-name with `occ --namespace <namespace-id> secret list`.
-OCC audits authenticated writes. Reruns reuse exact `secret:operate` bindings to
-the Agent's `servicePrincipalId` after rechecking permissions, including Roles
-left by failed bindings.
+Without OpenShell, only PostgreSQL result `[]` permits enrollment.
+If output is missing or invalid, check Local Setup and retry the same name. A malformed saved
+Secret ID blocks lookup and replacement. Keep the record and find the Namespace
+and Secret with `occ namespace list` and `occ --namespace <namespace-id> secret list`
+in that Installation. OCC audits writes. Retries recheck and reuse exact
+`secret:operate` grants to the Agent service principal, including Roles left by
+failed bindings.
 
-OpenShell registers static TokenService Sources (preset `openai` or `codex-pat`)
-and grants exact `credential_source:operate`. `--replace-key` PATCHes the Source.
-TokenService commits and notifies Credential Proxy. Without OpenShell,
-replacement updates the Namespace Secret. Reruns preserve Harness and Sandbox Driver.
-`scripts/first-agent.ts:withRecord` uses a PID lock and atomically writes the record
-at `0600` regardless of umask. Only a missing file starts a new record.
-Unrecognized records stay intact. Existing locks stop record access and provisioning.
-The helper leaves other invocations' locks untouched. Only exclusive creation
-registers cleanup, including on initialization failure. A release failure prints
-the lock path, sets a failing exit status, and preserves the original error.
-A crash can require [inspected recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
-The helper closes the temporary record before renaming. Failed temporary output
-is removed while the previous record stays intact.
+OpenShell grants `credential_source:operate` on a static TokenService Source
+(`openai` or `codex-pat`). TokenService notifies Credential Proxy after replacement.
+Without OpenShell, replacement updates the Namespace Secret. Retries preserve
+Harness and Sandbox Driver.
 
-The tool provisions runtime credentials and requests deployment through OCC.
+Before PATCH, `--replace-key` saves the Agent ID, creating a stopped Agent if
+needed. A confirmed create conflict requires a different name. The helper saves
+replacement intent in v4 without the key. Helpers that only understand v3
+refuse v4. An unconfirmed PATCH requires
+[explicit replacement](../guides/operate/local-setup-troubleshooting.md#first-agent-cannot-confirm-a-key-replacement).
+After acknowledgement it reads the newest revision and saves v3, so a retry
+can recover a lost Deploy reply.
+
+`withRecord` uses a PID lock and atomic `0600` writes regardless of umask.
+Only a missing file starts a record. Existing locks stop provisioning. Unrecognized
+records or failed writes preserve old bytes. The lock creator alone handles
+cleanup, even after initialization failure. Release failure reports the path,
+fails the command, and preserves earlier errors. See
+[inspected recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
+
 Reruns follow newer revisions after drift checks. A stopped Agent fails immediately
 with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
 `/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
@@ -320,6 +323,7 @@ stop the workloads or revoke the credential at its issuer.
 ## Changelog
 
 - 2026-12-04 20:12: Shorten the entry points and First Agent recovery steps. (authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e - f6441bcd10f3694b9aa1d727827fd915a02d315b)
+- 2026-12-04 18:34: Record pending model key replacement before PATCH. (authoring-run/659e87c3-d8c3-40e6-a97b-6d2a3d0df2f4 - ae00f5cb00cf7172c75e178a72ecc47340bb4e87)
 - 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)
 - 2026-12-04 16:03: Require complete Secret lookup output. (authoring-run/866a3d2c-4c32-4ee1-be05-d2dcac5dae96 - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
