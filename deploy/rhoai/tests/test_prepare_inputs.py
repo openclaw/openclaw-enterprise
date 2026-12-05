@@ -584,8 +584,8 @@ class PrepareInputsTests(unittest.TestCase):
             "yq", "-i",
             '.gatewayRouting.enabled = true | '
             '.gatewayRouting.gatewayClassName = "eg" | '
-            '.gatewayRouting.apiKeySecretName = "occ-private-gateway-key" | '
-            '.gatewayRouting.hostname = '
+            '.gatewayRouting.private.apiKeySecretName = "occ-private-gateway-key" | '
+            '.gatewayRouting.private.hostname = '
             '"occ-gateway-000000000000.envoy-gateway-system.svc.cluster.local"',
             str(routing_values),
         )
@@ -662,15 +662,17 @@ class PrepareInputsTests(unittest.TestCase):
             [{"from": [static_peer],
               "ports": [{"protocol": "TCP", "port": 10443}]}],
         )
-        # The static port tracks the chart's HTTPS target port. The prepared
-        # values do not override it, so the chart default applies.
+        # The static port tracks the chart's private Envoy HTTPS listener. The
+        # prepared values do not override it, so the chart default applies, and
+        # Envoy adds 10000 to listener ports below 1024.
         chart_defaults = self.yaml_document(
             REPOSITORY / "deploy/helm/openclaw-enterprise/values.yaml"
         )["gatewayRouting"]
         overrides = self.yaml_document(routing_values)["gatewayRouting"]
-        target_port = overrides.get(
-            "envoyHttpsTargetPort", chart_defaults["envoyHttpsTargetPort"]
+        listener_port = overrides.get("private", {}).get(
+            "listenerPort", chart_defaults["private"]["listenerPort"]
         )
+        target_port = listener_port + 10000 if listener_port < 1024 else listener_port
         self.assertEqual(target_port, 10443)
         self.assertEqual(
             supervisor_rule["ports"],

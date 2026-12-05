@@ -9,7 +9,7 @@
 # Gateway name requires updating this selector.
 # TODO: replace this duplicated Envoy podSelector with the upstream chart knob
 # for a values-configurable supervisor ingress peer on
-# gatewayRouting.envoyHttpsTargetPort, then delete this policy.
+# gatewayRouting.private.listenerPort, then delete this policy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

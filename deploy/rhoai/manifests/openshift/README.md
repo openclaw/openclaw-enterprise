@@ -127,8 +127,8 @@ export ENVOY_SERVICE="occ-gateway-$(printf '%s' 'openclaw-system/oce-agent-gatew
 export PRIVATE_GATEWAY_HOST="$ENVOY_SERVICE.envoy-gateway-system.svc.$CLUSTER_DNS_DOMAIN"
 yq -i '.gatewayRouting.enabled = true |
   .gatewayRouting.gatewayClassName = "eg" |
-  .gatewayRouting.apiKeySecretName = "occ-private-gateway-key" |
-  .gatewayRouting.hostname = strenv(PRIVATE_GATEWAY_HOST)' \
+  .gatewayRouting.private.apiKeySecretName = "occ-private-gateway-key" |
+  .gatewayRouting.private.hostname = strenv(PRIVATE_GATEWAY_HOST)' \
   "$OCC_INPUT_DIRECTORY/values.yaml"
 helm upgrade --install oce "$OCE_CHECKOUT/deploy/helm/openclaw-enterprise" \
   --namespace openclaw-system -f "$OCC_INPUT_DIRECTORY/values.yaml" \
