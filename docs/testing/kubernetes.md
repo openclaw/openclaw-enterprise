@@ -144,8 +144,26 @@ Preparation pins images against kubelet collection. To replace older environment
 or recover from failed preparation, delete the environment with
 `./scripts/k3d down --harness codex` (or `openclaw`), then prepare again.
 Default kubeconfig, context and unrelated resources stay intact.
-`OCC_K3D_CONTAINER_ENGINE` selects `docker`/`podman`; `OCC_K3D_STATE_DIR` selects its directory.
+`OCC_K3D_CONTAINER_ENGINE` selects `docker`, `podman`, or `podman-rootful`;
+`OCC_K3D_STATE_DIR` selects its directory.
 See [local k3d image upgrades](../guides/deploy/local-k3d-image-upgrade.md).
+
+For rootful Lima on macOS (use a distinct `OCC_K3D_STATE_DIR` per Harness):
+
+```sh
+socket=$(limactl list podman-rootful --format '{{.Dir}}/sock/podman.sock')
+if [ "${socket#/}" != "$socket" ] && [ -S "$socket" ]; then
+  unset CONTAINER_CONNECTION DOCKER_HOST OCC_K3D_PODMAN_SOCKET
+  export OCC_K3D_CONTAINER_ENGINE=podman CONTAINER_HOST="unix://$socket"
+  export OCC_K3D_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-enterprise/k3d-lima-podman-rootful-codex"
+  ./scripts/k3d info
+else
+  printf '%s\n' 'Missing podman-rootful Lima socket.' >&2
+  false
+fi
+```
+
+See [sockets and cleanup](../flows/local-k3d-launcher.md#1-select-the-engine).
 
 ### Run the real-runtime suite directly
 
