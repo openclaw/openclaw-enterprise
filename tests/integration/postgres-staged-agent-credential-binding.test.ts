@@ -4047,23 +4047,27 @@ test(
       },
     );
 
-    await t.test(
-      "the ARM64 receiver delivers the selected model only with development enabled",
-      async (subtest) => {
-        const config = stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" });
-        const normal = await mountStockBox(subtest, config);
+    for (const stockLauncher of [false, true]) {
+      const recipient = stockLauncher ? "stock interceptor" : "ARM64 receiver";
+      const scenario = stockLauncher
+        ? "the stock interceptor receives the selected model with development off"
+        : "the ARM64 receiver delivers the selected model only with development enabled";
+      await t.test(scenario, async (subtest) => {
+        const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
+        let box = await mountStockBox(subtest, config);
         const secret = randomUUID();
-        const model = await createStaticSource("Receiver model", { secret }, normal.app);
+        const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
         const target = await createDedicatedAgent(
-          "Receiver Codex",
+          `${recipient} Codex`,
           { configurationId: codexConfiguration.id, sourceId: model.id },
-          normal.app,
+          box.app,
         );
-        const refusal = await assertRefusedBoxDeploy(target, normal.app, model.id);
-        assert.match(refusal.message, /occ\.development/);
-
-        const development = { ...config, occ: { ...config.occ, development: true } };
-        const box = await mountStockBox(subtest, development);
+        if (!stockLauncher) {
+          const refusal = await assertRefusedBoxDeploy(target, box.app, model.id);
+          assert.match(refusal.message, /occ\.development/);
+          const development = { ...config, occ: { ...config.occ, development: true } };
+          box = await mountStockBox(subtest, development);
+        }
         const path = `${base}/agents/${target.id}`;
         const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
         const revision = await state.read((view) =>
@@ -4081,25 +4085,37 @@ test(
           core,
         });
         await withWorker(box.drivers, async () => {
-          const deployment = await waitFor("the receiver Deployment", () =>
+          const deployment = await waitFor("the Box Deployment", () =>
             harness.getObject<V1Deployment>("Deployment", harness.harnessName),
           );
-          const projection = deployment.spec?.template.spec?.volumes?.find(({ secret }) =>
-            secret?.items?.some(({ key }) => key === "OPENAI_API_KEY"),
-          )?.secret;
-          assert.ok(projection?.secretName);
-          const copy = harness.getObject<V1Secret>("Secret", projection.secretName);
+          const pod = deployment.spec?.template.spec;
+          let copyName: string | undefined;
+          let key = "OPENAI_API_KEY";
+          if (stockLauncher) {
+            const projection = pod?.containers
+              .find(({ name }) => name === "box-workload")
+              ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")?.valueFrom?.secretKeyRef;
+            assert.ok(projection);
+            copyName = projection.name;
+            key = projection.key;
+          } else {
+            copyName = pod?.volumes?.find(({ secret }) =>
+              secret?.items?.some((item) => item.key === key),
+            )?.secret?.secretName;
+          }
+          assert.ok(copyName);
+          const copy = harness.getObject<V1Secret>("Secret", copyName);
           assert.ok(
-            copy?.data?.OPENAI_API_KEY === Buffer.from(secret).toString("base64"),
-            "the receiver must get the selected Source value",
+            copy?.data?.[key] === Buffer.from(secret).toString("base64"),
+            `the ${recipient} must get the selected Source value`,
           );
           await request("POST", `${path}/stop`, undefined, 202, box.app);
           const stopped = await waitForStopWork(target.id);
           assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
-          assert.equal(harness.hasObject("Secret", projection.secretName), false);
+          assert.equal(harness.hasObject("Secret", copyName), false);
         });
-      },
-    );
+      });
+    }
 
     await t.test(
       "AMD64 rejects a Strands Box installation without the stock launcher",

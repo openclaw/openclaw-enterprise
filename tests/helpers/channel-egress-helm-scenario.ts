@@ -255,6 +255,8 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     codexImage: harness,
     codexSeccompProfile: profile,
     cluster: `channel-proof-${suffix}`,
+    // Only the current setup uses the development setting for direct model delivery.
+    development: !upgrade,
   });
   if (!upgrade) {
     Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
