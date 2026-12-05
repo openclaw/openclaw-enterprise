@@ -15,6 +15,7 @@ import {
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { prepareOpenShellClusterBootstrap } from "./openshell.ts";
 import { commandAvailable, execFile, type PreparationChild } from "./prepare-command.ts";
+import { effectiveLaneEnv } from "./prepare-inputs.ts";
 import { ownedName } from "./resource-names.ts";
 
 export interface PreparationResource {
@@ -217,7 +218,9 @@ export function createK3dPreparation({
       ],
       // A digest-pinned image bypasses k3d's online release-channel lookup. The
       // running API server must still satisfy the ordinary Kubernetes 1.35 gate.
-      ...(!openShell ? { nodeImage: process.env.OPENCLAW_CI_K3S_IMAGE || defaultK3sImage } : {}),
+      ...(!openShell
+        ? { nodeImage: effectiveLaneEnv(state.lane).OPENCLAW_CI_K3S_IMAGE || defaultK3sImage }
+        : {}),
       // Recorded so gateway routing can refuse a cluster created without Traefik.
       ...(lanesWithoutK3sAddons.has(state.lane) ? { disabledK3sAddons } : {}),
     });

@@ -8,6 +8,7 @@
 - [Workload identity](#workload-identity)
 - [Runtime](#runtime)
 - [Private routing](#private-routing)
+- [Guarded stock Box tenant](#guarded-stock-box-tenant)
 - [Experimental execution cluster](#experimental-execution-cluster)
 - [Example](#example)
 
@@ -190,6 +191,46 @@ for deployment and authentication requirements.
 | `gatewayRouting.public`               | object  | Optional               | Omit for private access alone.                                                                                                                                      |
 | `gatewayRouting.public.domains`       | array   | Required with `public` | Use `[]` for private access alone. See [domain rules](../../gateway-routing.md#public-domains).                                                                     |
 | `gatewayRouting.public.externalPort`  | integer | Optional               | Advertised public HTTPS port, `1`–`65535`. Defaults to `443`.                                                                                                       |
+
+## Guarded stock Box tenant
+
+The optional `stockTenantAdmission` setting applies to one existing,
+OCE-managed Namespace with a stock Box launcher on Kubernetes 1.36. Use the
+bundled Kubernetes Compute, Configuration, and Secret Drivers with identical
+cluster authentication. Use the canonical managed Namespace name and the live
+UID. Select the same name in the Sandbox Driver's
+`kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
+routing. Adopted and preprovisioned Namespaces are ineligible.
+
+```yaml
+stockTenantAdmission:
+  namespaceId: ns_01234567-89ab-4cde-8f01-23456789abcd
+  namespaceName: <canonical Kubernetes Namespace name>
+  namespaceUid: <live Kubernetes Namespace UID>
+  policyVersion: v1.36
+```
+
+Create the Namespace with ordinary Restricted enforcement. Before switching
+enforcement, verify the protected Deny policies and workload-writer permissions
+in the [guarded stock Box RFC](https://github.com/openclaw/openclaw-enterprise/pull/8106).
+They must protect every Pod for the full Baseline interval. Restricted audit and
+warn report violations.
+
+Stop the API, workers, and any older OCE writer that can reconcile this
+Namespace before changing the labels. Set `enforce` to `baseline`, keep
+`audit` and `warn` at `restricted`, and set all three mode-version labels to
+`v1.36`. Verify the six labels, the live UID, and the guard before starting
+the bound API and workers. Compute checks policy and ownership before preparing
+the tenant, and leaves the Namespace metadata to the operator. A missing,
+replaced, or changed Namespace blocks access. Other managed Namespaces use
+Restricted enforcement.
+
+To remove the binding, stop the tenant's workloads and remove their material
+while the guard is active. Stop the API and workers, restore Restricted on the
+same UID, and verify enforcement before removing `stockTenantAdmission`.
+Restart the API and workers with the ordinary configuration. Namespace deletion
+is available after unbinding. Keep the guard active until you have prevented a
+return to Baseline.
 
 ## Experimental execution cluster
 
