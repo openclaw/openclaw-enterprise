@@ -259,12 +259,11 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     .digest("hex")
     .slice(0, 12);
   // The upgrade lane starts from a controller that predates Teams; only the fresh install
-  // exercises the Teams callback listener and Driver selection.
+  // exercises the Teams callback on the shared public listener and Driver selection.
   const channels = upgrade
     ? undefined
     : {
-        enabled: true,
-        hostname: "teams.oce.localhost",
+        domains: [{ hostname: "teams.oce.localhost", purpose: "channels" as const }],
         tlsSecretName: "teams-callback-tls",
         ingressPeers: [
           { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": namespace } } },
@@ -275,7 +274,6 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     gatewayNamespace: namespace,
     envoyNamespace,
     hostname: `occ-gateway-${routeHash}.${envoyNamespace}.svc`,
-    ...(channels === undefined ? {} : { channels: { hostname: channels.hostname } }),
   };
   const egress = {
     gatewayName: `channel-egress-${suffix}`,
@@ -359,7 +357,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       "-days",
       "1",
       "-subj",
-      `/CN=${channels.hostname}`,
+      `/CN=${channels.domains[0]!.hostname}`,
       "-keyout",
       callbackKey,
       "-out",
@@ -410,7 +408,10 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       envoyNamespace,
       ...(upgrade
         ? { apiKeySecretName: "private-gateway-key" }
-        : { private: { apiKeySecretName: "private-gateway-key" } }),
+        : {
+            private: { apiKeySecretName: "private-gateway-key" },
+            ...(channels === undefined ? {} : { public: channels }),
+          }),
     },
     run,
     kubernetes: kube,

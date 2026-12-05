@@ -89,9 +89,9 @@ obsolete browser results.
 
 ## Limits
 
-OCE supports Teams on Microsoft Public cloud with an app password. Kubernetes
-Compute checks these settings at Configuration save, deployment admission and
-preparation:
+OCE supports Teams on Microsoft Public cloud with an app password. The Driver's
+[callback declaration](channel.md#public-callbacks) checks these settings at
+Configuration save, deployment admission and preparation:
 
 - `channels.msteams.accounts` and `defaultAccount` must not be set. OCE serves
   one bot, configured on `channels.msteams`. The native runtime applies an
@@ -101,7 +101,20 @@ preparation:
 - `channels.msteams.legacyWebhook`, when set, must be `false`.
 - `channels.msteams.cloud`, when set, must be `Public`.
 - `channels.msteams.appId` and `tenantId` must be literal GUIDs, not `${VAR}`
-  references, because the Driver uses them as written.
+  references, because the Driver uses them as written. Deployment requires both.
+- `channels.msteams.authType`, when set, must be `secret`. `certificatePath`,
+  `useManagedIdentity` and `managedIdentityClientId` must not be set, because
+  OCC checks only the app password.
+- `channels.msteams.serviceUrl`, when set, must be on `smba.trafficmanager.net`.
+- `allowFrom`, `groupAllowFrom` and the Team and channel IDs under `teams` must
+  be literal IDs.
+- The Configuration's `env` must not set `MSTEAMS_AUTH_TYPE`, `MSTEAMS_APP_ID`,
+  `MSTEAMS_TENANT_ID` or the federated `MSTEAMS_*` names, which the native
+  plugin reads when a setting is absent.
+
+Kubernetes Compute also requires a Dedicated Agent, Gateway managed mode and a
+`channels` public domain, and refuses an overlapping native hook; see
+[public callbacks](channel.md#public-callbacks).
 
 Channel file downloads from the Team's SharePoint site are qualified with a
 site-scoped `Sites.Selected` read grant. OneDrive chat attachments, outgoing

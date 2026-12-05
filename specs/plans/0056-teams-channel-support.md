@@ -27,17 +27,16 @@ for regression verification.
 
 - **Runtime.** The runtime image bundles `msteams` and its locked dependencies
   with the same source assembly as Slack.
-- **Callback route.** Kubernetes Compute builds the Teams callback as one kind
-  of per-Agent gateway route, like the node and sandbox routes, on a separate
-  `channels` listener. The serving Deployment's `openclaw.dev/msteams-webhook`
-  annotation decides whether the route exists. See
-  [Teams callbacks](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks).
-  Startup and the upgrade check refuse a Compute callback hostname that differs
-  from the Helm `channels` listener.
-- **Teams settings.** Configuration content rules check the Teams settings at
-  save, deployment admission and preparation. The channel topology rule
-  requires the callback listener at admission and preparation; draft save stays
-  allowed. See the [Teams limits](../../docs/reference/drivers/teams-channel.md#limits).
+- **Callback route.** The Teams Channel Driver declares its callback with
+  `publicCallbackPath()`. Kubernetes Compute publishes the route on the shared
+  public listener, on the `channels` domain; see
+  [RFC-20261203-gateway-routing-domains](../rfcs/20261203-gateway-routing-domains.md)
+  and [Teams callbacks](../../docs/reference/drivers/kubernetes-compute/networking-and-isolation.md#teams-callbacks).
+- **Teams settings.** The Driver's callback method refuses the settings that
+  would move its handler or change how it authenticates, at Configuration save,
+  deployment admission and preparation. Deployment also requires managed mode
+  and the `channels` domain; draft save stays allowed. See the
+  [Teams limits](../../docs/reference/drivers/teams-channel.md#limits).
 - **Channel Driver.** OCC installs one Channel Driver per provider, as
   [RFC-20261120-channel-provider-drivers](../rfcs/20261120-channel-provider-drivers.md)
   defines and its [primary plan](20261120-channel-provider-drivers.md)
@@ -81,7 +80,7 @@ Storybook states need rebuilt screenshots and a short video.
 
 ## Open holds
 
-- Direct public Envoy ingress: a `channels` listener with public DNS and a
+- Direct public Envoy ingress: a `channels` domain with public DNS and a
   publicly trusted certificate, or an explicit reviewer decision that accepts
   the Dev Tunnel evidence below.
 - Cross-tenant tokens.

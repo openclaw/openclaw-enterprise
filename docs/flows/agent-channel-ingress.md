@@ -61,19 +61,21 @@ Connector token through the managed OCC listener. OCC refuses rejected or
 unavailable credentials and leaves the serving revision in place. Draft saves
 do not make the OAuth request.
 
-`apps/controller/src/drivers/compute/kubernetes/configuration-rules.ts:requireTeamsSettings`
-runs with the other Configuration content rules at Configuration save,
-deployment admission and preparation. It refuses a webhook path other than
-`/api/messages`, which is also the default, a legacy webhook listener, a cloud
-other than `Public`, and app or tenant IDs that are not literal GUIDs.
-`index.ts:enabledChannels` uses `enabledChannelProviders` and
-`requireChannelTopology` to require a Dedicated workload, managed egress and,
-for Teams, the public callback listener. Admission refuses these before the
-worker can stop a predecessor; draft saves may precede listener setup.
+`apps/controller/src/drivers/channel/teams.ts:publicCallbackPath` declares the
+Teams callback: the `/api/messages` handler on the Gateway's main port. It
+refuses native Teams accounts, a webhook path other than `/api/messages`, a
+legacy webhook listener, a cloud or service URL other than Public, federated
+authentication, and app or tenant IDs or access lists that are not literal.
+`apps/controller/src/drivers/compute/kubernetes/channel-callbacks.ts:resolveChannelCallbacks`
+calls it for each enabled provider at Configuration save, deployment admission
+and preparation, and refuses an overlapping native hook, included
+configuration and the debug command. `index.ts:enabledChannels` uses
+`enabledChannelProviders` and `requireChannelTopology` to require a Dedicated
+workload and managed egress. Admission also requires managed mode and a
+`channels` public domain, before the worker can stop a predecessor.
 `validateChannelSecretBindings` requires matching admitted Credential Source
 bindings. `deployment` projects the per-revision channel Secret only into the
-Gateway. For Teams, it sets the `openclaw.dev/msteams-webhook` annotation on the
-Gateway Deployment, which marks that Deployment as the callback owner.
+Gateway.
 `configuration-rules.ts:requireChannelProxyEnvironment` refuses Agent-authored
 proxy environment overrides. After the worker verifies the revision's Envoy
 binding, `deployment` sets `HTTPS_PROXY` and, for Teams, `NODE_USE_ENV_PROXY=1`
@@ -87,17 +89,15 @@ admitted CONNECT to it and the proxy performs the final-address check.
 
 ### 2. Reconcile the serving revision's callback
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts:reconcileGatewayRoute` reads the serving Deployment's revision annotations.
-For each public route kind (`node`, `sandbox` and `msteams`), `gatewayRoute`
-builds an HTTPRoute and a route-specific SecurityPolicy. The serving
-Deployment's Teams annotation, not a candidate's settings, decides whether the
-`msteams` route exists; it also needs `gatewayRouting.channels`.
-`gatewayRouteRules` attaches an exact POST rule to the **channels** listener
-and rewrites only that path to `/api/messages`. The SecurityPolicy replaces
-inherited OCE API-key authentication. `gatewayRouteHeaderFilter("channel")`
-preserves the Microsoft Authorization header and removes OCE identity, scopes,
-cookies, API keys and Tailscale headers. Other methods and paths have no
-callback route.
+After activation checks, `apps/controller/src/drivers/compute/kubernetes/index.ts`
+publishes one HTTPRoute for the Agent on the shared public listener, on the
+`channels` hostname, with a route-specific SecurityPolicy. Each rule matches an
+exact POST at the Agent and provider path and rewrites it to the path that the
+Driver declared. The SecurityPolicy replaces inherited OCE API-key
+authentication. The header filter keeps the Microsoft Authorization header and
+removes OCE identity, scopes, cookies, API keys and Tailscale headers. Other
+methods and paths have no callback route. See
+[callback ingress](../reference/drivers/channel.md#callback-ingress).
 
 ### 3. Authenticate and process the activity
 

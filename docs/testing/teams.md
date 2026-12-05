@@ -129,5 +129,5 @@ Microsoft request for successful delivery.
     destination check does not prove upload or sharing.
 
 Run the callback steps through a public hostname with a trusted certificate on
-the Envoy `channels` listener. A tunnel in front of Envoy proves callback
+the shared public Envoy listener. A tunnel in front of Envoy proves callback
 delivery, not direct public ingress.

@@ -18,19 +18,16 @@ ID, and client secret available; the client secret becomes a static
 [Credential Source](../../reference/credential-sources.md) in the Namespace.
 Install the Teams app in the personal or team scopes you intend to use.
 
-Configure a separate public HTTPS origin for callbacks, with a certificate that
-Microsoft trusts. Forward public TCP/443 to the **channels** listener only;
-the private gateway administrative listener must retain its private access.
-Set these Helm values, replacing the hostname, Secret, and ingress selectors:
+Configure a public HTTPS hostname for callbacks, with a certificate that
+Microsoft trusts. Add it to the shared public listener as a `channels` domain,
+and forward public TCP/443 to that listener only. Set these Helm values,
+replacing the hostname, Secret, and ingress selectors:
 
 ```yaml
 gatewayRouting:
   enabled: true
-  channels:
-    enabled: true
-    hostname: teams.example.com
-    tlsSecretName: teams-public-tls
-    listenerPort: 8444
+  public:
+    tlsSecretName: oce-public-tls
     ingressPeers:
       - namespaceSelector:
           matchLabels:
@@ -38,21 +35,25 @@ gatewayRouting:
         podSelector:
           matchLabels:
             app: public-ingress
+    domains:
+      - hostname: teams.example.com
+        purpose: channels
 ```
 
-`tlsSecretName` must be a dedicated Secret. Helm also checks the port, ingress
-peers and hostname against the
-[public listener rules](../../reference/gateway-routing.md#routing-configuration).
+The listener, its certificate and its peers also serve HTML previews when a
+`sandbox` domain is listed. See the
+[public domain rules](../../reference/gateway-routing.md#public-domains) and the
+[checks that your ingress must apply](../../reference/drivers/channel.md#callback-ingress).
 
-In the Installation's selected Compute Driver configuration, set
-`gatewayRouting.channels.hostname` to the same hostname. Enable the
-[managed channel egress fleet](../../reference/drivers/kubernetes-compute/channel-egress.md)
-in Helm and the Installation. The Teams Driver admits the exact Public cloud
-messaging and authentication hosts over TCP 443.
+Enable the
+[managed channel egress fleet](../../reference/drivers/kubernetes-compute/channel-egress.md).
+The Teams Driver admits the exact Public cloud messaging and authentication
+hosts over TCP 443. A Teams Agent must be Dedicated and keep
+[Gateway managed mode](../../reference/agents/gateway-managed-mode.md) on.
 
-If you later remove this routing from Helm and the Installation, deploys of new
-Teams versions are refused. The next redeploy of an Agent that still serves
-Teams deletes its callback route, so Microsoft can no longer reach it.
+If you later remove the `channels` domain, deployments of new Teams versions are
+refused, and Compute withdraws the callback route, so Microsoft can no longer
+reach the Agent.
 
 ## Configure and deploy the Agent
 
