@@ -2829,7 +2829,7 @@ test("an Agent editor without Configuration update sees the Configuration read-o
 // keeps the checklist of what the next deployment needs. Deploy's status says what is missing and
 // that this member cannot change the draft to fix it (finding 2421).
 test("a deployer without update keeps the draft checklist", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Draft deployer", { ready: true });
   // Slack is on and its token Sources are not bound, so the draft is not ready to deploy.
