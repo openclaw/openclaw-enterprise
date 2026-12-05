@@ -11,7 +11,7 @@ import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { OpenShellNetworkPolicyRule } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { createOpenShellInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
+import { createOpenShellTokenServiceInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -25,9 +25,12 @@ const example = loadYaml(
   ),
 ) as { networkPolicies: OpenShellNetworkPolicyRule[] };
 
-type OpenShellInstallationFixture = ReturnType<typeof createOpenShellInstallationConfiguration> & {
+type OpenShellInstallationFixture = ReturnType<
+  typeof createOpenShellTokenServiceInstallationConfiguration
+> & {
   backend: Parameters<typeof createOpenShellBackend>[0][];
   drivers: {
+    credential_proxy: { id: string; implementation: "openshell" };
     sandbox: {
       id: string;
       configuration: ConstructorParameters<typeof OpenShellSandboxDriver>[0];
@@ -37,7 +40,7 @@ type OpenShellInstallationFixture = ReturnType<typeof createOpenShellInstallatio
 
 function installation(artifactRules: readonly OpenShellNetworkPolicyRule[]) {
   const image = "registry.example/runtime@sha256:" + "a".repeat(64);
-  const base = createOpenShellInstallationConfiguration({
+  const base = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "inCluster" },
     platformNamespace: "oce-system",
     gatewayImage: image,
@@ -79,7 +82,7 @@ function edit(directory: string) {
   });
 }
 
-test("quickstart configuration script explicitly selects the supplied artifact rule and the real Sandbox admits only that subset", async (t) => {
+test("quickstart retains the native Codex artifact network rule without permitting uninspected Git", async (t) => {
   const directory = await temporaryDirectory(t, "oce-quickstart-policy-");
   const file = join(directory, "installation.yaml");
   const input = installation(example.networkPolicies);
@@ -87,6 +90,10 @@ test("quickstart configuration script explicitly selects the supplied artifact r
   const result = edit(directory);
   assert.equal(result.status, 0, result.stderr);
   const output = loadYaml(await readFile(file, "utf8")) as ReturnType<typeof installation>;
+  assert.deepEqual(output.drivers.credential_proxy, {
+    id: input.drivers.sandbox.id,
+    implementation: "openshell",
+  });
   assert.equal(
     output.drivers.sandbox.configuration.policy.networkPolicies.some(
       (rule) => rule.name === "source-control",
@@ -101,31 +108,30 @@ test("quickstart configuration script explicitly selects the supplied artifact r
     backend,
     stagedRepositoryPolicy: true,
   });
-  const admitted = driver.admitProtectedCodexArtifactPolicy(1);
-  assert.deepEqual(admitted.declaredRuleNames, ["codex-plugin-artifacts"]);
-  assert.deepEqual(Object.keys(admitted.snapshot.defaults), ["codex-plugin-artifacts"]);
-  assert.deepEqual(admitted.snapshot.additions, []);
+  const admitted = driver.admitNetworkPolicy([], 1);
+  assert.ok(Object.hasOwn(admitted.defaults, "codex-plugin-artifacts"));
+  assert.equal(Object.hasOwn(admitted.defaults, "source-control"), false);
+  assert.deepEqual(admitted.additions, []);
 
-  // PAT deployments clip Installation package access to the active plugin consumer.
+  // Agents without plugin package access drop the Installation's package rules; the others
+  // keep them for every declared Codex executable.
   const allDefaults = driver.admitNetworkPolicy([], 1).defaults;
   const modelOnly = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: null });
   const artifactName = "codex-plugin-artifacts";
   const { [artifactName]: artifactRule, ...otherDefaults } = allDefaults;
   assert.deepEqual(modelOnly.defaults, otherDefaults);
-  const binary = example.networkPolicies[0]!.binaries[0]!.path;
-  const installed = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: binary });
   assert.ok(artifactRule && typeof artifactRule === "object" && !Array.isArray(artifactRule));
-  assert.deepEqual(installed.defaults, {
-    ...modelOnly.defaults,
-    [artifactName]: { ...artifactRule, binaries: [{ path: binary }] },
-  });
+  assert.deepEqual(
+    (artifactRule as { binaries: unknown }).binaries,
+    example.networkPolicies[0]!.binaries,
+  );
   // Repository revalidation must compare against the same scoped package policy.
   const repositories = admitRepositoryNetworkPolicy([], [])!;
   assert.deepEqual(
-    driver.admitRepositoryNetworkPolicy(repositories, installed, {
-      pluginArtifactConsumer: binary,
+    driver.admitRepositoryNetworkPolicy(repositories, modelOnly, {
+      pluginArtifactConsumer: null,
     }),
-    installed.defaults,
+    modelOnly.defaults,
   );
 
   // Applying a saved policy to the running model-only revision must keep its frozen defaults.

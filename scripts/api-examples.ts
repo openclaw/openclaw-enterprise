@@ -507,10 +507,6 @@ export const requestExamples = {
   pushAgentCredentials: { sources: [source.id] },
   createServiceAccount: { name: account.name },
   createServiceAccountCredential: {},
-  updateServiceAccountCredential: {
-    kind: "api_key",
-    secretRef: { name: "model-api-key", key: "value" },
-  },
   createIAMRole: { name: role.name, permissions: role.permissions },
   createIAMAccessBinding: {
     subjectKind: "identity",
@@ -832,17 +828,7 @@ export const responseExamples = {
   },
   getNamespaceAgentCapabilities: {
     capabilities: {
-      credentialSources: {
-        types: [
-          {
-            type: "openai",
-            config: [{ name: "authorized_base_url", required: false }],
-            secrets: [{ name: "api_key", required: true }],
-            rotation: "external",
-            harnessAuth: { modelProvider: "openai", loginMode: "api_key" },
-          },
-        ],
-      },
+      modelCredentialSourcePresets: ["openai", "codex-pat"],
       openclaw: { executionModes: ["dedicated"] },
     },
   },
@@ -949,7 +935,6 @@ export const responseExamples = {
     ...secret,
     consumers: {
       agents: [agentId],
-      configurations: [],
       credentialSources: [],
       provisioningRequests: [],
       unreadable: 0,
@@ -966,8 +951,7 @@ export const responseExamples = {
   listServiceAccounts: [account],
   createServiceAccount: account,
   getServiceAccount: account,
-  createServiceAccountCredential: { ...account, credential: { kind: "access_token" } },
-  updateServiceAccountCredential: { ...account, credential: { kind: "api_key" } },
+  createServiceAccountCredential: { ...account, credentialSourceId: source.id },
   listIAMRoles: [role],
   getIAMRole: role,
   createIAMRole: role,

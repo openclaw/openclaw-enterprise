@@ -10,8 +10,11 @@ import {
 import {
   BACKEND_ID_MAX_CHARACTERS,
   BACKEND_ID_PATTERN,
+  CREDENTIAL_SOURCE_ID_PATTERN,
   NAME_MAX_CHARACTERS,
   PLAIN_TEXT_PATTERN,
+  SECRET_ID_PATTERN,
+  UUID_V4,
 } from "./plain-text.ts";
 
 // The Name and Backend ID text rules live in a module with no dependencies, so the
@@ -25,8 +28,6 @@ export {
   NAME_RULE,
 } from "./plain-text.ts";
 
-const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-
 export const InstallationId = Type.String({ pattern: `^ins_${UUID_V4}$` });
 export const NamespaceId = Type.String({ pattern: `^ns_${UUID_V4}$` });
 export const PresetId = Type.String({ pattern: `^pre_${UUID_V4}$` });
@@ -38,9 +39,9 @@ export const ModelProviderId = Type.String({
 });
 export const ConfigurationId = Type.String({ pattern: `^cfg_${UUID_V4}$` });
 export const ServiceAccountId = Type.String({ pattern: `^sa_${UUID_V4}$` });
-export const SecretId = Type.String({ pattern: `^sec_${UUID_V4}$` });
+export const SecretId = Type.String({ pattern: SECRET_ID_PATTERN });
 export const DeviceAuthorizationSessionId = Type.String({ pattern: `^sec_${UUID_V4}$` });
-export const CredentialSourceId = Type.String({ pattern: `^cs_${UUID_V4}$` });
+export const CredentialSourceId = Type.String({ pattern: CREDENTIAL_SOURCE_ID_PATTERN });
 export const CredentialClientId = Type.String({ pattern: `^ccr_${UUID_V4}$` });
 export const CredentialClientDisplayName = Type.String({ minLength: 1, maxLength: 200 });
 export const IAMRoleId = Type.String({ minLength: 1, maxLength: 200 });
@@ -445,12 +446,6 @@ export const CredentialSourceReference = Type.Object(
   },
 );
 
-const CredentialSourceFieldName = Type.String({
-  minLength: 1,
-  maxLength: 64,
-  pattern: "^[a-z][a-z0-9_]{0,63}$",
-});
-
 export const CredentialSourceType = Type.String({
   minLength: 1,
   maxLength: 64,
@@ -468,26 +463,6 @@ export const CredentialSourceConfig = Type.Record(
   },
 );
 
-export const CredentialSourceSecrets = Type.Record(CredentialSourceFieldName, SecretReference, {
-  maxProperties: 16,
-  description:
-    "Secret inputs keyed by catalog field name. Each value references an OCC Secret in the same Namespace; OCC never returns its value.",
-});
-
-export const CreateCredentialSourceBody = Type.Object(
-  {
-    name: Name,
-    type: CredentialSourceType,
-    config: Type.Optional(CredentialSourceConfig),
-    secrets: Type.Optional(CredentialSourceSecrets),
-  },
-  {
-    additionalProperties: false,
-    description:
-      "Register a prepared or credential-free Source offered by the selected Credential Proxy.",
-  },
-);
-
 export const SecretDelivery = Type.Object(
   { type: Type.Literal("env") },
   {
@@ -498,13 +473,13 @@ export const SecretDelivery = Type.Object(
 
 export const SecretBinding = Type.Object(
   {
-    source: Type.Union([SecretReference, CredentialSourceReference]),
+    source: CredentialSourceReference,
     delivery: Type.Optional(SecretDelivery),
   },
   {
     additionalProperties: false,
     description:
-      'Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
+      'Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `"credential_source"`. Delivery defaults to `"env"`.',
   },
 );
 
@@ -518,7 +493,7 @@ export const SecretBindings = Type.Record(
   {
     maxProperties: 64,
     description:
-      'Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: "env"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.',
+      "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
   },
 );
 
@@ -713,37 +688,12 @@ export const UpdateConfigurationBody = Type.Object(
   { additionalProperties: false },
 );
 
-export const ServiceAccountCredentialSchema = Type.Object(
-  {
-    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
-    secretRef: Type.Object(
-      {
-        name: Type.String({
-          maxLength: 253,
-          pattern: "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:[.][a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-        }),
-        key: Type.String({ maxLength: 253, pattern: "^(?![.]{1,2}$)[-._a-zA-Z0-9]+$" }),
-      },
-      { additionalProperties: false },
-    ),
-  },
-  { additionalProperties: false },
-);
-
 export const CreateServiceAccountBody = Type.Object(
   { name: Name },
   { additionalProperties: false },
 );
 
 export const CreateServiceAccountCredentialBody = Type.Object({}, { additionalProperties: false });
-
-export const UpdateServiceAccountCredentialBody = Type.Object(
-  {
-    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
-    secretRef: ServiceAccountCredentialSchema.properties.secretRef,
-  },
-  { additionalProperties: false },
-);
 
 const RepositoryBindingSelector = Type.String({
   minLength: 1,
@@ -838,7 +788,7 @@ export const AgentNetworkProxySchema = Type.Object(
       description:
         "HTTP or HTTPS upstream endpoint for Gateway channel traffic only. Do not include credentials.",
     }),
-    credentialSecretId: Type.Optional(SecretId),
+    credentialSourceId: Type.Optional(CredentialSourceId),
   },
   { additionalProperties: false },
 );
@@ -949,7 +899,7 @@ export const ValidateAgentCreateBody = Type.Object(
       {
         additionalProperties: false,
         description:
-          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); the bound Secrets are not read. Without them, that check is skipped.",
+          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); OCC does not read the bound Sources. Without them, that check is skipped.",
       },
     ),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
@@ -1142,7 +1092,6 @@ export const ERROR_CODES = Object.freeze([
   "NOT_IMPLEMENTED",
   "INTERNAL_ERROR",
   "DEPENDENCY_UNAVAILABLE",
-  "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "SANDBOX_POLICY_PROTECTED_EXECUTION",
@@ -1224,9 +1173,6 @@ export const ErrorResponse = Type.Object(
           Type.Literal("NOT_IMPLEMENTED"),
           Type.Literal("INTERNAL_ERROR"),
           Type.Literal("DEPENDENCY_UNAVAILABLE"),
-          Type.Literal("CREDENTIAL_GATEWAY_NOT_CONFIGURED", {
-            description: "The operation requires a configured Credential Gateway.",
-          }),
           Type.Literal("CREDENTIAL_WITHDRAWAL_IN_PROGRESS", {
             description:
               "Only credential withdrawal work still queued or running for an Agent revision that held the source keeps it from being deleted.",
@@ -1288,10 +1234,6 @@ export const ErrorResponse = Type.Object(
         reason: Type.Optional(
           Type.Union(
             [
-              Type.Literal("credential_registration_pending", {
-                description:
-                  "On credential source DELETE with 503 DEPENDENCY_UNAVAILABLE, registration may still be completing. Retry after the whole seconds in the Retry-After header; the source remains until deletion completes.",
-              }),
               Type.Literal("revision_unavailable", {
                 description: "The audit event's Agent revision cannot serve a message lookup.",
               }),
@@ -1301,7 +1243,7 @@ export const ErrorResponse = Type.Object(
             ],
             {
               description:
-                "`credential_registration_pending` (503 on credential source DELETE): registration may still be completing; retry after `Retry-After`. `revision_unavailable` or `message_unavailable` (404 on audit message lookup): the event's Agent revision cannot serve the lookup, or chat history cannot return the linked message.",
+                "A 404 on audit message lookup identifies whether the Agent revision or the linked message is unavailable.",
             },
           ),
         ),
@@ -1381,9 +1323,6 @@ export type CreateServiceAccountBody = Type.Static<typeof CreateServiceAccountBo
 export type CreateServiceAccountCredentialBody = Type.Static<
   typeof CreateServiceAccountCredentialBody
 >;
-export type UpdateServiceAccountCredentialBody = Type.Static<
-  typeof UpdateServiceAccountCredentialBody
->;
 export type CreateAgentBody = Type.Static<typeof CreateAgentBody>;
 export type ProvisionAgentBody = Type.Static<typeof ProvisionAgentBody>;
 export type UpdateAgentBody = Type.Static<typeof UpdateAgentBody>;
@@ -1451,7 +1390,7 @@ export const PresetTemplateSchema = Type.Object(
               {
                 additionalProperties: Type.Ref("SafeJsonValue"),
                 description:
-                  "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                  "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
               },
             ),
           ),

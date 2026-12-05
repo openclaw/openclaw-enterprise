@@ -5,8 +5,6 @@ import type {
   OpenClawConfigurationDocument,
   SecretBinding,
   SecretBindings,
-  SecretMetadata,
-  SecretReference,
 } from "@openclaw-enterprise/contracts";
 import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
 import {
@@ -14,14 +12,7 @@ import {
   staticCredentialSourceSelection,
 } from "../credential-source-picker.mjs";
 import { sameValue } from "../carry.mjs";
-import {
-  element,
-  button,
-  setUnavailable,
-  focusSaveOutcome,
-  setStatusTone,
-  validateFields,
-} from "../dom.mjs";
+import { element, button, setUnavailable, focusSaveOutcome, validateFields } from "../dom.mjs";
 import {
   environmentReferenceNames,
   secretInputShorthandName,
@@ -37,28 +28,12 @@ import {
   namespacePath,
   SAVE_REFUSALS,
 } from "./list.mjs";
-import {
-  credentialOperateGrants,
-  ensureCredentialOperateBinding,
-  type AgentAccessContext,
-} from "./credential-access.mjs";
-import { secretBinding, secretIdForBinding, secretSourceForBinding } from "./secret-picker.mjs";
+import type { AgentAccessContext } from "./credential-access.mjs";
 
 export const SLACK_SECRET_BINDINGS = [
   { key: "SLACK_APP_TOKEN", label: "Slack app token" },
   { key: "SLACK_BOT_TOKEN", label: "Slack bot token" },
 ];
-// Slack is off, but the Configuration still binds Secrets the Agent has no confirmed access to:
-// Deploy checks each bound Secret, so the tab lists them with Retry Secret access (finding 3018).
-const SLACK_OFF_BOUND_HINT =
-  "Slack is off, but this Configuration still binds the Secrets listed below. Deploying checks this Agent's access to each of them.";
-// A Retry with Slack off grants the Agent access to those Secrets; it saves nothing about Slack.
-const SLACK_OFF_RETRY_GRANTED = "Secret access granted. This Agent can use its bound Secrets.";
-// A grant read after Reload draft found the grants an earlier Retry left unconfirmed, as when the
-// Retry's answer was lost after the grant was made (finding 3030).
-const SLACK_ACCESS_CONFIRMED =
-  "Secret access confirmed. This Agent can use its bound Namespace Secrets.";
-const SLACK_OFF_ACCESS_CONFIRMED = "Secret access confirmed. This Agent can use its bound Secrets.";
 function channelPolicy(values: unknown, provider: string) {
   return responseFields(responseFields(values).channels)[provider];
 }
@@ -106,7 +81,7 @@ const isSlackSecretInput = (keys: readonly (string | number)[]) =>
 // a fallback, and in a secret-input field also `${NAME:-text}` and `$NAME`. That covers the
 // tokens and named accounts' keys, and the signing secret, user token and relay token, which a
 // save refuses unbound too (finding 2554). Record which names are used in an enabled credential
-// slot so a separate policy use of the same name cannot make a Namespace Secret eligible.
+// slot so policy selections cannot become credential bindings.
 function slackSettingReferences(
   value: unknown,
   keys: readonly (string | number)[] = [],
@@ -199,13 +174,13 @@ function slackBindingReferences(values: unknown) {
   return references;
 }
 
-/** Slack references needing a binding. Given saved bindings, omit policy Secrets already bound. */
-export function slackCredentialBindingKeys(values: unknown, bindings?: SecretBindings) {
+/** Credential slots in enabled Slack settings that need Source bindings. */
+export function slackCredentialBindingKeys(values: unknown) {
   if (!channelEnabled(values, "slack")) {
     return [];
   }
   return [...slackBindingReferences(values)]
-    .filter(([key, credential]) => credential || secretSourceForBinding(bindings?.[key]) === null)
+    .filter(([, credential]) => credential)
     .map(([key]) => key)
     .sort();
 }
@@ -223,9 +198,7 @@ export function createSlackCredentialBindingFields(
   },
 ) {
   const excluded = new Set(options.excludeKeys ?? []);
-  const keys = slackCredentialBindingKeys(options.values, options.bindings).filter(
-    (key) => !excluded.has(key),
-  );
+  const keys = slackCredentialBindingKeys(options.values).filter((key) => !excluded.has(key));
   const fields = element("fieldset", {
     className: "credential-binding-fields",
     hidden: keys.length === 0,
@@ -275,20 +248,12 @@ function slackBindingLabel(values: unknown, key: string) {
   return key;
 }
 
-function slackFormBindings(values: unknown, bindings?: SecretBindings) {
-  return slackCredentialBindingKeys(values, bindings).map((key) => ({
+function slackFormBindings(values: unknown) {
+  return slackCredentialBindingKeys(values).map((key) => ({
     key,
     label: slackBindingLabel(values, key),
   }));
 }
-
-function servicePrincipalId(agent: Pick<Agent, "servicePrincipalId">) {
-  return typeof agent?.servicePrincipalId === "string" && agent.servicePrincipalId.trim().length
-    ? agent.servicePrincipalId
-    : null;
-}
-
-export { secretBinding, secretIdForBinding };
 
 type ChannelBindings = Pick<Configuration, "secretBindings">;
 
@@ -316,7 +281,8 @@ export function missingChannelCredentialGroups(values: unknown, configuration: C
   if (!channelEnabled(values, "slack")) {
     return [];
   }
-  const keys = slackCredentialBindingKeys(values, configuration?.secretBindings);
+  // Deployment also needs references edited in the general Gateway binding form.
+  const keys = [...slackBindingReferences(values).keys()].sort();
   const unbound = keys.filter(
     (key) => !slackSourceForBinding(configuration?.secretBindings?.[key]),
   );
@@ -342,12 +308,11 @@ export function hasRequiredChannelCredentials(values: unknown, configuration: Ch
 }
 
 type SaveFailure = ReturnType<typeof requestFailure> & {
-  step: "configuration" | "preflight" | "grant";
+  step: "configuration" | "preflight";
   refusal?: string | undefined;
-  retryRead?: "Agent" | "Configuration";
 };
 
-// Where to fix a channel setting a channel Secret save was refused for. A refusal that asks only
+// Where to fix a channel setting a channel credential save was refused for. A refusal that asks only
 // for a binding gets where the console binds one instead: the Configuration JSON editor saves no
 // bindings (finding 2542).
 const CHANNEL_SETTING_REMEDY =
@@ -391,13 +356,6 @@ function credentialSaveError(error: SaveFailure) {
 // verified it (findings 1920, 2259).
 export type SecretGrantProblem = "refused" | "unconfirmed" | "missing" | "unverified";
 
-export interface OutstandingSecretGrants {
-  secrets: SecretReference[];
-  problem: SecretGrantProblem;
-  // The problem came from Retry Secret access, which saves no Configuration (finding 3023).
-  retried?: boolean;
-}
-
 // The words one grant path's warnings use: what saved (null after a retry, which saves nothing),
 // the credential the Agent waits for, what a refused grant means, the control an Installation
 // administrator selects to grant it, and the retry this page offers.
@@ -410,16 +368,6 @@ export interface GrantWarningSubject {
   administratorStep: string;
   retry: string;
 }
-
-const SLACK_GRANT: GrantWarningSubject = {
-  saved: "Configuration",
-  credential: "the bound Namespace Secret",
-  refusal: "this Agent cannot use the bound Namespace Secret until it is granted access",
-  access: "Secret access grants",
-  bound: "a bound Namespace Secret",
-  administratorStep: "Retry Secret access",
-  retry: "Retry Secret access",
-};
 
 // Granting an Agent a credential writes Namespace IAM policy, which needs Installation
 // administration (UX plan A2): a refused or unverified grant names who finishes it and how. The
@@ -491,40 +439,31 @@ export function grantProblemFor(status: number | undefined): SecretGrantProblem 
   return status !== undefined && [400, 404, 409, 429].includes(status) ? "unconfirmed" : null;
 }
 
-interface SecretDraft {
+interface SourceDraft {
   secretBindings: Record<string, SecretBinding>;
-  changedSecrets: Record<string, SecretMetadata>;
 }
 
-export interface CarriedChannelSecrets extends SecretDraft {
+export interface CarriedChannelSources extends SourceDraft {
   configurationId: string;
   initialSecretBindings: SecretBindings;
 }
 
 interface ChannelState {
-  agent: Pick<Agent, "name" | "id" | "servicePrincipalId">;
+  agent: Pick<Agent, "id">;
   configuration: Configuration;
   values: OpenClawConfigurationDocument;
   saving: boolean;
   saveError: SaveFailure | null;
   saveMessage: string;
-  saveGrantWarning: string;
-  pendingSecretGrants: Record<string, SecretReference>;
-  grantProblem: SecretGrantProblem;
-  // The grant problem came from Retry Secret access, which saved no Configuration (finding 3023).
-  grantRetried: boolean;
   outcomeUnknown: boolean;
   reloadRequired: boolean;
-  draftSeed: SecretDraft | null;
-  unsavedSecrets: boolean;
-  carried: CarriedChannelSecrets | null;
+  draftSeed: SourceDraft | null;
+  unsavedSources: boolean;
+  carried: CarriedChannelSources | null;
   carriedNote: string;
-  // An administrator's console is reading the Agent's grants on the bound Secrets.
-  checkingGrants: boolean;
 }
 
-// The update stores the submitted values unchanged. Its response must confirm the new
-// generation and every binding before we grant the Agent access to any selected Secret.
+// Confirm the new generation and bindings before reporting the Configuration saved.
 function confirmedConfiguration(
   result: unknown,
   previous: Configuration,
@@ -548,9 +487,9 @@ function confirmedConfiguration(
   return { ...previous, generation, values, secretBindings };
 }
 
-// Reapplies the Secret choices a save conflict carried over the reread bindings, when they were
+// Reapplies Source choices a save conflict carried over the reread bindings, when they were
 // made on this Configuration. A choice another browser also changed is named (finding 1512).
-function applyCarriedSecrets(state: ChannelState, carried: CarriedChannelSecrets | null) {
+function applyCarriedSources(state: ChannelState, carried: CarriedChannelSources | null) {
   if (!carried) {
     return;
   }
@@ -588,64 +527,14 @@ function applyCarriedSecrets(state: ChannelState, carried: CarriedChannelSecrets
     state.carriedNote = "The reloaded bindings already include your Credential Source choices.";
     return;
   }
-  state.draftSeed = { secretBindings, changedSecrets: {} };
+  state.draftSeed = { secretBindings };
   state.carriedNote = `Your Credential Source choices are applied over the reloaded bindings: ${names.join(", ")}. Review them, then save.`;
-}
-
-// The Configuration's bound Secrets. Deploy checks that the Agent may operate each of them,
-// whether or not a Slack setting reads it (`apps/controller/src/worker.ts`), so grant checks,
-// outstanding grants and Retry Secret access cover them all (finding 2558).
-function boundSecrets(secretBindings: SecretBindings | undefined, values: unknown) {
-  const secrets = new Map<string, SecretReference>();
-  const references = channelEnabled(values, "slack") ? slackBindingReferences(values) : undefined;
-  for (const [key, binding] of Object.entries(secretBindings ?? {})) {
-    if (references?.get(key)) {
-      continue;
-    }
-    const secret = secretSourceForBinding(binding);
-    if (secret !== null) {
-      secrets.set(secret.id, secret);
-    }
-  }
-  return [...secrets.values()];
-}
-
-// The rows the tab shows: the pickers' tokens, the other keys the Slack settings read, then each
-// other bound key, such as SLACK_APP_TOKEN left bound after a switch to HTTP mode. Deploy checks
-// those Secrets' grants too, so their warning and Retry need a row (finding 2558).
-function slackBindingRows(state: ChannelState) {
-  // With Slack off, no Slack setting reads a bound key (finding 3018).
-  const slackOn = channelEnabled(state.values, "slack");
-  const form = slackOn ? slackFormBindings(state.values) : [];
-  const shown = new Set(form.map(({ key }) => key));
-  const unused = Object.keys(state.configuration.secretBindings ?? {})
-    .filter(
-      (key) =>
-        !shown.has(key) &&
-        (secretIdForBinding(state.configuration.secretBindings?.[key]) !== null ||
-          slackSourceForBinding(state.configuration.secretBindings?.[key]) !== null),
-    )
-    .sort()
-    .map((key) => ({ key, label: key, unused: true }));
-  return [...form.map((binding) => ({ ...binding, unused: false })), ...unused];
 }
 
 function renderSlackBindings(state: ChannelState) {
   const list = element("dl", { className: "credential-status-list" });
-  const sourceKeys = new Set(
-    slackCredentialBindingKeys(state.values, state.configuration.secretBindings),
-  );
-  for (const binding of slackBindingRows(state)) {
-    const current = state.configuration.secretBindings?.[binding.key];
-    const id =
-      slackSourceForBinding(current)?.id ??
-      (sourceKeys.has(binding.key) ? null : secretIdForBinding(current));
-    // A bound Secret the Agent may not use yet is not plainly Bound (finding 1920).
-    const ungranted =
-      id !== null &&
-      secretIdForBinding(state.configuration.secretBindings?.[binding.key]) === id &&
-      id in state.pendingSecretGrants;
-    const bound = binding.unused ? "Bound · not read by the Slack settings" : "Bound";
+  for (const binding of slackFormBindings(state.values)) {
+    const source = slackSourceForBinding(state.configuration.secretBindings?.[binding.key]);
     list.append(
       element("dt", {}, binding.label),
       element(
@@ -653,11 +542,8 @@ function renderSlackBindings(state: ChannelState) {
         {},
         element(
           "span",
-          {
-            className: "badge",
-            "data-tone": id === null ? "danger" : ungranted ? "warning" : "success",
-          },
-          id === null ? "Missing" : ungranted ? `${bound} · Agent access not confirmed` : bound,
+          { className: "badge", "data-tone": source ? "success" : "danger" },
+          source ? "Bound" : "Missing",
         ),
       ),
     );
@@ -668,15 +554,11 @@ function renderSlackBindings(state: ChannelState) {
 // The deploy status while a grant read runs; the page shows it only after 250 ms (finding 2576).
 export const CHECKING_CREDENTIAL_ACCESS =
   "Checking this Agent's credential access before deploying.";
-// The next step a channel Secret save names once the Agent's access to them is confirmed.
-const DELIVER_ON_DEPLOY = " Deploy the new version to deliver them.";
 
-// Why the channel Secrets are read-only: the caller may not update the Configuration, or may not
-// operate a Secret that a save keeps bound, which each Configuration save also needs (finding
-// 2437). A save is checked on the Secrets it submits, not on those it replaces (finding 2444).
-export const CHANNEL_SECRETS_CONFIGURATION_READ_ONLY =
+// Configuration saves require update and exact operate on every submitted Credential Source.
+export const CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY =
   "Your access does not include editing this Configuration, so its channel credentials are read-only.";
-export const CHANNEL_SECRETS_OPERATE_READ_ONLY =
+export const CHANNEL_CREDENTIALS_OPERATE_READ_ONLY =
   "Saving channel credentials needs operate permission on each credential the saved Configuration keeps bound, which your access does not include.";
 
 const bindingNames = (keys: readonly string[]) =>
@@ -685,10 +567,8 @@ const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
 /**
- * The binding names a channel save must replace, from the permission answer: each bound Secret
- * the caller may not operate sits under a Slack token name, which channel saves replace (finding
- * 2444). Null when the answer allows every save, denies Configuration update, does not list the
- * names, or lists one that channel saves keep, so the usual rule applies.
+ * Binding names whose current Sources the caller cannot operate. The editor may remain usable
+ * only when it can replace every denied binding before saving.
  */
 export function channelBindingsToReplace(
   permissions:
@@ -700,13 +580,12 @@ export function channelBindingsToReplace(
     | null
     | undefined,
   values?: unknown,
-  bindings?: SecretBindings,
 ): readonly string[] | null {
   const denied = permissions?.configurationSecretsOperateDeniedBindings;
   const replaceable = new Set(
     values === undefined
       ? SLACK_SECRET_BINDINGS.map(({ key }) => key)
-      : slackCredentialBindingKeys(values, bindings),
+      : slackCredentialBindingKeys(values),
   );
   return permissions?.configurationUpdate === true &&
     permissions.configurationSecretsOperate === false &&
@@ -717,10 +596,10 @@ export function channelBindingsToReplace(
     : null;
 }
 
-/** Why channel saves are read-only when a bound Secret the caller may not operate stays bound. */
-export function channelSecretsOperateReadOnly(
+/** Why channel saves are read-only when a bound Source the caller may not operate stays bound. */
+export function channelCredentialsOperateReadOnly(
   denied: readonly string[] | undefined,
-  unlisted = CHANNEL_SECRETS_OPERATE_READ_ONLY,
+  unlisted = CHANNEL_CREDENTIALS_OPERATE_READ_ONLY,
   saved?: SecretBindings,
 ) {
   const kept = (denied ?? []).filter(
@@ -731,14 +610,14 @@ export function channelSecretsOperateReadOnly(
     : unlisted;
 }
 
-/** What a channel editor says while a bound Secret it must replace is still bound. */
+/** What a channel editor says while a bound Source it must replace is still bound. */
 export function channelReplaceHint(keys: readonly string[], saved?: SecretBindings) {
   const names = listed(bindingNames(keys));
   return `Your access does not include ${bindingOperateRequirement(keys, saved)} for ${names}. Each save needs operate permission on every credential it keeps bound, so choose ${keys.length > 1 ? "replacement Credential Sources" : "a replacement Credential Source"} before saving.`;
 }
 
 /**
- * Refuses, before any request, a channel save that keeps a listed binding on the Secret it binds
+ * Refuses, before any request, a channel save that keeps a listed binding on the Source it binds
  * now: the API would answer 403 (finding 2444). A save that submits no bindings keeps them all.
  */
 export function channelReplaceRefusal(
@@ -754,7 +633,7 @@ export function channelReplaceRefusal(
 
 /**
  * Why Disable is offered disabled: it saves no bindings, so it keeps each listed binding on the
- * Secret it binds now and the API would answer 403 (finding 2471). Edit Slack rebinds them first.
+ * Source it binds now and the API would answer 403 (finding 2471). Edit Slack rebinds them first.
  */
 export function channelDisableRefusal(
   keys: readonly string[] | null,
@@ -785,24 +664,18 @@ function keptReplaceBindings(
 }
 
 function bindingOperateRequirement(keys: readonly string[], saved: SecretBindings | undefined) {
-  const sources = new Set<string>();
-  const secrets = new Set<string>();
-  for (const key of keys) {
-    const source = saved?.[key]?.source;
-    if (source?.kind === "credential_source") {
-      sources.add(source.id);
-    } else if (source?.kind === "secret") {
-      secrets.add(source.id);
-    }
-  }
-  const requirements = [
-    ...(sources.size ? [`Credential Source operate on ${listed([...sources])}`] : []),
-    ...(secrets.size ? [`Secret operate on ${listed([...secrets])}`] : []),
+  const ids = [
+    ...new Set(
+      keys.flatMap((key) => {
+        const source = saved?.[key]?.source;
+        return source ? [source.id] : [];
+      }),
+    ),
   ];
-  return requirements.length ? requirements.join(" and ") : "operate permission on the credential";
+  return ids.length ? `Credential Source operate on ${listed(ids)}` : "Credential Source operate";
 }
 
-export function createChannelSecretsPanel({
+export function createChannelCredentialsPanel({
   context,
   path,
   agent,
@@ -810,17 +683,11 @@ export function createChannelSecretsPanel({
   values,
   revisionsLoaded,
   carried = null,
-  outstandingGrants = null,
-  checkGrants = false,
-  canGrant = true,
   sourceDiscoveryActive = true,
   readOnly = () => false,
-  readOnlyReason = () => CHANNEL_SECRETS_CONFIGURATION_READ_ONLY,
+  readOnlyReason = () => CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   bindingsToReplace = () => null,
-  bindingRefusal = async () => undefined,
-  isCurrent = () => true,
   onReadDenied,
-  onOutstandingGrants,
   onConfigurationChange,
   onChange,
   onReload,
@@ -831,33 +698,15 @@ export function createChannelSecretsPanel({
   configuration: Configuration;
   values: OpenClawConfigurationDocument;
   revisionsLoaded: boolean;
-  carried?: CarriedChannelSecrets | null;
-  // Grants an earlier save on this page left outstanding, and where to keep the current ones.
-  outstandingGrants?: OutstandingSecretGrants | null;
-  onOutstandingGrants?(grants: OutstandingSecretGrants | null): void;
-  onReadDenied(error: unknown, receipt: HTMLElement): void;
-  // Whether to read the Namespace's IAM policy for bound Secrets the Agent has no grant for.
-  checkGrants?: boolean;
-  // False when this session is known not to administer the Installation, so it cannot grant.
-  canGrant?: boolean;
+  carried?: CarriedChannelSources | null;
   sourceDiscoveryActive?: boolean;
-  // True when the caller may not update this Configuration: the bindings are shown, not edited
-  // (finding 2432). The page's permission answer can land after the panel is built.
   readOnly?(): boolean;
-  // Why the bindings are read-only: Configuration update, or Secret operate on the Secrets it
-  // binds, which every Configuration save also needs (finding 2437).
   readOnlyReason?(): string;
-  // Slack token names whose bound Secret the caller may not operate: a save must replace each of
-  // them, since it is checked on the Secrets it submits (finding 2444).
   bindingsToReplace?(): readonly string[] | null;
-  // Why a save that bound these chosen Secrets was refused, when a fresh permission answer
-  // names one the caller may not operate; undefined keeps the usual text (finding 2453).
-  bindingRefusal?(secrets: readonly SecretMetadata[]): Promise<string | undefined>;
-  // Whether this panel is still the page's own, for answers that arrive late.
-  isCurrent?(): boolean;
+  onReadDenied(error: unknown, receipt: HTMLElement): void;
   onConfigurationChange?(configuration: Configuration): void;
   onChange(): void;
-  onReload(carried: CarriedChannelSecrets | null): void;
+  onReload(carried: CarriedChannelSources | null): void;
 }) {
   const state: ChannelState = {
     agent,
@@ -866,183 +715,44 @@ export function createChannelSecretsPanel({
     saving: false,
     saveError: null,
     saveMessage: "",
-    saveGrantWarning: "",
-    pendingSecretGrants: Object.fromEntries(
-      (outstandingGrants?.secrets ?? []).map((secret) => [secret.id, secret]),
-    ),
-    grantProblem: outstandingGrants?.problem ?? "unconfirmed",
-    grantRetried: outstandingGrants?.retried === true,
     outcomeUnknown: false,
     reloadRequired: false,
-    // Unsaved Secret choices the form reopens with, and what a save conflict carries.
     draftSeed: null,
-    // The form shows a Secret choice the saved bindings do not have (finding 1640).
-    unsavedSecrets: false,
+    unsavedSources: false,
     carried: null,
     carriedNote: "",
-    checkingGrants: false,
   };
-  applyCarriedSecrets(state, carried);
+  applyCarriedSources(state, carried);
   const section = element("section", { className: "agent-card channel-secrets" });
-  // Grants an earlier save or Retry left outstanding are read again when this panel is rebuilt,
-  // as by Reload draft. Until that read lands, the section does not restate the earlier outcome
-  // beside the page's own message (finding 3023).
-  let holdRestoredOutcome = checkGrants && Object.keys(state.pendingSecretGrants).length > 0;
+  let sourcePickers: ReturnType<typeof createCredentialSourcePicker>[] = [];
+  let updateControls = () => {};
+  let readDenied = false;
+  let saveButton: HTMLButtonElement | null = null;
+  let reloadButton: HTMLButtonElement | null = null;
+  let outcome: HTMLElement | null = null;
 
   function saveErrorText() {
-    const { saveError, saveGrantWarning } = state;
-    if (!saveError || saveError.step === "grant") {
-      return holdRestoredOutcome ? "" : saveGrantWarning;
+    if (!state.saveError) {
+      return "";
     }
-    if (saveError.retryRead) {
-      return (
-        `Channel Secret bindings are saved. Could not read the ${saveError.retryRead} before retrying Secret access. No binding changes or access grants were sent.` +
-        (saveError.requestId ? ` Request ID: ${saveError.requestId}` : "")
-      );
-    }
-    const message =
-      saveError.step === "preflight"
-        ? "Could not check the saved Configuration. Try again before saving channel credentials." +
-          (saveError.requestId ? ` Request ID: ${saveError.requestId}` : "")
-        : credentialSaveError(saveError);
-    // Report this failed save first. A grant can still be outstanding from an earlier save.
-    return saveGrantWarning
-      ? `${message} Access to a previously saved Secret is still unconfirmed.`
-      : message;
-  }
-
-  // A refused save is danger. Secret grants left unconfirmed after a save are a warning, from
-  // the failed grant on: the Configuration itself saved (finding 2003).
-  function saveErrorTone() {
-    return state.saveError && state.saveError.step !== "grant" ? "danger" : "warning";
-  }
-
-  function canEnterChannelCredentials() {
-    return (
-      !readOnly() &&
-      revisionsLoaded &&
-      !state.saving &&
-      !state.outcomeUnknown &&
-      !state.reloadRequired &&
-      (channelEnabled(state.values, "slack") || retryOnly()) &&
-      servicePrincipalId(state.agent) !== null
-    );
-  }
-
-  // Slack is off, but bound Secrets still wait for the Agent's grant, or a Retry for them has an
-  // outcome to show. Deploy checks every bound Secret, so the section lists them and offers only
-  // Retry Secret access (finding 3018).
-  function retryOnly() {
-    return (
-      !channelEnabled(state.values, "slack") &&
-      (pendingSecretGrants().length > 0 ||
-        state.saving ||
-        Boolean(state.saveMessage) ||
-        Boolean(state.saveError))
-    );
-  }
-
-  // Every bound Secret, which grants and their checks cover whether or not the form offers a
-  // picker for it or a Slack setting reads it: Deploy checks them all (finding 2558).
-  function referencedSecretIds(secretBindings: SecretBindings) {
-    return new Set(boundSecrets(secretBindings, state.values).map(({ id }) => id));
-  }
-
-  function pendingSecretGrants(secretBindings = state.configuration.secretBindings ?? {}) {
-    const referencedIds = referencedSecretIds(secretBindings);
-    return Object.values(state.pendingSecretGrants).filter((secret) =>
-      referencedIds.has(secret.id),
-    );
-  }
-
-  // Outstanding grants this session could not verify, which it cannot retry either.
-  function unverifiedGrants() {
-    return state.grantProblem === "unverified" && pendingSecretGrants().length > 0;
-  }
-
-  function retryableGrants() {
-    return pendingSecretGrants().length > 0 && state.grantProblem !== "unverified";
-  }
-
-  function prunePendingSecretGrants(secretBindings = state.configuration.secretBindings ?? {}) {
-    state.pendingSecretGrants = Object.fromEntries(
-      pendingSecretGrants(secretBindings).map((secret) => [secret.id, secret]),
-    );
-  }
-
-  // Retry Secret access is offered only to a reader who may save the bindings. After a Retry,
-  // the warning does not say the Configuration saved (finding 3023).
-  function slackGrantWarning() {
-    const subject = state.grantRetried ? { ...SLACK_GRANT, saved: null } : SLACK_GRANT;
-    return grantWarning(state.grantProblem, subject, !readOnly());
-  }
-
-  function updateGrantWarning(secretBindings = state.configuration.secretBindings ?? {}) {
-    prunePendingSecretGrants(secretBindings);
-    const pending = pendingSecretGrants(secretBindings);
-    state.saveGrantWarning = pending.length ? slackGrantWarning() : "";
-    // The page keeps the outstanding grants across rebuilds of this panel.
-    onOutstandingGrants?.(
-      pending.length
-        ? { secrets: pending, problem: state.grantProblem, retried: state.grantRetried }
-        : null,
-    );
-  }
-
-  function secretGrantTargets({ secretBindings }: SecretDraft) {
-    prunePendingSecretGrants(secretBindings);
-    return Object.values(state.pendingSecretGrants);
-  }
-
-  // Channel credentials are saved and complete: the next-step card's credentials step (UX spec
-  // 3.7). Deploy also needs the version history. A grant read still in flight may yet show a
-  // bound Secret the Agent cannot use, so Deploy waits for it (#3686 review).
-  // A grant this session could not verify holds nothing: the save finished, nothing here can
-  // confirm the grant, and the API checks the Agent's access when it deploys (finding 2547).
-  function grantHoldsDeploy() {
-    return Boolean(state.saveGrantWarning) && state.grantProblem !== "unverified";
+    return state.saveError.step === "preflight"
+      ? "Could not check the saved Configuration. Try again before saving channel credentials." +
+          (state.saveError.requestId ? ` Request ID: ${state.saveError.requestId}` : "")
+      : credentialSaveError(state.saveError);
   }
 
   function credentialsReady() {
     return (
       !state.saving &&
-      !state.checkingGrants &&
       !state.outcomeUnknown &&
       !state.reloadRequired &&
-      !grantHoldsDeploy() &&
-      !state.unsavedSecrets &&
+      !state.unsavedSources &&
       hasRequiredChannelCredentials(state.values, state.configuration)
     );
   }
 
   function canDeploy() {
     return revisionsLoaded && credentialsReady();
-  }
-
-  // Deploy new version's reason while a saved Secret waits for the Agent's grant. The control is
-  // described by it on every tab, so it names the bindings whose Secrets wait, as the Credentials
-  // tab lists them, and where to grant access (finding 3017).
-  function grantDeployReason() {
-    const pending = new Set(pendingSecretGrants().map(({ id }) => id));
-    const names = slackBindingRows(state)
-      .filter(({ key }) => {
-        const id = secretIdForBinding(state.configuration.secretBindings?.[key]);
-        return id !== null && pending.has(id);
-      })
-      .map(({ label }) => label);
-    const secrets = names.length
-      ? `the ${names.length > 1 ? "Secrets" : "Secret"} bound to ${listed(names)}`
-      : SLACK_GRANT.bound;
-    const problem =
-      state.grantProblem === "missing"
-        ? `This Agent has no access to ${secrets}, so deploying it would be refused.`
-        : `This Agent's access to ${secrets} is not confirmed.`;
-    // A refused grant, or a reader this page offers no Retry, is granted by an administrator.
-    const step =
-      state.grantProblem === "refused" || readOnly()
-        ? `Granting access ${ADMINISTRATOR_STEP(SLACK_GRANT.administratorStep)}`
-        : `Open Credentials and select ${SLACK_GRANT.retry}.`;
-    return `${problem} ${step}`;
   }
 
   function deployGateMessage() {
@@ -1058,117 +768,82 @@ export function createChannelSecretsPanel({
     if (!revisionsLoaded) {
       return "Version history is required before deploying this new version.";
     }
-    if (state.checkingGrants) {
-      return CHECKING_CREDENTIAL_ACCESS;
-    }
-    if (grantHoldsDeploy()) {
-      return grantDeployReason();
-    }
-    const blockReason = channelCredentialBlockReason(state.values);
-    if (blockReason !== null) {
-      return blockReason;
+    const block = channelCredentialBlockReason(state.values);
+    if (block) {
+      return block;
     }
     const missing = missingChannelCredentialGroups(state.values, state.configuration);
     if (missing.length) {
       return `Complete these in Credentials before deploying: ${missing.join(", ")}.`;
     }
-    if (state.unsavedSecrets) {
-      // A member who cannot read a saved Secret cannot pick it again: the picker offers the
-      // unreadable binding only while the draft still holds it (finding 1649). A page reload
-      // drops unsaved choices for every reader, with the page's other unsaved edits.
+    if (state.unsavedSources) {
       return "Save the channel Credential Source choices before deploying, or reload the page to discard unsaved changes.";
     }
     return "Ready to deploy.";
   }
 
-  // The last render's save outcome and next-step controls, for focus after a save.
-  const shown: {
-    status?: HTMLElement | null;
-    save?: HTMLButtonElement | null;
-    reload?: HTMLButtonElement | null;
-    outcome?: HTMLElement | null;
-    bindings?: HTMLElement;
-    error?: HTMLElement;
-    updateControls?: (() => void) | null;
-  } = {};
-  let sourcePickers: ReturnType<typeof createCredentialSourcePicker>[] = [];
-  // Saves started, so a grant check that a save overtook drops its answer.
-  let saveCount = 0;
-  let readDenied = false;
-  // Grant reads started: only the latest one clears the Deploy hold or changes the panel.
-  let grantRead = 0;
-  // A save or Retry overtook a grant read, so the panel reads the grants again once it ends:
-  // the dropped answer may have shown a bound Secret the save left ungranted (finding 2575).
-  let grantRecheck = false;
-  // What the shown outcome reports, so a grant read that settles can restate it.
-  let lastOutcome: "save" | "retry" | "confirmed" = "save";
-
-  // A grant read settled: the save outcome names Deploy only if nothing now holds it.
-  function restateSaveOutcome() {
-    if (!state.saveMessage) {
+  function render() {
+    sourcePickers = [];
+    saveButton = null;
+    reloadButton = null;
+    outcome = null;
+    state.unsavedSources = false;
+    const slackOn = channelEnabled(state.values, "slack");
+    if (!slackOn) {
+      section.hidden = !state.carriedNote;
+      section.replaceChildren(
+        ...(state.carriedNote
+          ? [
+              element("h2", {}, "Channel credentials"),
+              element("p", { className: "hint", role: "status" }, state.carriedNote),
+            ]
+          : []),
+      );
       return;
     }
-    state.saveMessage = saveOutcomeText(lastOutcome);
-    if (shown.status && shown.status.textContent !== state.saveMessage) {
-      shown.status.textContent = state.saveMessage;
-    }
-  }
-
-  // A save's outcome points to Deploy only when no grant read is still to come and no bound
-  // Secret waits for its grant: the read that follows may yet hold Deploy (#3686 review).
-  function saveOutcomeText(outcome: typeof lastOutcome) {
-    lastOutcome = outcome;
-    const slackOn = channelEnabled(state.values, "slack");
-    let saved = "Channel credential bindings saved.";
-    if (outcome === "retry") {
-      // With Slack off, Retry saved nothing about Slack: it granted the bound Secrets' access.
-      saved = slackOn ? "This Agent can use its bound Namespace Secrets." : SLACK_OFF_RETRY_GRANTED;
-    } else if (outcome === "confirmed") {
-      saved = slackOn ? SLACK_ACCESS_CONFIRMED : SLACK_OFF_ACCESS_CONFIRMED;
-    }
-    return grantRecheck || state.checkingGrants || pendingSecretGrants().length
-      ? saved
-      : `${saved}${DELIVER_ON_DEPLOY}`;
-  }
-
-  function renderChannelForm(error: HTMLElement) {
-    sourcePickers = [];
-    shown.save = null;
-    shown.status = null;
-    shown.updateControls = null;
-    state.unsavedSecrets = false;
-    const slackOn = channelEnabled(state.values, "slack");
-    if (!slackOn && !retryOnly()) {
-      return null;
-    }
-    const formId = "runtime-channel-secrets-form";
-    const draft: SecretDraft = {
-      secretBindings: { ...(state.configuration.secretBindings ?? {}) },
-      changedSecrets: {},
-      ...structuredClone(state.draftSeed ?? {}),
-    };
-    const formBindings = slackFormBindings(state.values, draft.secretBindings);
-    const listOnly = formBindings.length === 0;
-    // Reopen the form with its unsaved choices after a refused write or a draft reload.
+    const draft: SourceDraft = structuredClone(
+      state.draftSeed ?? { secretBindings: state.configuration.secretBindings ?? {} },
+    );
     state.draftSeed = null;
-    const pickers = sourcePickers;
+    const formBindings = slackFormBindings(state.values);
+    const error = element(
+      "p",
+      { className: "status", "data-tone": "danger", role: "alert" },
+      saveErrorText(),
+    );
     const status = element(
       "p",
       { className: "hint", role: "status" },
       state.saveMessage || state.carriedNote,
     );
-    const save = element(
-      "button",
-      { type: "submit", form: formId, className: "button button--primary" },
-      "Save channel credentials",
-    );
+    const saveHint = element("p", { className: "hint", hidden: true });
     const readOnlyNote = element("p", { className: "hint" }, readOnlyReason());
     const replaceNote = element("p", { className: "hint" });
-    // Why an enterable form's Save is disabled; Save is described by it (finding D793).
-    const saveHint = element("p", { className: "hint", hidden: true });
-    shown.status = status;
-    shown.save = save;
-    function createTokenPicker(binding: { key: string; label: string }) {
+    const save = element(
+      "button",
+      { type: "submit", className: "button button--primary" },
+      "Save channel credentials",
+    );
+    saveButton = save;
+    const form = element(
+      "form",
+      { className: "credential-form", novalidate: "" },
+      readOnlyNote,
+      replaceNote,
+    );
+    const canEnter = () =>
+      !readOnly() &&
+      revisionsLoaded &&
+      !state.saving &&
+      !state.outcomeUnknown &&
+      !state.reloadRequired;
+    const canSave = () =>
+      canEnter() &&
+      state.unsavedSources &&
+      formBindings.every(
+        ({ key }) => slackSourceForBinding(draft.secretBindings[key], context.namespaceId) !== null,
+      );
+    for (const binding of formBindings) {
       const initial = slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId);
       const currentId = slackSourceForBinding(
         state.configuration.secretBindings?.[binding.key],
@@ -1194,8 +869,7 @@ export function createChannelSecretsPanel({
             state.saveError = null;
             state.saveMessage = "";
             state.carriedNote = "";
-            setStatusTone(error, "warning");
-            error.textContent = state.saveGrantWarning;
+            error.textContent = "";
             status.textContent = "";
           }
           updateControls();
@@ -1203,164 +877,87 @@ export function createChannelSecretsPanel({
         },
       });
       picker.setActive(sourceDiscoveryActive);
-      pickers.push(picker);
-      return picker.field;
+      sourcePickers.push(picker);
+      form.append(picker.field);
     }
-    const canSaveChannelSecrets = () =>
-      canEnterChannelCredentials() &&
-      formBindings.every(
-        (binding) =>
-          slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId) !== null,
-      ) &&
-      (state.unsavedSecrets || retryableGrants());
-    const updateControls = () => {
-      // Deploy delivers the saved bindings, so a choice shown here but not saved blocks it, as
-      // an unsaved authentication source does.
-      state.unsavedSecrets = formBindings.some(
-        (binding) =>
-          slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId)?.id !==
-          slackSourceForBinding(
-            state.configuration.secretBindings?.[binding.key],
-            context.namespaceId,
-          )?.id,
+    updateControls = () => {
+      state.unsavedSources = formBindings.some(
+        ({ key }) =>
+          slackSourceForBinding(draft.secretBindings[key], context.namespaceId)?.id !==
+          slackSourceForBinding(state.configuration.secretBindings?.[key], context.namespaceId)?.id,
       );
-      readOnlyNote.hidden = listOnly || !readOnly();
+      readOnlyNote.hidden = formBindings.length === 0 || !readOnly();
       readOnlyNote.textContent = readOnlyReason();
-      for (const picker of pickers) {
-        picker.setDisabled(state.saving || !canEnterChannelCredentials(), readOnlyNote);
+      for (const picker of sourcePickers) {
+        picker.setDisabled(!canEnter(), readOnlyNote);
         picker.setRequired(true);
       }
-      // With the saved bindings shown, the button only retries their outstanding grants.
-      save.textContent =
-        !state.unsavedSecrets && pendingSecretGrants().length
-          ? "Retry Secret access"
-          : "Save channel credentials";
-      const saveUnavailable = !canSaveChannelSecrets();
-      // A session that cannot grant gets no Retry the API would refuse (finding 2263). A reader
-      // gets no Save the API would refuse either (finding 2432).
-      const replace = readOnly() || listOnly ? [] : (bindingsToReplace() ?? []);
+      const replace = readOnly() ? [] : (bindingsToReplace() ?? []);
       replaceNote.hidden = replace.length === 0;
       replaceNote.textContent = replace.length
         ? channelReplaceHint(replace, state.configuration.secretBindings)
         : "";
-      save.hidden =
-        readOnly() ||
-        (!state.unsavedSecrets && unverifiedGrants()) ||
-        (listOnly && !retryableGrants());
-      // A form the reader can fill says why Save is disabled: a token has no Secret yet, or
-      // nothing changed. While a save runs, or after one that needs Reload draft, the status or
-      // error line says why instead.
-      let saveReason = "";
-      if (!save.hidden && saveUnavailable && canEnterChannelCredentials()) {
-        saveReason = formBindings.some(
-          (binding) =>
-            slackSourceForBinding(draft.secretBindings[binding.key], context.namespaceId) === null,
+      save.hidden = readOnly() || formBindings.length === 0;
+      let reason = "";
+      if (!save.hidden && !canSave() && canEnter()) {
+        reason = formBindings.some(
+          ({ key }) => !slackSourceForBinding(draft.secretBindings[key], context.namespaceId),
         )
           ? "Choose a ready static Credential Source for each Slack credential."
           : "No channel credential changes to save.";
       }
-      saveHint.textContent = saveReason;
-      saveHint.hidden = saveReason === "";
-      // Unavailable Save stays in the Tab order while one of these says why (finding 2878).
+      saveHint.hidden = !reason;
+      saveHint.textContent = reason;
       setUnavailable(
         save,
-        saveUnavailable,
-        [saveHint, status, error].find((reason) => !reason.hidden && reason.textContent?.trim()),
+        !canSave(),
+        [saveHint, status, error].find((node) => !node.hidden && node.textContent?.trim()),
       );
     };
-    shown.updateControls = updateControls;
-    const form = element(
-      "form",
-      { id: formId, className: "credential-form", novalidate: "" },
-      readOnlyNote,
-      replaceNote,
-      ...formBindings.map((binding) => createTokenPicker(binding)),
-      status,
-      saveHint,
-      element("div", { className: "form-actions" }, save),
-    );
+    form.append(status, saveHint, element("div", { className: "form-actions" }, save));
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (section.inert || !canEnterChannelCredentials()) {
+      if (section.inert || !canEnter() || !validateFields([...form.elements]) || !canSave()) {
         return;
       }
-      // The console's own errors under each field, not the browser's bubble (UX plan C3).
-      if (!validateFields([...form.elements])) {
-        return;
-      }
-      if (!canSaveChannelSecrets()) {
-        return;
-      }
-      // A retry writes no Configuration: the saved bindings stay as they are (finding 1920).
-      const retry = !state.unsavedSecrets;
-      const refusal = retry
-        ? null
-        : channelReplaceRefusal(
-            bindingsToReplace(),
-            state.configuration.secretBindings,
-            draft.secretBindings,
-          );
+      const refusal = channelReplaceRefusal(
+        bindingsToReplace(),
+        state.configuration.secretBindings,
+        draft.secretBindings,
+      );
       if (refusal) {
-        status.textContent = "";
-        setStatusTone(error, "danger");
         error.textContent = refusal;
         return;
       }
-      saveCount += 1;
-      // This save or Retry owns the outcome now.
-      holdRestoredOutcome = false;
       state.saving = true;
       state.saveError = null;
       state.saveMessage = "";
       state.carriedNote = "";
-      state.saveGrantWarning = "";
-      status.textContent = retry
-        ? "Checking Secret access..."
-        : "Saving channel credential bindings...";
+      status.textContent = "Saving channel credential bindings...";
       error.textContent = "";
       updateControls();
       onChange();
       let mutationStarted = false;
-      let configurationSaved = false;
-      let failedRead: "Agent" | "Configuration" | undefined;
-      // A conflict keeps these choices for Reload draft instead of dropping them (finding 1512).
-      // A Retry makes no choices, so Reload draft has none to reapply or to name as not
-      // reapplied: it says only that the draft reloaded (finding 3021).
       const carryChoices = () => {
         state.reloadRequired = true;
         state.draftSeed = structuredClone(draft);
-        state.carried = retry
-          ? null
-          : {
-              configurationId: state.configuration.id,
-              initialSecretBindings: structuredClone(state.configuration.secretBindings ?? {}),
-              ...structuredClone(draft),
-            };
+        state.carried = {
+          configurationId: state.configuration.id,
+          initialSecretBindings: structuredClone(state.configuration.secretBindings ?? {}),
+          ...structuredClone(draft),
+        };
       };
       try {
         const configurationPath = `${namespacePath(context.namespaceId)}/configurations/${encodeURIComponent(state.configuration.id)}`;
         const [freshAgent, freshConfiguration] = await Promise.all([
-          context
-            .request(path)
-            .then(responseFields)
-            .catch((error: unknown) => {
-              failedRead ??= "Agent";
-              throw error;
-            }),
-          context
-            .request(configurationPath)
-            .then(responseFields)
-            .catch((error: unknown) => {
-              failedRead ??= "Configuration";
-              throw error;
-            }),
+          context.request(path).then(responseFields),
+          context.request(configurationPath).then(responseFields),
         ]);
         if (!context.isCurrent()) {
           return;
         }
         if (
           freshAgent.id !== state.agent.id ||
-          freshAgent.servicePrincipalId !== state.agent.servicePrincipalId ||
           freshAgent.namespaceId !== context.namespaceId ||
           freshAgent.configurationId !== state.configuration.id ||
           freshConfiguration.id !== state.configuration.id ||
@@ -1370,70 +967,30 @@ export function createChannelSecretsPanel({
           carryChoices();
           return;
         }
-        if (!retry) {
-          // A write from another browser after the preflight is refused with 409 (finding 1505).
-          mutationStarted = true;
-          const result = await context.request(configurationPath, {
-            method: "PATCH",
-            expectedStatus: 200,
-            body: {
-              values: state.values,
-              secretBindings: draft.secretBindings,
-              expectedGeneration: state.configuration.generation,
-            },
-          });
-          if (!context.isCurrent()) {
-            return;
-          }
-          state.configuration = confirmedConfiguration(
-            result,
-            state.configuration,
-            state.values,
-            draft.secretBindings,
-          );
-          onConfigurationChange?.(state.configuration);
-        }
-        configurationSaved = true;
-        state.draftSeed = null;
-        state.carriedNote = "";
-        // Grants an earlier request left refused or unconfirmed keep their problem and Retry.
-        const earlierProblem = pendingSecretGrants().length > 0;
-        const grantTargets = secretGrantTargets(draft);
-        if (grantTargets.length && !canGrant) {
-          // Granting writes IAM policy, which needs Installation administration. This session
-          // already knows it lacks that, so it sends no grant the API would refuse and audit.
-          // Nothing verified the Agent's access, which an administrator may already have
-          // granted; the warning names who grants it, as the harness path does (findings 2109,
-          // 2259, 2263).
-          if (!earlierProblem) {
-            state.grantProblem = "unverified";
-          }
-          // An earlier problem keeps its kind, but this request's words: a normal Save did save
-          // the Configuration, even after a Retry left that problem (finding 3029).
-          state.grantRetried = retry;
-          state.outcomeUnknown = false;
-          state.saveError = { ...requestFailure(undefined), step: "grant" };
-          state.saveMessage = "";
-          updateGrantWarning();
-          status.textContent = "";
-          setStatusTone(error, saveErrorTone());
-          error.textContent = saveErrorText();
-          return;
-        }
-        for (const secret of grantTargets) {
-          if (!context.isCurrent()) {
-            return;
-          }
-          await ensureCredentialOperateBinding(context, state.agent, secret);
-          delete state.pendingSecretGrants[secret.id];
-        }
+        mutationStarted = true;
+        const result = await context.request(configurationPath, {
+          method: "PATCH",
+          expectedStatus: 200,
+          body: {
+            values: state.values,
+            secretBindings: draft.secretBindings,
+            expectedGeneration: state.configuration.generation,
+          },
+        });
         if (!context.isCurrent()) {
           return;
         }
+        state.configuration = confirmedConfiguration(
+          result,
+          state.configuration,
+          state.values,
+          draft.secretBindings,
+        );
+        onConfigurationChange?.(state.configuration);
+        state.draftSeed = null;
         state.outcomeUnknown = false;
-        updateGrantWarning();
-        state.saveMessage = saveOutcomeText(retry ? "retry" : "save");
-        status.textContent = state.saveMessage;
+        state.saveMessage =
+          "Channel credential bindings saved. Deploy the new version to deliver them.";
       } catch (cause) {
         if (!context.isCurrent()) {
           return;
@@ -1443,41 +1000,19 @@ export function createChannelSecretsPanel({
           context.onExpired();
           return;
         }
-        if (isStaleGeneration(cause) && mutationStarted && !configurationSaved) {
+        if (isStaleGeneration(cause) && mutationStarted) {
           carryChoices();
           return;
         }
-        if (
-          mutationStarted &&
-          !configurationSaved &&
-          failure.status === 409 &&
-          failure.code === "RESOURCE_CONFLICT"
-        ) {
-          // The write was refused. Keep the choices in this form, without requesting a reload.
-          state.draftSeed = draft;
-        }
-        const step = configurationSaved ? "grant" : mutationStarted ? "configuration" : "preflight";
-        if (step === "grant") {
-          // A refusal is known: only an Installation administrator can grant (finding 1920).
-          state.grantProblem = grantProblemFor(failure.status) ?? "unconfirmed";
-          state.grantRetried = retry;
-        }
-        const refusal =
-          step === "configuration" && failure.status === 403
-            ? (namedDenial(cause) ?? (await bindingRefusal(Object.values(draft.changedSecrets))))
-            : undefined;
-        if (!context.isCurrent()) {
-          return;
-        }
+        state.draftSeed = structuredClone(draft);
+        const step = mutationStarted ? "configuration" : "preflight";
         state.saveError = {
           ...failure,
           step,
-          refusal,
-          ...(retry && step === "preflight" && failedRead ? { retryRead: failedRead } : {}),
+          refusal:
+            step === "configuration" && failure.status === 403 ? namedDenial(cause) : undefined,
         };
         if (step === "preflight" && failure.status === 403) {
-          // This read authorizes the binding editor. Retire it before finally or a pending
-          // grant check can recreate protected controls, but retain this attempt's receipt.
           readDenied = true;
           section.replaceChildren(
             element("h2", {}, "Channel credentials"),
@@ -1490,59 +1025,18 @@ export function createChannelSecretsPanel({
           onReadDenied(cause, section);
           return;
         }
-        state.saveMessage = "";
         state.outcomeUnknown =
           step === "configuration" &&
           (failure.status === undefined || ![400, 403, 404, 409, 429].includes(failure.status));
-        updateGrantWarning(state.configuration.secretBindings);
-        status.textContent = "";
-        setStatusTone(error, saveErrorTone());
-        error.textContent = saveErrorText();
       } finally {
         if (context.isCurrent() && !readDenied) {
           state.saving = false;
-          if (grantRecheck || state.checkingGrants) {
-            // Deploy stays held until the new read lands.
-            grantRecheck = false;
-            void checkBoundSecretGrants();
-          }
-          updateControls();
           render();
           onChange();
-          // The rebuilt section replaced the pressed button: focus the next step, described
-          // by the outcome, or the outcome itself (finding 1481).
-          focusSaveOutcome(section, [shown.reload, shown.save], shown.outcome);
+          focusSaveOutcome(section, [reloadButton, saveButton], outcome);
         }
       }
     });
-    updateControls();
-    return form;
-  }
-
-  function renderUnavailableReason() {
-    if (!revisionsLoaded) {
-      return element(
-        "p",
-        { className: "muted", role: "status" },
-        "Credential entry requires readable version history.",
-      );
-    }
-    if (channelEnabled(state.values, "slack") && servicePrincipalId(state.agent) === null) {
-      return element(
-        "p",
-        { className: "status", "data-tone": "danger", role: "alert" },
-        "The API did not return this Agent's service principal, so the Console cannot edit credential bindings.",
-      );
-    }
-    return null;
-  }
-
-  function render() {
-    const error = element(
-      "p",
-      { className: "status", "data-tone": saveErrorTone(), role: "alert" },
-      saveErrorText(),
-    );
     const reloadMessage = state.reloadRequired
       ? element(
           "p",
@@ -1550,202 +1044,44 @@ export function createChannelSecretsPanel({
           "Configuration changed. Reload this draft before saving channel credentials.",
         )
       : null;
-    // An unknown outcome always comes with its save error, which the error line above shows as a
-    // danger alert ("Outcome unknown…"); the deploy gate names it too (finding 2014).
-    // Reload draft also clears grants this session could not verify (finding 2263).
     const reload =
-      state.outcomeUnknown || state.reloadRequired || unverifiedGrants()
+      state.outcomeUnknown || state.reloadRequired
         ? button("Reload draft", (event) => {
-            // The page rebuilds this section from the reread draft, with the Secret choices a
-            // save conflict kept applied over it.
             if (event.currentTarget instanceof HTMLButtonElement) {
               event.currentTarget.disabled = true;
             }
             void onReload(state.reloadRequired && !state.outcomeUnknown ? state.carried : null);
           })
         : null;
-    const bindings = renderSlackBindings(state);
-    shown.bindings = bindings;
-    shown.error = error;
-    const form = renderChannelForm(error);
-    shown.reload = reload;
-    shown.outcome = state.saveError
-      ? error
-      : (reloadMessage ?? (shown.status?.textContent ? shown.status : null));
-    const slackOn = channelEnabled(state.values, "slack");
+    reloadButton = reload;
+    outcome = state.saveError ? error : (reloadMessage ?? (status.textContent ? status : null));
     section.hidden = false;
-    if (!slackOn && !retryOnly()) {
-      if (state.carriedNote) {
-        // Shown only to say carried Secret choices were not reapplied (finding 1525).
-        section.replaceChildren(
-          element("h2", {}, "Channel credentials"),
-          element("p", { className: "hint", role: "status" }, state.carriedNote),
-        );
-      } else {
-        // Bound Secrets whose grants are confirmed: nothing to show with Slack off.
-        section.replaceChildren();
-        section.hidden = true;
-      }
-      return;
-    }
     section.replaceChildren(
       ...[
         element("h2", {}, "Channel credentials"),
         element(
           "p",
           { className: "muted" },
-          slackOn
-            ? "Select ready static Credential Sources for Slack credentials, then deploy a new version. Saved bindings do not confirm live channel readiness."
-            : SLACK_OFF_BOUND_HINT,
+          "Select ready static Credential Sources for Slack credentials, then deploy a new version. Saved bindings do not confirm live channel readiness.",
         ),
-        bindings,
+        renderSlackBindings(state),
         error,
         reloadMessage,
         reload ? element("div", { className: "form-actions credential-actions" }, reload) : null,
-        renderUnavailableReason(),
+        !revisionsLoaded
+          ? element(
+              "p",
+              { className: "muted", role: "status" },
+              "Credential entry requires readable version history.",
+            )
+          : null,
         form,
       ].filter((node) => node !== null),
     );
+    updateControls();
   }
 
-  // A reload forgets a refused grant. An Installation administrator's console reads the IAM
-  // policy instead: a bound Secret the Agent has no grant for, under any key (finding 2558), waits
-  // for Retry Secret access as an outstanding grant does, and one granted since is no longer
-  // outstanding. A failed or undecided read changes nothing (finding 1920).
-  async function checkBoundSecretGrants() {
-    grantRead += 1;
-    const read = grantRead;
-    const bound = boundSecrets(state.configuration.secretBindings, state.values).filter(
-      (secret) => secret.namespaceId === context.namespaceId,
-    );
-    if (!bound.length || servicePrincipalId(state.agent) === null) {
-      // Nothing left to read: an earlier read still in flight no longer holds Deploy.
-      state.checkingGrants = false;
-      showRestoredOutcome();
-      return;
-    }
-    const started = saveCount;
-    state.checkingGrants = true;
-    try {
-      await applyBoundSecretGrants(bound, started, read);
-    } finally {
-      // Deploy waited for this read, whatever its outcome, unless a newer read replaced it.
-      if (read === grantRead) {
-        state.checkingGrants = false;
-        if (context.isCurrent() && isCurrent()) {
-          showRestoredOutcome();
-          restateSaveOutcome();
-          shown.updateControls?.();
-          onChange();
-        }
-      }
-    }
-  }
-
-  // The read that decides restored grants settled: the section shows what it left outstanding.
-  function showRestoredOutcome() {
-    if (!holdRestoredOutcome) {
-      return;
-    }
-    holdRestoredOutcome = false;
-    if (shown.error && !readDenied && (!state.saveError || state.saveError.step === "grant")) {
-      setStatusTone(shown.error, saveErrorTone());
-      shown.error.textContent = saveErrorText();
-    }
-  }
-
-  async function applyBoundSecretGrants(bound: SecretReference[], started: number, read: number) {
-    let grants;
-    try {
-      grants = await credentialOperateGrants(
-        context,
-        state.agent,
-        "secret",
-        bound.map(({ id }) => id),
-      );
-    } catch {
-      return;
-    }
-    // A newer read replaced this one, and a rebuilt panel no longer speaks for the page.
-    if (!context.isCurrent() || readDenied || read !== grantRead || !isCurrent()) {
-      return;
-    }
-    // A save since the read began may have granted or replaced these Secrets. The save reads
-    // the grants again when it ends.
-    if (state.saving || saveCount !== started) {
-      grantRecheck = true;
-      return;
-    }
-    let changed = false;
-    for (const secret of bound) {
-      const granted = grants.get(secret.id);
-      if (granted === false && !(secret.id in state.pendingSecretGrants)) {
-        state.pendingSecretGrants[secret.id] = secret;
-        changed = true;
-      } else if (granted === true && secret.id in state.pendingSecretGrants) {
-        delete state.pendingSecretGrants[secret.id];
-        changed = true;
-      }
-    }
-    // This reader can grant: the warning asks for Retry, not for an administrator.
-    if (pendingSecretGrants().length && state.grantProblem !== "missing") {
-      state.grantProblem = "missing";
-      changed = true;
-    }
-    if (!changed) {
-      return;
-    }
-    updateGrantWarning();
-    // The read that decides restored grants found none outstanding: say that access is
-    // confirmed where a Retry's outcome shows, and keep the section with Slack off, as a Retry's
-    // outcome does. Without it the section vanished with Slack off, focus fell to the page and
-    // nothing said so (finding 3030).
-    const confirmed = holdRestoredOutcome && !pendingSecretGrants().length && !state.saveError;
-    if (confirmed) {
-      holdRestoredOutcome = false;
-      state.saveMessage = saveOutcomeText("confirmed");
-    }
-    const focusInSection = section.contains(document.activeElement);
-    if (!channelEnabled(state.values, "slack")) {
-      // No pickers hold choices with Slack off: show or hide the section (finding 3018). A
-      // rebuilt Retry Secret access keeps the focus the replaced one had (finding 3021).
-      const refocus = Boolean(shown.save) && document.activeElement === shown.save;
-      render();
-      if (document.activeElement !== document.body) {
-        return;
-      }
-      if (confirmed && focusInSection) {
-        // Retry is gone with nothing to retry: the outcome takes focus, as after a Retry.
-        focusSaveOutcome(section, [shown.reload, shown.save], shown.outcome);
-      } else if (refocus && shown.save?.isConnected) {
-        shown.save.focus();
-      }
-      return;
-    }
-    // Update in place: a rebuilt form would drop Secret choices made meanwhile and the focus.
-    const bindings = renderSlackBindings(state);
-    shown.bindings?.replaceWith(bindings);
-    shown.bindings = bindings;
-    if (shown.error && (!state.saveError || state.saveError.step === "grant")) {
-      setStatusTone(shown.error, saveErrorTone());
-      shown.error.textContent = saveErrorText();
-    }
-    if (confirmed && shown.status) {
-      shown.status.textContent = state.saveMessage;
-      // Retry becomes an unavailable Save: the outcome takes focus, as after a Retry.
-      shown.updateControls?.();
-      if (focusInSection) {
-        focusSaveOutcome(section, [shown.reload, shown.save], shown.status);
-      }
-    }
-  }
-
-  updateGrantWarning();
   render();
-  // Deploy checks every bound Secret, with Slack on or off (finding 3018).
-  if (checkGrants) {
-    void checkBoundSecretGrants();
-  }
   return {
     setSourceDiscoveryActive(active: boolean) {
       sourceDiscoveryActive = active;
@@ -1753,32 +1089,12 @@ export function createChannelSecretsPanel({
         picker.setActive(active);
       }
     },
-    // What the Channels tab says while bound Namespace Secrets wait for the Agent's grant.
-    grantWarning: () => (state.saving || !pendingSecretGrants().length ? "" : slackGrantWarning()),
-    section:
-      channelEnabled(values, "slack") ||
-      state.carriedNote ||
-      boundSecrets(configuration.secretBindings, values).length
-        ? section
-        : null,
+    section: channelEnabled(values, "slack") || Boolean(state.carriedNote) ? section : null,
     canDeploy,
     credentialsReady,
     deployGateMessage,
     isSaving: () => state.saving,
-    checkingGrants: () => state.checkingGrants,
-    // The permission answer changed what this caller may edit: update the form in place.
-    applyAccess() {
-      // The answer can take Retry away: a missing or unconfirmed grant's warning then names who
-      // grants it.
-      // Only the words change: the outstanding grants stay as they are.
-      if (state.saveGrantWarning) {
-        state.saveGrantWarning = slackGrantWarning();
-        if (shown.error && (!state.saveError || state.saveError.step === "grant")) {
-          shown.error.textContent = saveErrorText();
-        }
-      }
-      shown.updateControls?.();
-    },
+    applyAccess: () => updateControls(),
     mutationPending: () => state.saving || state.outcomeUnknown || state.reloadRequired,
   };
 }

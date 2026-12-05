@@ -1,5 +1,6 @@
 import {
   DriverConfigurationsResponse,
+  InstallationDriverConfigurationsResponse,
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
@@ -95,7 +96,6 @@ import {
   ProvisionAgentBody,
   ValidateAgentCreateBody,
   CreateSecretBody,
-  CreateCredentialSourceBody,
   AgentCredentialSourceParams,
   CredentialSourceParams,
   CreateServiceAccountBody,
@@ -117,7 +117,6 @@ import {
   UpdateAgentBody,
   UpdateConfigurationBody,
   UpdateSecretBody,
-  UpdateServiceAccountCredentialBody,
   UpdateWorkspaceFileBody,
   WorkspaceFileParams,
 } from "./common.ts";
@@ -1393,13 +1392,12 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "credential_source",
     authorizationTarget: "namespace_collection",
-    summary: "Register a credential source",
+    summary: "Register a TokenService credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
       body: Type.Union([
-        CreateCredentialSourceBody,
         Type.Ref("RegisterTokenServiceSourceBody"),
         Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
       ]),
@@ -1435,7 +1433,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      response: { 200: CredentialSourceResponseRef, ...readErrors },
+      response: { 200: CredentialSourceResponseRef, ...readErrors, 409: ErrorResponseRef },
     },
   },
   {
@@ -1484,22 +1482,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      response: {
-        204: Type.Null(),
-        ...mutationErrors,
-        503: {
-          allOf: [ErrorResponseRef],
-          headers: {
-            "Retry-After": Type.Optional(
-              Type.String({
-                pattern: "^[1-9][0-9]*$",
-                description:
-                  "Whole seconds before retrying DELETE when error.reason is credential_registration_pending. Absent for other dependency failures.",
-              }),
-            ),
-          },
-        },
-      },
+      response: { 204: Type.Null(), ...mutationErrors },
     },
   },
   {
@@ -1615,23 +1598,6 @@ export const occApiRoutes = [
       params: ServiceAccountParams,
       body: CreateServiceAccountCredentialBody,
       response: { 201: ServiceAccountResponse, ...createErrors },
-    },
-  },
-  {
-    operationId: "updateServiceAccountCredential",
-    method: "PATCH",
-    path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId/credential",
-    action: "openclaw.service_accounts.update",
-    iamAction: "update",
-    resourceKind: "service_account",
-    authorizationTarget: "service_account",
-    summary: "Associate an exact Namespace-local credential reference with a ServiceAccount",
-    tags: ["Service accounts"],
-    schema: {
-      querystring: EmptyQuery,
-      params: ServiceAccountParams,
-      body: UpdateServiceAccountCredentialBody,
-      response: { 200: ServiceAccountResponse, ...createErrors },
     },
   },
   {
@@ -2089,7 +2055,7 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      response: { 200: DriverConfigurationsResponse, ...readErrors },
+      response: { 200: InstallationDriverConfigurationsResponse, ...readErrors },
     },
   },
   {

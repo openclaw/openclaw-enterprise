@@ -304,9 +304,10 @@ for available configurations. The decision records below explain the design in d
 
 ## Implementation limits and decision records
 
-**Client scope and consent.** Administrators can register an OAuth or GitHub App Client for the
-Installation or for one Namespace if TokenService supports that scope. A Namespace can use an
-Installation Client or its own. A Source stays with its original TokenService instance. OAuth
+**Client scope and consent.** Both TokenService Drivers support public OAuth
+Clients at Installation and Namespace scope. [Registration scopes](oauth-client-associations.md#secret-scope-and-custody)
+for confidential Clients and GitHub Apps depend on where the Driver can store secrets.
+A Namespace can use an Installation Client or its own. A Source stays with its original TokenService instance. OAuth
 renewal can preserve or narrow the original grant. Changing issuers requires new consent.
 
 **Models and Plugins.** Codex supports device login and a
@@ -337,8 +338,9 @@ after OCC checks its identity. Only select this configuration where you can enfo
 ownership. Production configuration validation cannot verify that guarantee.
 
 **Delivery.** With OCC TokenService, the Proxy retires its copies after the last binding detaches.
-With OpenShell TokenService, the Proxy attaches the existing Provider, which stays until Source
-deletion. Shared Git delivery can pause until a withdrawal finishes. A
+With OpenShell TokenService, the Proxy attaches the
+[existing Provider](../../../docs/reference/credential-sources/openshell.md),
+which stays until Source deletion. Shared Git delivery can pause until a withdrawal finishes. A
 [dedicated Kubernetes Gateway](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
 can receive ready static Sources from OCC TokenService. Independent Proxy selection and fetching
 credentials on each request remain future work.
@@ -348,7 +350,7 @@ credentials on each request remain future work.
 [RFC-0027](../0027-agent-oauth-connections/index.md). The former Credential Gateway and Credential
 Refresh Drivers are retired. The
 [legacy credential egress proxy](../../../docs/reference/drivers/credential-proxy.md#legacy-protected-egress)
-awaits removal. Its protected exchanges and the separate
+is also retired. Its protected exchanges and the separate
 [prepared Git broker](../../../docs/reference/repository-credentials/prepared-native-git.md) are
 outside 1.0. The records below preserve earlier decisions and proposals. The GitHub sharing,
 renewal and retirement rules above supersede the earlier cutover rules. Earlier proposals applied

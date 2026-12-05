@@ -94,8 +94,8 @@ RUN set -eu; \
     cp -R .build/repository-credentials/client/dist "$client/dist"; \
     chmod 0755 .build/runtime-client/opt .build/runtime-client/opt/oce; \
     chmod -R a+rX "$client"; \
-    chmod 0555 "$client/bin/gh" "$client/bin/oce-github"; \
-    test -f "$client/dist/drivers/repo/github/access/client/router.js"; \
+    chmod 0555 "$client/bin/oce-github"; \
+    test -f "$client/dist/drivers/repo/github/access/client/draft-pr.js"; \
     test -f "$client/dist/drivers/repo/github/access/client/native-git.js"; \
     test -x "$client/dist/drivers/repo/github/access/client/hooks/pre-push"; \
     find .build/runtime-client -exec touch -h -d @0 {} +
@@ -213,11 +213,6 @@ RUN --mount=type=secret,id=build-ca,required=false \
     rm -rf /tmp/pnpm-store
 COPY --from=openclaw-source /source/ ./
 
-# Forward the scoped Google placeholder to native worker children.
-COPY deploy/runtime/openclaw-google-worker-placeholder.patch /tmp/openclaw-google-worker-placeholder.patch
-RUN echo 'cfd027b90c833f0a0266c94e01dc9387143a265c711868d168fb01864468bb38  /tmp/openclaw-google-worker-placeholder.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-google-worker-placeholder.patch
-
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
 RUN echo 'f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
@@ -271,7 +266,7 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/gateway/server-methods.suspension-admission.test.ts \
     src/gateway/server.auth.delegation.test.ts src/gateway/trusted-proxy-delegation.test.ts \
     src/state/user-profile-delegation.test.ts \
-    src/infra/gateway-lock-recovery.test.ts src/node-host/node-worker-google-placeholder.test.ts \
+    src/infra/gateway-lock-recovery.test.ts \
     extensions/codex/src/app-server/thread-policy.test.ts extensions/codex/src/app-server/thread-lifecycle.adoption.test.ts \
     extensions/codex/src/app-server/config.test.ts extensions/codex/src/app-server/config-network-proxy.test.ts \
     src/node-host/runner.test.ts \
@@ -513,6 +508,7 @@ COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/opensh
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
+COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 # OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
 # The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
@@ -561,15 +557,13 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
-RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
-    --mount=type=bind,source=deploy/runtime/direct-credentials/SKILL.md,target=/tmp/direct-credentials.md \
-    /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
-    && skill=/usr/local/lib/oce/skills/github-repository-rest \
-    && install -D -m 0444 /tmp/github-repository-rest.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill" \
-    && skill=/usr/local/lib/oce/skills/direct-credentials \
-    && install -D -m 0444 /tmp/direct-credentials.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill"
+RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
+    && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
+# Podman can reuse a cached bind-mounted RUN after a skill changes.
+COPY --chmod=0444 deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /usr/local/lib/oce/skills/github-repository-rest/SKILL.md
+COPY --chmod=0444 deploy/runtime/direct-credentials/SKILL.md /usr/local/lib/oce/skills/direct-credentials/SKILL.md
+RUN cd /usr/local/lib/oce/skills \
+    && touch -d @0 github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
 
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""

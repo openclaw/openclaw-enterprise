@@ -24,8 +24,15 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-openshell-mcp-oauth.test.ts",
+      "expectedTests": [
+        "OpenShell enrolls public and confidential MCP accounts and limits authenticated tool discovery to operator reads"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
       "expectedTests": [
+        "OpenShell renews public OAuth grants in each Namespace without operator access or a Client Secret",
         "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
         "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
         "OpenShell retires an OAuth Source while its Workspace is terminating"
@@ -34,6 +41,7 @@
     {
       "path": "tests/integration/postgres-openshell-github-app.test.ts",
       "expectedTests": [
+        "OCC discovers GitHub access with the registered OpenShell Secret and fixed mint URLs",
         "OpenShell mints and renews a finite GitHub installation token with a shared Workspace signing key",
         "OpenShell registers a GitHub App before the Namespace has repository access",
         "GitHub registration pins the configured installation through rotation and registry changes",

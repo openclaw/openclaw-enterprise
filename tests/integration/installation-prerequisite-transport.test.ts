@@ -1054,8 +1054,12 @@ exec "$TEST_KUBECTL" "$@"
             ],
           },
         };
-        const cases = Object.entries(inventory).map(
-          ([service, body]) => `${service}) printf '%s\n' '${JSON.stringify(body)}';;`,
+        const interfaces = join(directory, "ec2-interfaces.json");
+        await writeFile(interfaces, JSON.stringify(inventory.ec2));
+        const cases = Object.entries(inventory).map(([service, body]) =>
+          service === "ec2"
+            ? 'ec2) cat "$TEST_EC2_INTERFACES";;'
+            : `${service}) printf '%s\n' '${JSON.stringify(body)}';;`,
         );
         await writeFile(
           awsCommand,
@@ -1079,6 +1083,7 @@ esac
         const environment = {
           PATH: `${directory}:${process.env.PATH}`,
           TEST_AWS_CALLS: awsCalls,
+          TEST_EC2_INTERFACES: interfaces,
           TEST_EXPECTED_KUBERC: "",
         };
         const tunnel = { ...endpoint.verified, "tls-server-name": dnsName };
@@ -1120,7 +1125,7 @@ esac
           );
           assert.equal(httpsRequests.length + httpRequests.length, 0);
 
-          await eksTest.test("EKS inventory keeps its opt-in and exact read scope", async () => {
+          await eksTest.test("EKS inventory keeps its opt-in and exact read scope", async (it) => {
             const args = [
               "--inventory-eks",
               clusterArn,
@@ -1265,6 +1270,51 @@ esac
                 },
               ],
             };
+            await it.test("inventory refuses addresses that change during collection", async () => {
+              const movedSlices = {
+                status: 200,
+                body: {
+                  ...body,
+                  items: body.items.map((slice) =>
+                    slice.addressType === "IPv4"
+                      ? { ...slice, endpoints: [{ addresses: ["10.0.3.10"] }] }
+                      : slice,
+                  ),
+                },
+              };
+              try {
+                // Rotate both sets after the EC2 read but before the Service reply.
+                // The old webhook peers and new API peers never coexisted.
+                firstServiceRead = () => {
+                  firstServiceRead = undefined;
+                  writeFileSync(
+                    interfaces,
+                    JSON.stringify({
+                      NetworkInterfaces: [
+                        { PrivateIpAddresses: [{ PrivateIpAddress: "10.0.0.3" }] },
+                      ],
+                    }),
+                  );
+                  apiSlicesReply = movedSlices;
+                };
+                await expectInventoryFailure(/changed.*run.*--inventory-eks/iu);
+
+                // The API can change independently while the webhook peers stay fixed.
+                apiSlicesReply = { status: 200, body };
+                let serviceReads = 0;
+                firstServiceRead = () => {
+                  if (++serviceReads === 2) {
+                    apiSlicesReply = movedSlices;
+                  }
+                };
+                await expectInventoryFailure(/changed.*run.*--inventory-eks/iu);
+              } finally {
+                firstServiceRead = undefined;
+                apiSlicesReply = undefined;
+                await writeFile(interfaces, JSON.stringify(inventory.ec2));
+              }
+            });
+
             async function expectCompleteInventory(
               env: NodeJS.ProcessEnv,
               inventoryArgs: string[],
@@ -1289,6 +1339,8 @@ esac
               assert.deepEqual(
                 httpsRequests.map(({ path, labelSelector }) => [path, labelSelector]),
                 [
+                  [apiPath, null],
+                  [apiSlicesPath, "kubernetes.io/service-name=kubernetes"],
                   [apiPath, null],
                   [apiSlicesPath, "kubernetes.io/service-name=kubernetes"],
                 ],

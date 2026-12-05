@@ -160,11 +160,19 @@ export const ExistingSourceDestinationMismatch = story(
   "createExistingSourceUnsupportedDestination",
 );
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
+export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
+export const GatewayConfigurationCredentialBinding = story(
+  "createGatewayConfigurationCredentialBinding",
+);
 export const CreateCredentialRegistrationRefused = story("createCredentialRegistrationRefused");
 export const CreateCredentialSourceDenied = story("createCredentialSourceDenied");
 export const CreateCredentialSourcePending = story("createCredentialSourcePending");
 export const CreateEmbedded = { ...story("createEmbedded"), name: "Embedded OpenClaw" };
+export const CreateEmbeddedCredentialSource = {
+  ...story("createEmbeddedCredentialSource"),
+  name: "Embedded OpenClaw with a Credential Source",
+};
 export const CreateOpenclawWithoutNativeWorkers = {
   ...story("createOpenclawWithoutNativeWorkers"),
   name: "OpenClaw without native worker support",
@@ -202,6 +210,7 @@ export const RepositoryDescriptionsPending = story("createRepositoriesDescriptio
 export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharacters");
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
+export const AssignedGitHubRepositories = story("createAssignedGitHub");
 export const GitHubRepositoryGrants = {
   ...story("createGitHubRepositoryGrants"),
   name: "GitHub repository access",
@@ -262,6 +271,14 @@ export const CreatePreset = { ...story("createPreset"), name: "Preset variables"
 export const CreateBoundCredentialPreset = {
   ...story("createBoundCredentialPreset"),
   name: "Preset with saved model credential",
+};
+export const CreateEmbeddedBoundCredentialPreset = {
+  ...story("createEmbeddedBoundCredentialPreset"),
+  name: "Embedded Preset with a saved Credential Source",
+};
+export const CreateWithPresetCredentialSource = {
+  ...story("createWithPresetCredentialSource"),
+  name: "Preset with a model Credential Source",
 };
 export const CreatePresetInvalidField = {
   ...story("createPresetInvalidField"),

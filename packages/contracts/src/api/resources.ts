@@ -20,8 +20,6 @@ import {
   CredentialSourceConfig,
   CredentialSourceId,
   CredentialSourceReference,
-  CredentialSourceSecrets,
-  CredentialSourceType,
   DeviceAuthorizationSessionId,
   GatewayManagedModeSchema,
   GitHubApiLimits,
@@ -375,42 +373,6 @@ export const AgentPluginPolicyCapabilitiesResponse = Type.Object(
   { additionalProperties: false },
 );
 
-const CredentialSourceFieldSchema = Type.Object(
-  {
-    name: Type.String({ minLength: 1 }),
-    required: Type.Boolean(),
-    description: Type.Optional(Type.String()),
-    issuerRotated: Type.Optional(Type.Boolean()),
-  },
-  { additionalProperties: false },
-);
-
-const CredentialSourceCatalogSchema = Type.Object(
-  {
-    type: CredentialSourceType,
-    config: Type.Array(CredentialSourceFieldSchema),
-    secrets: Type.Array(CredentialSourceFieldSchema),
-    rotation: Type.Union([Type.Literal("none"), Type.Literal("external"), Type.Literal("refresh")]),
-    deviceAuthorization: Type.Optional(
-      Type.Object({ harnessId: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
-    ),
-    harnessAuth: Type.Optional(
-      Type.Object(
-        {
-          modelProvider: Type.String({ minLength: 1 }),
-          loginMode: Type.Union([
-            Type.Literal("api_key"),
-            Type.Literal("codex_pat"),
-            Type.Literal("chatgptAuthTokens"),
-          ]),
-        },
-        { additionalProperties: false },
-      ),
-    ),
-  },
-  { additionalProperties: false },
-);
-
 const InstallationPluginDiscoverySchema = Type.Object(
   { credential: PluginDiscoveryCredentialSchema },
   { additionalProperties: false },
@@ -422,12 +384,6 @@ const InstallationCapabilitiesSchema = Type.Object(
     deviceAuthorization: Type.Optional(Type.Literal(true)),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
-    ),
-    credentialSources: Type.Optional(
-      Type.Object(
-        { types: Type.Array(CredentialSourceCatalogSchema) },
-        { additionalProperties: false },
-      ),
     ),
     agentProvisioning: Type.Optional(
       Type.Object(
@@ -466,6 +422,12 @@ const InstallationCapabilitiesSchema = Type.Object(
             description:
               "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
           }),
+          embeddedModelSources: Type.Optional(
+            Type.Literal(true, {
+              description:
+                "The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw.",
+            }),
+          ),
           settingRefusals: Type.Optional(
             Type.Object(
               { dedicated: Type.Optional(Type.String({ minLength: 1 })) },
@@ -681,10 +643,6 @@ export const SecretConsumersSchema = Type.Object(
       description:
         "Agents that you can read. Each Agent has a Secret reference in its saved settings, selected Agent revision, or pending deployment. Deploy each Agent again to use a rotated value.",
     }),
-    configurations: Type.Array(ConfigurationId, {
-      maxItems: SECRET_CONSUMER_LIMIT,
-      description: "Readable Configurations whose `secretBindings` reference the Secret.",
-    }),
     credentialSources: Type.Array(CredentialSourceId, {
       maxItems: SECRET_CONSUMER_LIMIT,
       description: "Readable credential sources that hold the Secret.",
@@ -774,8 +732,7 @@ export const CredentialSourceStatusSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    description:
-      "Source admission or owner status. For protected sources, ready does not attest an installed enforcing Sandbox; current supervisor evidence is checked separately. Never contains credential values.",
+    description: "Source admission or owner status. This field contains no credential values.",
   },
 );
 
@@ -937,47 +894,6 @@ export const CredentialSourceSchema = Type.Union([
   }),
 ]);
 
-const LegacyCredentialSourceSchema = Type.Object(
-  {
-    id: CredentialSourceId,
-    namespaceId: NamespaceId,
-    name: Name,
-    type: CredentialSourceType,
-    ownerCapability: Type.Union([
-      Type.Literal("credential_gateway"),
-      Type.Literal("credential_proxy"),
-    ]),
-    config: CredentialSourceConfig,
-    egress: Type.Optional(
-      Type.Object(
-        {
-          adoption: Type.Union([
-            Type.Literal("live"),
-            Type.Literal("prepared"),
-            Type.Literal("credential_free"),
-          ]),
-          retention: Type.Literal("none"),
-        },
-        {
-          additionalProperties: false,
-          description:
-            "Protected live static, eligible prepared, or explicitly credential-free metadata access. Each profile requires its own grant; missing material never selects credential-free access. Runtime readiness requires current authenticated supervisor evidence.",
-        },
-      ),
-    ),
-    secrets: CredentialSourceSecrets,
-    state: CredentialSourceState,
-    ref: CredentialSourceReference,
-    status: Type.Optional(CredentialSourceStatusSchema),
-  },
-  { additionalProperties: false },
-);
-
-const CredentialSourceResultSchema = Type.Union([
-  CredentialSourceSchema,
-  LegacyCredentialSourceSchema,
-]);
-
 export const AgentRuntimeCredentialStatusSchema = Type.Object(
   {
     transportConfigured: Type.Boolean(),
@@ -1051,16 +967,16 @@ export const AgentCallerPermissionsResponse = Type.Object(
         }),
         configurationSecretsOperate: Type.Boolean({
           description:
-            "Whether the selected IAM Driver allows Secret operate now on every Secret that the Agent's Configuration binds. Each Configuration save needs it for the Secrets it binds: the Secrets in its `secretBindings`, or every bound Secret when it omits them. `true` when the Configuration binds no Secret. Reported only to a caller with Configuration read and update; otherwise `false`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "True when the caller can read and update the Configuration and operate every bound Credential Source. OCC checks the submitted bindings again on save.",
         }),
         configurationSecretsOperateDeniedBindings: Type.Array(Type.String({ minLength: 1 }), {
           maxItems: 64,
           description:
-            "The names of the Agent's Configuration Secret bindings whose bound Secret the selected IAM Driver does not allow Secret operate on now, sorted. A Configuration save that submits `secretBindings` needs Secret operate only on the Secrets it submits, so a save that binds each listed name to another Secret does not need it on the Secrets they bind now. A save that omits `secretBindings` keeps every binding. Empty when `configurationSecretsOperate` is `true`, and when it is not reported: reported only to a caller with Configuration read and update. Advisory only: other required permissions, lifecycle state, the Secrets a save binds, or a later authorization decision can still prevent the operation.",
+            "Sorted binding names whose Credential Sources the caller cannot operate. To see the names, the caller needs Configuration read and either Configuration update or Agent deploy. Editors can replace or remove a denied binding.",
         }),
         agentSourcesOperate: Type.Boolean({
           description:
-            "Whether the selected IAM Driver allows, now, the source grants that each Agent update checks: Secret operate on every Secret that the Agent's Configuration binds and on a Secret Harness authentication source, credential source operate on every credential source the Agent lists or uses for Harness authentication, and ServiceAccount read on a ServiceAccount Harness authentication source. `true` when the Agent and its Configuration bind no source. Reported only to a caller with Agent update and Configuration read whose Agent settings are readable; otherwise `false`. Advisory only: other required permissions, lifecycle state, sources that an update adds, or a later authorization decision can still prevent the operation.",
+            "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
         sandboxPolicyRead: Type.Boolean({
           description:
@@ -1086,12 +1002,12 @@ export const AgentSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Binding a Secret to this Agent's Configuration or as its Harness authentication source needs Secret operate on it, and so does deploying a draft that binds it. Empty when it is not reported: reported only to a caller with read on the Namespace and on the Agent's Configuration, and update on the Agent or its Configuration or deploy on the Agent. A caller with deploy but neither update gets only the Secrets the draft binds: its Configuration's Secret bindings and a Secret Harness authentication source. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret.",
         }),
         unreadableOperateDenied: Type.Integer({
           minimum: 0,
           description:
-            "How many of the Secrets the draft binds the caller may neither read nor Secret operate now: its Configuration's Secret bindings and a Secret Harness authentication source. Deploying the draft needs Secret operate on each. A count only: the caller may not read them, so their IDs are never reported. 0 when it is not reported, under the same conditions as `operateDenied`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count.",
         }),
       },
       { additionalProperties: false },
@@ -1109,7 +1025,7 @@ export const NamespaceSecretPermissionsResponse = Type.Object(
       {
         operateDenied: Type.Array(Type.String({ minLength: 1 }), {
           description:
-            "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Agent creation needs Secret operate on each Secret it binds or uses: its Harness authentication source, its Configuration's Secret bindings, and a directory search Secret. Empty when it is not reported: reported only to a caller who may create an Agent in this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice.",
         }),
       },
       { additionalProperties: false },
@@ -1358,19 +1274,7 @@ export const ServiceAccountSchema = Type.Object(
     id: ServiceAccountId,
     namespaceId: NamespaceId,
     name: Name,
-    credential: Type.Optional(
-      Type.Object(
-        {
-          kind: Type.Union([
-            Type.Literal("api_key"),
-            Type.Literal("oauth_access_token"),
-            Type.Literal("access_token"),
-          ]),
-          sourceId: Type.Optional(CredentialSourceId),
-        },
-        { additionalProperties: false },
-      ),
-    ),
+    credentialSourceId: Type.Optional(CredentialSourceId),
   },
   { additionalProperties: false },
 );
@@ -1502,7 +1406,7 @@ export const SecretDetailResponse = Type.Object(
 );
 
 export const CredentialSourceResponse = Type.Object(
-  { data: CredentialSourceResultSchema, meta: Meta },
+  { data: CredentialSourceSchema, meta: Meta },
   {
     $id: "CredentialSourceResponse",
     additionalProperties: false,
@@ -1521,7 +1425,7 @@ export const CredentialWithdrawalSchema = Type.Object(
     credentialSourceId: CredentialSourceId,
     state: Type.Union([Type.Literal("pending"), Type.Literal("revoked")], {
       description:
-        "`revoked` only after the Credential Gateway confirms that the Agent revision's placeholders no longer resolve.",
+        "`revoked` only after Compute confirms that the Agent revision can no longer use the Source.",
     }),
     requestedBy: Type.String({
       minLength: 1,
@@ -1535,7 +1439,7 @@ export const CredentialWithdrawalSchema = Type.Object(
       Type.String({
         pattern: "^[A-Z0-9_]{1,64}$",
         description:
-          "Reason code of the worker's most recent attempt, for example `CREDENTIAL_WITHDRAWAL_PENDING` while the gateway has not confirmed revocation.",
+          "Reason code of the worker's most recent attempt, for example `CREDENTIAL_WITHDRAWAL_PENDING` while Compute has not confirmed revocation.",
       }),
     ),
     lastAttemptAt: Type.Optional(Type.String({ format: "date-time" })),
@@ -1553,7 +1457,7 @@ export const CredentialWithdrawalResponse = Type.Object(
 );
 
 export const CredentialSourceListResponse = Type.Object(
-  { data: Type.Array(CredentialSourceResultSchema), meta: Meta },
+  { data: Type.Array(CredentialSourceSchema), meta: Meta },
   { additionalProperties: false },
 );
 
@@ -1764,7 +1668,6 @@ export const AgentRevisionSchema = Type.Object(
           "The Sandbox Driver that provisions this version. Absent when the version runs without a Sandbox, so it has no Sandbox log source and records no policy denials.",
       }),
     ),
-    secretDriverId: Type.Optional(Type.String({ minLength: 1 })),
     secretBindings: Type.Optional(SecretBindings),
     plugins: Type.Optional(
       Type.Object(

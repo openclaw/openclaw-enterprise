@@ -30,6 +30,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
+import { reduceStagedCredentialPolicy } from "../../sandbox/openshell/staged-credential-policy.ts";
 import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
 import {
@@ -87,7 +88,7 @@ type SourceVersionResolver = (
 
 /** Attach the Provider for a credential binding to the paired OpenShell Sandbox. */
 export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
-  readonly capability = "credential_proxy_delivery" as const;
+  readonly capability = "credential_proxy" as const;
   readonly id: string;
   readonly implementation: string;
   private readonly backend: Backend<OpenShellGateway>;
@@ -130,7 +131,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
     if (
       !selection.id ||
-      selection.id !== selection.sandbox.id ||
       selection.implementation !== "openshell" ||
       selection.sandbox.implementation !== selection.implementation ||
       selection.sandbox.harnessResource === undefined
@@ -1261,8 +1261,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const baseline = asRecord(sandbox?.spec?.policy);
     if (
       !baseline ||
-      context.revision.sandboxPolicy?.driverId !== this.id ||
-      context.revision.sandboxPolicy.implementation !== this.implementation
+      context.revision.sandboxPolicy?.driverId !== this.sandbox.id ||
+      context.revision.sandboxPolicy.implementation !== this.sandbox.implementation
     ) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
@@ -1373,67 +1373,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     ) {
       throw new DependencyUnavailableError("The current combined credential policy is not loaded.");
     }
-    const owned = new Map<string, OpenShellCredentialRoute>();
-    for (const [name, value] of Object.entries(admittedNetworks)) {
-      const rule = asRecord(value);
-      const endpoints = rule?.endpoints;
-      if (!Array.isArray(endpoints) || endpoints.length !== 1) {
-        continue;
-      }
-      const endpoint = asRecord(endpoints[0]);
-      const route = routes.find(
-        (candidate) =>
-          candidate.provider === asRecord(endpoint?.credential_binding)?.provider &&
-          candidate.endpointPath === endpoint?.path &&
-          candidate.host === endpoint?.host &&
-          sameOpenShellPolicy(rule?.binaries, [{ path: candidate.binary }]) &&
-          sameOpenShellPolicy(endpoint?.ports, [candidate.port]),
-      );
-      if (route) {
-        owned.set(name, route);
-      }
-    }
-    if (
-      owned.size !== routes.length ||
-      !routes.some(({ binding }) => binding.bindingRef === bindingRef) ||
-      Object.keys(admittedNetworks).some(
-        (name) => !Object.hasOwn(currentNetworks, name) && !owned.has(name),
-      ) ||
-      !sameOpenShellPolicy(current.policy, {
-        ...admitted,
-        network_policies: Object.fromEntries(
-          Object.entries(admittedNetworks).filter(([name]) => Object.hasOwn(currentNetworks, name)),
-        ),
-      })
-    ) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The current policy differs from the admitted credential routes.",
-      );
-    }
-    const reduced = {
-      ...admitted,
-      network_policies: Object.fromEntries(
-        Object.entries(currentNetworks).filter(
-          ([name]) => owned.get(name)?.binding.bindingRef !== bindingRef,
-        ),
-      ),
-    };
-    const retained = [...owned.entries()]
-      .filter(([name]) => Object.hasOwn(reduced.network_policies, name))
-      .map(([, route]) => route);
-    const selected = routes.filter(({ binding }) => binding.bindingRef === bindingRef);
-    const overlaps = (networks: Record<string, unknown>) =>
-      selected.some((route) =>
-        openShellNetworkRouteMayOverlap(
-          openShellNetworksOverlappingCredentialPath(networks, route.path),
-          route,
-        ),
-      );
-    if (overlaps(reduced.network_policies)) {
-      throw new SandboxNetworkPolicyConflictError(
-        "The reduced policy still permits the withdrawn credential path.",
-      );
-    }
+    const { reduced, retained, overlapsSelected } = reduceStagedCredentialPolicy(
+      admitted,
+      current.policy,
+      routes,
+      bindingRef,
+    );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!target.sandbox.resourceVersion) {
         throw new DependencyUnavailableError("The Sandbox resource version is unavailable.");
@@ -1480,7 +1425,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) ||
       (retained.length > 0 &&
         !openShellPushedPolicyMatches(observed.policy, effective.policy, retained)) ||
-      overlaps(effectiveNetworks)
+      overlapsSelected(effectiveNetworks)
     ) {
       throw new SandboxNetworkPolicyConflictError(
         "The effective reduced policy is unsafe or retained credential delivery is not ready.",
