@@ -5888,7 +5888,6 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     { host: wildcard, port: 443 },
     { host, port: 443 },
     { host },
-    { host: `${host}.`, ports: [443] },
   ]) {
     assert.throws(
       () => compileOpenShellCredentialPolicy(policyWith([model]), defaultWith(endpoint)),
@@ -5903,6 +5902,8 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     { host: "a[q_]i.openai.com", ports: [443] },
     { host: "a[!p_]i.openai.com", ports: [443] },
     { host: "a[^_]i.openai.com", ports: [443] },
+    // A selector with a trailing dot matches no host in OpenShell: accepted, as before.
+    { host: `${host}.`, ports: [443] },
     // A numeric destination does not name the model host: accepted, as before.
     { host: "10.0.0.7", ports: [443] },
   ]) {

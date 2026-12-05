@@ -101,7 +101,7 @@ The credential provider configures TLS inspection for `api.openai.com:443`.
 An uninspected default that remains on that host and port conflicts.
 If an Installation default matches both a model credential host and its port,
 name the host exactly and include that port in `ports`, or remove the
-overlapping endpoint. OpenShell admission refuses any other default that remains on that destination.
+overlapping endpoint. Deploying an Agent with that model credential is refused for any other default that remains on that destination.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
 

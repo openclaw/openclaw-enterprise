@@ -68,10 +68,10 @@ function openShellDnsLabelCovers(pattern: string, host: string): boolean {
 
 /** A single wildcard stays in its DNS label. A leading ** consumes one or more labels. */
 export function openShellHostCovers(candidate: string, host: string): boolean {
-  const normalize = (name: string) =>
-    name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()).replace(/\.$/, "");
-  const selector = normalize(candidate);
-  const target = normalize(host);
+  const lower = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  // A selector that ends in a dot has an empty label: OpenShell matches no host with it.
+  const selector = lower(candidate);
+  const target = lower(host).replace(/\.$/, "");
   if (/[\p{White_Space}{}]/u.test(selector)) {
     return false;
   }
