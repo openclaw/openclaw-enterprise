@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { callCount } from "./sandbox-driver-gateway-response-fixture.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { verifyOperatorWorkspaceChart } from "./sandbox-driver-operator-chart-case.ts";

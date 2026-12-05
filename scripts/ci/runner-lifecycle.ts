@@ -90,6 +90,7 @@ async function lifecyclePhase(
   request: PhaseRequest,
   timeoutMs: number,
   entryURL: URL,
+  runDeadline?: number,
 ): Promise<PhaseOutcome> {
   const startedAt = new Date().toISOString();
   const empty: PhaseOutcome = {
@@ -110,7 +111,13 @@ async function lifecyclePhase(
   try {
     child = fork(fileURLToPath(entryURL), ["__lifecycle-phase"], {
       cwd: request.root,
-      env: { ...process.env, OPENCLAW_CI_COMPLETE_PHASE: "1" },
+      // The run phase must apply the same cutoff when a file is selected,
+      // when its queued preparation starts, and when its test is admitted.
+      env: {
+        ...process.env,
+        OPENCLAW_CI_COMPLETE_PHASE: "1",
+        ...(runDeadline === undefined ? {} : { CI_RUNNER_DEADLINE_MS: String(runDeadline) }),
+      },
       detached: true,
       execArgv: [],
       stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -363,6 +370,7 @@ export async function runCompleteLifecycle(
           { ...phaseRequest, phase: "run" },
           deadline - Date.now(),
           entryURL,
+          deadline,
         );
       }
     }

@@ -14,7 +14,7 @@ import {
   SECRET_CREATE_MEMBER_DENIED,
   SLACK_SETUP_HINT,
 } from "../helpers/refusal-text.mjs";
-import { AGENT_CREATE_DENIED, DIAGNOSTICS_DENIED } from "../helpers/refusal-access.ts";
+import { AGENT_CREATE_DENIED } from "../helpers/refusal-access.ts";
 import {
   AGENT_READ,
   accessibleDescription,
@@ -35,7 +35,7 @@ import {
 import { slackAgentValues } from "./console-slack-agent.ts";
 import { bindRole, restrict } from "../helpers/iam-grants.ts";
 
-// The shipped default Preset, so Create Agent offers "Start with default Preset".
+// The shipped default Preset, which Create Agent's Preset chooser names.
 const DEFAULT_CODEX_PRESET = await shippedPreset("default-codex");
 
 function assertId(value: unknown): asserts value is { id: string } {
@@ -52,7 +52,7 @@ function description(value: unknown): string {
 // user with a dead control and no why (finding D749). Each disabled control below is described
 // by the sentence a sighted reader sees beside it.
 
-test("a reader's disabled Deploy, diagnostics and authentication controls name their reasons", async (t) => {
+test("a reader's disabled Deploy and authentication controls name their reasons", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Described reader");
   const agent: unknown = await fixture.createAgent(
     namespace.id,
@@ -60,22 +60,17 @@ test("a reader's disabled Deploy, diagnostics and authentication controls name t
     nativeValues("why"),
   );
   assertId(agent);
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const reader = await fixture.createNamespaceMember("described-reader", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
 
-  // The current version: diagnostics need Agent operate, which a reader lacks.
-  const revision: unknown = active.revision;
-  assertId(revision);
-  const current = detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment");
-  await login(page, fixture, current, reader.credentials);
-  await page.getByText(DIAGNOSTICS_DENIED, { exact: true }).waitFor();
-  const run = page.getByRole("button", { name: "Run diagnostics for this version" });
-  assert.equal(await run.isDisabled(), true);
-  await expectReachableReason(page, run, DIAGNOSTICS_DENIED);
-
   // The draft: Deploy needs Agent deploy.
-  await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    reader.credentials,
+  );
   await page.getByText(AGENT_DEPLOY_NOT_INCLUDED, { exact: true }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   assert.equal(await deploy.isDisabled(), true);
@@ -334,10 +329,9 @@ test("the Namespace selector with no readable Namespace is reachable and names t
   assert.equal(new URL(page.url()).pathname, "/console/agents");
 });
 
-// Finding 2937: with no default Preset, Start with default Preset was natively disabled with no
-// reason. The hint beside it says why, describes it, and stays when another Preset is chosen
-// (the chooser's status line changes then).
-test("Start with default Preset names the missing default as its reason", async (t) => {
+// Finding 2937: without default-codex, Create Agent opens with No Preset chosen and lists the
+// Presets the reader may use. A Preset without variables fills the form once chosen.
+test("Create Agent without default-codex opens with No Preset and lists the others", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "No default Preset", {
     defaultPresets: [],
     filesystemConfiguration: true,
@@ -348,31 +342,24 @@ test("Start with default Preset names the missing default as its reason", async 
   assert.equal(other.status, 201, JSON.stringify(other.body));
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  const reason = "default-codex is not available to you in this Namespace.";
-  await page.getByText(reason, { exact: true }).waitFor();
-  const shortcut = page.getByRole("button", { name: "Start with default Preset", exact: true });
-  assert.equal(await shortcut.isDisabled(), true);
-  await expectReachableReason(page, shortcut, reason);
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0);
-  // The chooser's status line does not repeat the hint (finding 2946), and it still describes
-  // the unavailable Use Preset.
-  const choose = "Choose a Preset.";
-  await page
-    .getByRole("status")
-    .filter({ hasText: /^Choose a Preset\.$/ })
-    .waitFor();
-  assert.equal(await page.getByText(reason, { exact: false }).count(), 1);
-  await expectReachableReason(page, page.getByRole("button", { name: "Use Preset" }), choose);
+  const chooser = page.getByLabel("Preset", { exact: true });
+  await page.getByLabel("Agent name", { exact: true }).waitFor();
+  await waitForEnabled(chooser);
+  assert.equal(await chooser.inputValue(), "");
+  assert.deepEqual(await chooser.locator("option").allTextContents(), ["No Preset", "Team Preset"]);
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
+  // Nothing waits on a choice, so no unavailable Use Preset shows.
+  assert.equal(await page.getByRole("button", { name: "Use Preset" }).isVisible(), false);
 
   const preset: unknown = other.data;
   assertId(preset);
-  await page.getByLabel("Preset template").selectOption(preset.id);
-  await page
-    .getByText("Fill in the variables, then use this Preset to create an editable draft.", {
-      exact: true,
-    })
-    .waitFor();
-  await expectReachableReason(page, shortcut, reason);
+  await chooser.selectOption(preset.id);
+  await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByText("From Preset · Team Preset", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Team Agent");
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), preset.id);
+  // The form uses this Preset now, so nothing is left to use.
+  assert.equal(await page.getByRole("button", { name: "Use Preset" }).isVisible(), false);
 });
 
 // Finding D793. Save plugin selections, Discard changes, Save channel credentials and Use Preset were
@@ -427,19 +414,28 @@ test("a draft's disabled Save and Discard name their reasons", async (t) => {
   }
 });
 
-// Use Preset waits for a Preset; the status line under the chooser says so.
-test("Use Preset names the Preset still to choose as its reason", async (t) => {
+// A new form opens with No Preset: no unavailable Use Preset waits on a choice, and the status
+// under Preset names the default one. Use Preset shows once a Preset is chosen, default-codex
+// included, though it has no variables.
+test("Create Agent names the default Preset and offers Use Preset once it is chosen", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Described Preset", {
     defaultPresets: [DEFAULT_CODEX_PRESET],
   });
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  const reason = "Choose a Preset or start with the default Preset.";
-  await page.getByRole("status").filter({ hasText: reason }).waitFor();
+  const chooser = page.getByLabel("Preset", { exact: true });
   const use = page.getByRole("button", { name: "Use Preset" });
-  assert.equal(await use.isDisabled(), true);
-  await expectReachableReason(page, use, reason);
+  await page
+    .getByRole("status")
+    .filter({ hasText: /^The default Preset is default-codex\.$/ })
+    .waitFor();
+  assert.equal(await chooser.inputValue(), "");
+  assert.equal(await use.isVisible(), false);
+  await chooser.selectOption({ label: "default-codex" });
+  await use.click();
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  assert.equal(await use.isVisible(), false);
 });
 
 // An Installation administrator's Credentials tab read the IAM policy and found no grant of the
@@ -506,7 +502,7 @@ test("a pending Codex Create keeps Execution mode natively disabled", async (t) 
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Pending Codex mode");
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
   await page.getByLabel("Agent name").fill("Pending Codex Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");

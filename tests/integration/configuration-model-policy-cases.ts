@@ -18,8 +18,9 @@ import {
   selectableModelOffProvider,
 } from "../helpers/refusal-text.mjs";
 import type {
-  ConfigurationStore,
+  DeployRefusal,
   HttpResponse,
+  SharedStoredConfigurationFixtures,
   StoredConfigurationAgent,
   StoredConfigurationContext,
 } from "./configuration-stored-fixtures.ts";
@@ -28,7 +29,6 @@ type RuntimeDefaults = {
   model: string;
   models: Record<string, { agentRuntime: { id: string } }>;
 };
-type DeployRefusal = { message: string };
 type ModelPolicyRefusal = [
   name: string,
   values: OpenClawConfigurationDocument,
@@ -37,9 +37,8 @@ type ModelPolicyRefusal = [
 ];
 type IncompleteDraft = [name: string, values: OpenClawConfigurationDocument, deployMessage: string];
 
-interface ModelPolicyFixtures {
+interface ModelPolicyFixtures extends SharedStoredConfigurationFixtures {
   runtimeDefaults: RuntimeDefaults;
-  runtimeSelected: OpenClawConfigurationDocument;
   kubernetesRuleFixture(computeId: string, ...rules: string[]): Promise<StoredConfigurationContext>;
   storedRowAgent(
     context: StoredConfigurationContext,
@@ -47,21 +46,8 @@ interface ModelPolicyFixtures {
     options: { name: string; secretName: string; executionMode?: "dedicated" },
   ): Promise<StoredConfigurationAgent>;
   setting(path: string, requirement: string): string;
-  refusedAtSaveAndDeploy(
-    context: StoredConfigurationContext,
-    agent: StoredConfigurationAgent,
-    values: OpenClawConfigurationDocument,
-    message: string,
-    deploy?: DeployRefusal,
-  ): Promise<void>;
   createAgentConfiguration(
     context: StoredConfigurationContext,
-    values: OpenClawConfigurationDocument,
-    label?: string,
-  ): Promise<HttpResponse>;
-  updateSaved(
-    context: StoredConfigurationContext,
-    item: string,
     values: OpenClawConfigurationDocument,
     label?: string,
   ): Promise<HttpResponse>;
@@ -71,12 +57,6 @@ interface ModelPolicyFixtures {
     name: string,
   ): Promise<HttpResponse>;
   request(app: ControllerApp, method: string, pathname: string): Promise<HttpResponse>;
-  assertRefused(response: HttpResponse, message: string, options?: { label?: string }): void;
-  writePastOcc(
-    store: ConfigurationStore,
-    configurationId: string,
-    values: OpenClawConfigurationDocument,
-  ): Promise<void>;
 }
 
 export function registerConfigurationModelPolicyCases(fixtures: ModelPolicyFixtures): void {

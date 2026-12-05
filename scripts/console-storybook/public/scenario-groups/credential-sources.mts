@@ -7,7 +7,6 @@ const replacementId = "cs_00000000-0000-4000-8000-000000000021";
 const codexPatId = "cs_00000000-0000-4000-8000-000000000023";
 type StaticSource = Extract<CredentialSourceResponse["data"], { type: "static" }>;
 type OAuthSource = Extract<CredentialSourceResponse["data"], { type: "oauth2-refresh-token" }>;
-type ProxySource = Extract<CredentialSourceResponse["data"], { ownerCapability: string }>;
 const source = (id: string, name: string): StaticSource => ({
   id,
   namespaceId,
@@ -61,25 +60,23 @@ const registeringOAuthSource: OAuthSource = {
   state: "registering",
   ref: { kind: "credential_source", namespaceId, id: registeringId },
 };
-const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
-const previewProxySource: ProxySource = {
-  id: proxySourceId,
+const gitHubId = "cs_00000000-0000-4000-8000-000000000030";
+const registeringGitHubSource = {
+  id: gitHubId,
   namespaceId,
-  name: "Repository metadata",
-  type: "credential-free-repository-metadata",
-  ownerCapability: "credential_proxy",
-  config: {
-    origin: "https://api.github.com",
-    repository_id: "12345",
-    repository: "example/widgets",
-    agent_id: "agt_00000000-0000-4000-8000-000000000001",
-    authority: "execution",
-  },
-  secrets: {},
-  egress: { adoption: "credential_free", retention: "none" },
+  name: "Repository access",
+  type: "github-app-installation",
   state: "registering",
-  ref: { kind: "credential_source", namespaceId, id: proxySourceId },
-};
+  ref: { kind: "credential_source", namespaceId, id: gitHubId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  clientId: "ccr_00000000-0000-4000-8000-000000000008",
+  scope: {
+    appId: "12345",
+    installationId: "67890",
+    repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+    permissions: { metadata: "read", contents: "read" },
+  },
+} satisfies CredentialSourceResponse["data"];
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
@@ -101,7 +98,6 @@ const previewInventory = [
       },
     },
   } satisfies OAuthSource,
-  previewProxySource,
 ];
 const previewCodexPatSource: StaticSource = {
   ...source(codexPatId, "Codex PAT"),
@@ -146,9 +142,13 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: [registeringOAuthSource, ...previewInventory],
+    initialCredentialSources: [
+      registeringOAuthSource,
+      registeringGitHubSource,
+      ...previewInventory,
+    ],
     description:
-      "Inspect static, OAuth, and protected Proxy Sources. One OAuth registration is unfinished. Another account needs reconnection after an upgrade. Both can be disconnected.",
+      "Inspect the GitHub App and OAuth Sources during registration. Another OAuth account needs reconnection after an upgrade.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
@@ -407,6 +407,21 @@ export const credentialSourceScenarios = {
       "Select Refresh Source list and confirm Research model stays selected before creating the Agent.",
     ],
   },
+  createWithPresetCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Preset with a model Credential Source",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0]],
+    presetAgent: { harnessAuth: { method: "credential_source", sourceId } },
+    description:
+      "Use a Preset that already names a ready static Source for a dedicated Codex Agent.",
+    steps: [
+      "Choose Research assistant, enter an Agent name, and select Use Preset.",
+      "Check that Preset authentication displays the Credential Source ID without asking for a value.",
+      "Select Create Agent. The simulated provisioning request uses the same model Source ID.",
+    ],
+  },
   createExistingSourceUnsupportedDestination: {
     group: "Pages/Create Agent",
     name: "Existing Source destination mismatch",
@@ -422,7 +437,7 @@ export const credentialSourceScenarios = {
       click("Enter model ID manually"),
       { selector: "#agent-model-manual", value: "gpt-5.1" },
       { selector: "#agent-model-credential", value: sourceId },
-      { selector: ".launch-advanced summary", click: true },
+      { selector: "#create-tab-configuration", click: true },
       {
         selector: "#configuration-json",
         value: JSON.stringify(
@@ -451,7 +466,7 @@ export const credentialSourceScenarios = {
       click("Create Agent"),
     ],
     description:
-      "The selected Source preset does not authorize the custom destination in Advanced settings. The form refuses the save before writing Configuration or Agent state.",
+      "The selected Source preset does not authorize the custom destination on the Configuration tab. The form refuses the save before writing Configuration or Agent state.",
   },
   createExistingSourceDenied: {
     group: "Pages/Create Agent",

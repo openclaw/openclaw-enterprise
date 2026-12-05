@@ -142,14 +142,32 @@ async function readTool(path: string) {
   }
 }
 
+// Record the requested delays without waiting for them. Stall and deadline cases still use the real clock.
+async function downloadCheckingBackoff(
+  url: string,
+  destination: string,
+  delays: number[],
+  env: NodeJS.ProcessEnv = {},
+) {
+  const dir = dirname(destination);
+  const sleep = join(dir, "sleep");
+  await writeFile(sleep, '#!/bin/sh\necho "$*" >> "$0.calls"\n', { mode: 0o755 });
+  const result = await download(url, destination, sha256, {
+    ...env,
+    PATH: `${dir}:${process.env.PATH}`,
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await readFile(`${sleep}.calls`, "utf8"), `${delays.join("\n")}\n`);
+  return result;
+}
+
 const fastAbort = { DOWNLOAD_PINNED_SPEED_LIMIT: "1000", DOWNLOAD_PINNED_SPEED_TIME: "2" };
 
 test("HTTP 618 is retried and checksum-verified once the release edge recovers", async (t) => {
   const { url, destination, requests } = await startServer(t, (n) =>
     n === 1 ? "edge-618" : "fast",
   );
-  const result = await download(url, destination, sha256);
-  assert.equal(result.code, 0, result.stderr);
+  const result = await downloadCheckingBackoff(url, destination, [2]);
   assert.equal(requests.length, 2);
   assert.match(result.stderr, /Transient download failure \(curl exit 22, HTTP 618\)/);
   assert.match(result.stdout, /: OK$/m);
@@ -197,8 +215,9 @@ test("a server that ignores the resume request gets a fresh download", async (t)
   const { url, destination, requests, ranges } = await startServer(t, (n) =>
     n === 1 ? "truncated" : n === 2 ? "no-range" : "fast",
   );
-  const result = await download(url, destination, sha256, { DOWNLOAD_PINNED_MAX_TIME: "3" });
-  assert.equal(result.code, 0, result.stderr);
+  const result = await downloadCheckingBackoff(url, destination, [2, 4], {
+    DOWNLOAD_PINNED_MAX_TIME: "3",
+  });
   assert.equal(requests.length, 3);
   assert.match(result.stderr, /curl exit 18, HTTP 200/);
   assert.match(result.stderr, /Server refused to resume at byte 8192; starting over/);

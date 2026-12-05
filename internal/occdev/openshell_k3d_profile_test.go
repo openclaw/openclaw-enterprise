@@ -151,8 +151,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if err := writeInstallation(state, "runtime@"+profileTestDigest, assets, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := developmentRoutingEndpoint{gatewayNamespace: state.PlatformNamespace, hostname: developmentRoutingHostname(state)}
-	if err := configureDevelopmentRouting(state, []string{"10.42.0.0/24"}, endpoint); err != nil {
+	if err := configureDevelopmentRouting(state, []string{"10.42.0.0/24"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
@@ -243,11 +242,8 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	}) {
 		t.Fatalf("unexpected provider Harness peer: %#v", compute.Network.ProviderHarness)
 	}
-	// OpenShell resolves policy hosts without search domains, so the route that
-	// the workspace node uses must carry the Envoy Service's fully qualified name.
-	if compute.GatewayRouting["hostname"] != developmentGatewayServiceName("oce-system")+".envoy-gateway-system.svc.cluster.local" ||
-		compute.GatewayRouting["gatewayNamespace"] != "oce-system" {
-		t.Fatalf("unexpected Gateway routing: %#v", compute.GatewayRouting)
+	if compute.GatewayRouting != nil {
+		t.Fatalf("Helm supplies routing outside the Installation: %#v", compute.GatewayRouting)
 	}
 	if !reflect.DeepEqual(compute.Network.GatewayTrustedProxyCidrs, []string{"10.42.0.0/24"}) {
 		t.Fatalf("unexpected trusted proxies: %v", compute.Network.GatewayTrustedProxyCidrs)
@@ -489,7 +485,7 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 // the OpenShell Sandbox Driver source, which owns the labels it forwards to the gateway.
 func sandboxDriverHarnessPodLabelAllowlist(t *testing.T) []string {
 	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell.ts"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell", "driver.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -998,14 +994,14 @@ func TestOpenShellCandidateStartupRejectsBeforeResourceEffects(t *testing.T) {
 "info"|"compose version") ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} ` + badSource + `') ` + response + ` ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} '*) echo ` + selection["OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION"] + ` ;;`,
-						"k3d": "", "kubectl": "", "helm": "",
+						"k3d": "", "kubectl": "", "helm": "", "python3": "", "yq": `"-o=json .") echo '{}' ;;`, "git": "",
 					})
 					err := Up(context.Background(), Options{Repository: root})
 					if err == nil || !strings.Contains(err.Error(), want) {
 						t.Fatalf("expected %q, got %v", want, err)
 					}
 					for _, command := range commands() {
-						if failure == "partial" || failure == "malformed" || (command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
+						if failure == "partial" || failure == "malformed" || (command != "yq -o=json ." && command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
 							t.Fatalf("effect before rejection: %s", command)
 						}
 					}
@@ -1141,9 +1137,11 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatal("default OpenShell must project its administrative client identity")
 			}
 			if test.routing {
-				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"}
+				private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 				if test.sandboxDriver == "openshell" {
-					gatewayRouting["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					// OpenShell resolves policy hosts without search domains.
+					private["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
 				}
 				if !reflect.DeepEqual(values["gatewayRouting"], gatewayRouting) {
 					t.Fatalf("private Agent routing must remain enabled: %#v", values["gatewayRouting"])

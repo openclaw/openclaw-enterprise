@@ -51,7 +51,7 @@ type Labels = Record<string, string>;
 type InstallationOptions = {
   modelTurns?: boolean;
   nativeRepository?: boolean;
-  metricsProbes?: boolean;
+  monitoring: "metrics-and-logs" | "logs" | "none";
   initialAgentImageTag?: string;
 };
 
@@ -138,9 +138,9 @@ export async function installObservabilityControlPlane(
   {
     modelTurns = false,
     nativeRepository = false,
-    metricsProbes = true,
+    monitoring: monitoringMode,
     initialAgentImageTag,
-  }: InstallationOptions = {},
+  }: InstallationOptions,
 ) {
   const modelInputs = modelTurns ? readModelTurnInputs() : undefined;
   const selectionInput = explicitK3dSelection();
@@ -237,7 +237,14 @@ export async function installObservabilityControlPlane(
     waitIntervalMs: 1_000,
   });
   const { waitFor } = kubernetes;
-  const namespaces = metricsProbes ? [system, monitoring, foreign] : [system];
+  const metricsProbes = monitoringMode === "metrics-and-logs";
+  const namespaces = [system];
+  if (monitoringMode !== "none") {
+    namespaces.push(monitoring);
+  }
+  if (metricsProbes) {
+    namespaces.push(foreign);
+  }
   const metadata = (name: string, namespace = system, labels: Labels = {}) => ({
     name,
     namespace,

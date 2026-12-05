@@ -2,6 +2,7 @@
 // Passive Compute covers namespace queue settlement, not real workload execution.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -181,10 +182,12 @@ if (writesConnection) {
     OAuthAccountTokens,
   }: typeof import("../../apps/controller/src/backends/token-service/oauth-connection.ts") =
     await import(`${controllerPath}/backends/token-service/oauth-connection.ts`);
+  // The selected candidate image can predate the move into the occ directory.
+  const driver = `${controllerPath}/drivers/token-service/occ/driver.ts`;
   const {
     OCCTokenServiceDriver,
-  }: typeof import("../../apps/controller/src/drivers/token-service/occ.ts") = await import(
-    `${controllerPath}/drivers/token-service/occ.ts`
+  }: typeof import("../../apps/controller/src/drivers/token-service/occ/driver.ts") = await import(
+    existsSync(driver) ? driver : `${controllerPath}/drivers/token-service/occ.ts`
   );
   const store = secretDriver.privateSecrets;
   assert.ok(store);

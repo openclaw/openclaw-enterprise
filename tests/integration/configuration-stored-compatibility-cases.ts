@@ -18,8 +18,8 @@ import {
   providerKeyVariantRefusal,
 } from "../helpers/refusal-configuration-runtime.ts";
 import type {
-  ConfigurationStore,
   HttpResponse,
+  SharedStoredConfigurationFixtures,
   StoredConfigurationAgent,
   StoredConfigurationContext,
 } from "./configuration-stored-fixtures.ts";
@@ -38,17 +38,11 @@ type PresetConfigurationDraft = PresetDraftTemplate & {
   configuration: { values: OpenClawConfigurationDocument };
 };
 
-interface StoredConfigurationFixtures {
-  runtimeSelected: OpenClawConfigurationDocument;
+interface StoredConfigurationFixtures extends SharedStoredConfigurationFixtures {
   storedConfigurationFixture(
     computeId: string,
     options: { name: string; secretName: string },
   ): Promise<{ context: StoredConfigurationContext; agent: StoredConfigurationAgent }>;
-  writePastOcc(
-    store: ConfigurationStore,
-    configurationId: string,
-    values: OpenClawConfigurationDocument,
-  ): Promise<void>;
   refusedAtAgentSave(
     context: StoredConfigurationContext,
     agent: StoredConfigurationAgent,
@@ -56,11 +50,6 @@ interface StoredConfigurationFixtures {
     message: string,
     label?: string,
   ): Promise<void>;
-  updateSaved(
-    context: StoredConfigurationContext,
-    item: string,
-    values: OpenClawConfigurationDocument,
-  ): Promise<HttpResponse>;
   deployAccepted(context: StoredConfigurationContext, agentPath: string): Promise<HttpResponse>;
   launchPreset(
     context: StoredConfigurationContext,
@@ -72,7 +61,6 @@ interface StoredConfigurationFixtures {
     template: PresetConfigurationDraft,
     name?: string,
   ): Promise<HttpResponse>;
-  assertRefused(response: HttpResponse, message: string, options?: { label?: string }): void;
   refusedOnSave(
     context: StoredConfigurationContext,
     values: OpenClawConfigurationDocument,
@@ -83,12 +71,6 @@ interface StoredConfigurationFixtures {
     context: StoredConfigurationContext,
     values: OpenClawConfigurationDocument,
   ): Promise<HttpResponse>;
-  refusedAtSaveAndDeploy(
-    context: StoredConfigurationContext,
-    agent: StoredConfigurationAgent,
-    values: OpenClawConfigurationDocument,
-    message: string,
-  ): Promise<void>;
 }
 
 const schemaContext = { SafeJsonValue: JsonValue };

@@ -2766,26 +2766,27 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
       const saved = await request(context.app, "POST", context.presets, { body: preset });
       assert.equal(saved.status, 201, `${file}: ${JSON.stringify(saved.body)}`);
       if (file.pathname.endsWith("/slack-team-preset.json")) {
-        const modelSecretId = `sec_${randomUUID()}`;
+        const modelSourceId = `cs_${randomUUID()}`;
         const slackAppSourceId = `cs_${randomUUID()}`;
         const slackBotSourceId = `cs_${randomUUID()}`;
-        // Preview uses the same renderer as the Console. It must retain model Secret
-        // authentication while producing explicit Source delivery bindings for Slack.
+        // The Console renders model access separately from the Gateway's Slack bindings.
         const preview = renderPresetTemplate(saved.body.data.template, {
           name: "Slack team",
           namespaceId: context.namespace.id,
           model: "gpt-5",
-          modelSecretId,
+          modelSourceId,
           slackAppSourceId,
           slackBotSourceId,
           slackOwnerId: "U0123456789",
           slackChannelId: "C0123456789",
         });
-        assert.deepEqual(preview.agent.harnessAuth.source, {
-          kind: "secret",
-          namespaceId: context.namespace.id,
-          id: modelSecretId,
+        assert.deepEqual(preview.agent.harnessAuth, {
+          method: "credential_source",
+          sourceId: modelSourceId,
         });
+        assert.deepEqual(preview.configuration.values.channels.slack.channels.C0123456789.users, [
+          "U0123456789",
+        ]);
         assert.deepEqual(preview.configuration.secretBindings, {
           SLACK_APP_TOKEN: {
             source: {
@@ -2806,7 +2807,7 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
         });
         // Preset save still refuses a Source paired with a Secret ID or a foreign Namespace.
         for (const [label, field, value] of [
-          ["wrong-id-kind", "id", modelSecretId],
+          ["wrong-id-kind", "id", `sec_${randomUUID()}`],
           ["foreign-namespace", "namespaceId", `ns_${randomUUID()}`],
         ]) {
           const invalid = structuredClone(preset);
@@ -4291,4 +4292,196 @@ test("embedded custom provider deploys through the existing Secret binding workf
     },
   });
   assert.equal(competing.status, 400, JSON.stringify(competing.body));
+});
+
+test("Configuration and Preset save refuse utilityModel shapes the pinned OpenClaw Gateway rejects", async (t) => {
+  // On every Compute, OpenClaw's AgentModelSchema accepts only a string (including "" to disable
+  // utility routing) or a strict { primary?: string, fallbacks?: string[] } object. Save refuses
+  // shapes that always exit 78 at startup and hints at "" without echoing submitted values.
+  const context = await saveFixture(t);
+  const utilityRefusal = (path) =>
+    setting(
+      path,
+      'must be text, or an object with only a text "primary" and a "fallbacks" list of text, or the Gateway does not start: use "" to turn off utility model calls, or remove it',
+    );
+  const defaultsMessage = utilityRefusal("agents.defaults.utilityModel");
+  const entryMessage = utilityRefusal("agents.entries.reviewer.utilityModel");
+  const valid = await createAgentConfiguration(context, {
+    agents: { defaults: { model: "openai/gpt-5.1" } },
+  });
+  const item = `${context.collection}/${valid.body.data.id}`;
+  const sentinel = `synthetic-utility-sentinel-${randomUUID()}`;
+
+  for (const [values, message] of [
+    [{ agents: { defaults: { utilityModel: null } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: 42 } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: false } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: ["openai/gpt-4.1-mini"] } } }, defaultsMessage],
+    [{ agents: { defaults: { utilityModel: { kind: sentinel } } } }, defaultsMessage],
+    [
+      {
+        agents: {
+          defaults: { utilityModel: { primary: "openai/gpt-4.1-mini", enabled: false } },
+        },
+      },
+      defaultsMessage,
+    ],
+    [{ agents: { defaults: { utilityModel: { primary: null } } } }, defaultsMessage],
+    [
+      { agents: { defaults: { utilityModel: { fallbacks: "openai/gpt-4.1-mini" } } } },
+      defaultsMessage,
+    ],
+    [
+      { agents: { defaults: { utilityModel: { fallbacks: ["openai/gpt-4.1-mini", 7] } } } },
+      defaultsMessage,
+    ],
+    [{ agents: { entries: { reviewer: { utilityModel: null } } } }, entryMessage],
+    [{ agents: { entries: { reviewer: { utilityModel: { kind: sentinel } } } } }, entryMessage],
+  ]) {
+    await refusedOnSave(context, values, message, { item, sentinel });
+  }
+  await assertNothingStored(context, [`${valid.body.data.id}.json`]);
+
+  // Long Agent entry IDs (up to 64 chars) shorten the entry prefix, never ".utilityModel".
+  const longEntryId = "a".repeat(48);
+  const longEntryRefused = await request(context.app, "POST", context.collection, {
+    body: {
+      kind: "agent",
+      values: { agents: { entries: { [longEntryId]: { utilityModel: null } } } },
+    },
+  });
+  assert.equal(longEntryRefused.status, 400, JSON.stringify(longEntryRefused.body));
+  assert.ok(longEntryRefused.body.error.message.length <= 256);
+  assert.match(longEntryRefused.body.error.message, /\.utilityModel must be text/);
+
+  // Preset variables: a templated object key saves only when a candidate key AND its value are
+  // compatible; impossible key/value pairings and number/boolean variables are refused.
+  const templatedKey = await savePreset(
+    context,
+    {
+      variables: { key: { type: "string" } },
+      configuration: {
+        values: {
+          agents: { defaults: { utilityModel: { "{{ vars.key }}": "openai/gpt-4.1-mini" } } },
+        },
+      },
+    },
+    "Utility-key-variable",
+  );
+  assert.equal(templatedKey.status, 201, JSON.stringify(templatedKey.body));
+
+  const templatedFallbacksKey = await savePreset(
+    context,
+    {
+      variables: { key: { type: "string" } },
+      configuration: {
+        values: {
+          agents: { defaults: { utilityModel: { "fall{{ vars.key }}": ["openai/gpt-4.1-mini"] } } },
+        },
+      },
+    },
+    "Utility-fallbacks-key-variable",
+  );
+  assert.equal(templatedFallbacksKey.status, 201, JSON.stringify(templatedFallbacksKey.body));
+
+  for (const [label, template] of [
+    [
+      "Preset default key kind",
+      {
+        variables: { key: { type: "string", default: "kind" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { "{{ vars.key }}": "disabled" } } } },
+        },
+      },
+    ],
+    [
+      "Preset unspellable templated key",
+      {
+        variables: { k: { type: "string" } },
+        configuration: {
+          values: {
+            agents: { defaults: { utilityModel: { "kind{{ vars.k }}": "openai/gpt-4.1-mini" } } },
+          },
+        },
+      },
+    ],
+    [
+      "Preset templated key with null value",
+      {
+        variables: { key: { type: "string" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { "{{ vars.key }}": null } } } },
+        },
+      },
+    ],
+    [
+      "Preset fallbacks-only templated key with non-array value",
+      {
+        variables: { key: { type: "string" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { "fall{{ vars.key }}": "alias" } } } },
+        },
+      },
+    ],
+    [
+      "Preset boolean utilityModel",
+      {
+        variables: { utility: { type: "boolean" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: "{{ vars.utility }}" } } },
+        },
+      },
+    ],
+    [
+      "Preset number primary",
+      {
+        variables: { n: { type: "number" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { primary: "{{ vars.n }}" } } } },
+        },
+      },
+    ],
+    [
+      "Preset number fallback item",
+      {
+        variables: { n: { type: "number" } },
+        configuration: {
+          values: { agents: { defaults: { utilityModel: { fallbacks: ["{{ vars.n }}"] } } } },
+        },
+      },
+    ],
+  ]) {
+    assertRefused(await savePreset(context, template, label), defaultsMessage, { label });
+  }
+
+  // Valid shapes save as sent: empty string disables utility routing, bare names remain model
+  // aliases by design, and empty or populated strict objects are accepted.
+  for (const utilityModel of [
+    "",
+    "disabled",
+    {},
+    { primary: "", fallbacks: [] },
+    { primary: "openai/gpt-4.1-mini", fallbacks: ["openai/gpt-4.1-nano"] },
+  ]) {
+    await acceptedOnSave(context, { agents: { defaults: { utilityModel } } });
+  }
+
+  // TODO(utility-model-stored-rule): a row stored before this rule still reads and is not yet
+  // refused at Agent save or deploy admission (flip this when the stored-rule follow-up lands).
+  const stored = await storedConfigurationFixture("compute-utility-model-stored", {
+    name: "Stored utilityModel consumer",
+    secretName: "stored-utility-model-key",
+  });
+  const stale = {
+    ...runtimeSelected,
+    agents: {
+      ...runtimeSelected.agents,
+      defaults: { ...runtimeSelected.agents.defaults, utilityModel: null },
+    },
+  };
+  await writePastOcc(stored.agent.configurationDriver, stored.agent.configurationId, stale);
+  const readBack = await readConfiguration(stored.context, stored.agent.item);
+  assert.equal(readBack.values.agents.defaults.utilityModel, null);
+  assert.equal((await agentSave(stored.context, stored.agent)).status, 200);
+  await deployAccepted(stored.context, stored.agent.agentPath);
 });

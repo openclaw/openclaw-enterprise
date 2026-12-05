@@ -115,7 +115,7 @@ token and one binding. Each approved operation declares `authorization`.
 
 The clients must still produce requests their server accepts. A Driver can
 use runtime-specific settings to support those clients. For example,
-[Strands Box](../../../apps/controller/src/drivers/sandbox/strands-box-config.ts)
+[Strands Box](../../../apps/controller/src/drivers/sandbox/strands-box/config.ts)
 renders separate Git and REST routes for one binding.
 
 ## OpenShell support
@@ -138,11 +138,10 @@ names case-insensitively.
   Never broaden the profile, drop a rule or copy a native credential to make
   the binding work.
 
-The [native OpenShell Driver](../../../apps/controller/src/drivers/token-service/openshell.ts)
+The [native OpenShell Driver](../../../apps/controller/src/drivers/token-service/openshell/driver.ts)
 currently creates an Authorization profile when it enrolls a static Source.
-An `x-api-key` rule needs a compatible Provider profile. Keep the preview's
-separate restriction on binding the same native Source twice in one Sandbox
-until the runtime can isolate those bindings.
+An `x-api-key` rule needs a compatible Provider profile. Bind a native Source
+only once per Sandbox until the runtime can isolate multiple bindings.
 
 [Independent placements](https://github.com/ai-openshell/openshell/issues/5963)
 would let one stored credential serve requests with different headers.

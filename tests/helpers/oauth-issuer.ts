@@ -62,20 +62,27 @@ export interface ControlledTokenRequest {
   readonly parameters: URLSearchParams;
 }
 
-/** Disposable HTTPS issuer with a real trusted CA, mapped private DNS and cross-origin token URL. */
-export async function controlledOAuthIssuer(t: TestContext) {
-  const directory = await temporaryDirectory(t, "oauth-issuer-");
-  const material = await caAndLeaf(directory, {
-    caName: "Disposable OAuth issuer test CA",
-    commonName: "issuer.oauth.test",
-    subjectAltName: "DNS:issuer.oauth.test,DNS:token.oauth.test",
-  });
+/** Use loopback TLS material when another process (such as the Gateway) must reach the issuer. */
+export async function controlledOAuthIssuer(
+  t: TestContext,
+  loopbackTls?: { caPath: string; certPath: string; keyPath: string },
+) {
+  const issuerHost = loopbackTls ? "127.0.0.1" : "issuer.oauth.test";
+  const tokenHost = loopbackTls ? "127.0.0.1" : "token.oauth.test";
+  const material =
+    loopbackTls ??
+    (await caAndLeaf(await temporaryDirectory(t, "oauth-issuer-"), {
+      caName: "Disposable OAuth issuer test CA",
+      commonName: "issuer.oauth.test",
+      subjectAltName: "DNS:issuer.oauth.test,DNS:token.oauth.test",
+    }));
   const previous = getCACertificates("default");
   const trusted = [...previous, await readFile(material.caPath, "utf8")];
   setDefaultCACertificates(trusted);
   t.after(() => setDefaultCACertificates(previous));
   const requests: ControlledTokenRequest[] = [];
   const discoveryRequests: string[] = [];
+  let authorize: ((url: URL) => Response) | undefined;
   type Reply = Response | "disconnect";
   let answerToken: (request: ControlledTokenRequest) => Promise<Reply> | Reply = () =>
     Response.json({ error: "invalid_grant" }, { status: 400 });
@@ -83,6 +90,15 @@ export async function controlledOAuthIssuer(t: TestContext) {
     { key: await readFile(material.keyPath), cert: await readFile(material.certPath) },
     async (request, response) => {
       const host = request.headers.host ?? "";
+      if (request.method === "GET" && host === new URL(issuer).host && authorize) {
+        const url = new URL(request.url ?? "/", issuer);
+        if (url.pathname === "/authorize") {
+          const result = authorize(url);
+          response.writeHead(result.status, Object.fromEntries(result.headers));
+          response.end(await result.text());
+          return;
+        }
+      }
       if (request.method !== "POST") {
         discoveryRequests.push(request.url ?? "");
         response.writeHead(404).end();
@@ -127,12 +143,12 @@ export async function controlledOAuthIssuer(t: TestContext) {
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const issuer = `https://issuer.oauth.test:${address.port}`;
+  const issuer = `https://${issuerHost}:${address.port}`;
   const authorizationUrl = `${issuer}/authorize`;
-  const tokenUrl = `https://token.oauth.test:${address.port}/token`;
+  const tokenUrl = `https://${tokenHost}:${address.port}/token`;
   const operations = oauthIssuerWithTransport({
     resolveHost: async (host) => {
-      assert.ok(host === "issuer.oauth.test" || host === "token.oauth.test");
+      assert.ok(host === issuerHost || host === tokenHost);
       return [{ address: "127.0.0.1", family: 4 }];
     },
   });
@@ -143,6 +159,10 @@ export async function controlledOAuthIssuer(t: TestContext) {
     operations,
     requests,
     discoveryRequests,
+    setAuthorizationHandler(handler: (url: URL) => Response) {
+      authorize = handler;
+    },
+
     trustCertificate: (trust: boolean) => setDefaultCACertificates(trust ? trusted : previous),
     setTokenHandler(handler: typeof answerToken) {
       answerToken = handler;

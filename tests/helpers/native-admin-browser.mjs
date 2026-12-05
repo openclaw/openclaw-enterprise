@@ -1029,13 +1029,17 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
       );
     })(),
   ]).catch(async (error) => {
-    const audit = await topology.observerPool.query(
-      `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
-       FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
-       AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
-      [withdrawn.principalId, topology.agent.id],
-    );
-    context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    try {
+      const audit = await topology.observerPool.query(
+        `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
+         FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
+         AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
+        [withdrawn.principalId, topology.agent.id],
+      );
+      context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    } catch {
+      // Preserve the withdrawal failure if its audit diagnostic also fails.
+    }
     throw error;
   });
   const elapsedMs = performance.now() - started;
@@ -1215,7 +1219,12 @@ async function delegationSecret(topology) {
 function boundaryProbe(
   topology,
   key,
-  { browser = true, authenticated = true, readProfile = true } = {},
+  {
+    browser = true,
+    authenticated = true,
+    readProfile = true,
+    identity = "oce:v1:" + "a".repeat(64),
+  } = {},
 ) {
   const routing = topology.workspaceGateway.routing;
   const authority = routing.endpointPort
@@ -1227,7 +1236,7 @@ function boundaryProbe(
     ...(authenticated ? { apiKey: topology.workspaceGateway.apiKey } : {}),
     readProfile,
     extraHeaders: {
-      "x-occ-identity": "oce:v1:" + "a".repeat(64),
+      "x-occ-identity": identity,
       "x-openclaw-scopes": "operator.admin",
       ...(key === undefined ? {} : { "x-occ-browser-key": key }),
     },
@@ -1276,6 +1285,11 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     valid.profileId,
     "the machine route must strip browser identity and credential headers",
   );
+  // The service key authorizes machine traffic only on the machine path.
+  // A machine identity on the browser path would skip native delegation.
+  const misplaced = await boundaryProbe(topology, undefined, { identity: "occ-workspace-files" });
+  assert.equal(misplaced.connected, false);
+  assert.equal(misplaced.httpStatus, 404);
   const connection = await topology.workspaceGateway.connect(topology);
   await connection.assertSecurity();
 

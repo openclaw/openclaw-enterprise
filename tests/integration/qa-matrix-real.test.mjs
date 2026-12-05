@@ -218,7 +218,7 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
+    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
       await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
@@ -377,25 +377,12 @@ test(
         "oidc-agent-chat-upgrade",
       );
     }
-    for (const gitReplacement of [false, true].filter((git) =>
-      git ? selection.gitReplacement : selection.providerReplacement,
-    )) {
-      const { verifyOpenShellProviderReplacement } =
-        await import("../helpers/openshell-provider-replacement.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        gitReplacement ? "managed Git replacement" : "managed Provider replacement",
-        () => verifyOpenShellProviderReplacement(context, { gitReplacement }),
-        gitReplacement ? "openshell-git-replacement" : "openshell-provider-replacement",
-      );
-    }
     if (selection.templateResources) {
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
       const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-provider-replacement.mjs");
+        await import("../helpers/openshell-template-resources.mjs");
       for (const workspaceMode of ["operator", "managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
@@ -441,7 +428,7 @@ test(
       selection.cells.some((cell) => cell.installation === value && cell.scenarios.length > 0),
     )) {
       await context.test(
-        `${installation} OCC + Kubernetes compute / Sandbox none`,
+        `${installation} OCC + Kubernetes compute / Sandbox ${process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none"}`,
         { timeout: 7_000_000 },
         async (installationContext) => {
           const f = await stage(
@@ -535,12 +522,14 @@ test(
                     const step = (title, action) =>
                       stage(scenarioContext, cell, title, action, name);
                     const suffix = `-${name}`;
+                    const owner = { closed: false };
                     try {
                       const agent = await step(
                         "preset deployment and supported authentication",
                         async () => {
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
+                            owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
                           });
@@ -553,21 +542,7 @@ test(
                         }),
                       );
                     } finally {
-                      // Include partially provisioned Agents whose deployment threw.
-                      // Cleanup belongs to this worker, never another worker's Agent.
-                      const owned = f?.agents.find(
-                        (agent) => agent.preset === preset && agent.qaScenario === suffix,
-                      );
-                      if (owned && !owned.stopped) {
-                        await step("ordinary Agent cleanup", async () => {
-                          try {
-                            await stopQaAgent(f, owned);
-                          } catch (error) {
-                            f.retained = true;
-                            throw error;
-                          }
-                        });
-                      }
+                      await cleanupQaScenario(f, owner, step);
                     }
                   });
                 }

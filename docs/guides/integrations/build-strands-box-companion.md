@@ -99,6 +99,77 @@ diff -qr "$ctx/bridge" "$work/installed-bridge"
 
 Check the two archive listings before publishing. The three executables must be root-owned (`0/0`) with mode `0555` (`-r-xr-xr-x`). The bridge directory must be root-owned with mode `0555` and its modules root-owned with mode `0444` (`-r--r--r--`).
 
-Publish `$image` to your registry. Pin the registry digest in the Installation and admission policy. You can now remove the temporary directory printed at the start.
+Publish `$image` to your registry. In the protected Installation YAML, set
+`drivers.compute.configuration.images.gateway` to the verified base digest and
+`drivers.compute.configuration.images.agent` to the companion digest. Pin that
+same companion reference in the admission policy. You can now remove the
+temporary directory printed at the start.
 
 Before deploying an Agent, follow the [stock launcher setup](../../reference/drivers/strands-box.md#stock-launcher-preview) and [node profile checks](../../../deploy/runtime/strands-box/profiles/README.md). They cover admission, procfs masks and the checks inside a running Agent.
+
+## Upgrade or roll back the image pair
+
+Use the chart-owned Installation settings procedure to change the Gateway and
+Box companion separately. The image upgrade helper accepts one runtime for
+both fields, even when you supply candidate files.
+
+If the controller will change, pause deployments and manual rotations. Keep the
+original API, Worker, companion and grants available. Stop affected managed
+Agents and wait for Stop work to succeed. Verify that the active revision cleared
+and the Pods and managed credential copies are gone. Check for unfinished cleanup
+even when an Agent is already stopped or deleting. A `202` only confirms receipt.
+The repository restart assessment covers repository access.
+
+Drain API and Worker writers and settle submitted changes before switching
+controllers. If an outcome is unknown, keep the switch on hold. This applies to
+upgrades and rollbacks. Restarting the same software with unchanged configuration
+does not require this handoff. For dedicated keys, use the image-pair steps below.
+
+1. Review the new Gateway digest and a companion built on that Gateway for the
+   target architecture. The companion bridge must match the controller that
+   will serve the Agents. Check whether the companion must be installed
+   [before or with a controller change](../../flows/strands-box-companion.md#kubernetes-startup-convergence).
+   Retain the previous pair, policy, protected values and Installation file.
+2. Pause deployments and competing changes. With the original Worker available,
+   Stop affected Agents and wait for their Pods and managed credential copies to
+   disappear.
+3. Set
+   `drivers.compute.configuration.images.gateway` to the Gateway digest and
+   `drivers.compute.configuration.images.agent` to the companion digest.
+   Update the admission policy's exact image pin for the same tenant and
+   ReplicaSet controller. Keep the validating policy and Deny binding effective
+   throughout the RuntimeClass exemption.
+4. From the installed controller's matching checkout, keep chart-owned image
+   values unchanged. Prepare the startup Secret for the Helm upgrade in step 5.
+   - For a mutable Secret, edit a protected copy of the Installation YAML
+     with the two digests. Use the merge patch in [Installation changes](../deploy/production-installation-changes.md)
+     to patch only its Installation data key. Preserve the bound Installation
+     ID and other keys.
+   - For an immutable Secret, start with [Prepare the staged configuration](../deploy/immutable-installation-upgrade.md#prepare-the-staged-configuration).
+     Keep both originals. In `staged-installation.yaml`, set the two digests
+     from step 3 and skip the single-runtime edit. [Create the successor](../deploy/immutable-installation-upgrade.md#create-the-successor)
+     from that file. Use the complete `candidate-values.yaml` with
+     `installation.secretName` pointing to the successor. Skip the guide's
+     final single-runtime upgrade command.
+5. Set `controlPlane.installationChecksum` in those values to the lowercase
+   SHA-256 of the exact file used for the patch or successor. Run the chart-owned
+   `helm upgrade` from the [Installation changes procedure](../deploy/production-installation-changes.md).
+   Verify the initialization Job, API and Worker rollout, mounted Secret name
+   and key, checksum, authenticated Installation identity, and admission policy
+   status and companion pin. If a controller upgrade is also required, keep
+   Agents stopped until the compatible companion and controller are in place.
+6. Before resuming general deployment, use a controlled new Agent revision to
+   repeat the [stock launcher qualification](../../flows/strands-box-companion.md#stock-launcher).
+   Check admission against the actual Deployment, exact Gateway and Harness
+   images, readiness, enforced node profiles, restored procfs masks, Agent and
+   child isolation with a disposable value, and an approved request. Deploy the
+   remaining affected Agents from their reviewed drafts and verify each result.
+
+For rollback, complete the same retirement and writer drain with the current
+controller before restoring the previous compatible image pair and policy pin.
+Confirm the recovery controller can read the retained schema and data. Repeat
+the Secret selection, checksum, Helm rollout and qualification steps. If a
+mutable Secret patch or initialization check fails,
+reconcile and restore the protected inputs before restarting writers. Retain
+immutable Secrets while referenced. Restoring images does not reverse database
+or workload-data changes.
