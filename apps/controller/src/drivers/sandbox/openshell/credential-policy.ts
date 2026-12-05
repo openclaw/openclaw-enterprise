@@ -18,7 +18,11 @@ import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
 import { managedMcpRule } from "./managed-mcp-policy.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
-import { openShellHostMayOverlap, openShellNetworkRouteMayOverlap } from "./policy.ts";
+import {
+  openShellHostCovers,
+  openShellHostMayOverlap,
+  openShellNetworkRouteMayOverlap,
+} from "./policy.ts";
 
 export { OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX } from "./policy.ts";
 
@@ -101,10 +105,11 @@ export function openShellCredentialProviderName(binding: DeploymentCredentialBin
   );
 }
 
+export const OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY =
+  "The staged native credential policy is unsupported.";
+
 export function credentialPolicyFailure(): never {
-  throw new OpenShellSandboxConfigurationFailure(
-    "The staged native credential policy is unsupported.",
-  );
+  throw new OpenShellSandboxConfigurationFailure(OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY);
 }
 
 /** Only exact and terminal subtree selectors can establish that Source routes are disjoint. */
@@ -288,6 +293,35 @@ function networkCoversRequest(
     selector.path === requested.path &&
     selector.toolName === requested.toolName
   );
+}
+
+/** A default that names the model host, exactly or by wildcard, and that the render leaves in place. */
+function defaultLeftOnModelRoute(
+  defaults: Readonly<Record<string, unknown>>,
+  route: { readonly host: string; readonly port: number },
+): boolean {
+  return Object.values(defaults).some((value) => {
+    const endpoints = asRecord(value)?.endpoints;
+    return (
+      Array.isArray(endpoints) &&
+      endpoints.some((entry) => {
+        const endpoint = asRecord(entry);
+        if (typeof endpoint?.host !== "string" || !openShellHostCovers(endpoint.host, route.host)) {
+          return false;
+        }
+        const listed: readonly unknown[] = Array.isArray(endpoint.ports) ? endpoint.ports : [];
+        if (listed.includes(route.port)) {
+          // The render strips the listed port of an exactly named host.
+          return endpoint.host.toLowerCase() !== route.host.toLowerCase();
+        }
+        // Without a port list the rule names its singular port, or every port.
+        return (
+          listed.length === 0 &&
+          (typeof endpoint.port !== "number" || endpoint.port <= 0 || endpoint.port === route.port)
+        );
+      })
+    );
+  });
 }
 
 /** Compile admitted credential selectors; the Provider resolver also uses endpoint paths. */
@@ -516,19 +550,24 @@ export function compileOpenShellCredentialPolicy(
   const modelRoutes = credentialRoutes.filter(
     ({ binding }) => binding.consumer.kind === "model" && binding.bindingRef === "model",
   );
-  // Model staging already narrows its admitted destination. A new route cannot remove
-  // installed network access at another destination.
-  if (
-    defaultNetworks !== undefined &&
-    stagedRoutes.some(
-      (route) =>
-        !modelRoutes.some(
-          (model) =>
-            model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
-        ) && openShellNetworkRouteMayOverlap(defaultNetworks, route),
-    )
-  ) {
-    credentialPolicyFailure();
+  // A new route cannot remove installed network access at another destination. Model staging
+  // narrows its own destination: the render strips an exact default host's listed port.
+  if (defaultNetworks !== undefined) {
+    for (const route of stagedRoutes) {
+      const onModel = modelRoutes.some(
+        (model) =>
+          model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
+      );
+      if (onModel && defaultLeftOnModelRoute(defaultNetworks, route)) {
+        // OpenShell rejects a policy that keeps a plain rule on a credentialed host and port.
+        throw new OpenShellSandboxConfigurationFailure(
+          "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+        );
+      }
+      if (!onModel && openShellNetworkRouteMayOverlap(defaultNetworks, route)) {
+        credentialPolicyFailure();
+      }
+    }
   }
   for (const grant of policy.networkAccessPolicy.allowed) {
     if (grant.requestPolicy !== undefined) {

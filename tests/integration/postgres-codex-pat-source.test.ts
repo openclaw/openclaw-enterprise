@@ -185,11 +185,7 @@ test(
     });
     assert.equal(configuration.statusCode, 201, configuration.body);
     const configurationId: string = configuration.json().data.id;
-    async function deployAgent(
-      name: string,
-      plugins?: PluginDesiredState,
-      modelSourceId = sourceId,
-    ) {
+    async function saveAgent(name: string, plugins?: PluginDesiredState, modelSourceId = sourceId) {
       const created = await request("POST", `${base}/agents`, {
         name,
         executionMode: "dedicated",
@@ -199,7 +195,10 @@ test(
         ...(plugins && { plugins }),
       });
       assert.equal(created.statusCode, 201, created.body);
-      const agentId: string = created.json().data.id;
+      return created.json().data.id as string;
+    }
+
+    async function deploySavedAgent(agentId: string) {
       const deployed = await request("POST", `${base}/agents/${agentId}/deploy`);
       assert.equal(deployed.statusCode, 202, deployed.body);
       const revision = await state.read((view) =>
@@ -209,8 +208,39 @@ test(
       return revision;
     }
 
+    async function deployAgent(
+      name: string,
+      plugins?: PluginDesiredState,
+      modelSourceId = sourceId,
+    ) {
+      return await deploySavedAgent(await saveAgent(name, plugins, modelSourceId));
+    }
+
+    // The real Codex PAT preset uses chatgpt.com:443. A short partial wildcard on
+    // that port is refused before deploy, and the same Agent deploys once the default
+    // is gone.
+    const patAgent = await saveAgent("PAT Agent");
+    const installedDefaults: unknown[] = Reflect.get(native.selectedDriver("sandbox"), "options")
+      .policy.networkPolicies;
+    installedDefaults.push({
+      name: "codex-model-default",
+      binaries: [{ path: "/usr/bin/python3" }],
+      endpoints: [{ host: "chat*.com", ports: [443] }],
+    });
+    try {
+      const refused = await request("POST", `${base}/agents/${patAgent}/deploy`);
+      assert.equal(refused.statusCode, 409, refused.body);
+      assert.equal(
+        refused.json().error.message,
+        "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+        refused.body,
+      );
+    } finally {
+      installedDefaults.pop();
+    }
+
     // A model-only Agent sharing this PAT must receive only the fixed model requests.
-    const revision = await deployAgent("PAT Agent");
+    const revision = await deploySavedAgent(patAgent);
     assert.ok(revision.sandboxPolicy);
     assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule.name), false);
     const [binding] = revision.credentialDeployment?.bindings ?? [];

@@ -5869,6 +5869,92 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     },
   };
   assert.deepEqual(routesOf(policyWith([model]), defaults), [modelRoute]);
+  // The render strips only an exact host's listed port. A default it would leave on the model
+  // host and port is refused by name, so OpenShell never rejects the policy after retries.
+  const defaultWith = (endpoint: Readonly<Record<string, unknown>>) => ({
+    ...defaults,
+    wild: { name: "wild", binaries: [{ path: "/usr/bin/python3" }], endpoints: [endpoint] },
+  });
+  const wildcard = `*${host.slice(host.indexOf("."))}`;
+  const refusedDefault = {
+    message:
+      "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+  };
+  for (const endpoint of [
+    { host: wildcard, ports: [443] },
+    { host: "a*.openai.com", ports: [443] },
+    { host: "a[p_]i.openai.com", ports: [443] },
+    { host: "a*[_p]i.openai.com", ports: [443] },
+    { host: "a[!_]i.openai.com", ports: [443] },
+    { host: "a[m-r_]i.openai.com", ports: [443] },
+    { host: "api.*.com", ports: [443] },
+    { host: wildcard, port: 443 },
+    { host, port: 443 },
+    { host },
+  ]) {
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policyWith([model]), defaultWith(endpoint)),
+      refusedDefault,
+      JSON.stringify(endpoint),
+    );
+  }
+  for (const endpoint of [
+    { host: host.toUpperCase(), ports: [443, 8443] },
+    { host: wildcard, ports: [8443] },
+    { host: "a[p_]i.openai.com", ports: [8443] },
+    { host: "a[q_]i.openai.com", ports: [443] },
+    { host: "a[!p_]i.openai.com", ports: [443] },
+    { host: "a[^_]i.openai.com", ports: [443] },
+    // A selector with a trailing dot matches no host in OpenShell: accepted, as before.
+    { host: `${host}.`, ports: [443] },
+    // A numeric destination does not name the model host: accepted, as before.
+    { host: "10.0.0.7", ports: [443] },
+  ]) {
+    assert.deepEqual(
+      routesOf(policyWith([model]), defaultWith(endpoint)),
+      [modelRoute],
+      JSON.stringify(endpoint),
+    );
+  }
+
+  // A single star covers one DNS label. A recursive star also covers a deeper model host.
+  const deeperModel = policyWith([anyRoute("deep.api.openai.com", "/v1/responses")]);
+  assert.deepEqual(routesOf(deeperModel, defaultWith({ host: wildcard, ports: [443] })), [
+    modelRoute,
+  ]);
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy(
+        deeperModel,
+        defaultWith({ host: "**.openai.com", ports: [443] }),
+      ),
+    refusedDefault,
+  );
+
+  // OpenShell's TLD restriction applies to a leading whole-label wildcard, not a short
+  // partial selector over the stock Codex model destination.
+  const codexPath = "/backend-api/codex/responses";
+  const codexModel = policyWith([anyRoute("chatgpt.com", codexPath)]);
+  for (const selector of ["chat*.com", "chatgpt.*", "c[h*]atgpt.com"]) {
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy(codexModel, defaultWith({ host: selector, ports: [443] })),
+      refusedDefault,
+      selector,
+    );
+  }
+  for (const endpoint of [
+    { host: "chat*.com", ports: [8443] },
+    { host: "chatz*.com", ports: [443] },
+    { host: "*.com", ports: [443] },
+    { host: "**.com", ports: [443] },
+  ]) {
+    assert.deepEqual(
+      routesOf(codexModel, defaultWith(endpoint)),
+      [["model", ANY_EXECUTABLE, codexPath]],
+      JSON.stringify(endpoint),
+    );
+  }
 
   // A direct binding on the model host keeps disjoint paths. Each path is bound to its own
   // Provider, so the model key never reaches the direct path and the direct key never

@@ -2284,6 +2284,31 @@ test(
     assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
     // Saved exact rules for other executables on the model host lose port 443 to the model route.
     await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
+    // The native bracket selector matches the model host and survives rendering.
+    // Refuse it before deployment could reach OpenShell.
+    const installedDefaults: unknown[] = Reflect.get(sandbox, "options").policy.networkPolicies;
+    installedDefaults.push({
+      name: "wildcard-model-default",
+      binaries: [{ path: "/usr/bin/python3" }],
+      endpoints: [{ host: "a[p_]i.openai.com", ports: [443] }],
+    });
+    try {
+      const refusedDefault = await inject(
+        "POST",
+        `${base}/agents/${dedicatedId}/deploy`,
+        {},
+        nativeApp,
+      );
+      assert.equal(refusedDefault.statusCode, 409, refusedDefault.body);
+      assert.equal(
+        refusedDefault.json().error.message,
+        "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+        refusedDefault.body,
+      );
+    } finally {
+      installedDefaults.pop();
+    }
+    assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
     const admittedRevision = await request("POST", `${base}/agents/${dedicatedId}/deploy`, {}, 202);
     const expectedSources = [{ sourceId: nativeSource.id }];
     assert.deepEqual(admittedRevision.credentialSources, expectedSources);

@@ -36,9 +36,11 @@ import {
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
+  OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY,
   openShellCredentialPathsOverlap,
   openShellCredentialMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
+import { OpenShellSandboxConfigurationFailure } from "../drivers/sandbox/openshell/errors.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
 import {
   isGitHubAppSourceScopeCurrent,
@@ -48,7 +50,7 @@ import {
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
+> = ({ sandbox, proxy, policy, explain }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -91,7 +93,14 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
     }
     // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
-  } catch {
+  } catch (error) {
+    // A named compile refusal tells the operator what to change; the generic one does not.
+    if (
+      error instanceof OpenShellSandboxConfigurationFailure &&
+      error.message !== OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY
+    ) {
+      explain?.(error.message);
+    }
     return false;
   }
 };
