@@ -710,6 +710,7 @@ export function createKubernetesInstallationConfiguration({
   gatewayImage,
   codexImage,
   cluster,
+  development = true,
   codexSeccompProfile,
 }: {
   authentication: KubernetesAuthentication;
@@ -717,6 +718,7 @@ export function createKubernetesInstallationConfiguration({
   gatewayImage: string | undefined;
   codexImage: string | undefined;
   cluster: string;
+  development?: boolean;
   codexSeccompProfile?: string | undefined;
 }) {
   const configuration = createInstallationDriverConfiguration();
@@ -731,7 +733,7 @@ export function createKubernetesInstallationConfiguration({
   // Keep the selected node labels available to the Driver's own configuration validation.
   return {
     ...configuration,
-    occ: { ...configuration.occ, cluster, development: true },
+    occ: { ...configuration.occ, cluster, ...(development ? { development } : {}) },
     drivers: {
       ...configuration.drivers,
       configuration: {
