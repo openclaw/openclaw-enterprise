@@ -370,6 +370,8 @@ const linkedTurn = {
 
 export const parameterExamples = {
   auditEventId: linkedTurn.id,
+  ref: uuid,
+  projectionVersion: "6",
   end: "2026-10-01T12:00:00.000Z",
   callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",
@@ -430,6 +432,15 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditCapturePolicy: {
+    enabled: true,
+    allowNamespaceOverride: true,
+    allowAuditDeletion: false,
+    contentRetentionDays: 7,
+    maxItemBytes: 65536,
+    capacityBytes: 10485760,
+  },
+  updateNamespaceAuditCapturePolicy: { enabled: false },
   createAgentAutomation: {
     name: "Morning report",
     enabled: true,
@@ -649,6 +660,71 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationAuditDeliveryHealth: {
+    scope: "controller_process",
+    writer: {
+      state: "healthy",
+      queuedEvents: 0,
+      queuedBytes: 0,
+      failedDeliveries: 0,
+      lostEvents: 0,
+      unconfirmedEvents: 0,
+      lostContentItems: 0,
+      unconfirmedContentItems: 0,
+    },
+  },
+  getInstallationAuditStorageStatus: {
+    scope: "installation_database",
+    metadata: {
+      auditEventsRelationBytes: 1048576,
+      descriptorsRelationBytes: 65536,
+      totalRelationBytes: 1114112,
+      maxBytes: 1073741824,
+      maxBytesSource: "default",
+      writerThresholdPercent: {
+        openShell: 75,
+        gatewayRuntime: 90,
+        descriptors: 90,
+        allEvents: 100,
+      },
+    },
+    protectedContent: {
+      usedBytes: 0,
+      policyCapacityBytes: null,
+      capacityState: "disabled",
+      capturePolicyVersion: "off",
+    },
+  },
+  getInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  getInstallationAuditCapturePolicy: {
+    version: "off",
+    policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+  },
+  updateInstallationAuditCapturePolicy: {
+    version: uuid,
+    policy: requestExamples.updateInstallationAuditCapturePolicy,
+    updatedBy: id("prn"),
+    updatedAt: time,
+  },
+  getNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: null,
+    effective: {
+      version: uuid,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 10485760,
+    },
+  },
+  updateNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: { version: uuid, policy: { enabled: false }, updatedBy: id("prn"), updatedAt: time },
+    effective: { version: `${uuid}.${uuid}`, enabled: false },
+  },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationDeploymentInventory: {
     installationId: id("ins"),
@@ -701,6 +777,59 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  listDeletedAgents: {
+    agents: [
+      {
+        agentId,
+        namespaceId,
+        name: "Release analyst",
+        deletedByActorId: id("prn"),
+        deletedAt: time,
+        auditDisposition: "keep",
+        auditHistoryCoverage: "complete",
+      },
+    ],
+    nextCursor: null,
+  },
+  getDeletedAgent: {
+    agentId,
+    namespaceId,
+    name: "Release analyst",
+    deletedByActorId: id("prn"),
+    deletedAt: time,
+    auditDisposition: "keep",
+    auditHistoryCoverage: "complete",
+  },
+  requestAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: null,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: time,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditEventContent: {
+    descriptor: {
+      kind: "message_input",
+      status: "captured",
+      capturePolicyVersion: uuid,
+      ref: uuid,
+    },
+    mediaType: "text/plain",
+    content: "Summarize the release notes.",
+  },
   getAgentAuditEventMessage: {
     event: linkedTurn,
     message: { role: "user", text: "Summarize the release notes." },

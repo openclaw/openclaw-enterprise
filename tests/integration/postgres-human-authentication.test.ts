@@ -1245,7 +1245,7 @@ test(
     }
 
     await context.test(
-      "administrative audit failure rolls back and unknown commit requires a separately guarded read",
+      "revocation survives audit failure and an unknown commit requires a separately guarded read",
       async () => {
         const { actor: admin } = signedInAdmin();
         const target = await persistence.readAccount(person.id, admin);
@@ -1256,16 +1256,22 @@ test(
           }
           return client.query(sql, parameters);
         });
+        const rejectState = new PostgresPlatformState(rejectAuditPool, {
+          auditDelivery: { maxAttempts: 1 },
+        });
         const rejecting = new PostgresHumanAuthentication(
-          new PostgresPlatformState(rejectAuditPool),
+          rejectState,
           installationId,
           issuer,
           configured,
         );
-        await assert.rejects(rejecting.changeAccount(person.id, "revoke", admin, target.version), {
-          name: "ScopeViolationError",
-        });
-        assert.deepEqual(await peer.readAccount(person.id, admin), target);
+        await rejecting.changeAccount(person.id, "revoke", admin, target.version);
+        const current = await peer.readAccount(person.id, admin);
+        assert.equal(current.version, target.version + 1);
+        await waitUntil(
+          "rejected revocation audit",
+          () => rejectState.auditDelivery.health().state === "gap",
+        );
         let commits = 0;
         const lostAckPool = transportPool(pool, async (client, sql, parameters) => {
           const result = await client.query(sql, parameters);
@@ -1281,13 +1287,13 @@ test(
           issuer,
           configured,
         );
-        await assert.rejects(uncertain.changeAccount(person.id, "revoke", admin, target.version), {
+        await assert.rejects(uncertain.changeAccount(person.id, "revoke", admin, current.version), {
           name: "PostgresCommitOutcomeUnknownError",
         });
         assert.equal(commits, 1, "an uncertain mutation is never replayed");
         // This is current state, not a receipt attributing the effect to a request.
-        assert.equal((await peer.readAccount(person.id, admin)).version, target.version + 1);
-        await assert.rejects(peer.changeAccount(person.id, "revoke", admin, target.version), {
+        assert.equal((await peer.readAccount(person.id, admin)).version, current.version + 1);
+        await assert.rejects(peer.changeAccount(person.id, "revoke", admin, current.version), {
           name: "ResourceStateConflictError",
         });
       },

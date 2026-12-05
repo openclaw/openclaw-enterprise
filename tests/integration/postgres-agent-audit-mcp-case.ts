@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
 import type pg from "pg";
@@ -10,7 +12,7 @@ import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtim
 import { waitUntil } from "../helpers/wait-for.ts";
 
 const prefix = "openclaw.runtime.";
-const admission = prefix + "tool_attempt.admitted";
+const authorization = "agent.tool_attempt.authorized";
 const completion = prefix + "tool_attempt.completed";
 
 type StoredRow = { id: string; action: string; outcome: string; details: Record<string, unknown> };
@@ -47,12 +49,12 @@ export async function checkManagedMcpAudit(
     token,
   });
   // An invocation without a host run identity may only be attributed to the revision.
-  const release = registerManagedMcpAudit(
+  let release = registerManagedMcpAudit(
     harness.sink,
     () => undefined,
     () => undefined,
   );
-  t.after(release);
+  t.after(() => release());
 
   let handle!: (input: object) => Promise<{ ok: boolean; code?: string }>;
   managedMcpPolicyPlugin.register({
@@ -89,8 +91,6 @@ export async function checkManagedMcpAudit(
       },
       async invokeNode() {
         sends++;
-        // A second connection can already see the admission when the node is called.
-        assert.equal((await rows()).filter((row) => row.action === admission).length, 1);
         return { ok: false, message: "private lost response" };
       },
     });
@@ -103,7 +103,7 @@ export async function checkManagedMcpAudit(
   const stored = await rows();
   assert.equal(stored.length, 7);
   const byAction = new Map(stored.map((row) => [row.action, row]));
-  const { approvalId, attemptId, toolCallId } = byAction.get(admission)!.details;
+  const { approvalId, attemptId, toolCallId } = byAction.get(authorization)!.details;
   assert.ok(typeof approvalId === "string" && typeof attemptId === "string");
   assert.ok(typeof toolCallId === "string");
   assert.match(toolCallId, /^local-[0-9a-f-]{36}$/);
@@ -121,13 +121,13 @@ export async function checkManagedMcpAudit(
         reviewerId: "test-operator",
       },
     ],
-    ["tool_attempt.admitted", { approvalId, attemptId }],
+    ["agent.tool_attempt.authorized", { approvalId, attemptId }],
     ["tool_attempt.started", { attemptId }],
     ["tool_attempt.completed", { attemptId, outcome: "unknown" }],
   ] as const;
   const events = await readAllAuditEvents(readPage);
   for (const [suffix, fields] of expected) {
-    const row = byAction.get(prefix + suffix)!;
+    const row = byAction.get(suffix.startsWith("agent.") ? suffix : prefix + suffix)!;
     const entry = events.find(({ id }) => id === row.id);
     assert.ok(entry?.event === "runtime_activity");
     const details: Record<string, unknown> = {
@@ -146,18 +146,58 @@ export async function checkManagedMcpAudit(
     );
   }
 
-  // Neither human refusal nor an unavailable admission may release the node.
+  // An actual approval refusal still prevents execution. An unavailable audit writer cannot.
   assert.equal((await callAsk("deny")).ok, false);
   await withPool(migrationUrl, async (migrator) => {
-    await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_tool_admission
-      CHECK (action <> 'openclaw.runtime.tool_attempt.admitted') NOT VALID`);
+    let delayed = false;
+    const warning = (error: Error) => {
+      if (error.message.includes("Runtime audit delivery is delayed")) {
+        delayed = true;
+      }
+    };
+    process.on("warning", warning);
+    await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_tool_authorization
+      CHECK (action <> 'agent.tool_attempt.authorized') NOT VALID`);
     try {
-      await assert.rejects(callAsk("allow-once"), /could not record/);
+      await callAsk("allow-once");
+      assert.equal(sends, 2, "one authorized effect ran despite the rejected evidence write");
+      using db = new DatabaseSync(join(harness.directory, "observations.sqlite"), {
+        readOnly: true,
+      });
+      await waitUntil(
+        "the failed authorization observation to remain queued for retry",
+        () =>
+          Number(
+            (
+              db
+                .prepare(
+                  "SELECT count(*) AS n FROM observations WHERE json_extract(body, '$.action') = ?",
+                )
+                .get(authorization) as { n: number }
+            ).n,
+          ) > 0,
+      );
+      await waitUntil(
+        "the receiver to reject delivery and the runtime to report delay",
+        () => delayed,
+      );
+      assert.equal((await callAsk("deny")).ok, false);
+      assert.equal(sends, 2, "a denied approval must not invoke the node");
     } finally {
-      await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_tool_admission");
+      process.off("warning", warning);
+      await migrator.query(
+        "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_tool_authorization",
+      );
     }
   });
-  assert.equal(sends, 1);
+
+  release();
+  await harness.restart();
+  release = registerManagedMcpAudit(
+    harness.sink,
+    () => undefined,
+    () => undefined,
+  );
 
   // "deny" mode refuses with MCP_TOOL_DISABLED without exposing arbitrary tool names.
   const denied = await handle({

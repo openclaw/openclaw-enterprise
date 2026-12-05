@@ -501,6 +501,7 @@ COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
 COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/protected-content.ts /app/oce-plugins/oce-runtime-audit/
 COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/

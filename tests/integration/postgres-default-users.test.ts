@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -186,6 +187,10 @@ test(
       members.rows.map(({ principal_id }) => principal_id).sort(),
       [alice.principalId, bob.principalId].sort(),
     );
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const accountAudit = await pool.query(
       `SELECT details->'groupIds' AS group_ids FROM occ.audit_events
        WHERE action = 'openclaw.auth.accounts.create' AND details->>'principalId' = $1`,
@@ -238,6 +243,10 @@ test(
       { resource_kind: "configuration", resource_id: configuration.data.id },
       { resource_kind: "secret", resource_id: secret.data.ref.id },
     ]);
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const ownerAudit = await pool.query(
       `SELECT resource_id FROM occ.audit_events
        WHERE action = 'openclaw.iam.access_bindings.create' AND actor_id = $1
@@ -254,6 +263,10 @@ test(
       [agent.data.servicePrincipalId, secret.data.ref.id],
     );
     assert.equal(grants.rowCount, 1);
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const grantAudit = await pool.query(
       `SELECT actor_id FROM occ.audit_events
        WHERE action = 'openclaw.iam.access_bindings.create' AND resource_id = $1
@@ -482,6 +495,10 @@ test(
         resource_id: preset.id,
       },
     ]);
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const ownerAudit = await pool.query(
       `SELECT resource_kind, resource_id, outcome, details->>'bindingId' AS binding_id,
               details->>'subjectId' AS subject_id, details->>'roleId' AS role_id
@@ -549,6 +566,10 @@ test(
           : role,
       );
     await restartedController(controller, state, narrowed).applyIAMConfiguration();
+    await waitUntil(
+      "IAM audit delivery",
+      () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+    );
     const changes = await pool.query(
       `SELECT action, details->>'roleId' AS role_id FROM occ.audit_events
        WHERE actor_id = $1 AND details->>'reason' = 'installation_configuration'
@@ -602,6 +623,10 @@ test(
       const refused = await bob.request("POST", "/namespaces", { name: refusedName });
       assert.equal(refused.status, 403, JSON.stringify(refused.error));
       assert.equal(refused.error?.code, "FORBIDDEN");
+      await waitUntil(
+        "IAM audit delivery",
+        () => agentApp.state.auditDelivery.health().queuedEvents === 0,
+      );
       const denial = await pool.query<{ authorization: AuthorizationRequest }>(
         `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
          FROM occ.audit_events WHERE actor_id = $1 AND action = 'openclaw.namespaces.create'

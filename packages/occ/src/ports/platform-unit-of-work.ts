@@ -215,6 +215,9 @@ export function bindPlatformUnitOfWork(
     ]),
     agents: bindRepository(repositories.agents, lifetime, [
       ...platformReadMethods.agents,
+      ...(typeof repositories.agents.hasDeletedAgent === "function"
+        ? ["hasDeletedAgent" as const]
+        : []),
       "recordPredecessorReplacement",
       "createAgent",
       "lockAgent",

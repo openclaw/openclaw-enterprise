@@ -15,6 +15,13 @@ import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
+import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
+import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
+import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
+import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
+import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
+import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
+import { checkRuntimeProtectedContent } from "./postgres-runtime-protected-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -23,7 +30,7 @@ const migrationUrl = process.env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_UR
 const disclosureAction = "openclaw.audit.agent.read";
 
 test(
-  "Agent audit pages require an exact current grant and a committed disclosure",
+  "Agent audit pages require an exact current grant and independently deliver disclosures",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
     timeout: 90_000,
@@ -39,6 +46,7 @@ test(
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: "SELECT occ.hold_agent_audit_policy($1)",
     });
+    const auditPool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
     const auditGatewayKey = randomUUID();
     // The API log is where OCC reports OpenShell decisions it could not record.
     const logLines: string[] = [];
@@ -58,7 +66,7 @@ test(
       openShellAuditHeaders,
       transportDatabaseUrl: proxy.url,
       controllerOptions: { recordOperations: true },
-      stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
+      stateOptions: { workQueue: { controlPlaneAuditEnabled: true }, auditPool },
       appOptions: {
         agentAuditCursorSecret: authSecret,
         nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
@@ -68,6 +76,10 @@ test(
     });
     const { pool, state, principal, app, adminAccount, computeDriver, inject, deployAgent } =
       fixture;
+    t.after(async () => {
+      await state.auditDelivery.close();
+      await auditPool.end();
+    });
     t.after(() => proxy.close());
     const { agent, namespace, revision, secretRef, createRequestId } =
       await deployAgent("Agent Audit Reader");
@@ -104,6 +116,17 @@ test(
     assert.equal(grant.statusCode, 201, grant.body);
     assert.equal((await inject("GET", otherAuditPath)).statusCode, 403);
 
+    await waitUntil(
+      "the Agent read observations to reach the healthy writer",
+      async () =>
+        (
+          await pool.query(
+            `SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1`,
+            [readTwo.json().meta.requestId],
+          )
+        ).rowCount === 1,
+    );
+
     const first = await inject("GET", `${auditPath}?limit=1`);
     assert.equal(first.statusCode, 200, first.body);
     assert.equal(first.headers["cache-control"], "no-store");
@@ -125,6 +148,10 @@ test(
           [disclosureAction, requestId],
         )
       ).rows;
+    await waitUntil(
+      "the disclosure observation to reach the healthy writer",
+      async () => (await disclosure(first.json().meta.requestId)).length === 1,
+    );
     const stored = await disclosure(first.json().meta.requestId);
     assert.equal(stored.length, 1);
     assert.equal(stored[0].resource_id, agent.id);
@@ -180,10 +207,15 @@ test(
       await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_agent_disclosure
         CHECK (action <> 'openclaw.audit.agent.read') NOT VALID`);
       try {
-        const blocked = await inject("GET", auditPath);
-        assert.equal(blocked.statusCode, 503, blocked.body);
-        assert.equal(blocked.json().data, undefined);
-        assert.deepEqual(await disclosure(blocked.json().meta.requestId), []);
+        const lossesBefore = state.auditDelivery.health().lostEvents;
+        const permitted = await inject("GET", auditPath);
+        assert.equal(permitted.statusCode, 200, permitted.body);
+        assert.equal((await inject("GET", otherAuditPath)).statusCode, 403);
+        await waitUntil(
+          "the refused disclosure to exhaust background retries",
+          () => state.auditDelivery.health().lostEvents > lossesBefore,
+        );
+        assert.deepEqual(await disclosure(permitted.json().meta.requestId), []);
       } finally {
         await migrator.query(
           "ALTER TABLE occ.audit_events DROP CONSTRAINT reject_agent_disclosure",
@@ -191,15 +223,25 @@ test(
       }
     });
 
-    // PostgreSQL commits the disclosure but the controller loses the acknowledgement.
-    // The API withholds the page because it cannot verify the write completed.
+    // A failure of the authorization/resource transaction itself is distinct from a failed
+    // audit writer. Do not disclose after losing the transaction acknowledgement.
     proxy.arm();
     const unknown = await inject("GET", auditPath);
     assert.equal(unknown.statusCode, 503, unknown.body);
     assert.equal(unknown.json().data, undefined);
     assert.ok(proxy.observedCommit);
     const unknownRequestId = unknown.json().meta.requestId as string;
-    assert.equal((await disclosure(unknownRequestId)).length, 1);
+    assert.equal((await disclosure(unknownRequestId)).length, 0);
+    await waitUntil(
+      "the failed read result to reach the healthy writer",
+      async () =>
+        (
+          await pool.query(
+            `SELECT 1 FROM occ.audit_events WHERE action='openclaw.api.request.result' AND details->'__occAuditMetadata'->>'requestId'=$1`,
+            [unknownRequestId],
+          )
+        ).rowCount === 1,
+    );
     const unknownResult = await pool.query(
       `SELECT outcome, details->'statusCode' AS "statusCode",
               details->'__occAuditMetadata'->>'reasonCode' AS "reasonCode"
@@ -379,6 +421,10 @@ test(
       );
       assert.equal(Date.parse(page.events[0]!.occurredAt), Date.parse(page.window.end));
       assert.ok(page.nextCursor);
+      await waitUntil(
+        "the past-period disclosure to reach the healthy writer",
+        async () => (await disclosure(first.json().meta.requestId)).length === 1,
+      );
       const recorded = await disclosure(first.json().meta.requestId);
       assert.equal(recorded.length, 1);
       assert.equal(recorded[0].details.windowStart, page.window.start);
@@ -515,6 +561,33 @@ test(
         assert.equal(removed.statusCode, 204, removed.body);
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
+      },
+    );
+    await t.test(
+      "capture policy stays off until explicitly bounded and respects current authority",
+      async () => checkAuditCapturePolicy(fixture, other, authSecret, verifiedMigrationUrl),
+    );
+    await t.test(
+      "runtime tool hooks deliver protected same-event content without blocking execution",
+      async (child) => checkRuntimeProtectedContent(child, fixture, verifiedMigrationUrl),
+    );
+    await t.test(
+      "protected content uses exact current grants and survives an audit outage",
+      async () => checkProtectedReads(fixture, other, authSecret, verifiedMigrationUrl),
+    );
+    await t.test(
+      "legacy and v2 policy and tool evidence coexist without breaking v5 pages",
+      async () => checkMixedAuditHistory(fixture, other, authSecret),
+    );
+    await t.test(
+      "protected HTTP relay observations preserve v5 and never gate chat",
+      async (child) => checkProtectedHttpChat(child, fixture, other, verifiedMigrationUrl),
+    );
+    await t.test(
+      "deleted Agent audit retains scope and denies without restoring operational grants",
+      async () => {
+        await checkDeletedAgentAudit(fixture, verifiedMigrationUrl, databaseUrl!);
+        await checkPurgeFairness(fixture, verifiedMigrationUrl);
       },
     );
   },

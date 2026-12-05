@@ -67,7 +67,7 @@ leaves the serving revision's routes intact. Dedicated replacement has a
 backend, Compute withdraws obsolete routes and their authentication exceptions.
 If the write fails after withdrawal, access can stay closed until retry even
 if the old Pod still runs. Runtime audit adds a private path per revision for
-[message lookup](../flows/audit-ledger.md#8-an-analyst-opens-the-user-message-for-a-turn).
+[message lookup](../flows/audit-ledger.md#5-evidence-reads-retain-exact-authorization).
 
 ### Native node endpoint
 

@@ -250,6 +250,10 @@ export async function checkClassifierReads(
   assert.deepEqual(transcript.fetched, [resultId, privateId]);
   assert.deepEqual(transcript.paths, [auditMessageRoute(revision), auditMessageRoute(revision)]);
 
+  await waitUntil(
+    "all three disclosure decisions to settle",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   const disclosureRows = await pool.query(
     `SELECT details FROM occ.audit_events WHERE action='openclaw.audit.agent.message.read'
        AND details->'__occAuditMetadata'->>'requestId' = ANY($1::text[])`,

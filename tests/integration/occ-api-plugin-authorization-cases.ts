@@ -371,7 +371,7 @@ export function registerPluginAuthorizationCase(configuredController: Configured
       false,
     );
 
-    const beforeAuditFailure = readAgent(await controller.request("GET", agentPath));
+    const disabledSelection = { [diffsPluginId]: { ...policy, enabled: false } };
     const originalAppend = auditSink.append;
     auditSink.append = async () => {
       throw new Error("plugin audit sink unavailable");
@@ -380,14 +380,20 @@ export function registerPluginAuthorizationCase(configuredController: Configured
       const failedAudit = await controller.request("PATCH", agentPath, {
         body: {
           configurationId: configuration.id,
-          plugins: { [diffsPluginId]: { ...policy, enabled: false } },
+          plugins: disabledSelection,
         } satisfies AgentUpdate,
       });
-      apiError(failedAudit, 503, "DEPENDENCY_UNAVAILABLE");
+      assert.deepEqual(
+        checkedInjectedBody(failedAudit, 200, AgentResponse).data.plugins,
+        disabledSelection,
+      );
     } finally {
       auditSink.append = originalAppend;
     }
-    assert.deepEqual(readAgent(await controller.request("GET", agentPath)), beforeAuditFailure);
+    assert.deepEqual(
+      readAgent(await controller.request("GET", agentPath)).plugins,
+      disabledSelection,
+    );
 
     // After the Installation switches Plugin Drivers, the Agent's stored selection is refused
     // where the plugins are read from storage: an update that omits plugins and a bodiless

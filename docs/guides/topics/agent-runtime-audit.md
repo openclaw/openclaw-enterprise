@@ -11,37 +11,34 @@ Follow a tool call by revision, session, turn, and `toolCallId` (for example, a
 [hosted MCP plugin](plugins-configure.md#configure-a-hosted-mcp-plugin) set to
 **Every action** approval). Without a verified turn, a managed MCP call carries
 revision scope only; without a verified native ID, its `local-` ID groups one
-dispatch. Each action carries the `openclaw.runtime.` prefix.
+dispatch. Historical and legacy runtime actions use the `openclaw.runtime.` prefix; new managed-tool authorization uses `agent.tool_attempt.authorized`.
 
-| Action                   | Recorded fact                                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `tool_call.requested`    | Caller requested the named tool.                                                                 |
-| `policy.decided`         | Policy allowed, required review, or refused the request.                                         |
-| `approval.requested`     | Review opened (`approvalId`).                                                                    |
-| `approval.resolved`      | Review decision (human decisions may include `reviewerId`).                                      |
-| `tool_attempt.admitted`  | OCC saved admission; later checks can still refuse execution.                                    |
-| `tool_attempt.started`   | Managed policy began dispatch, or the runtime reported start.                                    |
-| `tool_attempt.completed` | Outcome for that `attemptId`.                                                                    |
-| `tool_content.linked`    | Eligible history link; read via the [content request](audit-log.md#open-the-message-for-a-turn). |
+| Action                          | Recorded fact                                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `tool_call.requested`           | Caller requested the named tool.                                                                   |
+| `policy.decided`                | Policy allowed, required review, or refused the request.                                           |
+| `approval.requested`            | Review opened (`approvalId`).                                                                      |
+| `approval.resolved`             | Review decision (human decisions may include `reviewerId`).                                        |
+| `tool_attempt.admitted`         | Historical durable admission under the legacy contract.                                            |
+| `agent.tool_attempt.authorized` | The managed MCP policy owner authorized the attempt; this does not prove execution or persistence. |
+| `tool_attempt.started`          | Managed policy began dispatch, or the runtime reported start.                                      |
+| `tool_attempt.completed`        | Outcome for that `attemptId`.                                                                      |
+| `tool_content.linked`           | Eligible history link; read via the [content request](audit-log.md#open-the-message-for-a-turn).   |
 
 `observedBy` names the reporter: `managed_mcp` (managed MCP policy),
 `gateway_hook` (pre-dispatch check), or `runtime` (runtime observations; the
-only source permitted to emit automatic reviews). Missing admission or
-completion leaves the outcome unknown. Duplicate native attempts record a
-`gateway_tool_audit` denial unless aborted, leaving the original running. Human
-decisions come from OpenClaw’s private decision event or the managed MCP
-approval dialog (shared credentials cannot identify a human). Native call IDs
-are caller-supplied; Codex omits internal tool retries.
+only source permitted to emit automatic reviews). Missing start or completion
+leaves execution or outcome unknown. The known-duplicate native attempt guard
+continues to refuse duplicate execution; it does not fabricate a policy denial.
+Human decisions come from OpenClaw’s private decision event or the managed MCP
+approval dialog. Native call IDs are caller-supplied; Codex omits internal retries.
 
-- **Embedded OpenClaw and dedicated Codex:** turn-scoped calls wait for durable
-  `tool_attempt.admitted` (managed MCP also requires durable request, policy,
-  and approval writes) and fail closed when OCC cannot write, including past the
-  90 % [headroom tier](audit-log.md#manage-audit-storage).
-- **Dedicated OpenClaw workers:** Sandbox shell, file, browser, and computer
-  tools skip the Gateway hook, report asynchronously (`runtime`), and run during
-  audit outages. Gateway-hosted tools (`sessions_spawn`) and managed MCP stay
-  gated. Wrapper Code Mode `exec` starts are omitted only on dedicated OpenClaw
-  workers; inner tool calls keep separate records.
+All covered paths deliver observations asynchronously. Actual tool policy and
+required human approval still control dispatch. A missing or full audit queue
+cannot refuse a permitted tool. Dedicated OpenClaw Sandbox tools are observed
+by the runtime; Gateway-hosted tools and managed MCP emit only the facts their
+interfaces expose. Wrapper Code Mode `exec` starts are omitted on dedicated
+OpenClaw workers; inner calls keep separate records.
 
 Automatic reviews set `reviewTrigger` (`unavailable` when omitted, including
 Codex Guardian). Identical automatic verdicts deduplicate; a `classifierReason`
@@ -83,8 +80,7 @@ path does not prove Sandbox access succeeded.
 
 <a id="recover-local-tool-audit-state"></a>
 
-On `Runtime audit could not start`, the Gateway refuses gated tools (worker
-Sandbox tools still run). Fix the queue directory or permissions and restart;
+On `Runtime audit could not start`, tool execution continues and observations may be missing. Fix the queue directory or permissions and restart;
 see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events).
 
 ## Network decisions and external sends
@@ -92,8 +88,8 @@ see [Recover delayed runtime events](audit-log.md#recover-delayed-runtime-events
 The optional [OpenShell exporter](openshell-audit.md) reports network decisions
 after enforcement for enrolled Sandboxes. Outages can leave gaps.
 
-For Repository broker requests, use the `receiptId` from `repository_send` to
-check the outcome with the broker. The event records authorization. Earlier
-`egress_send` events identify sends through the retired Proxy by `senderId`,
-`senderGeneration`, `instanceId`, `useId` and `attemptId`. Native Credential
-Proxy requests do not produce these events.
+For Repository broker requests, use the `receiptId` from a `repository_send`
+observation to check the outcome with the broker. Earlier `egress_send` events
+identify sends through the retired Proxy by `senderId`, `senderGeneration`,
+`instanceId`, `useId`, and `attemptId`. Native Credential Proxy requests do not
+produce these events.

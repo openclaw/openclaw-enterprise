@@ -478,7 +478,7 @@ test("access removed by deleting its target or Namespace is audited and leaves n
   };
   const secretBinding = await bind("secret", secretData.id);
   const configurationBinding = await bind("configuration", configuration.id);
-  const agentBinding = await bind("agent", agent.id);
+  await bind("agent", agent.id);
   const removedEntry = (binding: IAMAccessBindingResponse["data"]) => {
     assert("resourceKind" in binding, "the removed binding must name an exact target");
     return {
@@ -523,9 +523,11 @@ test("access removed by deleting its target or Namespace is audited and leaves n
     `/namespaces/${namespace.id}/agents/${agent.id}`,
   );
   assert.equal(deleting.status, 202, JSON.stringify(deleting.body));
-  assert.deepEqual(lastDetails("openclaw.agents.delete").accessBindingsRemovedOnCompletion, [
-    removedEntry(agentBinding),
-  ]);
+  const deleteRequest = controller.auditSink.events.find(
+    (event) => event.action === "openclaw.agents.delete",
+  );
+  assert.ok(deleteRequest);
+  assert.equal(deleteRequest.details?.accessBindingsRemovedOnCompletion, undefined);
 
   // A Namespace tombstone keeps none of its own Roles or AccessBindings.
   const empty = await createReadyNamespace(controller, "side-effect-empty");

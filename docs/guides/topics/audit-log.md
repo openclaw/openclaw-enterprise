@@ -17,13 +17,13 @@ records `actorServiceKeyId` on the resource event.
 
 ### API requests
 
-After bootstrap, Control Plane audit records `openclaw.api.request.admitted`
-before covered handlers run and `openclaw.api.request.result` before sending
+After bootstrap, Control Plane audit queues `openclaw.api.request.admitted`
+when a covered handler is admitted and `openclaw.api.request.result` when it selects
 standard responses (including invalid, unauthenticated, account, service-key,
 sign-in, recovery, and native administration routes; bootstrap records its
 result after saving the Installation).
 [HTTP chat](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
-writes `openclaw.agents.chat.*` directly to PostgreSQL; relayed responses skip
+queues `openclaw.agents.chat.*` for PostgreSQL; relayed responses skip
 the API result hook.
 
 The request ID connects admission and result records (operation, method, and
@@ -33,11 +33,12 @@ Secret, ServiceAccount, or CredentialSource record the returned ID and
 Namespace; admission, lists, and failed reads identify the Installation.
 Request records omit bodies and raw URLs.
 
-Failed admission writes return `503` before running the handler. Failed result
-or most permission-denial writes keep the response and log
-`http.audit_append_failed` (device login scope denials return `503`). For
-`http.commit_outcome_unknown`, check mutation events and
-`openclaw.controller_work.queued` for that request ID before resubmitting.
+Audit delivery is asynchronous. A full, unavailable, or delayed writer cannot
+block an otherwise permitted request or change its selected response. Independent
+`audit.delivery_health` diagnostics report delays and known losses. A process
+crash can lose buffered observations without an exact count. For
+`http.commit_outcome_unknown`, inspect the resource and work State before
+resubmitting; missing evidence does not establish that an effect did not run.
 
 Bootstrap, runtime log reads, and matched Google/OIDC callbacks use separate
 recorders; unmatched paths and native proxy traffic are excluded. Control Plane
@@ -47,13 +48,12 @@ on both the API and worker.
 
 ### Worker events
 
-With Control Plane audit enabled, PostgreSQL commits covered API jobs with
-`openclaw.controller_work.queued` (linked to the request ID), follow-up work
-from repository cleanup and maintenance recovery, and each claim with
-`openclaw.controller_work.claimed` (failed claim writes leave the job queued).
-A unique attempt ID links claim and result records. The worker waits up to
-15 seconds for database connections or queries unless a shorter worker limit
-applies.
+With Control Plane audit enabled, OCC attempts `openclaw.controller_work.queued`
+(linked to the request ID), `openclaw.controller_work.claimed`, and settlement
+observations after the corresponding business transition. A unique attempt ID
+links claim and result records when both are available. Claims, leases, work
+progress, authorization, and duplicate prevention remain business State; a
+failed evidence write does not stop dispatch or repeat an effect.
 
 `reconcile` records retries, failures (`final: true` when terminal), expired
 claims, and completions; with audit on, `openclaw.controller_work.deferred`
@@ -106,7 +106,7 @@ cannot prove a retry.
 
 Attempts can arrive after the turn result; WebSockets, pre-send failures, or
 overflow can leave gaps before the
-[Gateway queues events](../../flows/audit-ledger.md#7-a-gateway-reports-work-for-one-revision).
+[Gateway queues events](../../flows/audit-ledger.md#6-runtime-producers-deliver-observations-in-the-background).
 Because the Gateway queues events locally and delivers them in the background,
 chat continues when PostgreSQL cannot save a runtime event.
 
@@ -169,14 +169,15 @@ log text.
 
 ## Manage audit storage
 
-OCC retains audit rows after resource deletion. The application role can only
-insert rows; it cannot update, delete, or truncate them.
+OCC retains audit rows after resource deletion. The application role cannot
+directly update, delete, or truncate ledger rows. An explicitly configured
+metadata retention policy permits bounded privileged expiry; without that policy,
+metadata remains indefinitely, preserving the installation's existing behavior.
 
-PostgreSQL limits each Control Plane request, HTTP chat, work, disclosure, and
-runtime event to 8 KiB of JSON. By default, PostgreSQL stops new records of
-these types at 1 GiB of total `occ.audit_events` table and index size (other
-event types can still grow the table, and concurrent writes can push usage
-slightly past the limit). Gateway runtime events stop earlier at 90 % of the
+PostgreSQL limits each metadata event to 8 KiB of JSON. By default, PostgreSQL
+stops new metadata at 1 GiB of combined ledger and content-descriptor table and
+index size. Concurrent writes can push usage slightly past the limit. Gateway
+runtime events and content descriptors stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
 headroom; [OpenShell network decisions](openshell-audit.md) stop at 75 % of
 the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
@@ -184,24 +185,26 @@ the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
 Check capacity before enabling Control Plane audit and while it runs:
 
 ```sql
-SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
+SELECT occ.audit_metadata_used_bytes() AS used_bytes,
        occ.control_plane_audit_max_bytes() AS max_bytes,
        occ.control_plane_audit_capacity_available() AS accepts_new_events;
 ```
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
 runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-Synchronous tool admission writes (`tool_attempt.admitted` and managed MCP
-request, policy, and approval writes) hit that 90 % tier, so covered tool
-dispatches are blocked even while `accepts_new_events` is still `true`. When
-`accepts_new_events` is `false`, the API also blocks covered control-plane
-requests, Repository broker send receipts, and audit pages, and the worker
-stops claiming covered jobs and logs `worker.error` with
-`AUDIT_CAPACITY_EXCEEDED`. The [Gateway queue](#recover-delayed-runtime-events)
-keeps buffering asynchronous runtime events up to its limits. Preserve existing rows and monitor
-free disk space separately. A database administrator can provision space, raise
-`occ.control_plane_audit_max_bytes` on the database (positive integer in bytes,
-up to 16 digits), restart the API and worker, and re-run the query.
+Encrypted content has a separate explicit quota. Expiry never removes unexpired
+content to make room, and metadata expiry skips events whose content is still
+within retention. Deleting rows does not necessarily shrink PostgreSQL relation
+files; normal vacuum and disk monitoring remain necessary, and backups follow
+their own lifecycle.
+Capacity limits apply to evidence writers. When a tier is full, the Gateway
+queue retries within its bounds and OCC reports delayed or missing records;
+permitted Agent work, send receipts, evidence reads, and worker claims continue.
+OCC does not delete evidence before its retention deadline to make room. Preserve
+existing rows and monitor database free disk space separately. A database
+administrator can provision space, raise `occ.control_plane_audit_max_bytes`
+(positive integer in bytes, up to 16 digits), restart the API and worker, and
+re-run the query.
 
 ## Investigate an uncertain Agent edit
 

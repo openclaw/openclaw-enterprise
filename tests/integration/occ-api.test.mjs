@@ -12,7 +12,6 @@ import {
   registerAuthorizationDecisionCases,
   registerBootstrapAuthorizationEvidenceCase,
   prepareAuditMutations,
-  verifyBootstrapRecovery,
   verifyDependencyFailure,
   registerDeploymentAuthorizationEvidenceCase,
 } from "./occ-api-authorization-evidence-cases.ts";
@@ -1494,36 +1493,41 @@ registerGatewayAdmissionCases();
 
 registerDeploymentAuthorizationEvidenceCase(configuredController);
 
-test("IAM and audit dependency failures fail closed without orphaned state", async () => {
+test("bootstrap and Namespace creation survive audit failure and still require IAM", async () => {
   const bootstrapFailure = await createInjectedFixture();
   const originalBootstrapAppend = bootstrapFailure.auditSink.append;
   bootstrapFailure.auditSink.append = async () => {
     throw new Error("bootstrap audit unavailable");
   };
-  let failedBootstrap;
+  let bootstrapped;
   try {
-    failedBootstrap = await injectedRequest(
-      bootstrapFailure.app,
-      "POST",
-      "/installation/bootstrap",
-      { body: { name: "must-not-create-an-installation" } },
-    );
+    bootstrapped = await injectedRequest(bootstrapFailure.app, "POST", "/installation/bootstrap", {
+      body: { name: "audit-outage-installation" },
+    });
   } finally {
     bootstrapFailure.auditSink.append = originalBootstrapAppend;
   }
-  await verifyBootstrapRecovery(bootstrapFailure, failedBootstrap);
+  assert.equal(bootstrapped.status, 201);
+  const saved = await injectedRequest(bootstrapFailure.app, "GET", "/installation");
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.id, bootstrapped.data.id);
+  assertOnlyDefaultNamespace(await injectedRequest(bootstrapFailure.app, "GET", "/namespaces"));
 
   const fixture = await createInjectedFixture();
   await verifyDependencyFailure(fixture, "audit");
 
-  const unchanged = await injectedRequest(fixture.app, "GET", "/namespaces");
-  assertOnlyDefaultNamespace(unchanged);
-  assert.equal(fixture.auditSink.events.length, 1);
+  const namespaces = await injectedRequest(fixture.app, "GET", "/namespaces");
+  assert.equal(namespaces.status, 200);
+  assert.deepEqual(
+    namespaces.data.map((item) => item.name).sort(),
+    [BOOTSTRAP_DEFAULT_NAMESPACE_NAME, "created-during-outage"].sort(),
+  );
 
   await verifyDependencyFailure(fixture, "iam");
 
   const stillUnchanged = await injectedRequest(fixture.app, "GET", "/namespaces");
-  assertOnlyDefaultNamespace(stillUnchanged);
+  assert.equal(stillUnchanged.status, 200);
+  assert.deepEqual(stillUnchanged.data, namespaces.data);
 });
 
 registerSshAdmissionCases();

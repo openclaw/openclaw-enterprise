@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { waitUntil } from "../helpers/wait-for.ts";
 import type { Pool } from "pg";
 import type {
   IAMManagedAccessBindingInput,
@@ -218,86 +219,76 @@ export async function agentServicePrincipalOwnership(context: TestContext) {
   );
 }
 
-export async function auditRollback(context: TestContext) {
+export async function invalidAuditScope(context: TestContext) {
   const pool: Pool = testPool(context, { connectionString: databaseUrl });
   const observer: Pool = testPool(context, { connectionString: databaseUrl });
-  const state = new PostgresPlatformState(pool);
-  const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam-rollback" });
+  const state = new PostgresPlatformState(pool, { auditDelivery: { maxAttempts: 1 } });
+  const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam-audit-scope" });
   const { installation, namespace, secret } = await createNamespaceAgentState(state);
   const roleId = identifier("role");
   const servicePrincipalId = identifier("spn");
-  let servicePrincipalAuditAppended = false;
-
-  await assert.rejects(
-    state.transact(async (unit) => {
-      await iam.createNamespaceRole(
-        { policy: unit.iamPolicy },
-        {
-          id: roleId,
-          namespaceId: namespace.id,
-          permissions: [{ action: "operate", resourceKind: "secret" }],
-        },
-      );
-      await iam.createNamespaceServicePrincipal(
-        { policy: unit.iamPolicy },
-        { id: servicePrincipalId, namespaceId: namespace.id },
-      );
-      // The valid create event must be rolled back with its identity when the later
-      // invalid-scope audit rejects the transaction.
-      await unit.audit.append({
-        ...auditEvent(
-          installation.id,
-          namespace.id,
-          "principal-postgres-namespace-iam",
-          "openclaw.iam.service_principals.create",
-          { kind: "namespace", id: namespace.id, namespaceId: namespace.id },
-        ),
-        details: { servicePrincipalId },
-      });
-      servicePrincipalAuditAppended = true;
-      await unit.audit.append(
-        auditEvent(
-          installation.id,
-          namespace.id,
-          "principal-postgres-namespace-iam",
-          "openclaw.iam.roles.create",
-          { kind: "secret", id: secret.id, namespaceId: identifier("ns") },
-        ),
-      );
-    }),
-    { name: "ScopeViolationError" },
+  const invalid = auditEvent(
+    installation.id,
+    namespace.id,
+    "principal-postgres-namespace-iam",
+    "openclaw.iam.roles.create",
+    { kind: "secret", id: secret.id, namespaceId: identifier("ns") },
   );
-  assert.equal(servicePrincipalAuditAppended, true);
 
-  const rolledBack = await state.read((unit) =>
+  await state.transact(async (unit) => {
+    await iam.createNamespaceRole(
+      { policy: unit.iamPolicy },
+      {
+        id: roleId,
+        namespaceId: namespace.id,
+        permissions: [{ action: "operate", resourceKind: "secret" }],
+      },
+    );
+    await iam.createNamespaceServicePrincipal(
+      { policy: unit.iamPolicy },
+      { id: servicePrincipalId, namespaceId: namespace.id },
+    );
+    await unit.audit.append({
+      ...auditEvent(
+        installation.id,
+        namespace.id,
+        "principal-postgres-namespace-iam",
+        "openclaw.iam.service_principals.create",
+        { kind: "namespace", id: namespace.id, namespaceId: namespace.id },
+      ),
+      details: { servicePrincipalId },
+    });
+    await unit.audit.append(invalid);
+  });
+
+  const role = await state.read((unit) =>
     iam.getNamespaceRole({ policy: unit.iamPolicy }, namespace.id, roleId),
   );
-  assert.equal(rolledBack, undefined);
-  // Observe committed rows through a separate pool, outside the rejected unit.
+  assert.equal(role?.id, roleId);
   assert.deepEqual(
     (await observer.query("SELECT id FROM occ.iam_identities WHERE id = $1", [servicePrincipalId]))
       .rows,
-    [],
+    [{ id: servicePrincipalId }],
   );
-  assert.deepEqual(
-    (
-      await observer.query(
-        "SELECT id FROM occ.iam_access_bindings WHERE identity_subject_id = $1",
-        [servicePrincipalId],
-      )
-    ).rows,
-    [],
+  await waitUntil(
+    "IAM audit delivery and scope rejection",
+    () => state.auditDelivery.health().queuedEvents === 0,
   );
-  assert.deepEqual(
+  assert.equal(state.auditDelivery.health().state, "gap");
+  assert.equal(
+    (await observer.query("SELECT id FROM occ.audit_events WHERE id = $1", [invalid.id])).rowCount,
+    0,
+  );
+  assert.equal(
     (
       await observer.query(
         `SELECT id FROM occ.audit_events
-         WHERE action = 'openclaw.iam.service_principals.create' AND outcome = 'success'
-           AND details->>'servicePrincipalId' = $1`,
+       WHERE action = 'openclaw.iam.service_principals.create' AND outcome = 'success'
+         AND details->>'servicePrincipalId' = $1`,
         [servicePrincipalId],
       )
-    ).rows,
-    [],
+    ).rowCount,
+    1,
   );
 }
 

@@ -59,11 +59,18 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
   ) => requirement(iamAction, resourceKind, scope, condition);
 
   switch (operationId) {
+    case "getNamespaceAuditCapturePolicy":
+    case "updateNamespaceAuditCapturePolicy":
+      return [
+        requirement("administer", "installation", "installation"),
+        requirement("read", "namespace"),
+      ];
     case "pushAgentCredentials":
       return [
         primary(),
         requirement("update", "credential_source", "requested", "bound_credential_source"),
       ];
+    case "getAgentAuditEventContent":
     case "getAgentAuditEventMessage":
       return [requirement("read_audit", "agent"), requirement("read_audit_content", "agent")];
     case "recoverAgentFirstDeployment":
@@ -331,8 +338,20 @@ function permissionDescription(
   if (operationId === "listAgentAuditEvents") {
     return "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.";
   }
+  if (operationId === "getInstallationAuditStorageStatus") {
+    return "Requires a human session with administer permission on the Installation. Reports physical PostgreSQL audit-event and descriptor relation sizes including indexes, the controller connection's effective metadata cap and source-specific writer thresholds, and logical encrypted-payload usage against the current capture policy ceiling. Null byte counts mean unknown or unconfigured; disabling capture does not remove retained payloads. This separate database measurement does not run on the process health endpoint.";
+  }
+  if (operationId === "listDeletedAgents") {
+    return "Requires a human session with read permission on the Namespace and a direct read_audit grant on each returned Agent. Current restrictions filter the list. Each page scans at most 100 tombstones; an opaque continuation may follow an empty page. No protected content permission is required.";
+  }
+  if (operationId === "getDeletedAgent") {
+    return "Requires a human session with a direct read_audit grant on the exact deleted Agent, subject to current restrictions. Returns durable deletion facts even when audit delivery failed or evidence is pending deletion. No protected content permission is required.";
+  }
+  if (operationId === "getAgentAuditEventContent") {
+    return "Requires a human session with direct read_audit and read_audit_content grants on the exact Agent. OCC checks the event, content reference, current authorization and retention state, then stages a disclosure observation.";
+  }
   if (operationId === "getAgentAuditEventMessage") {
-    return "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.";
+    return "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and stages disclosure before it returns the content.";
   }
   if (operationId === "recoverAgentFirstDeployment") {
     return "Requires deploy permission on the exact Agent and read permission on the reviewed Configuration named in the request path. These current permissions are checked for both receipts and misses. Recovery performs no admission or credential preparation.";

@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -1466,7 +1467,7 @@ test("deployment diagnostics require exact revision read and Agent operate autho
   });
 });
 
-test("runtime credential driver and audit failures stay sanitized and recoverable through GET", async () => {
+test("driver failures stay sanitized and failed auditing still permits one runtime provision", async () => {
   const leakedDriverValue = `driver-leak-${randomUUID()}`;
   const driverFailureFixture = await createFixture({
     computeDriver: createRuntimeCredentialComputeDriver({
@@ -1489,22 +1490,31 @@ test("runtime credential driver and audit failures stay sanitized and recoverabl
     transportConfigured: true,
   });
 
+  let failedWrite = false;
   const leakedAuditValue = `audit-leak-${randomUUID()}`;
   const auditSink = new InMemoryAuditSink();
   const originalAppend = auditSink.append.bind(auditSink);
   auditSink.append = async (event) => {
     if (event.action === "openclaw.agents.runtime_credentials.provision") {
+      failedWrite = true;
       throw new Error(`must not leak ${leakedAuditValue}`);
     }
     await originalAppend(event);
   };
   const auditFailureFixture = await createFixture({ auditSink });
   const { credentialsPath: auditPath } = await auditFailureFixture.bootstrapAgent();
-  const auditFailed = await auditFailureFixture.request("POST", auditPath, {
+  const provisioned = await auditFailureFixture.request("POST", auditPath, {
     body: {},
   });
-  assertApiError(auditFailed, 503, "DEPENDENCY_UNAVAILABLE");
-  assert.equal(JSON.stringify(auditFailed.body).includes(leakedAuditValue), false);
+  await waitUntil("failed runtime credential audit", () => failedWrite);
+  assert.equal(provisioned.status, 200);
+  assert.deepEqual(provisioned.data, { transportConfigured: true });
+  assert.equal(
+    auditFailureFixture.computeDriver.calls.filter(({ operation }) => operation === "provision")
+      .length,
+    1,
+  );
+  assert.equal(JSON.stringify(provisioned.body).includes(leakedAuditValue), false);
   assert.equal(
     JSON.stringify(auditFailureFixture.auditSink.events).includes(leakedAuditValue),
     false,

@@ -721,6 +721,14 @@ test("dedicated Gateway waits for its own audit grant and reuses the winning Sec
         },
       });
       const { driver, gateway, gatewayName, gatewayNamespace, namespace, revision } = fixture;
+      if (statusCode === 503) {
+        revision.configuration = {
+          ...revision.configuration,
+          plugins: {
+            entries: { "oce-runtime-audit": { hooks: { allowConversationAccess: false } } },
+          },
+        };
+      }
       const name = gatewayAuditSecretName(revision);
       const create = gateway.clients.core.createNamespacedSecret;
       let creates = 0;
@@ -826,6 +834,7 @@ test("dedicated Gateway waits for its own audit grant and reuses the winning Sec
         gateway.read("ConfigMap", configMapVolume.configMap.name).data["openclaw.json"],
       );
       assert.equal(plugins.entries[plugin].enabled, true);
+      assert.equal(plugins.entries[plugin].hooks.allowConversationAccess, statusCode !== 503);
       assert.ok(plugins.load.paths.includes(`/app/oce-plugins/${plugin}`));
       assert.deepEqual(gateway.read("NetworkPolicy", `allow-${name}`).spec, {
         podSelector: {

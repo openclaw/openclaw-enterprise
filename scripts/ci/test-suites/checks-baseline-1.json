@@ -325,7 +325,7 @@
         "a cursor whose Pod is gone starts a new audited view of the Pod that is read",
         "runtime routes reject the Agent draft and unknown revisions without a Driver call",
         "log polls describe only the requested source and skip Event lists",
-        "runtime log failures are fixed, content-free and never read after an audit failure",
+        "permitted runtime log reads survive audit failure and keep driver errors private",
         "a version without a Sandbox names the log sources and policy suggestions it lacks",
         "runtime log reads retain allowance through backward and restored wall clocks",
         "runtime routes answer 501 when the Driver, its logging owner or the operator switch opts out",
@@ -656,7 +656,7 @@
         "OCC rejects Namespace lifecycle Role Permissions before any IAM Driver or State write",
         "Console share grants confer only the shared Agent and Namespace discovery",
         "Namespace IAM read routes serialize broad native policy without widening mutations",
-        "Namespace IAM routes fail closed without policy management and roll back audit failures"
+        "Namespace IAM writes require policy management and survive audit failures"
       ]
     },
     {

@@ -12,6 +12,9 @@ import type {
   PostgresWorkQueue,
   PostgresWorkQueueOptions,
 } from "../../packages/occ/src/state/postgres-work-queue.ts";
+import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { ensureInstallation } from "../helpers/postgres-backend-state.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 
 export async function dependencies(context: TestContext, options: PostgresWorkQueueOptions = {}) {
@@ -20,13 +23,24 @@ export async function dependencies(context: TestContext, options: PostgresWorkQu
     import("../../packages/occ/src/state/postgres-work-queue.ts"),
   ]);
   const pool = new Pool({ connectionString: databaseUrl, max: 12 });
-  context.after(() => pool.end());
-  const queue = new queueModule.PostgresWorkQueue(pool, {
-    claimRaceRetries: 16,
-    random: () => 0,
-    ...options,
-  });
-  return { pool, queue, ...queueModule };
+  const auditPool = new Pool({ connectionString: databaseUrl, max: 1 });
+  const state = new PostgresPlatformState(pool, { auditPool });
+  context.after(() => state.close());
+  await ensureInstallation(state, "work-queue-recovery");
+  // Standalone queue calls commit each statement. Explicit transactions use
+  // state.transactWithQueue so a rollback also discards staged observations.
+  const createQueue = (settings: PostgresWorkQueueOptions = {}) =>
+    new queueModule.PostgresWorkQueue(pool, {
+      observeAudit: (observation) => state.observeWorkAudit(observation),
+      ...settings,
+    });
+  const queue = createQueue({ claimRaceRetries: 16, random: () => 0, ...options });
+  const waitForAudit = () =>
+    waitUntil(
+      "committed queue observations",
+      () => state.auditDelivery.health().queuedEvents === 0,
+    );
+  return { pool, queue, state, auditPool, createQueue, waitForAudit, ...queueModule };
 }
 
 export async function createNamespace(pool: Pool, status: NamespaceStatus = "ready") {

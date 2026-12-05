@@ -34,7 +34,7 @@ import {
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { within } from "../helpers/wait-for.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 
@@ -277,6 +277,11 @@ test(
       assert.deepEqual(await designations(), [designation]);
       assert.deepEqual(await readRecovery(adminHeaders), designation);
 
+      await waitUntil("recovery replacement record", async () =>
+        (await state.transact((unit) => unit.audit.list())).some(
+          (event) => event.action === "authentication.recovery.replace",
+        ),
+      );
       const audits = (await state.transact((unit) => unit.audit.list())).filter(
         ({ action }) => action === "authentication.recovery.replace",
       );
@@ -406,10 +411,19 @@ test(
         if (before.userId === target.id) {
           return before;
         }
+        const records = async () =>
+          (await state.transact((unit) => unit.audit.list())).filter(
+            (event) =>
+              event.action === "authentication.recovery.replace" &&
+              event.details?.userId === target.id &&
+              event.details.previousUserId === before.userId,
+          );
+        const count = (await records()).length;
         const moved = await replace(adminHeaders, await replacementBody(target, before.userId));
         assert.equal(moved.statusCode, 200, "the genuine recovery route commits the move");
         const current = recoveryDesignation(recordData(parseAuthResponse("recovery move", moved)));
         assert.equal(current.userId, target.id);
+        await waitUntil("acknowledged recovery move", async () => (await records()).length > count);
         assert.deepEqual(await designations(), [current]);
         return current;
       };
@@ -473,6 +487,12 @@ test(
         result: InjectedResponse,
         before: Awaited<ReturnType<typeof effects>>,
       ) => {
+        await waitUntil("former holder login record", async () => {
+          const counts = await effects(admin.id);
+          return result.statusCode === 200
+            ? counts.successes > before.successes
+            : counts.denials > before.denials;
+        });
         const after = await effects(admin.id);
         // The old-source witness must prove a committed session, not just a different status.
         if (result.statusCode === 200) {
@@ -631,6 +651,10 @@ test(
           assert.equal(accepted.statusCode, 200);
           assert.equal((await moving).statusCode, 200);
           assert.equal(first(await designations()).userId, second.id);
+          await waitUntil(
+            "acknowledged session record",
+            async () => (await effects(admin.id)).successes > before.successes,
+          );
           const after = await effects(admin.id);
           assert.deepEqual(after, {
             sessions: before.sessions + 1,
@@ -718,8 +742,8 @@ test(
             gate.resume();
 
             const unavailable = await signing;
-            assert.equal(proxy.observedCommit, true, "the real denial audit committed");
-            assertApiError(unavailable, 503, "DEPENDENCY_UNAVAILABLE");
+            assertApiError(unavailable, 401, "UNAUTHENTICATED");
+            await waitUntil("lost denial audit acknowledgement", () => proxy.observedCommit);
             assert.equal(unavailable.headers["set-cookie"], undefined);
             assert.equal(
               record(parseAuthResponse("uncertain denial audit", unavailable)).data,
@@ -734,6 +758,10 @@ test(
             const limited = await passwordSignIn(denialApp, origin, admin, address());
             assertApiError(limited, 429, "RATE_LIMITED");
             assert.equal(limited.headers["set-cookie"], undefined);
+            await waitUntil(
+              "ten denial records",
+              async () => (await effects(admin.id)).denials >= before.denials + 10,
+            );
             assert.deepEqual(await effects(admin.id), { ...before, denials: before.denials + 10 });
           } finally {
             gate?.resume();
@@ -779,7 +807,7 @@ test(
           );
           assert.deepEqual(await effects(admin.id), {
             sessions: before.sessions + 1,
-            successes: before.successes + 1,
+            successes: before.successes,
             denials: before.denials,
           });
         } finally {
@@ -821,15 +849,11 @@ test(
             const audits = (await state.transact((unit) => unit.audit.list())).filter(
               ({ action }) => action === "authentication.recovery.replace",
             );
-            assert.equal(audits.length, before + 1, "one committed move without replay");
-            assert.ok(
-              audits.some(
-                ({ details }) =>
-                  details?.userId === current.userId &&
-                  details.principalId === current.principalId &&
-                  details.previousUserId === original.userId &&
-                  details.previousPrincipalId === original.principalId,
-              ),
+            assert.notEqual(current.userId, original.userId);
+            assert.equal(
+              audits.length,
+              before,
+              "an unknown commit must not fabricate a successful move",
             );
             // The wire receipt proves this test's COMMIT; a current-state read
             // alone would not reconcile an uncertain administrative operation.
