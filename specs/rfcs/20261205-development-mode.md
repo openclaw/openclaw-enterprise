@@ -10,7 +10,7 @@ author: stevenlee-oai
 
 Require the Installation operator to opt in before Agent tools can receive
 a real model key in any of the three deployments below. Add one Boolean,
-`occ.development`, to `installation.yaml`. It defaults to `false`.
+`occ.development`, to `installation.yaml`. It defaults to `false`. Reject non-Boolean values.
 
 ```yaml
 occ:
@@ -61,13 +61,14 @@ That requirement applies in both modes.
 
 - **New local clusters.** Local Setup writes `true` when it generates a test
   Installation. Tell the operator that tools can read keys. Keep `NODE_ENV`
-  unchanged. Reject invalid Boolean values.
+  unchanged.
 - **Existing installations.** Leave saved files unchanged. Omitting the flag
   turns it off. Both [custom Helm profiles](../../docs/guides/deploy/installation-profiles.md#choose-a-profile)
-  use affected deployments. Explain the choice when rendering them. Before
-  stopping Agents, upgrade preflight must identify affected running revisions
-  and blocked redeployments. Operators can move to a supported proxy, stop
-  affected Agents or opt in on an isolated installation.
+  use affected deployments. Explain the choice when rendering them. Upgrade
+  preflight checks running revisions and planned redeployments. If the new
+  settings block either, refuse the upgrade before stopping any Agent. Name
+  each affected Agent and profile. Retry after moving to a supported proxy,
+  stopping the affected Agents or opting in on an isolated installation.
 - **Turning it off.** Pause launches and stop affected Agents. [Roll out the
   updated file](../../docs/guides/deploy/production-installation-changes.md)
   to both API and Worker before resuming. Old Workers keep their startup
@@ -99,8 +100,7 @@ and Agent. The setting grants neither.
 
 ### Database entities
 
-No changes. A saved revision cannot preserve permission to run in
-development mode after the operator disables it.
+No changes. Check the current setting even for a saved revision.
 
 ### Driver contracts
 
