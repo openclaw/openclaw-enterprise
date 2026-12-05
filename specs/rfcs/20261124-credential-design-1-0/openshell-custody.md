@@ -4,9 +4,9 @@ rfc: index.md
 
 # Use OpenShell TokenService without a Sandbox
 
-An operator wants OpenShell to hold an Embedded OpenClaw model key. The Worker
-can read a static Provider for Kubernetes Compute. Let the operator use that
-path without running a Sandbox or selecting a Credential Proxy.
+On a new Installation, an operator can use OpenShell to hold an Embedded
+OpenClaw model key. The Worker reads the static Provider for Kubernetes
+Compute. This requires neither a Sandbox nor a Credential Proxy.
 
 ## Proposed Driver change
 
@@ -60,21 +60,16 @@ address. Exclude credentials so certificate rotation does not change the
 owner. Keep this information out of the public Namespace.
 
 On retry and deletion, compare the current identity with the saved one.
-If the owner is missing or different, keep cleanup pending. Restore the
-original configuration and retry. Never release Compute on the strength
-of a different Gateway's response.
+If the owner is missing or different, keep cleanup pending. Retry with the
+recorded owner and placement. Never release Compute on the strength of a
+different Gateway's response.
 
-Configure the Backend before creating Namespaces. Keep the original store,
-Workspace Driver and Compute placement until cleanup finishes. Changing
-selection cannot provision a Namespace that is already ready.
-
-**Upgrade limit.** Migration 0124 cannot recover a fingerprint for setup that
-already ran. Finish or retire interrupted setup on the installed release.
-For older Namespaces, operators must retain the original Sandbox through
-[Workspace cleanup](../../../docs/reference/credential-sources/openshell.md#workspace-cleanup),
-including deletions already in progress. Removing it too soon can leave a
-Workspace behind even if the Gateway never changes. Retiring Proxy copies
-alone does not satisfy this requirement. Never infer an owner from new settings.
+Configure the Backend before creating Namespaces. Changing selection cannot
+provision a Namespace that is already ready. Keep the Workspace Driver and
+Compute placement through
+[Workspace cleanup](../../../docs/reference/credential-sources/openshell.md#workspace-cleanup).
+You can remove just the Proxy after retiring affected revisions. Replacing
+the Gateway or backing store is unsupported, even at the same endpoint.
 
 ## Who can read the model key
 
@@ -101,6 +96,8 @@ credentials. If authorization, identity or the read fails, stop delivery.
   confirm the original Provider remains until Source deletion.
 - Exercise denied grants, unavailable operator access, restart and Namespace
   teardown. Change the selection after the last Source is gone, confirm cleanup
-  waits, restore the owner and retry. Refuse to delete a foreign Workspace.
+  waits and retry with the recorded owner. Refuse to delete a foreign Workspace.
 - With both Drivers selected, verify a single Workspace and native Dedicated
   delivery. Reject mismatched attachment and keep Sandbox-only setup working.
+  After retiring affected revisions, remove just the Proxy and verify that
+  the Sandbox still removes the Workspace.

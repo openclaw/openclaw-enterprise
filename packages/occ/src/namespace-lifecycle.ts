@@ -172,7 +172,7 @@ function cleanupOwnerUnavailable(namespaceId: string): NamespaceDeleteResult {
     namespaceId,
     namespaceDeleted: false,
     failure: "retryable",
-    reason: "Restore the original Namespace cleanup Driver, store and placement before retrying.",
+    reason: "Retry Namespace cleanup with the recorded Driver, store and placement.",
   };
 }
 

@@ -14,9 +14,8 @@ have no supported in-place upgrade command.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
-- [ ] Finish flagged Namespace setup before upgrading.
-- [ ] Review OpenShell [Workspace cleanup](../../reference/credential-sources/openshell.md#workspace-cleanup)
-      and [operator key mounts](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials).
+- [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+      if you set `backend.openshell.operatorSecretName`.
 - [ ] Confirm the candidate image still ships every `/app/deploy/presets/` file
       that `presets.files` names; the image helper's startup preflight stops
       before quiescence on a missing one. The helper refuses Installation

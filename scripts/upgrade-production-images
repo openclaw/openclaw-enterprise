@@ -1715,7 +1715,6 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
-              elif . == [["migration.failed", "MIGRATION_NAMESPACE_SETUP_PENDING"]] then "namespace-setup"
               elif . == [["migration.failed", "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"]] then "configuration-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
@@ -1729,9 +1728,7 @@ run_preflight_jobs() {
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
             migration_failure=''
           fi
-          if [[ "$migration_failure" == namespace-setup ]]; then
-            message="Namespace setup is pending (MIGRATION_NAMESPACE_SETUP_PENDING). No ${writer_qualifier}Agent or OCC writer was stopped. Finish or retire in-progress Namespace setup on the installed release before retrying the upgrade."
-          elif [[ "$migration_failure" == configuration-bindings ]]; then
+          if [[ "$migration_failure" == configuration-bindings ]]; then
             message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == channel-proxy ]]; then
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."

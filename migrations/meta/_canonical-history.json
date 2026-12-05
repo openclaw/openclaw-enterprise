@@ -976,7 +976,7 @@
       "when": 1787000000124,
       "tag": "0124_namespace_cleanup_owner",
       "breakpoints": true,
-      "sha256": "ba3d03a0f75c560992dcc7bfdcb53fe369ab1e25261cf64b16c08b9cca5e9f02"
+      "sha256": "20a8336ad01de2ef6c4b72372e8d6d655d945bc753c860e65d42ca67f563cb91"
     }
   ],
   "initialSchemaStates": {

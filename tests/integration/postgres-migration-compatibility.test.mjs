@@ -1043,7 +1043,6 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     for (const reason of [
       "MIGRATION_LEGACY_PROXY_REFERENCES",
       "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
-      "MIGRATION_NAMESPACE_SETUP_PENDING",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
         if (refusal !== undefined) {
@@ -3548,43 +3547,6 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
   }
 }
 
-/**
- * @param {Awaited<ReturnType<typeof historyDatabase>>} db
- * @param {boolean} hasCheckpoint
- */
-async function checkPendingNamespaceSetup(db, hasCheckpoint) {
-  const id = `ns_${randomUUID()}`;
-  await db.app.query(
-    "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES ($1,'Starting','provisioning',now())",
-    [id],
-  );
-  if (hasCheckpoint) {
-    // Leave one queued across the upgrade. Neither row has run participants yet.
-    await db.app.query(
-      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES ($1,'Queued','provisioning',now())",
-      [`ns_${randomUUID()}`],
-    );
-    assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
-      ok: true,
-      history: "preNamespaceCleanupOwner",
-    });
-    // A Worker can start setup after that check.
-    await db.app.query("UPDATE occ.namespaces SET participants_ran=true WHERE id=$1", [id]);
-  }
-
-  // On older schemas 0104 will mark every existing Namespace during apply.
-  // Both preflight and the transaction must refuse, leaving the predecessor intact.
-  const before = await historySnapshot(db);
-  const guidance = /Finish or retire in-progress Namespace setup on the installed release/;
-  const blocked = { ok: false, code: "MIGRATION_NAMESPACE_SETUP_PENDING" };
-  assert.deepEqual(await runHistoryCommand(db, "production", "--check", guidance), blocked);
-  assert.deepEqual(await runHistoryCommand(db, "production", undefined, guidance), blocked);
-  assert.deepEqual(await historySnapshot(db), before);
-
-  // Complete setup on the installed release. The populated upgrade below retries.
-  await db.app.query("UPDATE occ.namespaces SET status='ready' WHERE id=$1", [id]);
-}
-
 test(
   "Canonical migration commands preserve main data and serialize fresh/repeat runners",
   concurrentHistoryPostgres,
@@ -3825,9 +3787,6 @@ test(
           history === "preStrandsBoxAgentGitHubPr" ||
           history === "preCredentialRequestHeaders" ||
           history === "preDirectTemplateCredentialSources";
-        if (history === "preNamespaceCleanupOwner" || history === "preNamespaceParticipantsRan") {
-          await checkPendingNamespaceSetup(db, history === "preNamespaceCleanupOwner");
-        }
         const upgrade = async (policyVersion = 1) => {
           const before = await canonicalData(db);
           assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
@@ -3843,14 +3802,6 @@ test(
               [namespaceId],
             );
             assert.deepEqual(rows, [{ participants_ran: true }]);
-          }
-          if (history === "preNamespaceCleanupOwner") {
-            // Existing Namespaces have no recorded owner. Never infer one during upgrade.
-            const { rows } = await db.app.query(
-              "SELECT cleanup_owner FROM occ.namespaces WHERE id = $1",
-              [namespaceId],
-            );
-            assert.deepEqual(rows, [{ cleanup_owner: null }]);
           }
           if (prefix === 94) {
             const { rows } = await db.app.query(

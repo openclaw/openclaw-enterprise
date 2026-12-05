@@ -5,11 +5,13 @@ import { isDeepStrictEqual } from "node:util";
 
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 import {
@@ -285,13 +287,73 @@ test(
   },
 );
 
+// Use the newly selected Drivers with the same Kubernetes placement and Secret store.
+async function startWorker(
+  t: TestContext,
+  fixture: RevisionFixture,
+  scenario: Awaited<ReturnType<typeof gatewaySourceWorkerFixture>>,
+  worker: InstallationRuntimeDrivers,
+) {
+  const { compute, runtime } = scenario;
+  t.after(() => worker.openShellTokenServiceBackend?.client.close());
+  Reflect.set(worker.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
+  await fixture.start(worker.computeDriver, {
+    transformDrivers: () => ({
+      ...worker,
+      secretDriver: runtime.secretDriver,
+      installation: {
+        ...worker.installation,
+        drivers: { ...worker.installation.drivers, secret: runtime.installation.drivers.secret },
+      },
+    }),
+  });
+  return worker.openShellTokenServiceBackend?.client;
+}
+
+test(
+  "the Sandbox removes its Workspace after the Installation drops the Credential Proxy",
+  options,
+  async (t) => {
+    const fixture = await cases.setup(t, { maxAttempts: 1 });
+    const scenario = await gatewaySourceWorkerFixture(fixture, t, {
+      sandbox: true,
+      tokenService: "openshell",
+    });
+    const { controller, core, namespace, namespaceId, runtime } = scenario;
+    const gateway = runtime.openShellTokenServiceBackend?.client;
+    assert.ok(gateway && runtime.credentialDeliveryRegistration);
+    const actor = fixture.actor.id;
+    const ready = await controller.handleNamespaceLifecycle(actor, namespaceId, "ready");
+    assert.equal(ready?.status, "ready");
+    const client = gateway.clientForNamespace(namespace);
+    const workspace = await client.getWorkspace(namespace, t.signal);
+    assert.ok(workspace?.id);
+    trackSourceWorkspace(t, gateway, namespace, workspace.id);
+
+    // No revisions depend on the Proxy. The Sandbox still owns the empty Workspace.
+    await controller.deleteNamespace(actor, namespaceId);
+    const installation = structuredClone(scenario.installation);
+    Reflect.deleteProperty(installation.drivers, "credential_proxy");
+    const worker = await loadInstallationFile(t, installation);
+    assert.ok(worker);
+    assert.equal(worker.credentialDeliveryRegistration, undefined);
+    await startWorker(t, fixture, scenario, worker);
+    await fixture.work(
+      { id: namespaceId, idempotencyKey: `namespace:${namespaceId}:reconcile:deleted` },
+      "succeeded",
+    );
+    assert.equal(await client.getWorkspace(namespace, t.signal), undefined);
+    assert.equal(core.namespaces.has(namespace), false);
+  },
+);
+
 async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
   const fixture = await cases.setup(t, { maxAttempts: 1 });
   const scenario = await gatewaySourceWorkerFixture(fixture, t, {
     tokenService: "openshell",
     operatorTls,
   });
-  const { controller, compute, runtime, namespaceId, namespace, enroll } = scenario;
+  const { controller, runtime, namespaceId, namespace, enroll } = scenario;
   const gateway = runtime.openShellTokenServiceBackend?.client;
   assert.ok(gateway);
   // Only the Worker mounts operator credentials. Reload its Installation on each start.
@@ -309,19 +371,7 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
           : undefined,
       );
     }
-    t.after(() => worker.openShellTokenServiceBackend?.client.close());
-    Reflect.set(worker.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
-    await fixture.start(worker.computeDriver, {
-      transformDrivers: () => ({
-        ...worker,
-        secretDriver: runtime.secretDriver,
-        installation: {
-          ...worker.installation,
-          drivers: { ...worker.installation.drivers, secret: runtime.installation.drivers.secret },
-        },
-      }),
-    });
-    return worker.openShellTokenServiceBackend?.client;
+    return startWorker(t, fixture, scenario, worker);
   };
   await start();
   await fixture.work(
@@ -425,7 +475,7 @@ async function verifyWorkspaceRecovery(
   );
   assert.equal(failure.rowCount, 2);
   for (const { reason } of failure.rows) {
-    assert.match(reason, /Restore the original Namespace cleanup/);
+    assert.match(reason, /Retry Namespace cleanup with the recorded Driver/);
   }
 
   // Lose the original Gateway's reply after it actually deletes the Workspace.

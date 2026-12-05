@@ -655,14 +655,6 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
       [
-        "in-progress Namespace setup",
-        {
-          phase: "Failed",
-          log: '{"event":"migration.failed","code":"MIGRATION_NAMESPACE_SETUP_PENDING"}\n',
-        },
-        /MIGRATION_NAMESPACE_SETUP_PENDING.*No Agent or OCC writer was stopped.*Finish or retire.*installed release/,
-      ],
-      [
         "old Configuration binding",
         {
           phase: "Failed",

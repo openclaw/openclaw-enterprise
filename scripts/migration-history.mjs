@@ -18,11 +18,6 @@ const { drizzle } = dependency("drizzle-orm/node-postgres");
 /** @type {{ readMigrationFiles: import("./migration-history-preflight.ts").MigrationReader }} */
 const { readMigrationFiles } = dependency("drizzle-orm/migrator");
 const lock = [1868785005, 1835624306];
-const namespaceSetupPending = {
-  code: "MIGRATION_NAMESPACE_SETUP_PENDING",
-  message:
-    "Finish or retire in-progress Namespace setup on the installed release before retrying the upgrade.",
-};
 const installationIdPattern =
   "pattern" in InstallationId && typeof InstallationId.pattern === "string"
     ? new RegExp(InstallationId.pattern, "u")
@@ -764,17 +759,6 @@ export async function migrateWithHistory(
             "Deletion permanently removes its workspace and version history.",
         });
       }
-      const cleanup = manifest.entries.findIndex(({ tag }) =>
-        tag.endsWith("_namespace_cleanup_owner"),
-      );
-      if (installedCount > 0 && installedCount <= cleanup) {
-        // Skip ALTER TABLE during preflight. It holds the write lock on apply.
-        const guard = migrations[cleanup]?.sql[1];
-        if (!guard) {
-          refuse("the pending Namespace cleanup migration has no readiness guard");
-        }
-        await requireMigrationReady(client, guard, namespaceSetupPending);
-      }
     }
     if (!checkOnly) {
       if (history === "completed") {
@@ -808,23 +792,7 @@ export async function migrateWithHistory(
                 });
               },
             };
-      try {
-        await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
-      } catch (error) {
-        // A Worker can start setup after preflight. Report only the known refusal.
-        const cause = error instanceof Error ? error.cause : undefined;
-        if (
-          cause instanceof Error &&
-          "code" in cause &&
-          cause.code === "55000" &&
-          cause.message === namespaceSetupPending.message
-        ) {
-          throw Object.assign(new Error(namespaceSetupPending.message), {
-            code: namespaceSetupPending.code,
-          });
-        }
-        throw error;
-      }
+      await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
     }
     return history;
   } finally {

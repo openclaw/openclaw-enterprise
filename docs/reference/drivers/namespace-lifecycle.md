@@ -38,21 +38,17 @@ This lookup must have no side effects. Exclude credentials and settings that
 can rotate in place. For a permanent refusal, return `failure: "permanent"`
 and a sanitized `reason`. OCC retries a failed lookup that throws.
 
-Before participants run, OCC saves a private fingerprint of their registration
-IDs and declared identities. If an owner is missing, its identity changes or
-Compute loses its claim, cleanup stays pending. Restore the original selection
-and placement before retrying. Neither cleanup exception above can release a
-Namespace with an outstanding recorded owner.
+Before participants run, OCC saves a private fingerprint of the registration
+IDs and identities of participants that supply this hook. If an owner is
+missing, its identity changes or Compute loses its claim, cleanup stays pending.
+Retry with the recorded owner and placement. Neither cleanup exception above
+can release a Namespace with an outstanding recorded owner.
 
 For example, an OpenShell Workspace can outlive its last Source. With OpenShell
-TokenService, OCC checks the Gateway store ID even then. A Sandbox-only Backend
-can start its Gateway during setup, so OCC records the endpoint instead. That
-check cannot detect a different store behind the same endpoint.
-
-The comparison requires a fingerprint recorded during setup. Migration 0124
-cannot reconstruct one for an existing Workspace. Keep the original Sandbox,
-store and placement until [Workspace cleanup](../credential-sources/openshell.md#workspace-cleanup)
-finishes, even if the Namespace was already deleting when you upgraded.
+TokenService, OCC checks the Gateway store ID during
+[Workspace cleanup](../credential-sources/openshell.md#workspace-cleanup).
+A Sandbox-only Backend can start its Gateway during setup, so OCC records the
+endpoint instead. That check cannot detect a different store at the same endpoint.
 
 ## Interrupted Credential Client registration
 

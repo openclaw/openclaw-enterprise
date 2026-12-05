@@ -67,11 +67,11 @@ access to Workspaces.
 For public Client registration and Sandbox attachment alone, use management
 access. Omit `operatorSecretName` and `operatorTls`.
 
-**Check access before upgrading.** With `operatorSecretName`, the Worker
-can read Providers across the Gateway even with Workspace Secret reveal off.
-If you cannot grant this access, [remove the operator settings](../../guides/deploy/production-installation-changes.md)
-before upgrading. Clear `operatorSecretName` and `operatorWorkerOnly` in Helm
-and remove `operatorTls` from the Backend.
+**Limit operator access.** With `operatorSecretName`, the Worker can read
+Providers across the Gateway even with Workspace Secret reveal off. If you
+cannot grant this access, [remove the operator settings](../../guides/deploy/production-installation-changes.md).
+Clear `operatorSecretName` and `operatorWorkerOnly` in Helm and remove
+`operatorTls` from the Backend.
 
 For Embedded model delivery alone, set `backend.openshell.operatorWorkerOnly: true`.
 The API then lacks operator mTLS for Provider reads, Slack validation,
@@ -304,31 +304,23 @@ explicitly. Issued tokens may remain valid at GitHub until expiry.
 
 ## Workspace cleanup
 
-Keep the original Backend, Sandbox and TokenService selections and Kubernetes
-placement until you verify Workspace removal. Replacing the
+Keep the Backend, Sandbox and TokenService selections and Kubernetes placement
+until you verify Workspace removal. Replacing the
 [Gateway or store](../backends.md#openshell-gateway) is unsupported.
 You can [remove just the Proxy](../drivers/selection.md#select-a-credential-proxy)
 after retiring affected revisions. The Sandbox still owns cleanup.
 
-**Before removing or changing the Workspace owner**, check all Namespaces
-where the OpenShell Sandbox could have run before migration 0124. Include
-ready, failed and deleting Namespaces. They lack a
-[recorded cleanup owner](../drivers/namespace-lifecycle.md#remember-the-cleanup-owner).
-If you remove the Sandbox first, OCC can finish deletion and leave the Workspace
-behind on the same Gateway. Retire affected Namespaces with the original
-Sandbox. Verify removal in the original store, even after the last credential retires.
-
-If cleanup stalls, restore the original settings and placement. Retry deletion.
-If OCC already finished, inspect the original store and verify ownership before
-[manual cleanup](../backends.md#openshell-gateway).
+OCC checks the [recorded cleanup owner](../drivers/namespace-lifecycle.md#remember-the-cleanup-owner)
+even after the last credential retires. If the owner is missing or differs,
+OCC keeps Namespace deletion pending. Retry with the same owner and placement.
 
 If Workspace deletion started early, retire Sources and Clients in OCC, then
 retry deletion. OCC can withdraw credentials during termination. New delivery
 requires an active Workspace.
 
 After a lost reply, retry retirement. The original Gateway can confirm absence
-by saved Workspace name. A same-name replacement blocks cleanup. Older static Sources
-with only a Workspace ID still require the original Workspace.
+by saved Workspace name. A same-name replacement blocks cleanup. A Source
+that records only a Workspace ID still needs the original Workspace.
 
 ## Verification limits
 

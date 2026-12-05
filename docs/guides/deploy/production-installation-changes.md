@@ -14,11 +14,9 @@ settings. The operator confirms retirement.
 See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
 and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
 
-Removing the Proxy can leave the Sandbox responsible for Namespace cleanup.
-Keep the original Sandbox, Gateway store and placement until you confirm
-[Workspace removal](../../reference/credential-sources/openshell.md#workspace-cleanup).
-For Namespaces provisioned before migration 0124, OCC cannot detect that
-you removed the cleanup Driver.
+If you remove only the OpenShell Proxy, the Sandbox still owns
+[Workspace cleanup](../../reference/credential-sources/openshell.md#workspace-cleanup).
+Keep the Sandbox, Gateway store and placement until you confirm Workspace removal.
 
 An image upgrade accepts only [specific changes](production-upgrade.md#include-reviewed-settings),
 including [equivalent Gateway conversion](gateway-routing-upgrade.md).
