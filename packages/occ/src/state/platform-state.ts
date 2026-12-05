@@ -163,6 +163,10 @@ import {
   SERVICE_ACCOUNT_NAME_CONFLICT,
   ScopeViolationError,
 } from "../errors.ts";
+import {
+  assertConfigurationMetadata,
+  configurationGenerationRangeError,
+} from "./configuration-generation.ts";
 import { CREDENTIAL_WITHDRAWAL_TARGET, credentialWithdrawalWorkKey } from "../controller-work.ts";
 import type { ControllerWork } from "../controller-work.ts";
 
@@ -2591,13 +2595,7 @@ function repositories(
     },
     createConfiguration: async (configuration) => {
       assertInitialized(snapshot);
-      if (
-        configuration.kind !== "agent" ||
-        !Number.isSafeInteger(configuration.generation) ||
-        configuration.generation <= 0
-      ) {
-        throw new ScopeViolationError("The Configuration kind or generation is invalid.");
-      }
+      assertConfigurationMetadata(configuration);
       const namespace = await namespaces.lockNamespace(configuration.namespaceId);
       if (
         namespace === undefined ||
@@ -2647,7 +2645,7 @@ function repositories(
         return undefined;
       }
       if (current.generation === Number.MAX_SAFE_INTEGER) {
-        throw new ScopeViolationError("The Configuration generation exceeds its supported range.");
+        throw configurationGenerationRangeError();
       }
       const secretBindings =
         nextSecretBindings === undefined
@@ -4325,6 +4323,25 @@ function repositories(
     },
   };
 
+  const scopedRevisions = (namespaceId: string, agentId: string, before?: number) => {
+    if (snapshot.namespaces.get(namespaceId)?.deletedAt !== undefined) {
+      return [];
+    }
+    return (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? []).filter(
+      (row) =>
+        row.namespaceId === namespaceId &&
+        row.agentId === agentId &&
+        (before === undefined || row.revision < before),
+    );
+  };
+  const revisionIdentity = ({ id, namespaceId, agentId, revision, backendId }: AgentRevision) => ({
+    id,
+    namespaceId,
+    agentId,
+    revision,
+    backendId,
+  });
+
   const revisions: AgentRevisionRepository = {
     findFirstDeploymentReceipt: async (namespaceId, agentId, digest) => {
       if (snapshot.namespaces.get(namespaceId)?.deletedAt !== undefined) {
@@ -4360,67 +4377,27 @@ function repositories(
         : undefined;
     },
     listRevisions: async (namespaceId, agentId) =>
-      Object.freeze(
-        snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
-          ? (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? [])
-              .filter(
-                (revision) => revision.namespaceId === namespaceId && revision.agentId === agentId,
-              )
-              .map((revision) => immutableCopy(revision))
-          : [],
-      ),
+      Object.freeze(scopedRevisions(namespaceId, agentId).map((row) => immutableCopy(row))),
     listRevisionMetadata: async (namespaceId, agentId) =>
       Object.freeze(
-        snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
-          ? (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? [])
-              .filter(
-                (revision) => revision.namespaceId === namespaceId && revision.agentId === agentId,
-              )
-              .map(({ id, namespaceId, agentId, revision, backendId, createdAt }) =>
-                Object.freeze({ id, namespaceId, agentId, revision, backendId, createdAt }),
-              )
-          : [],
+        scopedRevisions(namespaceId, agentId).map((row) =>
+          Object.freeze({ ...revisionIdentity(row), createdAt: row.createdAt }),
+        ),
       ),
     pageRevisionSummaries: async (namespaceId, agentId, { before, limit }) => {
-      const older =
-        snapshot.namespaces.get(namespaceId)?.deletedAt === undefined
-          ? (snapshot.revisions.get(agentKey(namespaceId, agentId)) ?? [])
-              .filter(
-                (revision) =>
-                  revision.namespaceId === namespaceId &&
-                  revision.agentId === agentId &&
-                  (before === undefined || revision.revision < before),
-              )
-              .sort((left, right) => right.revision - left.revision)
-          : [];
-      const page = older
-        .slice(0, limit)
-        .map(
-          ({
-            id,
-            namespaceId,
-            agentId,
-            revision,
-            backendId,
-            configurationId,
-            configurationGeneration,
-            networkProxy,
-            harness,
-            createdAt,
-          }) =>
-            immutableCopy({
-              id,
-              namespaceId,
-              agentId,
-              revision,
-              backendId,
-              configurationId,
-              configurationGeneration,
-              ...(networkProxy === undefined ? {} : { networkProxy }),
-              harness,
-              createdAt,
-            }),
-        );
+      const older = scopedRevisions(namespaceId, agentId, before).sort(
+        (left, right) => right.revision - left.revision,
+      );
+      const page = older.slice(0, limit).map((row) =>
+        immutableCopy({
+          ...revisionIdentity(row),
+          configurationId: row.configurationId,
+          configurationGeneration: row.configurationGeneration,
+          ...(row.networkProxy === undefined ? {} : { networkProxy: row.networkProxy }),
+          harness: row.harness,
+          createdAt: row.createdAt,
+        }),
+      );
       return Object.freeze({
         revisions: Object.freeze(page),
         ...(older.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
