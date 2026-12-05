@@ -20,7 +20,7 @@ import {
   protectedText,
   protectedModelApiKey,
   registerQaSecret,
-  grantQaSecret,
+  grantQaCredential,
   redactedQaTail,
 } from "./qa-secrets.ts";
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
@@ -54,6 +54,18 @@ export function launcherEnvironment() {
     }
   }
   return env;
+}
+
+// The Helm Installation file omits routing. Inspect what the running API accepted.
+export async function installedQaGatewayRouting(f) {
+  if (f.controlPlane === "compose") {
+    return f.configuration.drivers.compute.configuration.gatewayRouting;
+  }
+  const { configurations } = await f.api("GET", "/installation/driver-configurations");
+  const routing = configurations.find(({ capability }) => capability === "compute")
+    ?.startupConfiguration?.gatewayRouting;
+  assert.ok(routing, "QA requires the installed Compute Gateway routing configuration");
+  return routing;
 }
 
 export async function createQaInstallation(
@@ -858,7 +870,7 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       { values: nativeValues },
     );
   }
-  await grantQaSecret(f, agent, secret.id, `${agent.name}-model`);
+  await grantQaCredential(f, agent, { kind: "secret", id: secret.id }, `${agent.name}-model`);
   await f.api("POST", `/namespaces/${f.namespace.id}/agents/${agent.id}/runtime-credentials`, {});
   await f.deployAndWait(agent);
   agent.native = createNativePluginAssertions({

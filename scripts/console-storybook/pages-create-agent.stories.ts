@@ -197,6 +197,7 @@ export const RepositoryDescriptionsPending = story("createRepositoriesDescriptio
 export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharacters");
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
+export const AssignedGitHubRepositories = story("createAssignedGitHub");
 export const GitHubRepositoryGrants = {
   ...story("createGitHubRepositoryGrants"),
   name: "GitHub repository access",
@@ -257,6 +258,10 @@ export const CreatePreset = { ...story("createPreset"), name: "Preset variables"
 export const CreateBoundCredentialPreset = {
   ...story("createBoundCredentialPreset"),
   name: "Preset with saved model credential",
+};
+export const CreateWithPresetCredentialSource = {
+  ...story("createWithPresetCredentialSource"),
+  name: "Preset with a model Credential Source",
 };
 export const CreatePresetInvalidField = {
   ...story("createPresetInvalidField"),

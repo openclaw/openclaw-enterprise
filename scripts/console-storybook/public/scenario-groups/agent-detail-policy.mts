@@ -40,6 +40,7 @@ type PolicyState =
   | "repositoryEditor"
   | "repositoryEditorConcurrent"
   | "repositoryRecovery"
+  | "repositoryReset"
   | "protected"
   | "withheldOne"
   | "withheldMany";
@@ -86,6 +87,7 @@ export function createAgentDetailPolicyScenarios({
       "repositoryRecovery",
       "Withdraw grants with an unreadable active revision",
     ],
+    ["policyRepositoryReset", "repositoryReset", "Reset a legacy repository policy"],
     [
       "policyRepositoryEditor",
       "repositoryEditor",
@@ -168,8 +170,10 @@ export function createAgentDetailPolicyScenarios({
       "Multiple policy records withheld since the last refresh",
     ],
   ] satisfies [id: string, state: PolicyState, name: string][];
-  const isRepositoryEditor = (state: PolicyState) =>
-    state === "repositoryEditor" || state === "repositoryEditorConcurrent";
+  const isDraft = (state: PolicyState) =>
+    state === "repositoryEditor" ||
+    state === "repositoryEditorConcurrent" ||
+    state === "repositoryReset";
   return variants.map(
     ([id, state, name]) =>
       [
@@ -177,9 +181,9 @@ export function createAgentDetailPolicyScenarios({
         {
           group: "Pages/Agent detail",
           name,
-          path: `${isRepositoryEditor(state) ? candidateVersion.replace(/([?&]revision=)[^&]+/, "$1draft") : candidateVersion}&tab=policy`,
-          deployed: !isRepositoryEditor(state),
-          ...(isRepositoryEditor(state) ? {} : { candidateDeploymentStatus: "succeeded" }),
+          path: `${isDraft(state) ? candidateVersion.replace(/([?&]revision=)[^&]+/, "$1draft") : candidateVersion}&tab=policy`,
+          deployed: !isDraft(state),
+          ...(isDraft(state) ? {} : { candidateDeploymentStatus: "succeeded" }),
           policyState: state,
           ...(["many", "populated"].includes(state)
             ? { policyDenialCount: 200, policyRuleCount: 10, policyNewDenials: 12 }
@@ -300,6 +304,19 @@ export function createAgentDetailPolicyScenarios({
                   "Open Manage rules and choose Withdraw saved repository grants.",
                   "Check the compatible controller and Worker guidance, then save the deny-all policy.",
                 ],
+              }
+            : {}),
+          ...(state === "repositoryReset"
+            ? {
+                description:
+                  "A stopped Agent with no saved Git access still has a legacy repository grant.",
+                steps: [
+                  "Open Manage rules, choose Withdraw saved repository grants, then choose Save deny-all policy.",
+                  "Open Manage rules again and check that the policy denies all repositories. Choose Reset legacy repository policy.",
+                  "Use Back to editing to cancel the review. Check that the deny-all policy is still saved.",
+                  "Review the reset again, confirm with Reset policy, and check that the Console reports the reset.",
+                ],
+                gap: "Simulated UI proof only. The controller browser integration checks that the first save retains an empty list and the separate reset removes it.",
               }
             : {}),
           ...(state === "protected"

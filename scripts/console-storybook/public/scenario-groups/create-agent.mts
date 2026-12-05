@@ -5,7 +5,6 @@ import {
   click,
   create,
   createModelSecret,
-  modelCredentialSourceTypes,
   form,
   presetSecretsPath,
   managedStaticForm,
@@ -24,7 +23,6 @@ import type {
   AgentDeploymentStatusWire,
   OpenClawConfigurationDocument,
   CredentialSourceResponse,
-  CredentialSourceType,
   InstallationCapabilities,
   NamespaceStatus,
   PresetVariable,
@@ -32,6 +30,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
+import { previewChannelProxyCredential, previewModelSources } from "./credential-sources.mts";
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
@@ -44,7 +43,6 @@ type CreateAgentScenario = {
   gap?: string;
   actions?: readonly StoryAction[];
   rules?: Parameters<typeof createFixtureFetch>[0];
-  credentialSourceTypes?: readonly CredentialSourceType[];
   initialCredentialSources?: readonly CredentialSourceResponse["data"][];
   deviceAuthorization?: true;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
@@ -368,15 +366,24 @@ export const createAgentFormScenarios = {
     group: "Pages/Create Agent",
     name: "Gateway channel proxy",
     path: create,
-    actions: [...form, tab("channels")],
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewChannelProxyCredential, previewModelSources[0]],
+    actions: [
+      ...form,
+      { selector: "#agent-name", value: "Proxy channel example" },
+      click("Enter model ID manually"),
+      { selector: "#agent-model-manual", value: "gpt-5.1" },
+      { selector: "#agent-model-credential", value: previewModelSources[0].id },
+      tab("channels"),
+    ],
     description:
-      "The Agent form offers an optional Network proxy URL and existing Secret selector for Gateway channel traffic only.",
+      "Set a proxy endpoint for Gateway channel traffic and choose an optional Credential Source for authentication.",
     steps: [
       "On the Channels tab at 360 px with enlarged text, check that the Basic authentication example fits inside the form.",
-      "Enter an HTTP or HTTPS endpoint without URL credentials.",
-      "Select a proxy credential Secret when authentication is required, then create the Agent.",
+      "Enter an HTTP or HTTPS endpoint without URL credentials. Select Channel proxy credential (simulated) or use Add new credential… to create a static Source.",
+      "Select Create Agent. Check that the draft saves the endpoint and the selected Source ID.",
     ],
-    gap: "Simulated UI proof; provisioning, Secret authorization, and proxy routing are not exercised.",
+    gap: "The preview simulates draft saves and Source enrollment. It does not exercise authorization or proxy routing.",
   },
   createNamespaceProvisioning: {
     group: "Pages/Create Agent",
@@ -1118,7 +1125,6 @@ const gitClientPreview = {
   group: "Pages/Create Agent",
   path: create,
   modelCredentialSourcePresets: ["openai"],
-  credentialSourceTypes: modelCredentialSourceTypes,
   repositoryOptions: [
     {
       repositoryRef: "application",
@@ -1917,13 +1923,26 @@ export const createAgentProvisioningScenarios = {
     description:
       "The picker shows bidi controls and stray joiners as escapes. It preserves a single joiner between letters, marks, or symbols, and the England, Scotland, and Wales flag sequences. In the Team row, the joiner between A and B is present even if it looks like plain AB.",
   },
+  createAssignedGitHub: {
+    group: "Pages/Create Agent",
+    name: "Assigned GitHub repositories",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    oauthCatalog: "discovery-agent",
+    actions: [
+      ...managedStaticForm.slice(0, -1),
+      { selector: "#github-installation", value: "0" },
+      { selector: 'input[data-repository-ref="7101"]', click: true },
+    ],
+    description:
+      "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
+  },
   createGitHubRepositoryGrants: {
     group: "Pages/Create Agent",
     name: "GitHub repository access",
     path: create,
     modelCredentialSourcePresets: ["openai"],
     oauthCatalog: "ready",
-    credentialSourceTypes: modelCredentialSourceTypes,
     repositoryDescriptionsPending: false,
     repositoryOptions: ["application", "tooling"].map((name) => ({
       repositoryRef: name,
@@ -2796,7 +2815,6 @@ export const createAgentProvisioningScenarios = {
     name: "Member Agent created, opens its draft",
     path: create,
     observabilityDenied: true,
-    credentialSourceTypes: modelCredentialSourceTypes,
     actions: provisionableForm,
     rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
     description:
@@ -2908,7 +2926,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT OAuth before sign-in (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     pluginDiscovery,
     pluginCapabilities,
@@ -2920,7 +2937,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "Reuse a saved ChatGPT OAuth Source",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     initialCredentialSources: savedOAuthSources,
     actions: [
@@ -2942,7 +2958,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT device login pending (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     oauthPending: true,
     actions: startOAuthLogin,
@@ -2953,7 +2968,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT sign-in interrupted by navigation (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     rules: [{ suffix: "/device-authorizations", method: "POST", hold: true }],
     actions: oauthForm,
@@ -2964,7 +2978,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT login ready for plugin discovery (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     pluginDiscovery,
     pluginCapabilities,
@@ -2980,7 +2993,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT login permission denied (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     rules: [{ suffix: "/device-authorizations", method: "POST", status: 403 }],
     actions: startOAuthLogin,
@@ -2991,7 +3003,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT login unavailable (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     rules: [
       {
@@ -3010,7 +3021,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT login not offered by TokenService (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     actions: oauthForm,
     description:
       "The selected TokenService does not offer device login. Sign in with OAuth is unavailable before any request: Tab reaches it, it is described by the reason, and Enter sends nothing.",
@@ -3019,7 +3029,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT sign-in start unconfirmed (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     rules: [{ suffix: "/device-authorizations", method: "POST", bodyError: true }],
     actions: oauthForm,
@@ -3030,7 +3039,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT login exchange failed (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     rules: [{ suffix: "/poll", method: "POST", status: 503 }],
     actions: startOAuthLogin,
@@ -3041,7 +3049,6 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "ChatGPT device login expired (Experimental)",
     path: create,
-    credentialSourceTypes: modelCredentialSourceTypes,
     deviceAuthorization: true,
     oauthExpired: true,
     actions: startOAuthLogin,

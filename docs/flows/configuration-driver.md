@@ -1,7 +1,7 @@
 ---
 created: 2026-08-19
-updated: "2026-12-03"
-last_updated_session: "authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74"
 ---
 
 # Configuration Driver and Agent Revision Flow
@@ -228,6 +228,8 @@ its optional integration is skipped.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 09:29: Trace Channel validation through the selected TokenService. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 6b23b4d707aa0edaa953687c801e49700b2755f5)
 
 - 2026-12-03 07:52: Condense Configuration admission wording. (authoring-run/c3fc7a42-b93f-4576-b78e-f624d66701cc - 5bcad2cf)
 

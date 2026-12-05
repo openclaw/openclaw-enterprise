@@ -74,6 +74,10 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
     // OCE's selector is independent of the remote gateway's workspace mode.
     [(c) => Object.assign(sandboxOf(c).gateway, { workspaceMode: "managed" }), "/gateway"],
     [(c) => Object.assign(sandboxOf(c).gateway, { integrationMode: "service" }), "/gateway"],
+    [
+      (c) => Object.assign(sandboxOf(c).gateway, { managedPluginMiddleware: "https://guard.test" }),
+      "/gateway",
+    ],
     [(c) => Object.assign(sandboxOf(c).kubernetes, { userNamespace: false }), "/kubernetes"],
     // Runtime placement belongs to Kubernetes/provider configuration, not OCE.
     [(c) => Object.assign(sandboxOf(c).kubernetes, { runtimeClassName: "runc" }), "/kubernetes"],

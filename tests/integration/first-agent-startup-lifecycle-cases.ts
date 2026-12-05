@@ -15,6 +15,7 @@ type Fixture = {
   directory: string;
   engineLog: string;
   env: NodeJS.ProcessEnv;
+  requests: string[];
 };
 
 type LifecycleDependencies = {
@@ -596,8 +597,66 @@ export function registerFirstAgentLockAndRecordCases({
     },
   );
 
+  test("first-Agent explains an invalid saved Secret reference without changing the run", async (t) => {
+    const requests: string[] = [];
+    const reads: Record<string, unknown> = {
+      "/installation": { id: "ins_test" },
+      "/namespaces": [{ id: "ns_test", name: "default" }],
+      "/namespaces/ns_test": { id: "ns_test", status: "ready" },
+      "/namespaces/ns_test/agents": [],
+    };
+    const { directory, engineLog, env } = await k3dFixture(t, "none", (request, response) => {
+      const url = request.url ?? "";
+      requests.push(`${request.method} ${url}`);
+      const data = reads[url];
+      response.writeHead(data === undefined ? 400 : 200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify(data === undefined ? { error: { code: "INVALID_REQUEST" } } : { data }),
+      );
+    });
+    const name = "state-contract-test";
+    const recordPath = join(
+      directory,
+      `first-agent-${createHash("sha256").update(name).digest("hex").slice(0, 32)}.json`,
+    );
+
+    for (const [secretId, ...args] of [
+      ["sec_abcd", "--prompt", "hello"],
+      ["sec_abcd", "--replace-key"],
+      ["placeholder/../fixture-private-marker"],
+    ]) {
+      const saved = `${JSON.stringify({
+        version: 3,
+        authMethod: "api_key",
+        name,
+        namespaceId: "ns_test",
+        model: "gpt-test",
+        harness: "openclaw",
+        sandboxDriver: "none",
+        controlUi: false,
+        secretName: "fixture-secret-name",
+        secretId,
+      })}\n`;
+      await writeFile(recordPath, saved, { mode: 0o600 });
+
+      const output = await runFirstAgentAsync(env, ...args);
+      assert.match(output, /invalid saved Secret reference/);
+      assert.match(output, /Keep the record.*occ namespace list/);
+      assert.match(output, /occ --namespace <namespace-id> secret list/);
+      assert.doesNotMatch(output, /sec_abcd|fixture-private-marker|fixture-secret-name/);
+      assert.deepEqual(requests.splice(0), [
+        "GET /installation",
+        "GET /namespaces",
+        "GET /namespaces/ns_test",
+      ]);
+      assert.equal(await readFile(recordPath, "utf8"), saved);
+      await assert.rejects(lstat(`${recordPath}.lock`), { code: "ENOENT" });
+      await assert.rejects(lstat(engineLog), { code: "ENOENT" });
+    }
+  });
+
   test("first-Agent refuses an unrecognized saved record without calling it old", async (t) => {
-    const { directory, engineLog, env } = await k3dFixture(t);
+    const { directory, engineLog, env, requests } = await k3dFixture(t);
     const recordPath = join(
       directory,
       `first-agent-${createHash("sha256").update("state-contract-test").digest("hex").slice(0, 32)}.json`,
@@ -613,7 +672,8 @@ export function registerFirstAgentLockAndRecordCases({
       controlUi: false,
       secretName: "first-agent-test",
     };
-    const run = async (record: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) => {
+    const run = async (record: unknown, extraEnv: NodeJS.ProcessEnv = {}) => {
+      requests.length = 0;
       await rm(engineLog, { force: true });
       await writeFile(recordPath, `${JSON.stringify(record)}\n`, { mode: 0o600 });
       return runFirstAgentAsync({ ...env, ...extraEnv });
@@ -628,6 +688,10 @@ export function registerFirstAgentLockAndRecordCases({
     const beforePat: Partial<typeof current> = { ...current };
     delete beforePat.authMethod;
     for (const [label, record, extraEnv] of [
+      ["null", null],
+      ["false", false],
+      ["zero", 0],
+      ["empty string", ""],
       ["version 1", { ...current, version: 1 }],
       ["version 2", { ...current, version: 2 }],
       ["version 3 without authMethod", beforePat],
@@ -639,13 +703,18 @@ export function registerFirstAgentLockAndRecordCases({
         { ...current, version: 1 },
         { OPENCLAW_FIRST_AGENT_MODEL: "gpt-other" },
       ],
-    ] satisfies Array<[string, Record<string, unknown>, NodeJS.ProcessEnv?]>) {
+    ] satisfies Array<[string, unknown, NodeJS.ProcessEnv?]>) {
       const saved = `${JSON.stringify(record)}\n`;
       const output = await run(record, extraEnv);
       assert.match(output, /saved record this helper does not recognize/, label);
       assert.match(output, /Choosing a new Agent name starts a different Agent/, label);
       assert.doesNotMatch(output, /older first-agent helper/, label);
       assert.doesNotMatch(output, /differs|Personal access tokens/, label);
+      assert.deepEqual(
+        requests,
+        ["GET /installation", "GET /namespaces", "GET /namespaces/ns_test"],
+        label,
+      );
       assert.equal(await readFile(recordPath, "utf8"), saved, label);
       await assert.rejects(readFile(engineLog), { code: "ENOENT" }, label);
     }

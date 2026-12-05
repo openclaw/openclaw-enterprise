@@ -63,14 +63,16 @@ export interface GitHubRepositoryChange extends GitHubDiscoveredRepository {
   readonly namespaces: readonly GitHubNamespaceAccess[];
 }
 
+type GitHubRepositoryAccessLimit = "none" | "read" | "write";
+
 export interface GitHubRepositoryLimit extends GitHubRepositoryChange {
   /** An absent maximum adds no restriction. An explicit "none" denies access. */
-  readonly installationLimit?: "none" | "read" | "write";
+  readonly installationLimit?: GitHubRepositoryAccessLimit;
 }
 
 /** A separate administrator edit applies across Clients. Only null clears the maximum. */
 export interface GitHubInstallationLimitChange extends GitHubDiscoveredRepository {
-  readonly access: "none" | "read" | "write" | null;
+  readonly access: GitHubRepositoryAccessLimit | null;
 }
 
 export interface GitHubRepositoryPolicy {

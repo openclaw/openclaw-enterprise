@@ -12,7 +12,8 @@ import type {
 } from "../../index.ts";
 import type { Driver } from "../index.ts";
 
-export type CredentialClientPurpose = CredentialClient["kind"];
+/** Public OAuth Clients use metadata only. The oauth2 entry covers confidential Clients. */
+export type CredentialClientPurpose = CredentialClient["kind"] | "oauth2-public";
 export type CredentialClientScope = "installation" | "namespace";
 export type TokenServiceClientScopes = Readonly<
   Partial<Record<CredentialClientPurpose, readonly CredentialClientScope[]>>
@@ -45,6 +46,10 @@ export type CredentialClientSecretInstance =
 export type CredentialClientSecretRegistration = CredentialClientSecretInstance & {
   readonly allowedTokenUrls: readonly string[];
 };
+
+export type CredentialClientRecoveryMode = "cleanup" | "teardown" | "confirm";
+type CredentialClientRecoveryResult =
+  "removed" | "pending" | { readonly observedRef: Readonly<Record<string, string>> };
 
 /** A credential store instance retains its identity across ordinary restarts and redeployments. */
 export interface TokenServiceSourceInstance<
@@ -194,9 +199,9 @@ export interface TokenServiceDriver extends Omit<Driver, "capability"> {
    */
   recoverClientSecret?(
     client: CredentialClientSecretInstance,
-    mode: "cleanup" | "teardown" | "confirm",
+    mode: CredentialClientRecoveryMode,
     signal: AbortSignal,
-  ): Promise<"removed" | "pending" | { readonly observedRef: Readonly<Record<string, string>> }>;
+  ): Promise<CredentialClientRecoveryResult>;
   updateClientSecret(
     client: CredentialClientSecretInstance,
     secret: string,

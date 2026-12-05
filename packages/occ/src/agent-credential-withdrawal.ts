@@ -82,6 +82,7 @@ function revisionHoldsCredentialSource(
   credentialSourceId: string,
 ): boolean {
   return (
+    revision.networkProxy?.credentialSourceId === credentialSourceId ||
     (revision.harnessAuth.method === "credential_source" &&
       revision.harnessAuth.sourceId === credentialSourceId) ||
     (revision.credentialSources ?? []).some(({ sourceId }) => sourceId === credentialSourceId) ||
@@ -146,6 +147,11 @@ export function createAgentCredentialWithdrawal(dependencies: WithdrawalDependen
         );
       }
       const revision = await activeCredentialSourceRevision(state, agent, input);
+      if (revision.executionAdmission.mode === "protected") {
+        throw new ResourceStateConflictError(
+          "The active revision uses retired Credential Proxy execution. Create a new Agent with TokenService to manage its credentials.",
+        );
+      }
       const withdrawal = await requestRevisionCredentialWithdrawal(
         state,
         principalId,
