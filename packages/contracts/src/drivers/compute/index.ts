@@ -44,9 +44,33 @@ import type {
 import type { SandboxNamespaceContext, SandboxHarnessObservation } from "../sandbox/index.ts";
 import type { WorkspaceSetup } from "../../workspace-setup.ts";
 
+export interface AgentChatCompletionsParameterPolicy {
+  /**
+   * Top-level OpenAI Chat Completions request body fields that this resolved
+   * endpoint does not apply and must reject before forwarding.
+   * Each entry must be a distinct lower-snake-case top-level JSON field name
+   * (`/^[a-z][a-z0-9_]{0,63}$/`).
+   */
+  readonly unsupportedParameters?: readonly string[];
+  /**
+   * Optional subset of `unsupportedParameters` for which an empty array (`[]`)
+   * is treated as omitted by the shared relay (for example, `"stop"` on the
+   * pinned OpenClaw parser, which treats `stop: []` as absent).
+   * Parameters omitted here reject `[]` as present. Each entry must match
+   * `/^[a-z][a-z0-9_]{0,63}$/`.
+   */
+  readonly omitEmptyArrayParameters?: readonly string[];
+}
+
 export interface AgentChatCompletionsEndpoint {
   readonly url: string;
   readonly model: string;
+  /**
+   * Optional request-body parameter restrictions owned by the runtime-provisioning
+   * Compute Driver for this resolved revision. Omitting this field declares no
+   * Driver-specific restrictions beyond the shared HTTP chat schema.
+   */
+  readonly parameterPolicy?: AgentChatCompletionsParameterPolicy;
 }
 
 export type AgentChatCompletionsResolution =

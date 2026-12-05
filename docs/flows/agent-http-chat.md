@@ -1,7 +1,7 @@
 ---
 created: "2026-11-16"
-updated: "2026-12-03 06:23"
-last_updated_session: "authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63"
+updated: "2026-12-09 10:20"
+last_updated_session: "authoring-run/b59c4237-a62f-46df-922d-c1829589c307"
 ---
 
 # Agent HTTP chat flow
@@ -44,7 +44,10 @@ graph TD
   Q -->|no| F["<b>Compute</b><br/>Resolve private endpoint"]
   F -->|unsupported| U
   F -->|disabled or unavailable| V
-  F -->|available| G["<b>OCC relay</b><br/>Scope conversation<br/>Append chat admission"]
+  F -->|available| S{"Endpoint parameterPolicy?"}
+  S -->|malformed policy| V
+  S -->|declared unsupported| T["Return 400"]
+  S -->|allowed| G["<b>OCC relay</b><br/>Scope conversation<br/>Append chat admission"]
   G -->|write fails| V
   G -->|saved| H["<b>Private proxy</b><br/>Set chat-only authority"]
   H --> I["<b>Gateway and Harness</b><br/>Run turn and emit response"]
@@ -59,7 +62,7 @@ graph TD
   K -->|no| M["Destroy caller response<br/>Abort upstream<br/>Attempt interrupted audit"]
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   classDef process fill:#E9F4F1,stroke:#83A99E,color:#29443D,stroke-width:1px
-  class D,E,K,Q gate
+  class D,E,K,Q,S gate
   class B,C,F,G,H,I,J,L,O,P,R process
 ```
 
@@ -93,7 +96,11 @@ selected revision with the result.
 checks supported topology and authority, explicit opt-out and route availability
 in that order. Compute records HTTP-default admission on new revisions; rendering
 and endpoint resolution use that saved decision. A revision without it keeps its
-existing settings until redeployment. `reconcileGatewayRoute` creates a revision-specific Service and HTTPRoute
+existing settings until redeployment. When returning `available`, Kubernetes
+Compute also derives any `parameterPolicy` from the revision's Harness and
+resolved Gateway image (from saved `runtimeInputs` when present, or the
+configured default for legacy revisions without saved inputs).
+`reconcileGatewayRoute` creates a revision-specific Service and HTTPRoute
 for the exact completion POST. The Service selects only that revision. The route
 rewrites the path and supplies the chat scope header. Existing Kubernetes
 retirement removes both resources. Core code does not construct Kubernetes paths.
@@ -101,13 +108,18 @@ retirement removes both resources. Core code does not construct Kubernetes paths
 ### 3. Forward one request
 
 `apps/controller/src/http/agent-chat.ts:relayAgentChat` rejects native routing
-headers, replaces the model target and hashes an explicit conversation label
-with stable principal and Agent identities. It constructs upstream headers
-without copying caller credentials. With audit on or off, the relay appends
-`openclaw.agents.chat.admitted` with the submitted `messageCount` directly to
-PostgreSQL through the State audit sink. If PostgreSQL cannot save a required
-record, OCC returns `503` without forwarding. Otherwise, the relay sends the
-HTTP request once.
+headers, replaces the model target, and hashes an explicit conversation label
+with stable principal and Agent identities. After endpoint and URL validation,
+it calls `apps/controller/src/http/agent-chat-parameters.ts:unappliedChatParameters`
+to validate and enforce any Compute-supplied `endpoint.parameterPolicy`. A
+malformed policy fails closed with `503 DEPENDENCY_UNAVAILABLE`. Declared
+unsupported parameters fail with `400 INVALID_REQUEST` (`INVALID_VALUE`, capped
+at 32 details) before reading the Gateway key or recording chat admission. The
+relay then constructs upstream headers without copying caller credentials. With
+audit on or off, the relay appends `openclaw.agents.chat.admitted` with the
+submitted `messageCount` directly to PostgreSQL through the State audit sink. If
+PostgreSQL cannot save a required record, OCC returns `503` without forwarding.
+Otherwise, the relay sends the HTTP request once.
 
 ### 4. Bound the relay and record the result
 
@@ -167,8 +179,8 @@ The hook does not run when the relay sends the Gateway response directly.
 
 ## Changelog
 
+- 2026-12-09 10:20: Enforce Compute Driver-supplied `endpoint.parameterPolicy` (`unsupportedParameters` and optional `omitEmptyArrayParameters`) with `400 INVALID_REQUEST` or fail-closed `503` after endpoint/URL validation and before chat admission audit. (authoring-run/b59c4237-a62f-46df-922d-c1829589c307 - 7eece63c20)
 - 2026-12-08 23:44: Explain when chat ends during Gateway replacement.
-
 - 2026-12-03 06:23: Trace the final access check, result audit and response delivery for streaming and non-streaming chat. (authoring-run/d1cee5eb-6ce2-4c47-b832-57016cf7ce63 - 98d95b9ed97ed6f2f5e432fdcff4b02f9f7d076e)
 - 2026-12-02 21:00: Trace chat message count, completion ID hash, confirmed turn links, and direct PostgreSQL chat audit writes.
 - 2026-11-25 05:19: Show when relay completion requires a fresh authorization check. (authoring-run/b2f57b81-40a4-41f7-bf02-599337389069 - ec84767917edc3358695b6d01c6e0fa4bec8c658)
