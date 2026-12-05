@@ -295,9 +295,20 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
   const gateway = runtime.openShellTokenServiceBackend?.client;
   assert.ok(gateway);
   // Only the Worker mounts operator credentials. Reload its Installation on each start.
-  const start = async (installation: object = scenario.installation) => {
+  const start = async (installation: object = scenario.installation, emptyStoreId?: string) => {
     const worker = await loadInstallationFile(t, installation);
     assert.ok(worker);
+    if (emptyStoreId) {
+      // The lane supplies one Gateway. Only this Worker sees the Workspace replies
+      // of a fresh store behind the same endpoint. The original stays reachable.
+      const client = worker.openShellTokenServiceBackend?.client.clientForNamespace(namespace);
+      assert.ok(client);
+      t.mock.method(client, "getWorkspace", async (name: string) =>
+        name === "default"
+          ? { name, id: emptyStoreId, labels: {}, phase: "WORKSPACE_PHASE_ACTIVE" }
+          : undefined,
+      );
+    }
     t.after(() => worker.openShellTokenServiceBackend?.client.close());
     Reflect.set(worker.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
     await fixture.start(worker.computeDriver, {
@@ -376,29 +387,61 @@ async function verifyWorkspaceRecovery(
     namespaceId,
   } = scenario;
   const actor = fixture.actor.id;
+  const teardown = {
+    id: namespaceId,
+    idempotencyKey: `namespace:${namespaceId}:reconcile:deleted`,
+  };
+  const workspace = () => gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal);
+  const expectBlocked = async () => {
+    await controller.deleteNamespace(actor, namespaceId);
+    await fixture.work(teardown, "failed_permanent");
+    assert.equal((await controller.getNamespace(actor, namespaceId)).status, "deleting");
+    assert.equal((await workspace())?.id, workspaceId);
+    assert.ok(core.namespaces.has(namespace));
+  };
+
   // Even an empty Workspace needs its original owner. Restart without that Backend.
   await fixture.stop();
   const missing = structuredClone(installation);
   Reflect.deleteProperty(missing, "backend");
   Reflect.deleteProperty(missing.drivers, "token_service");
   await start(missing);
-  const teardown = {
-    id: namespaceId,
-    idempotencyKey: `namespace:${namespaceId}:reconcile:deleted`,
-  };
-  await controller.deleteNamespace(actor, namespaceId);
-  await fixture.work(teardown, "failed_permanent");
+  await expectBlocked();
+
+  // Retrying the pending deletion against an empty replacement cannot prove absence.
+  await fixture.stop();
+  const replacement = randomUUID();
+  await start(installation, replacement);
+  await expectBlocked();
+  const selected = await fixture.observerPool.query(
+    "SELECT store_identity FROM occ.token_service_instances WHERE installation_id=$1",
+    [fixture.installation.id],
+  );
+  assert.ok(selected.rows[0]?.store_identity.endsWith(replacement));
   const failure = await fixture.observerPool.query(
     `SELECT details->>'reason' AS reason FROM occ.audit_events
        WHERE namespace_id=$1 AND action='openclaw.namespaces.lifecycle.delete' AND outcome='failure'`,
     [namespaceId],
   );
-  assert.match(failure.rows[0]?.reason, /Restore the original Namespace cleanup/);
-  assert.equal((await controller.getNamespace(actor, namespaceId)).status, "deleting");
-  assert.equal(
-    (await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal))?.id,
-    workspaceId,
-  );
+  assert.equal(failure.rowCount, 2);
+  for (const { reason } of failure.rows) {
+    assert.match(reason, /Restore the original Namespace cleanup/);
+  }
+
+  // Lose the original Gateway's reply after it actually deletes the Workspace.
+  // A retry can now trust absence in that same store and release Compute.
+  await fixture.stop();
+  const restored = await start();
+  assert.ok(restored);
+  const client = restored.clientForNamespace(namespace);
+  const remove = client.deleteWorkspace.bind(client);
+  t.mock.method(client, "deleteWorkspace", async (name: string, signal: AbortSignal) => {
+    await remove(name, signal);
+    throw new Error("Lost Workspace deletion reply");
+  });
+  await controller.deleteNamespace(actor, namespaceId);
+  await fixture.work(teardown, "failed_permanent");
+  assert.equal(await workspace(), undefined);
   assert.ok(core.namespaces.has(namespace));
 
   await fixture.stop();
@@ -406,10 +449,7 @@ async function verifyWorkspaceRecovery(
   await controller.deleteNamespace(actor, namespaceId);
   await fixture.work(teardown, "succeeded");
   assert.equal(core.namespaces.has(namespace), false);
-  assert.equal(
-    await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal),
-    undefined,
-  );
+  assert.equal(await workspace(), undefined);
 }
 
 test(
