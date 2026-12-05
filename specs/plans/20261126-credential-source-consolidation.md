@@ -21,6 +21,9 @@ directly for Source and Client values ([#8190](https://github.com/openclaw/openc
 The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
 until the last workload stops using public Secrets.
 
+[ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
+[#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
+
 ## Remaining work
 
 Retire the public resource after the last caller moves.
@@ -33,9 +36,7 @@ Retire the public resource after the last caller moves.
       live checks. Reject unsupported placements before deployment.
 - [ ] **Configuration and provisioning.** Move remaining environment bindings
       and their Console, CLI, Preset and Worker callers to Sources. Check saved
-      drafts and resumed provisioning. Track
-      [ServiceAccount references](https://github.com/openclaw/openclaw-enterprise/pull/7347)
-      separately.
+      drafts and resumed provisioning.
 - [ ] **Retirement.** Once no caller needs a public Secret, settle affected
       revisions and remove obsolete values through their original Driver. Confirm
       deletion before dropping ownership records. Retain enough state to retry if
