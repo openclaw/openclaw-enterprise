@@ -80,7 +80,9 @@ the following body with your values.
 
 Use `none` to deny access. That denial follows the repository ID across renames
 and persists even with no grants. Use `null` to remove the limit. A reduction
-narrows existing grants and can trigger withdrawal. Raising or clearing a
+narrows existing grants and can trigger withdrawal. Deploying an Agent saved
+with Write over a Read limit is refused with a message naming the lowered
+access. Raising or clearing a
 limit restores nothing automatically. Submit Namespace edits in a separate
 request with `changes`.
 
