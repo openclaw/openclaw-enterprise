@@ -171,24 +171,30 @@ export async function routeInstallationWithoutProvisioning(
 /**
  * Another create takes `name` after Create Agent's preflight found it free: the form's next
  * Agent create first creates that Agent, then reaches the real API, which refuses the name with
- * 409. The preflight refuses a name that is already taken (finding 2420), so only this race
- * reaches a refusal after the form saved its Secret or Configuration.
+ * 409. Reuse the submitted configuration and Source so the competing create uses the same
+ * selected credential owner and does not alter the custody being tested.
  */
 export async function raceAgentName(
   page: Page,
-  fixture: Pick<Fixture, "origin" | "createAgent">,
+  fixture: Pick<Fixture, "origin" | "request">,
   namespaceId: string,
   name: string,
 ) {
-  const url = `${fixture.origin}/namespaces/${namespaceId}/agents`;
+  const path = `/namespaces/${namespaceId}/agents`;
+  const url = `${fixture.origin}${path}`;
+  let armed = true;
   const handler = async (route: Route) => {
-    if (route.request().method() !== "POST") {
-      await route.continue();
+    if (!armed || route.request().method() !== "POST") {
+      await route.fallback();
       return;
     }
-    await page.unroute(url, handler);
-    await fixture.createAgent(namespaceId, name);
+    armed = false;
+    const body = route.request().postDataJSON();
+    assert.ok(isRecord(body));
+    const competing = await fixture.request("POST", path, { body: { ...body, name } });
+    assert.equal(competing.status, 201);
     await route.continue();
+    await page.unroute(url, handler);
   };
   await page.route(url, handler);
 }
@@ -275,6 +281,8 @@ export async function createRepositoryLaunchFixture(
     defaultPresets: [defaultCodexPreset],
     backends: [...backendFixtures, repositoryBackendFixture],
     repositoryCredentials: true,
+    // This fixture selects a plain Dedicated receiver with no Sandbox or Proxy.
+    dedicatedModelDelivery: () => "direct",
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Repository launch", { ready: true });

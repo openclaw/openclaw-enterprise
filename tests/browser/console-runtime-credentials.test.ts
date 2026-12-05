@@ -27,6 +27,8 @@ import {
   pathRequests,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import { slackAgentValues } from "./console-slack-agent.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import {
   agentPrincipalDenied,
@@ -756,4 +758,62 @@ test("operator-managed console binding saves and deploys without a managed crede
     "operator auth must not wait on a managed-credential endpoint",
   );
   // This proves the real UI/API admission boundary; no worker or SSH runtime is substituted.
+});
+
+test("refreshing a Slack Source picker preserves staged choices and discovers a newly enrolled Source", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Slack Source refresh",
+  );
+  const app = (await enroll("Original app", "xapp")).source;
+  const bot = (await enroll("Original bot", "xoxb")).source;
+  const staged = (await enroll("Staged app", "xapp")).source;
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Source picker draft",
+    slackAgentValues("picker", { channels: {} }),
+    {
+      executionMode: "dedicated",
+      secretBindings: {
+        SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
+        SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
+      },
+    },
+  );
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
+  const appField = page.getByLabel("Slack app token", { exact: true });
+  const botField = page.getByLabel("Slack bot token", { exact: true });
+  await appField.selectOption(staged.id);
+
+  // Another authorized session enrolls a Source after this picker loaded its inventory.
+  const later = (await enroll("Later bot", "xoxb")).source;
+  const refreshed = responseTo(
+    page,
+    "GET",
+    `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
+  );
+  await botField
+    .locator("..")
+    .getByRole("button", { name: "Refresh Source list", exact: true })
+    .click();
+  assert.equal((await refreshed).status(), 200);
+  await botField.locator(`option[value="${later.id}"]`).waitFor({ state: "attached" });
+  assert.equal(
+    await appField.inputValue(),
+    staged.id,
+    "refresh must preserve another picker's staged Source",
+  );
+  await botField.selectOption(later.id);
+
+  const configuration = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const saved = responseTo(page, "PATCH", configuration);
+  await page.getByRole("button", { name: "Save channel credentials", exact: true }).click();
+  assert.equal((await saved).status(), 200);
+  const current = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.deepEqual(current.data.secretBindings.SLACK_APP_TOKEN.source, staged.ref);
+  assert.deepEqual(current.data.secretBindings.SLACK_BOT_TOKEN.source, later.ref);
 });

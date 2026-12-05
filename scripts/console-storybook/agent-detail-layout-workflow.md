@@ -107,11 +107,11 @@ one source. Both stories simulate responses.
 `tests/browser/console-agent-logs.test.ts` checks switching sources through
 the Controller’s Console API.
 
-Open **Pages / Agent detail / Deployment regains Secret operate on refocus**
+Open **Pages / Agent detail / Deployment regains Credential Source operate on refocus**
 in a new tab. Select **Deploy new version**. Its accessible description names
-the Secret. Switch tabs and return. The simulated grant clears the refusal and
+the missing Credential Source authority. Switch tabs and return. The simulated grant clears the refusal and
 enables Deploy on that draft without a Deploy request.
-In **Deployment needs Secret operate**, access stays denied.
+In **Deployment needs Credential Source operate**, access stays denied.
 
 In **Current version's Sandbox lost**, revisit the version. Check the warning.
 
@@ -241,20 +241,14 @@ visible until **Credentials** opens. Repeat signed in.
    success after refusal.
 
 9. Open **Authentication failed, binding editor cannot deploy**
-   (`credentialRejectedBindingEditor`). Expect a startup authentication error
-   without a provider status. Follow **Open Credentials**, check focus and save.
-   Agent update, Configuration read and source operate permit this edit.
-   Secret update is separate. Expect a request for Agent deploy. Deployment
-   remains unavailable. Repeat at phone width.
-10. Open **Authentication failed, hidden Secret updater cannot rebind**
-    (`credentialRejectedHiddenSecretUpdater`). Recovery and draft guidance must
-    explain Secret update for replacement and source operate for rebinding and
-    deployment. Configuration editing and Agent deploy do not supply that grant.
-    Recovery must not link to the disabled authentication editor or expose the
-    hidden Secret ID or name. Inspect Credentials through its tab and repeat at
-    phone width. This is simulated guidance and non-disclosure proof only: the
-    fixture's hidden-Secret flag also blocks its PATCH path. It cannot establish
-    that an actor with update but no read can replace a known Secret in place.
+   (`credentialRejectedBindingEditor`). Follow **Open Credentials**, check focus,
+   and save a Source selection. Agent update and exact Source operate permit the
+   edit, but deployment remains unavailable without Agent deploy.
+10. Open **Authentication failed, editor cannot operate the bound Source**
+    (`credentialRejectedSourceOperateDenied`). Check that recovery names the
+    missing Source authority without exposing metadata the caller cannot read.
+    Inspect Credentials through its tab and repeat at phone width. These previews
+    simulate permission and discovery responses; they do not establish real IAM.
 
 These two previews require an owner build and walkthrough. Fixture permission
 answers are not IAM enforcement; saved feedback is not backend persistence proof.

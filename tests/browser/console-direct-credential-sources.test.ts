@@ -37,7 +37,7 @@ import {
   pathRequests,
 } from "./console-agents-browser-helpers.ts";
 import {
-  createModelCredentialSecret,
+  enterModelCredential,
   enterManualModel,
   submitCreateAgent,
 } from "./console-agents-ui-test-support.ts";
@@ -875,7 +875,7 @@ test("launching a Preset with agent.credentialSources bypasses guided provisioni
   );
 
   // Supply a model Secret (which normally triggers POST /agent-provisioning-requests on dedicated mode).
-  await createModelCredentialSecret(page, "sk-test-preset-direct");
+  await enterModelCredential(page, "sk-test-preset-direct");
 
   const agentResponse = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
   assert.equal(

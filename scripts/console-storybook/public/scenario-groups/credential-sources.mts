@@ -103,12 +103,12 @@ const previewInventory = [
     },
   } satisfies OAuthSource,
 ];
-const previewCodexPatSource: StaticSource = {
+export const previewCodexPatSource: StaticSource = {
   ...source(codexPatId, "Codex PAT"),
   config: { provider_preset: "codex-pat" },
 };
 const codexOAuthId = "cs_00000000-0000-4000-8000-000000000028";
-const previewCodexOAuthSource: OAuthSource = {
+export const previewCodexOAuthSource: OAuthSource = {
   id: codexOAuthId,
   namespaceId,
   name: "Saved ChatGPT login",

@@ -1,6 +1,9 @@
 # Manage Secrets in the console
 
-Open **Credentials** in the sidebar and select a Namespace. In the Secret library, search by name or ID,
+Open **Credentials** in the sidebar and select a Namespace. For Agent model
+keys and Gateway bindings, [use a Credential Source](../topics/secrets.md#bind-a-credential-source).
+
+In the separate Secret library, search by name or ID,
 or select **Refresh** to reload metadata. The list contains only Secrets you may
 read. Values are never returned. A ready Namespace is required to create or
 replace a value; ask an administrator for the exact operation permissions.
@@ -35,7 +38,7 @@ if you need the URL to create your Google client.
 See [Connection templates](../../reference/connection-templates.md) for setup
 and account sign-in.
 
-## Create and use a Secret
+## Create a Secret
 
 1. Select **Create Secret** and enter a unique name and value. Names cannot be
    changed after creation. The value is masked; **Show value** reveals only the
@@ -44,9 +47,6 @@ and account sign-in.
    pasted line breaks.
 2. Select **Create Secret**, then close the success message. The value is cleared
    after the request and is never stored in browser storage.
-3. Open Agent creation or its **Credentials** tab and select the Secret by name.
-   Creating or reading a Secret does not grant permission to use it. Follow
-   [Secret binding permissions](../topics/secrets.md#create-and-bind-a-secret).
 
 ## Inspect consumers
 

@@ -2337,11 +2337,11 @@ const authoredScenarios = {
       "Interactive walkthrough from Preset selection through first-time provisioning and deployment activation. Worker progress is simulated; it is not a live deployment.",
     steps: [
       "Choose Research assistant, fill Name, then Use Preset.",
-      "Review the Configuration, masked pre-existing model Secret reference, and four seeded workspace files; click Create Agent.",
+      "Review the Configuration, saved model Credential Source reference, and four seeded workspace files; click Create Agent.",
       "Wait for provisioning to finish; the Console opens Agent details with the queued deployment. Wait a few seconds or use Refresh deployment to finish simulated activation, then open Workspace files.",
       "Use Versions to inspect the immutable snapshot and Workspace files to inspect runtime files seeded during creation.",
     ],
-    gap: "The fixture supplies a ready Namespace, Preset, and model Secret. Set those up outside the console. Verify actual serving health and a model response outside this walkthrough.",
+    gap: "The fixture supplies a ready Namespace, Preset, and model Credential Source. Set those up outside the console. Verify actual serving health and a model response outside this walkthrough.",
   } satisfies LocalScenario,
   createHarnessFlow: {
     group: "Flows",
@@ -2378,7 +2378,7 @@ const authoredScenarios = {
     steps: [
       "Choose Start with default Preset and enter an Agent name.",
       "Select the Agents link, then choose Create Agent again: the form returns with the name.",
-      "Choose a listed model, create a model Secret, and select Create Agent: a simulated conflict refuses it once. Leave and return the same way: the name, model, and Secret return, ready to retry.",
+      "Choose a listed model and a compatible saved model Source, then select Create Agent: a simulated conflict refuses it once. Leave and return the same way; the name, model and Source return, ready to retry.",
       "Select Cancel and confirm Discard this draft. Choose Create Agent: a new form opens.",
     ],
     gap: "The fixture demonstrates simulated console state; it does not verify a live backend or deployment.",

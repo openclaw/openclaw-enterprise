@@ -185,7 +185,11 @@ export function installationFixture(
 ): Installation {
   const dedicatedModelDelivery =
     scenario.dedicatedModelDelivery ??
-    (scenario.group === "Pages/Create Agent" ? "proxy" : undefined);
+    (scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Components/Credentials" ||
+    scenario.group === "Pages/Agent detail"
+      ? "proxy"
+      : undefined);
   const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
     scenario.modelCredentialSourcePresets ??
     (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);

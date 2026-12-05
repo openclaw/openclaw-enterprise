@@ -172,7 +172,7 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   const picker = page.getByLabel("Model credential", { exact: true });
   await picker.waitFor();
   await page.getByRole("button", { name: "Refresh Source list", exact: true }).waitFor();
@@ -355,7 +355,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isVisible(), false);
   // The Console polls only after the interval the login asks for, and follows a longer one a
@@ -706,7 +706,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   const existing = page.getByLabel("Model credential", { exact: true });
   await existing.selectOption(originalAuth.sourceId);
   assert.equal(await existing.locator(`option[value="${templateSource.id}"]`).count(), 0);
@@ -860,7 +860,7 @@ for (const savedAgent of [false, true]) {
     }
     await page
       .getByLabel(agent ? "Authentication source" : "Authentication method")
-      .selectOption(agent ? "device_login" : "credential_source");
+      .selectOption("device_login");
     if (!agent) {
       await page.getByLabel("Model credential", { exact: true }).selectOption("new");
     }
@@ -897,7 +897,7 @@ test("Codex sign-in cannot repeat a start with an unreadable confirmation", asyn
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
   await waitForEnabled(start);
@@ -933,7 +933,7 @@ test("Codex sign-in cannot repeat a start with an unreadable confirmation", asyn
   // Changing the method rerenders the controls. Even a delivered click must not repeat Begin.
   const method = page.getByLabel("Authentication method");
   await method.selectOption("api_key");
-  await method.selectOption("credential_source");
+  await method.selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal(await start.isDisabled(), true);
   await start.dispatchEvent("click");
@@ -980,7 +980,7 @@ for (const savedAgent of [false, true]) {
       await page.locator("#create-agent-form").waitFor();
     }
     const methodLabel = agent ? "Authentication source" : "Authentication method";
-    await page.getByLabel(methodLabel).selectOption(agent ? "device_login" : "credential_source");
+    await page.getByLabel(methodLabel).selectOption("device_login");
     if (!agent) {
       await page.getByLabel("Model credential", { exact: true }).selectOption("new");
     }
@@ -1020,7 +1020,7 @@ for (const savedAgent of [false, true]) {
     );
     // Method changes rerender controls; even a delivered click cannot repeat the write.
     await page.getByLabel(methodLabel).selectOption("api_key");
-    await page.getByLabel(methodLabel).selectOption(agent ? "device_login" : "credential_source");
+    await page.getByLabel(methodLabel).selectOption("device_login");
     if (!agent) {
       await page.getByLabel("Model credential", { exact: true }).selectOption("new");
     }
@@ -1372,7 +1372,7 @@ test("a refused device login start on Create Agent names the create grants it ch
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const refused = page.waitForResponse(
     (response) =>
@@ -1396,7 +1396,7 @@ test("a member's refused Installation read leaves Sign in offered on Create Agen
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
   await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Authentication method").selectOption("credential_source");
+  await page.getByLabel("Authentication method").selectOption("device_login");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal((await installationRead).status(), 403);
   await page.getByText("Sign in to connect your ChatGPT account.", { exact: true }).waitFor();

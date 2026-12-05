@@ -53,7 +53,7 @@ const NOT_READY = new RegExp(RegExp.escape(CONSOLE_NAMESPACE_NOT_READY));
 const NOT_READY_PREFIX =
   /This Namespace is not ready yet\. Check its status on the Namespaces page/;
 const DRAFTS =
-  "Until then, Agents can be saved as drafts that need no new Secret or sign-in, but none can be deployed.";
+  "Until then, Agents can be saved as drafts that need no new Credential Source or sign-in, but none can be deployed.";
 const INVITATION = "Create an Agent in this Namespace using an editable Configuration template.";
 const DRAFT_INVITATION =
   "You can save an Agent draft here now. It can be deployed once this Namespace is ready.";
