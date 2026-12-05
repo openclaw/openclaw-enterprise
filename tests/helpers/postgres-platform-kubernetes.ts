@@ -209,6 +209,7 @@ export async function createKubernetesStartupEnvironment(context: TestContext) {
     occ: { ...installation.occ, development: true },
     drivers: {
       ...installation.drivers,
+      token_service: { id: "occ", configuration: {} },
       compute: {
         ...installation.drivers.compute,
         configuration: {

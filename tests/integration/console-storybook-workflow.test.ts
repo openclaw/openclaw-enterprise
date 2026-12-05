@@ -647,7 +647,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     installFixture({ harnessGrantMissing: true }, evidence());
     const role = {
       name: "Model access",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     };
     const createdRole = await request("iam/roles", "POST", role);
     assert.equal(createdRole.status, 201);
@@ -662,8 +662,8 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       subjectKind: "identity",
       subjectId: "identity_demo_agent",
       roleId: roleWire.id,
-      resourceKind: "secret",
-      resourceId: "sec_demo_model",
+      resourceKind: "credential_source",
+      resourceId: id("cs", 100),
     };
     const createdBinding = await request("iam/access-bindings", "POST", binding);
     assert.equal(createdBinding.status, 201);

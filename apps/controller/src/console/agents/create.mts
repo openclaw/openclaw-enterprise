@@ -47,6 +47,7 @@ import {
 import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../workspace-defaults.mjs";
 import {
   CODEX_SOURCE_DESTINATION_HINT,
+  STARTUP_MODEL_DESTINATION_HINT,
   EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
   credentialSourceOperateDenial,
@@ -3548,8 +3549,15 @@ function renderAgentForm(
       hint = "Direct model credentials require the Installation development setting.";
     } else if (
       existingSource &&
+      harness.value === "codex" &&
+      (dedicatedModelDelivery() === "direct" || dedicatedModelDelivery() === "interceptor")
+    ) {
+      hint = STARTUP_MODEL_DESTINATION_HINT;
+    } else if (
+      existingSource &&
       modelSourcePicker.summary?.modelPreset === "openai" &&
-      harness.value === "codex"
+      harness.value === "codex" &&
+      dedicatedModelDelivery() === "proxy"
     ) {
       hint = CODEX_SOURCE_DESTINATION_HINT;
     }

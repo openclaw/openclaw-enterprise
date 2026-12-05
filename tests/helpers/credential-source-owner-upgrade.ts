@@ -58,6 +58,7 @@ export async function discardRetiredGatewaySourcesAcrossCutover(
       ),
       { code: "23502", column: "owner_capability" },
     );
+    return secretId;
   };
 }
 

@@ -502,12 +502,13 @@ test("caller permission summaries report primary IAM decisions without authorizi
 
   const admin = await fixture.request("GET", permissionsPath);
   assert.equal(admin.status, 200);
+  const modelDelivery = {
+    development: true,
+    deviceAuthorization: true,
+    openclaw: { executionModes: ["embedded"], embeddedModelSources: true },
+  };
   assert.deepEqual(admin.data, {
-    modelDelivery: {
-      development: true,
-      deviceAuthorization: true,
-      openclaw: { executionModes: ["embedded"], embeddedModelSources: true },
-    },
+    modelDelivery,
     update: true,
     deploy: true,
     operate: true,
@@ -550,6 +551,7 @@ test("caller permission summaries report primary IAM decisions without authorizi
   const summary = await fixture.request("GET", permissionsPath, { session });
   assert.equal(summary.status, 200);
   assert.deepEqual(summary.data, {
+    modelDelivery,
     update: false,
     deploy: true,
     operate: false,

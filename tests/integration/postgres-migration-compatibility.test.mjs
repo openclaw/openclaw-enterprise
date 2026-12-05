@@ -3960,10 +3960,6 @@ test(
             [JSON.stringify(legacySelections), namespaceId],
           );
         }
-        const assertSourceOwners =
-          prefix === 59
-            ? await discardRetiredGatewaySourcesAcrossCutover(db.app, namespaceId)
-            : undefined;
         const receipts = await historyReceipts(db.migrator);
         const seedStandalone =
           history === "preNativeGitDelivery" ||
@@ -3978,7 +3974,6 @@ test(
             history,
           });
           assert.deepEqual(await runHistoryMigration(db), { ok: true, history });
-          await assertSourceOwners?.();
           if (history === "preNamespaceParticipantsRan") {
             // A populated predecessor has unknown participant history and must keep cleanup.
             const { rows } = await db.app.query(
@@ -5431,13 +5426,11 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "retired_gateway_draft", { prefix: 94 });
-    const namespaceId = await seedCanonicalData(db, {
-      preset: true,
-      computeAdmission: true,
-      executionAdmission: true,
-      harnessSettings: true,
-    });
+    const db = await historyDatabase(context, fixture, "retired_gateway_draft", { prefix: 59 });
+    const namespaceId = await seedCanonicalData(db, { preset: true, computeAdmission: true });
+    // Begin before Sources recorded their owner, then add the later Channel and Plugin bindings.
+    const assertSourceOwners = await discardRetiredGatewaySourcesAcrossCutover(db.app, namespaceId);
+    await installCanonicalPrefix(db, 94, { from: 59 });
     // The same Namespace already has a configured Agent and unrelated Channel Secret.
     const sourceId = `cs_${randomUUID()}`;
     const googleSourceId = `cs_${randomUUID()}`;
@@ -5538,8 +5531,8 @@ test(
       "UPDATE occ.configurations SET secret_bindings=NULL, generation=generation+1 WHERE namespace_id=$1",
       [namespaceId],
     );
-    // The oldest release still links one Secret to a legacy Source. An operator
-    // upgrades to a release with that link removed and the deletion API available.
+    // This release still links Secrets to legacy Sources. An operator
+    // upgrades to a release with those links removed and the deletion API available.
     assert.deepEqual(await runHistoryCommand(db, "production", "--check", /installed OCC API/), {
       ok: false,
       code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
@@ -5592,8 +5585,13 @@ test(
       ).rows,
       [{ secret_bindings: null }],
     );
-    // The SQL fixture has no external values. Model completed cleanup at that boundary.
-    await db.app.query("DELETE FROM occ.secrets");
+    const modelSecretId = await assertSourceOwners();
+    // The SQL fixture has no external values. Model confirmed cleanup of these three Secrets.
+    const removed = await db.app.query(
+      "DELETE FROM occ.secrets WHERE namespace_id=$1 AND id=ANY($2::text[])",
+      [namespaceId, [modelSecretId, secretId, slackAccountSecret]],
+    );
+    assert.equal(removed.rowCount, 3);
     assert.deepEqual(await runHistoryMigration(db, "production"), {
       ok: true,
       history: "preNamespaceSecretRetirement",

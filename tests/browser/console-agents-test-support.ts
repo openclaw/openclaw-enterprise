@@ -124,19 +124,16 @@ export async function routeInstallationProvisioning(
   executionModes: HarnessExecutionMode[] = ["dedicated"],
 ) {
   await page.route(`${fixture.origin}/installation`, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: {
-          id: "ins_00000000-0000-4000-8000-000000000001",
-          name: "Console test installation",
-          createdAt: new Date().toISOString(),
-          capabilities: { agentProvisioning: { executionModes } },
-        },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
-      }),
-    });
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body: unknown = await response.json();
+    assert.ok(isRecord(body) && isRecord(body.data));
+    const actual = isRecord(body.data.capabilities) ? body.data.capabilities : {};
+    body.data.capabilities = { ...actual, agentProvisioning: { executionModes } };
+    await route.fulfill({ response, json: body });
   });
 }
 

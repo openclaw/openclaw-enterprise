@@ -50,6 +50,8 @@ type AgentDetailScenario = {
   deployed?: true;
   auth?: "oauth" | "codex_pat" | "api-source" | null;
   harnessOverrides?: Record<string, unknown>;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  development?: true;
   agentPlugins?: PluginDesiredState;
   agentPluginApprovers?: PluginApprovers;
   agentNetworkProxy?: AgentNetworkProxy;
@@ -437,6 +439,22 @@ export function createAgentDetailScenarios({
           "In Configuration snapshot, expand View overrides and View settings. Compare the destinations in the two JSON documents.",
         ],
         gap: "Simulated UI proof only; source consent, persistence and inference routing require integration checks.",
+      },
+      harnessStartupDestination: {
+        group: "Pages/Agent detail",
+        name: "Startup credential uses Installation destination",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        development: true,
+        dedicatedModelDelivery: "direct",
+        actions: [click("Harness destination")],
+        description:
+          "Startup model delivery uses the Installation destination and offers no model provider override.",
+        steps: [
+          "Open Harness destination and confirm the Installation destination notice appears without an override control.",
+        ],
+        gap: "This is simulated UI proof; deployment admission and runtime delivery are separate checks.",
       },
       harnessDeploymentPending: {
         group: "Pages/Agent detail",

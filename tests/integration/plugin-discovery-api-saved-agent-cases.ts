@@ -77,6 +77,7 @@ export async function usesCuratedCatalogForApiKeyAgent(t: TestContext) {
       driver: { id: driver.id, implementation: driver.implementation },
       ...driver.policyCapabilities,
       discoveryCredential: "none",
+      hostedCredential: "api_key",
     },
   );
 
