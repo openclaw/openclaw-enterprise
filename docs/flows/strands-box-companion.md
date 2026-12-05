@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+updated: "2026-12-05"
+last_updated_session: "authoring-run/8e5121ec-0cde-467d-93e5-596501f0f0ba"
 ---
 
 # Run the Strands Box companion
@@ -83,17 +83,21 @@ Verify the archive and each extracted file against these SHA-256 digests before 
 | `amd64`      | `strands-box-contain-trampoline` | `1360d73dd4de035765cbc719867a20a474d4d328d9300425e627bd5abbc7c159` |
 | `amd64`      | `strands-box-sock-alias`         | `768298a2d285413dec6181efe965c28c84f79ad887cfe59e721a81c17e5c0465` |
 
-The existing `oce-strands-box-v0.3.1` AppArmor and seccomp profile names identify
-the unchanged policy. Keep those profiles and the RuntimeClass guard intact.
-Before using v0.3.3, verify that the profiles are enforced, the procfs masks
-are restored and launch requires a matching listener certificate receipt. Test the
-Agent and a child process as described below.
-Artifact verification alone does not qualify an installation.
+Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1`
+AppArmor and seccomp profiles, restored procfs masks and the matching listener
+certificate receipt. Test the Agent and a child. Checking artifacts alone is insufficient.
 
-**Use an isolated cluster.** The `oce-strands-box` RuntimeClass requires a
-Pod Security exemption. An exemption skips every Pod Security check for that
-class across the cluster. Keep tenant labels Restricted. A separate validating
-policy must remain in force for the full lifetime of the exemption.
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), keep the RuntimeClass
+exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
+verifies the managed tenant UID, Gateway membership and Pod Security labels.
+The operator updates the bound Namespace. Configuration and Secrets verify
+the tenant before accessing storage.
+
+### Self-managed admission
+
+Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
+`oce-strands-box` skips every Pod Security check for that class cluster-wide.
+Keep the validating policy and Deny binding active throughout.
 
 1. Pin the provider image by digest and verify the Box release binaries.
    Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
@@ -103,27 +107,24 @@ policy must remain in force for the full lifetime of the exemption.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
-   for the target Kubernetes namespace name, exact image, and ReplicaSet
-   controller ServiceAccount. Pass the Kubernetes `request.namespace` value
-   (the OCE-managed `oce-<15-hex>` name or a pre-created Restricted Kubernetes
-   namespace registered via `existingNamespace`), not the OCE Namespace display
-   name. Match that name and apply the required Compute settings in the
-   [Stock launcher preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-   configuration. Verify policy status before installing the class and its
-   exemption. Only trusted operators may change policy, bindings, the class or
-   node profiles. Keep workload templates, configuration, Secrets and exec or
-   attach access exclusive to trusted operators and OCE. Exclude untrusted
-   mutating webhooks. The Pod creator check identifies the controller, not the
-   Deployment author.
+   for the exact image, ReplicaSet controller ServiceAccount and
+   `request.namespace`. Use the same namespace in the
+   [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
+   with its required Compute settings. Use the managed `oce-<15-hex>` name or
+   a pre-created Restricted namespace registered via `existingNamespace`.
+   Verify policy status before installing the class and exemption. Only trusted
+   operators may change policies, bindings, the class or node profiles. Restrict
+   workload templates, configuration, Secrets, exec and attach to trusted operators
+   and OCE. Exclude untrusted mutating webhooks. The creator check identifies
+   the controller only. Restrict who can write its Deployment.
 3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
    against the generated Deployment. The lab uses the
-   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
-   and in a child process with a Restricted container on the same node.
-   Use a disposable test value. Confirm the launcher received it and passed
-   it to Box. Check that neither the Agent nor its child can recover that
-   value from either process, even after the launcher deletes its JavaScript
-   environment entry. Verify that a request through Box still succeeds.
-   Repeat qualification after Box, node or runtime upgrades.
+   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path
+   access in the Agent and child against a same-node Restricted container.
+   Confirm the launcher receives a disposable value and passes it to Box.
+   Neither Agent nor child may recover it from either process, even after
+   the launcher deletes its JavaScript environment entry. Verify a request
+   through Box succeeds. Requalify after Box, node or runtime upgrades.
 4. Stop the Agent and confirm its Pods are gone before teardown. Remove the
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
@@ -268,6 +269,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-05 00:24: Describe admission for a dedicated EKS tenant (authoring-run/8e5121ec-0cde-467d-93e5-596501f0f0ba - 75de38be88c9c451b162e32906ebeaa245062f57)
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

@@ -105,9 +105,18 @@ Publish `$image` to your registry. In the protected Installation YAML, set
 same companion reference in the admission policy. You can now remove the
 temporary directory printed at the start.
 
-Before deploying an Agent, follow the [stock launcher setup](../../reference/drivers/strands-box.md#stock-launcher-preview) and [node profile checks](../../../deploy/runtime/strands-box/profiles/README.md). They cover admission, procfs masks and the checks inside a running Agent.
+Before deploying an Agent, complete the
+[node profile checks](../../../deploy/runtime/strands-box/profiles/README.md)
+and follow the guide for your cluster.
+
+- [Amazon EKS 1.36 with an OCE-managed tenant](../deploy/strands-box-installation.md)
+- [Self-managed Kubernetes 1.35](../../reference/drivers/strands-box.md#stock-launcher-preview)
 
 ## Upgrade or roll back the image pair
+
+For Amazon EKS 1.36, follow the
+[retirement and image change instructions](../deploy/strands-box-installation.md#6-retire-or-recover).
+The steps below apply to the self-managed Kubernetes 1.35 installation.
 
 Use the chart-owned Installation settings procedure to change the Gateway and
 Box companion separately. The image upgrade helper accepts one runtime for
@@ -159,7 +168,7 @@ does not require this handoff. For dedicated keys, use the image-pair steps belo
    status and companion pin. If a controller upgrade is also required, keep
    Agents stopped until the compatible companion and controller are in place.
 6. Before resuming general deployment, use a controlled new Agent revision to
-   repeat the [stock launcher qualification](../../flows/strands-box-companion.md#stock-launcher).
+   repeat the [stock launcher qualification](../../flows/strands-box-companion.md#self-managed-admission).
    Check admission against the actual Deployment, exact Gateway and Harness
    images, readiness, enforced node profiles, restored procfs masks, Agent and
    child isolation with a disposable value, and an approved request. Deploy the
