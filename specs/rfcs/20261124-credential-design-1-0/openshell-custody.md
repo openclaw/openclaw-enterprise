@@ -43,6 +43,24 @@ conflicting ownership. Retire bindings, Sources, Clients and any remaining
 Sandbox resources before removing the Workspace. Confirm removal before
 releasing Compute placement. Retry incomplete cleanup.
 
+### Remember where to clean up
+
+After the last Source and Client are gone, a Workspace can still exist. A
+Worker that restarts with a different Backend must not mistake an empty
+Gateway for proof of deletion.
+
+Extend the [Namespace lifecycle](../0035-namespace-driver-lifecycle.md) with
+an optional cleanup identity on participant hooks. Before calling participants,
+save a private fingerprint with the existing Namespace checkpoint. For
+OpenShell custody, identify the Backend, Gateway store, Workspace placement
+and responsible participant. Exclude credentials so certificate rotation
+does not change the owner. Keep this information out of the public Namespace.
+
+On retry and deletion, compare the current identity with the saved one.
+If the owner is missing or different, keep cleanup pending. Restore the
+original configuration and retry. Never release Compute on the strength
+of a different Gateway's response.
+
 As in the [Namespace lifecycle](../0035-namespace-driver-lifecycle.md), configure
 the Backend before creating Namespaces. Keep it and its participating Drivers
 in place through cleanup. OCC cannot provision an already ready Namespace by
@@ -72,6 +90,7 @@ credentials. If authorization, identity or the read fails, stop delivery.
   Rotate the Source and redeploy. Verify the new value, retire the revision and
   confirm the original Provider remains until Source deletion.
 - Exercise denied grants, unavailable operator access, restart and Namespace
-  teardown. Check for stranded Workspaces and refusal to delete a foreign one.
+  teardown. Change the selection after the last Source is gone, confirm cleanup
+  waits, restore the owner and retry. Refuse to delete a foreign Workspace.
 - With both Drivers selected, verify a single Workspace and native Dedicated
   delivery. Reject mismatched attachment and keep Sandbox-only setup working.
