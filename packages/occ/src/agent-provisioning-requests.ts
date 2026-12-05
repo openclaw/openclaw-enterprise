@@ -79,7 +79,6 @@ import {
 import type { AgentRuntimeCredentials } from "./agent-runtime-credentials.ts";
 import {
   rejectCrossNamespaceSecretSources,
-  requireDedicatedGatewaySources,
   type ConfigurationOperations,
 } from "./configuration-operations.ts";
 import type { ControllerResourceValues } from "./controller-resource-values.ts";
@@ -317,7 +316,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         configurationInput.secretBindings,
         harnessAuth,
       );
-      requireDedicatedGatewaySources(configurationInput.secretBindings, executionMode);
       // Before the Channel Driver, which reads only an env SecretRef: it would answer a channel
       // credential reference form these rules name (an unbound name, `$NAME`, a fallback, other
       // text) with its generic binding refusal (finding 2506). Admission repeats them below.
@@ -807,7 +805,6 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // gateway or routing change makes the Compute Driver refuse the plan.
     if (!statusRead) {
       validateComputeAgentProvisioning(compute, plan.executionMode, plan.configuration.values);
-      requireDedicatedGatewaySources(plan.configuration.secretBindings, plan.executionMode);
     }
     if (record.status === "failed") {
       // A failed plan does not keep its credential sources from deletion; say which is gone.
@@ -1037,25 +1034,20 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     namespaceId: string,
     plan: ReturnType<typeof parseProvisioningPlan>,
   ): Promise<void> {
-    const ids = Object.values(plan.configuration.secretBindings ?? {})
-      .filter(({ source }) => source.kind === "secret")
-      .map(({ source }) => source.id);
-    const sourceIds = Object.values(plan.configuration.secretBindings ?? {})
-      .filter(({ source }) => source.kind === "credential_source")
-      .map(({ source }) => source.id);
+    const sourceIds = Object.values(plan.configuration.secretBindings ?? {}).map(
+      ({ source }) => source.id,
+    );
     const auth = plan.harnessAuth;
-    if (isSecretHarnessAuth(auth)) {
-      ids.push(auth.source.id);
+    if (
+      isSecretHarnessAuth(auth) &&
+      !(await state.secrets.findSecret(namespaceId, auth.source.id))
+    ) {
+      throw new ResourceStateConflictError(
+        `Secret ${auth.source.id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
+      );
     }
     if (plan.networkProxy?.credentialSourceId !== undefined) {
       sourceIds.push(plan.networkProxy.credentialSourceId);
-    }
-    for (const id of ids) {
-      if ((await state.secrets.findSecret(namespaceId, id)) === undefined) {
-        throw new ResourceStateConflictError(
-          `Secret ${id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`,
-        );
-      }
     }
     if (auth?.method === "credential_source") {
       sourceIds.push(auth.sourceId);
@@ -1086,29 +1078,14 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     networkProxy: AgentNetworkProxy | undefined,
     deliveryCompute: ComputeDriver | undefined,
   ): Promise<void> {
-    const gatewaySourceBindings = Object.fromEntries(
-      Object.entries(bindings ?? {}).filter(
-        ([, { source }]) => source.kind === "credential_source",
-      ),
+    const gatewayOwner = await settings.authorizeBindings(
+      state,
+      principalId,
+      namespaceId,
+      bindings ?? {},
     );
-    if (Object.keys(gatewaySourceBindings).length > 0) {
-      const bound = await settings.authorizeBindings(
-        state,
-        principalId,
-        namespaceId,
-        gatewaySourceBindings,
-      );
-      if (deliveryCompute && bound.gatewayTokenServiceInstanceId !== undefined) {
-        dependencies.requireGatewaySourceDelivery(
-          bound.gatewayTokenServiceInstanceId,
-          deliveryCompute,
-        );
-      }
-    }
-    for (const binding of Object.values(bindings ?? {})) {
-      if (binding.source.kind === "secret") {
-        await authorizeProvisioningSecretSource(state, principalId, namespaceId, binding.source);
-      }
+    if (deliveryCompute && gatewayOwner !== undefined) {
+      dependencies.requireGatewaySourceDelivery(gatewayOwner, deliveryCompute);
     }
     await dependencies.authorizeNetworkProxySource(principalId, namespaceId, networkProxy, (id) =>
       state.credentialSources.lockCredentialSource(namespaceId, id),

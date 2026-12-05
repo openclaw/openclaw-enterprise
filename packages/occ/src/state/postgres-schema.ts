@@ -936,8 +936,23 @@ export const agentRevisions = occSchema.table(
         )
         AND (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone' OR (
           NOT (${table.admittedSpec} ? 'credential_deployment')
-          AND NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
-          AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false)
+          AND (
+            (NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
+              AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false))
+            OR (${table.admittedSpec} #>> '{execution_admission,mode}' = 'unprotected'
+              AND ${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
+              AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+              AND ${table.admittedSpec} #>> '{harness_auth,method}' = 'credential_source'
+              AND ${table.admittedSpec} #>> '{harness_auth,sourceType}' = 'static'
+              AND jsonb_typeof(${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}') = 'string'
+              AND COALESCE(jsonb_path_query_array(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), '[]'::jsonb) IN (
+                '[]'::jsonb,
+                jsonb_build_array(jsonb_build_object(
+                  'sourceId', ${table.admittedSpec} #> '{harness_auth,sourceId}',
+                  'sourceType', 'static',
+                  'tokenServiceInstanceId', ${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}'
+                ))))
+          )
         )), false)`,
     ),
     check(
@@ -957,7 +972,7 @@ export const agentRevisions = occSchema.table(
         AND (${table.admittedSpec}
           - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
           - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
-          - 'secret_driver_id' - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
+          - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
           - 'plugin_approvers' - 'repository_credentials' - 'egress_plan' - 'execution_admission' - 'credential_deployment') = '{}'::jsonb
     AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
         AND (${table.admittedSpec}->>'configuration_id') ~ ${identifierPatterns.configuration}
@@ -1003,13 +1018,6 @@ export const agentRevisions = occSchema.table(
           OR (
             jsonb_typeof(${table.admittedSpec}->'sandbox_driver_id') = 'string'
             AND COALESCE(btrim(${table.admittedSpec}->>'sandbox_driver_id'), '') <> ''
-          )
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'secret_driver_id')
-          OR (
-            jsonb_typeof(${table.admittedSpec}->'secret_driver_id') = 'string'
-            AND COALESCE(btrim(${table.admittedSpec}->>'secret_driver_id'), '') <> ''
           )
         )
         AND (

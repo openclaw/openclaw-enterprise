@@ -430,8 +430,8 @@ export function validateHarnessAuthenticationMethod() {
     [
       embedded,
       openclawConfiguration,
-      "api_key for embedded OpenClaw",
-      ["runtime", "codex_pat", "oauth", "credential_source"],
+      "api_key or credential_source for embedded OpenClaw",
+      ["runtime", "codex_pat", "oauth"],
     ],
     [
       native,

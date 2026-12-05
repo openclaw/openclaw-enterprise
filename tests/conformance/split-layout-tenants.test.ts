@@ -148,12 +148,13 @@ async function seedTenant(fixture: Fixture) {
   const configuration = await created(fixture, `${base}/configurations`, {
     kind: "agent",
     values: { model: "example-model" },
-    secretBindings: {
-      MODEL_API_KEY: { source: { kind: "secret", namespaceId: namespace.id, id: secret.id } },
-    },
   });
   const createdAgent = await created(fixture, `${base}/agents`, {
     name: "a1",
+    harnessAuth: {
+      method: "api_key",
+      source: { kind: "secret", namespaceId: namespace.id, id: secret.id },
+    },
     configurationId: configuration.id,
   });
   const agent = { ...createdAgent, servicePrincipalId: string(createdAgent.servicePrincipalId) };
@@ -183,12 +184,25 @@ test("export reads every tenant resource the import needs, without Secret values
   assert.deepEqual(tenant.secrets, [{ id: seeded.secret.id, name: "model-key" }]);
   assert.doesNotMatch(JSON.stringify(bundle), /old-value/u);
   assert.deepEqual(
-    tenant.configurations.map(({ id, secretBindings }) => ({ id, secretBindings })),
-    [{ id: seeded.configuration.id, secretBindings: seeded.configuration.secretBindings }],
+    tenant.configurations.map(({ id }) => id),
+    [seeded.configuration.id],
   );
   assert.deepEqual(
-    tenant.agents.map(({ id, configurationId }) => ({ id, configurationId })),
-    [{ id: seeded.agent.id, configurationId: seeded.configuration.id }],
+    tenant.agents.map(({ id, configurationId, harnessAuth }) => ({
+      id,
+      configurationId,
+      harnessAuth,
+    })),
+    [
+      {
+        id: seeded.agent.id,
+        configurationId: seeded.configuration.id,
+        harnessAuth: {
+          method: "api_key",
+          source: { kind: "secret", namespaceId: seeded.namespace.id, id: seeded.secret.id },
+        },
+      },
+    ],
   );
   assert.deepEqual(
     tenant.roles.map(({ id }) => id),
@@ -547,14 +561,13 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
       .payload.data,
   );
   assert.deepEqual(configuration.values, { model: "example-model" });
-  assert.deepEqual(object(object(configuration.secretBindings).MODEL_API_KEY).source, {
-    kind: "secret",
-    namespaceId,
-    id: saved.ids[seeded.secret.id],
-  });
   const agent = createdResource(
     (await request(fixture.app, `${base}/agents/${saved.ids[seeded.agent.id]}`)).payload.data,
   );
+  assert.deepEqual(agent.harnessAuth, {
+    method: "api_key",
+    source: { kind: "secret", namespaceId, id: saved.ids[seeded.secret.id] },
+  });
   assert.equal(agent.name, "a1");
   assert.equal(agent.configurationId, configuration.id);
   assert.notEqual(agent.servicePrincipalId, seeded.agent.servicePrincipalId);
