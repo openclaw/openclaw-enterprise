@@ -6169,7 +6169,7 @@ Create a new Agent and queue first-time provisioning
 | `configuration.values` | `object<string, SafeJsonValue>` | Yes | A native OpenClaw configuration document. |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
-| `harnessAuth` | `object or object or object or null` | No | Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. OCC checks that the selected deployment supports the Source. |
+| `harnessAuth` | `object or object or object or null` | No | Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400. |
 | `initialWorkspaceFiles` | `object` | No | — |
 | `initialWorkspaceFiles.AGENTS.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
 | `initialWorkspaceFiles.IDENTITY.md` | `string` | No | max length: 16384; pattern: `^[^\u0000]*$` |
@@ -6351,7 +6351,7 @@ Get first-time provisioning status for one exact work item
 
 **Operation ID:** `getAgentProvisioning`
 
-**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. OCC re-checks these grants against the initiator while the work runs.
+**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -6436,7 +6436,7 @@ Retry failed first-time provisioning for one exact work item
 
 **Operation ID:** `retryAgentProvisioning`
 
-**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. OCC re-checks these grants against the initiator while the work runs.
+**Permissions:** Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
