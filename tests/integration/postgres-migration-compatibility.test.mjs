@@ -1740,7 +1740,7 @@ async function canonicalData(db) {
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
     installation: ["github_policy_version"],
-    namespaces: ["participants_ran"],
+    namespaces: ["participants_ran", "cleanup_owner"],
   };
   const hasPresets =
     (await db.app.query("SELECT to_regclass('occ.presets') AS relation")).rows[0].relation !== null;
@@ -1884,6 +1884,7 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
+      [121, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3646,6 +3647,7 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
+      [121, "preNamespaceCleanupOwner"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6307,6 +6309,7 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
+      [121, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6473,6 +6476,7 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
+      [121, "preNamespaceCleanupOwner"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7141,6 +7145,7 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
+      [121, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7173,6 +7178,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [121, "GRANT"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
                 [119, "ALTER TABLE"],

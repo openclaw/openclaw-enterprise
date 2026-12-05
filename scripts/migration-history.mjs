@@ -241,6 +241,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 120 && completedCount > 120) {
     return "preConfigurationCredentialSources";
   }
+  if (count === 121 && completedCount > 121) {
+    return "preNamespaceCleanupOwner";
+  }
   if (count === completedCount) {
     return "completed";
   }

@@ -3383,7 +3383,7 @@ registerExecutionGatewayHostnameCase();
 registerExecutionPortAndDnsCase();
 
 test(
-  "OpenShell management and operator TLS mount only in the API and Worker",
+  "OpenShell management and operator TLS mount only in the selected control plane processes",
   tooling,
   async () => {
     const volumeOwners = (objects, volumeName) =>
@@ -3459,6 +3459,45 @@ test(
         "/etc/openclaw/openshell-operator",
       );
     }
+    // Embedded model delivery reads the Provider in the Worker. The API must still
+    // validate the same Backend paths without receiving the operator key.
+    const workerOnly = await renderObjects({
+      ...values,
+      "backend.openshell.operatorWorkerOnly": true,
+    });
+    assert.deepEqual(volumeOwners(workerOnly, "openshell-operator"), [
+      "openclaw-enterprise-worker",
+    ]);
+    for (const component of ["api", "worker"]) {
+      const pod = findResource(workerOnly, "Deployment", `openclaw-enterprise-${component}`).spec
+        .template.spec;
+      const container = [...(pod.initContainers ?? []), ...pod.containers].find(
+        ({ name }) => name === component,
+      );
+      const env = (key) => container.env.find(({ name }) => name === key)?.value;
+      assert.equal(env("OCC_CHART_OPENSHELL_OPERATOR_DIR"), "/etc/openclaw/openshell-operator");
+      assert.equal(
+        env("OCC_CHART_OPENSHELL_OPERATOR_MOUNTED"),
+        component === "api" ? "false" : undefined,
+      );
+      assert.equal(
+        container.volumeMounts.some(({ name }) => name === "openshell-operator"),
+        component === "worker",
+      );
+    }
+    await assert.rejects(
+      render({ "backend.openshell.operatorWorkerOnly": true }),
+      /operatorWorkerOnly requires backend.openshell.operatorSecretName/,
+    );
+    await assert.rejects(
+      render(values, { strings: { "backend.openshell.operatorWorkerOnly": "false" } }),
+      /operatorWorkerOnly must be a boolean/,
+    );
+    // A typo must not silently share the Worker key with the API.
+    await assert.rejects(
+      render({ ...values, "backend.openshell.operatorWorkerOnlyy": true }),
+      /Unknown backend.openshell setting/,
+    );
     await assert.rejects(
       render({ ...values, "backend.openshell.operatorSecretName": "dedicated-openshell-admin" }),
       /backend.openshell.operatorSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,
