@@ -264,9 +264,6 @@ RUN --mount=type=bind,from=matrix-sdk-crypto,source=/out,target=/tmp/matrix-sdk-
         --config.supportedArchitectures.libc=glibc \
     && rm -rf /tmp/pnpm-store
 COPY --from=openclaw-source /source/ ./
-# Forward the scoped Google placeholder and the OpenShell TLS root to native worker children.
-RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce-runtime \
-    git apply /tmp/oce-runtime/openclaw-google-worker-placeholder.patch
 # Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 RUN --mount=type=bind,from=oce-source,source=/oce/deploy/runtime,target=/tmp/oce-runtime \
     git apply /tmp/oce-runtime/openclaw-node-setup-renewal.patch
@@ -433,21 +430,21 @@ node scripts/docker/verify-fs-safe-native.mjs --package-root /source --mode requ
 EOF
 # Bundled plugin chunks also live directly under dist and resolve dependencies
 # from the package root. Link missing names there without replacing core versions.
-RUN node --input-type=module <<'NODE'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-for (const plugin of ["codex", "slack"]) {
-  const root = resolve("dist/extensions", plugin);
-  const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    const destination = resolve("node_modules", name);
-    if (existsSync(destination)) continue;
-    const source = realpathSync(resolve(root, "node_modules", name));
-    mkdirSync(dirname(destination), { recursive: true });
-    symlinkSync(relative(dirname(destination), source), destination);
-  }
-}
-NODE
+RUN node --input-type=module -e '\
+    import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs"; \
+    import { dirname, relative, resolve } from "node:path"; \
+    for (const plugin of ["codex", "slack"]) { \
+      const root = resolve("dist/extensions", plugin); \
+      const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")); \
+      for (const name of Object.keys(manifest.dependencies ?? {})) { \
+        const destination = resolve("node_modules", name); \
+        if (existsSync(destination)) continue; \
+        const source = realpathSync(resolve(root, "node_modules", name)); \
+        mkdirSync(dirname(destination), { recursive: true }); \
+        symlinkSync(relative(dirname(destination), source), destination); \
+      } \
+    } \
+    '
 RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verification/scripts \
     --mount=type=bind,from=openclaw-build,source=/source/node_modules,target=/verification/node_modules \
     --mount=type=bind,from=openclaw-bridge-tests,target=/verification/bridge-tests \
@@ -586,6 +583,7 @@ COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/opensh
 COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
 COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
 COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
+COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
 RUN install -d -m 1777 -o root -g root /opt/oce/managed \
     && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
