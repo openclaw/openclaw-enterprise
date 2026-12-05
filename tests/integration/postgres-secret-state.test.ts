@@ -11,6 +11,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { Pool } from "pg";
 import type { PlatformStateStore, PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { SECRET_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
 
@@ -18,15 +19,6 @@ type ConfigurationInput = Parameters<
   PlatformUnitOfWork["configurations"]["createConfiguration"]
 >[0];
 type AgentInput = Parameters<PlatformUnitOfWork["agents"]["createAgent"]>[0];
-
-async function completeRevisionWork(pool: Pool, revisionId: string, reason: string) {
-  const { PostgresWorkQueue } = await import("../../packages/occ/src/index.ts");
-  const queue = new PostgresWorkQueue(pool);
-  const claim = await queue.claim();
-  assert.ok(claim, "expected queued revision work");
-  assert.equal(claim.revisionId, revisionId);
-  await queue.complete(claim, { code: reason });
-}
 
 function identifier(kind: string) {
   return `${kind}_${randomUUID()}`;
@@ -157,8 +149,21 @@ async function insertSqlConfiguration(pool: Pool, namespaceId: string, bindings:
   );
 }
 
-function revisionFor(agent: Agent, configuration: ConfigurationInput, revisionNumber: number) {
-  return {
+async function queueRevision(
+  state: PlatformUnitOfWork,
+  agent: Agent,
+  configuration: ConfigurationInput,
+  model: StaticCredentialSource,
+  revisionNumber: number,
+) {
+  const dedicated = agent.executionMode === "dedicated";
+  const harnessId = dedicated ? "codex" : "openclaw";
+  const modelSource = {
+    sourceId: model.id,
+    sourceType: model.type,
+    tokenServiceInstanceId: model.tokenServiceInstanceId,
+  };
+  const revision = await state.revisions.createRevision({
     id: identifier("rev"),
     namespaceId: agent.namespaceId,
     agentId: agent.id,
@@ -166,22 +171,41 @@ function revisionFor(agent: Agent, configuration: ConfigurationInput, revisionNu
     configurationId: configuration.id,
     configurationKind: configuration.kind,
     configurationGeneration: configuration.generation,
+    ...(configuration.secretBindings && {
+      secretBindings: configuration.secretBindings,
+      gatewayTokenServiceInstanceId: model.tokenServiceInstanceId,
+    }),
     backendId: null,
     gatewayManagedMode: agent.gatewayManagedMode,
-    harnessAuth: { method: "runtime" },
-    configuration: { models: { providers: { codex: {} } } },
+    harnessAuth: {
+      method: "credential_source",
+      ...modelSource,
+      ...(dedicated && { startup: { delivery: "direct", loginMode: "api_key" } }),
+    },
+    credentialSources: [modelSource],
+    configuration: {
+      ...createHarnessConfiguration(harnessId, "gpt-4.1"),
+      ...(configuration.secretBindings && { cron: { webhookToken: "${GW_TOKEN}" } }),
+    },
     harness: {
-      id: "codex",
+      id: harnessId,
       version: "1.0.0",
       mode: agent.executionMode,
       overrides: {},
       configuration: {},
     },
-    compute: { id: "compute-test", implementation: "deterministic-test" },
+    compute: { id: "compute-kubernetes-local", implementation: "kubernetes-local" },
     executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: agent.servicePrincipalId,
     createdAt: new Date().toISOString(),
-  } satisfies AgentRevision;
+  } satisfies AgentRevision);
+  await state.operations.append({
+    kind: "agent_revision",
+    action: "reconcile",
+    namespaceId: agent.namespaceId,
+    resourceId: revision.id,
+    actorId: "principal-source-state",
+  });
 }
 
 async function ensureInstallation(store: PlatformStateStore) {
@@ -340,106 +364,128 @@ test(
   "PostgreSQL Source deletion waits for a published replacement to retire its predecessor",
   requiresPostgres,
   async (context) => {
-    const [{ Pool }, { PostgresPlatformState }] = await Promise.all([
+    const [{ Pool }, { PostgresPlatformState }, { PostgresWorkQueue }] = await Promise.all([
       import("pg"),
       import("../../packages/occ/src/state/postgres-state.ts"),
+      import("../../packages/occ/src/index.ts"),
     ]);
     const pool = new Pool({ connectionString: databaseUrl });
     context.after(() => pool.end());
     const store = new PostgresPlatformState(pool);
     await ensureInstallation(store);
     const { namespace, configuration, agent: draft } = resources();
-    const source = await gatewaySource(store, namespace.id, pool);
-    const gatewayBindings = gatewayBindingFor(source);
-    const { agent, first } = await store.transact(async (state) => {
+    const gateway = await gatewaySource(store, namespace.id, pool);
+    const modelSource = (name: string) => ({ ...gateway, id: identifier("cs"), name });
+    const codex = modelSource("Dedicated model");
+    const embedded = modelSource("Embedded model");
+    const replacement = modelSource("Replacement model");
+    const queue = new PostgresWorkQueue(pool);
+    async function claimAndPublish(previous?: string) {
+      const claim = await queue.claim();
+      assert.ok(claim?.revisionId);
+      const revisionId = claim.revisionId;
+      assert.ok(
+        await store.transact((state) =>
+          state.agents.compareAndSetActiveRevision(namespace.id, draft.id, previous, revisionId),
+        ),
+      );
+      return claim;
+    }
+
+    await store.transact(async (state) => {
       await state.namespaces.createNamespace(namespace);
-      await state.credentialSources.createCredentialSource(source);
-      await state.configurations.createConfiguration({
+      for (const source of [gateway, codex, embedded, replacement]) {
+        await state.credentialSources.createCredentialSource(source);
+      }
+      const initial = await state.configurations.createConfiguration({
         ...configuration,
-        secretBindings: gatewayBindings,
+        secretBindings: gatewayBindingFor(gateway),
       });
       const agent = await state.agents.createAgent({
         ...draft,
-        harnessAuth: { method: "runtime" },
+        harnessAuth: { method: "credential_source", sourceId: codex.id },
+        credentialSources: [{ sourceId: codex.id }],
       });
-      const first = await state.revisions.createRevision({
-        ...revisionFor(agent, configuration, 1),
-        secretBindings: gatewayBindings,
-        gatewayTokenServiceInstanceId: source.tokenServiceInstanceId,
-      });
-      await state.operations.append({
-        kind: "agent_revision",
-        action: "reconcile",
-        namespaceId: namespace.id,
-        resourceId: first.id,
-        actorId: "principal-source-state",
-      });
-      await state.agents.compareAndSetActiveRevision(namespace.id, agent.id, undefined, first.id);
-      return { agent, first };
+      await state.agents.transitionAgentDesiredRuntimeState(
+        namespace.id,
+        agent.id,
+        "stopped",
+        "running",
+      );
+      await queueRevision(state, agent, initial, codex, 1);
     });
-    await completeRevisionWork(pool, first.id, "REVISION_ACTIVATED");
-    // Publish a Source-free replacement while its reconcile still owes predecessor retirement.
-    const second = await store.transact(async (state) => {
-      const updated = await state.configurations.advanceConfigurationGeneration(
+    const first = await claimAndPublish();
+    await queue.complete(first, { code: "REVISION_ACTIVATED" });
+
+    async function replaceModel(
+      state: PlatformUnitOfWork,
+      model: StaticCredentialSource,
+      number: number,
+    ) {
+      const current = await state.configurations.findConfiguration(namespace.id, configuration.id);
+      assert.ok(current);
+      const agent = await state.agents.updateConfiguration(
+        namespace.id,
+        draft.id,
+        configuration.id,
+        "embedded",
+        { method: "credential_source", sourceId: model.id },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [{ sourceId: model.id }],
+      );
+      assert.ok(agent);
+      await queueRevision(state, agent, current, model, number);
+    }
+
+    // An Embedded successor can publish before Compute removes the Dedicated Harness.
+    // Its draft references neither the old Harness model nor the separate Gateway binding.
+    await store.transact(async (state) => {
+      await state.configurations.advanceConfigurationGeneration(
         namespace.id,
         configuration.id,
         1,
         {},
       );
-      assert.ok(updated);
-      const second = await state.revisions.createRevision(revisionFor(agent, updated, 2));
-      await state.operations.append({
-        kind: "agent_revision",
-        action: "reconcile",
-        namespaceId: namespace.id,
-        resourceId: second.id,
-        actorId: "principal-source-state",
-      });
-      await state.agents.compareAndSetActiveRevision(namespace.id, agent.id, first.id, second.id);
-      assert.equal(
-        await state.credentialSources.findBlockingReference(namespace.id, source.id),
-        "reference",
-      );
-      return second;
+      await replaceModel(state, embedded, 2);
     });
-    // A superseded R2 can succeed without retiring R1. Publish R3 while its own retirement
-    // is still pending; R2's success must not let the Source disappear.
-    const third = await store.transact(async (state) => {
-      const configuration = await state.configurations.findConfiguration(
-        namespace.id,
-        agent.configurationId,
-      );
-      assert.ok(configuration);
-      const third = await state.revisions.createRevision(revisionFor(agent, configuration, 3));
-      await state.operations.append({
-        kind: "agent_revision",
-        action: "reconcile",
-        namespaceId: namespace.id,
-        resourceId: third.id,
-        actorId: "principal-source-state",
-      });
-      await state.agents.compareAndSetActiveRevision(namespace.id, agent.id, second.id, third.id);
-      return third;
-    });
-    await completeRevisionWork(pool, second.id, "REVISION_SUPERSEDED");
+    const second = await claimAndPublish(first.revisionId);
     await store.transact(async (state) => {
-      assert.equal(
-        await state.credentialSources.findBlockingReference(namespace.id, source.id),
-        "reference",
-      );
+      for (const source of [gateway, codex]) {
+        assert.equal(
+          await state.credentialSources.findBlockingReference(namespace.id, source.id),
+          "reference",
+          source.name,
+        );
+      }
+      await replaceModel(state, replacement, 3);
     });
-    // Activation success is recorded after retirement. This proves the adapter predicate,
-    // not physical Kubernetes cleanup.
-    await completeRevisionWork(pool, third.id, "REVISION_ACTIVATED");
+
+    // Superseded success does not confirm retirement of either predecessor's copy.
+    await queue.complete(second, { code: "REVISION_SUPERSEDED" });
+    const third = await claimAndPublish(second.revisionId);
+    const retired = [gateway, codex, embedded];
     await store.transact(async (state) => {
-      assert.equal(
-        await state.credentialSources.findBlockingReference(namespace.id, source.id),
-        undefined,
-      );
-      assert.equal(
-        await state.credentialSources.deleteCredentialSource(namespace.id, source.id),
-        true,
-      );
+      for (const source of retired) {
+        await assert.rejects(
+          state.credentialSources.deleteCredentialSource(namespace.id, source.id),
+          { name: "ScopeViolationError" },
+          source.name,
+        );
+      }
+    });
+
+    // State releases the references on activation. The Worker records it after Compute cleanup.
+    await queue.complete(third, { code: "REVISION_ACTIVATED" });
+    await store.transact(async (state) => {
+      for (const source of retired) {
+        assert.equal(
+          await state.credentialSources.deleteCredentialSource(namespace.id, source.id),
+          true,
+        );
+      }
     });
   },
 );
@@ -448,19 +494,13 @@ test(
   "PostgreSQL provisioning plans retain their Gateway Source until cancellation",
   requiresPostgres,
   async (context) => {
-    const [
-      { Pool },
-      { PostgresPlatformState },
-      { parseProvisioningPlan },
-      { PostgresWorkQueue },
-      { createHarnessConfiguration },
-    ] = await Promise.all([
-      import("pg"),
-      import("../../packages/occ/src/state/postgres-state.ts"),
-      import("../../packages/occ/src/agent-provisioning.ts"),
-      import("../../packages/occ/src/index.ts"),
-      import("../helpers/harness-configuration.ts"),
-    ]);
+    const [{ Pool }, { PostgresPlatformState }, { parseProvisioningPlan }, { PostgresWorkQueue }] =
+      await Promise.all([
+        import("pg"),
+        import("../../packages/occ/src/state/postgres-state.ts"),
+        import("../../packages/occ/src/agent-provisioning.ts"),
+        import("../../packages/occ/src/index.ts"),
+      ]);
     const pool = new Pool({ connectionString: databaseUrl });
     context.after(() => pool.end());
     const store = new PostgresPlatformState(pool);

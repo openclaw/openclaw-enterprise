@@ -3459,6 +3459,8 @@ function repositories(
           if (
             candidate.id !== active.id &&
             (candidate.networkProxy?.credentialSourceId === credentialSourceId ||
+              startupModelSourceAuth(candidate.harness, candidate.harnessAuth)?.sourceId ===
+                credentialSourceId ||
               secretBindingsReference(candidate.secretBindings, namespaceId, credentialSourceId))
           ) {
             predecessorReferenced = true;

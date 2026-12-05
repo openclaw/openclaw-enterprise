@@ -466,6 +466,7 @@ test("a rejected credential's record stops alerting once the Agent binds another
   const detached = await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
     harnessAuth: null,
+    credentialSources: [],
   });
   assert.equal(detached.harnessAuth, null);
   await refreshDeploymentWithBinding(null);

@@ -288,6 +288,7 @@ export async function createRepositoryLaunchFixture(
     defaultPresets: [defaultCodexPreset],
     backends: [...backendFixtures, repositoryBackendFixture],
     repositoryCredentials: true,
+    modelSources: true,
     // This fixture selects a plain Dedicated receiver with no Sandbox or Proxy.
     dedicatedModelDelivery: () => "direct",
   });

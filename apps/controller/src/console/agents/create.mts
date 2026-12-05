@@ -131,7 +131,6 @@ type CreateRequest = (
   options?: RequestOptions & { revalidate?: false; rereadOnResume?: true; readOnly?: true },
 ) => Promise<unknown>;
 type Repositories = ReturnType<typeof createRepositoryFields>;
-type RegisteredCredential = { id: string };
 type SavedAgent = Pick<Agent, "id" | "name" | "configurationId">;
 type SavedConfiguration = Pick<Configuration, "id" | "secretBindings">;
 
@@ -222,7 +221,7 @@ export interface CreateAgentDraft {
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
   directCredentialSources?: DirectCredentialSourceRowDraft[];
-  savedCredentialSource: RegisteredCredential | undefined;
+  savedCredentialSource: CredentialSourceReference | undefined;
   savedConfiguration: SavedConfiguration | undefined;
   // The Preset chooser's selection and variables, applied or not.
   presetChoice?: PresetDraft | undefined;
@@ -430,7 +429,7 @@ function createdStaticSource(
   namespaceId: string,
   name: string,
   preset: "openai" | "codex-pat" | undefined,
-): RegisteredCredential {
+): CredentialSourceReference {
   const source = responseFields(value);
   const config = responseFields(source.config);
   if (
@@ -445,7 +444,7 @@ function createdStaticSource(
   ) {
     throw new Error("The response did not confirm the requested ready Credential Source.");
   }
-  return { id: source.id };
+  return { kind: "credential_source", namespaceId, id: source.id };
 }
 
 function createClientRequestId() {
@@ -3034,8 +3033,7 @@ function renderAgentForm(
   const oauthDeliveryUnavailable = () =>
     !modelCredentialPolicy(mode.value, dedicatedModelDelivery(), "oauth").available;
   const usesNewStaticSource = () =>
-    savedCredentialSource !== undefined ||
-    (!binding && authMethod.value !== "device_login" && modelSourcePicker.creating);
+    !binding && authMethod.value !== "device_login" && modelSourcePicker.creating;
   const usesExistingModelSource = () => usesModelSourcePicker() && !modelSourcePicker.creating;
   const hasUnrelatedCredentialSources = () => {
     const modelSourceId =
@@ -3736,12 +3734,12 @@ function renderAgentForm(
     });
   }
 
-  function modelSourceEnrollmentPreset(): "openai" | "codex-pat" | undefined {
+  function modelSourceEnrollment() {
     const delivery = dedicatedModelDelivery();
     if (mode.value === "dedicated" && delivery === undefined) {
-      throw new Error(
-        "The Installation's model credential delivery could not be checked. Retry after its capabilities are available.",
-      );
+      feedback.textContent =
+        "The Installation's model credential delivery could not be checked. Retry after its capabilities are available.";
+      return null;
     }
     const policy = modelCredentialPolicy(
       mode.value,
@@ -3749,11 +3747,11 @@ function renderAgentForm(
       authMethod.value === "codex_pat" ? "codex_pat" : "api_key",
     );
     if (!policy.available) {
-      throw new Error(
-        "This model delivery profile does not support the selected credential method.",
-      );
+      feedback.textContent =
+        "This model delivery profile does not support the selected credential method.";
+      return null;
     }
-    return policy.preset;
+    return policy;
   }
 
   async function enrollModelSource(agentName: string, preset: "openai" | "codex-pat" | undefined) {
@@ -3770,6 +3768,7 @@ function renderAgentForm(
     });
     apiKey.value = "";
     savedCredentialSource = createdStaticSource(response, namespaceId, sourceName, preset);
+    modelSourcePicker.setCurrent(savedCredentialSource);
     return savedCredentialSource;
   }
   async function savePatSource() {
@@ -3794,9 +3793,13 @@ function renderAgentForm(
         executionMode: mode.value,
         harnessAuth: { method: "codex_pat" },
       });
-      const preset = modelSourceEnrollmentPreset();
+      const enrollment = modelSourceEnrollment();
+      if (!enrollment) {
+        focusFeedbackLine(feedback);
+        return;
+      }
       enrollmentStarted = true;
-      await enrollModelSource(name.value.trim(), preset);
+      await enrollModelSource(name.value.trim(), enrollment.preset);
       if (context.isCurrent()) {
         showSavedStatus();
       }
@@ -4486,10 +4489,15 @@ function renderAgentForm(
       if (savedCredentialSource) {
         harnessAuth = { method: "credential_source", sourceId: savedCredentialSource.id };
       } else if (usesNewStaticSource()) {
-        const preset = modelSourceEnrollmentPreset();
+        const enrollment = modelSourceEnrollment();
+        if (!enrollment) {
+          focusFeedbackLine(feedback);
+          keepDraftAfterRefusal();
+          return;
+        }
         mutationStarted = true;
         creatingSource = true;
-        const source = await enrollModelSource(body.name, preset);
+        const source = await enrollModelSource(body.name, enrollment.preset);
         creatingSource = false;
         if (!context.isCurrent()) {
           return;

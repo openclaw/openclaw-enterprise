@@ -2644,7 +2644,15 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   // Returning to the draft restores or remounts it; wait for the live form's reads.
   await waitForCreateFormReads(page);
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "Edited name");
-  assert.deepEqual(nonAuthWriteRequests(requests), [], "navigation must not save the local draft");
+  // Restoring the draft can repeat Plugin discovery, a read that sends its filters by POST.
+  const discovery = `/namespaces/${namespace.id}/agents/plugins`;
+  assert.deepEqual(
+    nonAuthWriteRequests(requests).filter(
+      ({ method, path }) => method !== "POST" || path !== discovery,
+    ),
+    [],
+    "navigation must not save the local draft",
+  );
   // A retained draft revalidates the Preset read on return; saving never reads it again.
   const presetPath = `/namespaces/${namespace.id}/presets/${preset.id}`;
   const presetReads = pathRequests(requests, "GET", presetPath).length;
