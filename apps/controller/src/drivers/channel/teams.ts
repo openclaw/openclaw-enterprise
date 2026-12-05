@@ -40,10 +40,6 @@ const MAX_PAGES = 3;
 const CALLBACK_PATH = "/api/messages";
 // Settings that make the native plugin authenticate without the app password that OCC checks.
 const FEDERATED_SETTINGS = ["certificatePath", "useManagedIdentity", "managedIdentityClientId"];
-// Environment names the native plugin reads when the setting is absent. The bound
-// MSTEAMS_APP_PASSWORD is the only one OCC delivers.
-const NATIVE_ENVIRONMENT =
-  /^MSTEAMS_(?:AUTH_TYPE|APP_ID|TENANT_ID|CERTIFICATE_PATH|USE_MANAGED_IDENTITY|MANAGED_IDENTITY_CLIENT_ID)$/;
 
 /** Teams lookups need the bot's app and tenant and the Entra group UUID of one Team. */
 const TEAMS_DIRECTORY_CONTEXT_SCHEMA: JSONSchema = deepFreeze({
@@ -186,7 +182,9 @@ export class TeamsChannelDriver implements ChannelDriver {
     if (teams?.cloud !== undefined && teams.cloud !== "Public") {
       throw refuse("channels.msteams.cloud", "must be Public");
     }
-    if (teams?.authType !== undefined && teams.authType !== "secret") {
+    // Without this setting the native plugin reads MSTEAMS_AUTH_TYPE from the Gateway's
+    // environment, where a bound credential can select an authentication that OCC does not check.
+    if (teams?.authType !== "secret") {
       throw refuse("channels.msteams.authType", "must be secret");
     }
     for (const key of FEDERATED_SETTINGS) {
@@ -218,16 +216,6 @@ export class TeamsChannelDriver implements ChannelDriver {
     ] as const) {
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(isReference))) {
         throw refuse(`channels.msteams.${setting}`, "must use literal IDs");
-      }
-    }
-    const env = asRecord(configuration.env);
-    for (const [parent, values] of [
-      ["env", env],
-      ["env.vars", asRecord(env?.vars)],
-    ] as const) {
-      const name = Object.keys(values ?? {}).find((key) => NATIVE_ENVIRONMENT.test(key));
-      if (name !== undefined) {
-        throw refuse(`${parent}.${name}`, "must not be set: configure Teams on channels.msteams");
       }
     }
     return CALLBACK_PATH;

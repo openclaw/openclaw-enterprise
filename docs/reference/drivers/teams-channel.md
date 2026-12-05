@@ -114,6 +114,7 @@ Set these fields under `channels.msteams` in the native Gateway Configuration.
 | `appId`       | String               | Required    | The bot's Entra application ID, as a literal GUID.                                             |
 | `tenantId`    | String               | Required    | The Entra tenant ID, as a literal GUID.                                                        |
 | `appPassword` | Credential reference | Required    | An environment reference to `MSTEAMS_APP_PASSWORD`, bound to a ready static Credential Source. |
+| `authType`    | String               | Required    | Use `secret`. The Console writes it.                                                           |
 | `enabled`     | Boolean              | Optional    | Set to `false` to skip Teams. Otherwise the Driver checks the settings.                        |
 
 ## Limits
@@ -130,16 +131,14 @@ admission and preparation:
   set, must be `false`.
 - `cloud`, when set, must be `Public`, and `serviceUrl`, when set, must be on
   `smba.trafficmanager.net`.
-- `authType`, when set, must be `secret`. `certificatePath`,
+- `authType` must be `secret`. Without it the native plugin reads
+  `MSTEAMS_AUTH_TYPE` from the Gateway's environment. `certificatePath`,
   `useManagedIdentity` and `managedIdentityClientId` must not be set, because
   OCC checks only the app password.
 - `appId` and `tenantId` must be literal GUIDs, not `${VAR}` references,
   because the Driver uses them as written.
 - `allowFrom`, `groupAllowFrom` and the Team and channel IDs under `teams` must
   be literal IDs.
-- The Configuration's `env` must not set `MSTEAMS_AUTH_TYPE`, `MSTEAMS_APP_ID`,
-  `MSTEAMS_TENANT_ID` or the federated `MSTEAMS_*` names, which the native
-  plugin reads when a setting is absent.
 
 Kubernetes Compute also requires a Dedicated Agent, Gateway managed mode and a
 `channels` public domain, and refuses an overlapping native hook. See

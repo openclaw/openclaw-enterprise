@@ -468,6 +468,7 @@ export const teams = {
       delete config.sharePointSiteId;
     }
     config.appPassword = PASSWORD_REF;
+    config.authType = "secret";
     config.legacyWebhook = false;
     const teamId = editor.teamId() ?? "";
     const ids = uniqueList(

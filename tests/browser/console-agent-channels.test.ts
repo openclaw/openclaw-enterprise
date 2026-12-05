@@ -223,6 +223,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
             appId: "00000000-0000-4000-8000-000000000000",
             tenantId: "11111111-1111-4111-8111-111111111111",
             appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+            authType: "secret",
             requireMention: true,
           },
         },
@@ -1398,6 +1399,7 @@ for (const [name, access] of [
       appId: teamsDirectoryContext.appId,
       tenantId: teamsDirectoryContext.tenantId,
       appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+      authType: "secret",
       dmPolicy: "allowlist",
       ...access,
     };
@@ -1444,6 +1446,7 @@ test("Teams editor shows channel access inherited from personal access and keeps
     appId: teamsDirectoryContext.appId,
     tenantId: teamsDirectoryContext.tenantId,
     appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
     dmPolicy: "allowlist",
     allowFrom: [teamsUser("1")],
     groupPolicy: "allowlist",
@@ -1594,6 +1597,8 @@ test("Teams editor persists separate personal and channel access with an app pas
   );
   assert.equal(saved.status, 200);
   assert.equal(saved.data.values.channels.msteams.sharePointSiteId, sharePointSiteId);
+  // The Driver refuses Teams without this setting, so the editor writes it for a new bot.
+  assert.equal(saved.data.values.channels.msteams.authType, "secret");
   assert.equal(saved.data.values.channels.msteams.dmPolicy, "allowlist");
   assert.deepEqual(saved.data.values.channels.msteams.allowFrom, [teamsMemberId]);
   assert.equal(saved.data.values.channels.msteams.groupPolicy, "allowlist");
@@ -1864,6 +1869,7 @@ test("Teams conflict recovery preserves concurrent channel and sender revocation
     appId: teamsDirectoryContext.appId,
     tenantId: teamsDirectoryContext.tenantId,
     appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
     dmPolicy: "allowlist",
     allowFrom: [teamsUser("1"), teamsUser("2")],
     groupPolicy: "allowlist",

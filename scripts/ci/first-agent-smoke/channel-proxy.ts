@@ -624,6 +624,7 @@ async function enableTeams(stack: SmokeStack, admission: CodexAdmission) {
     appId: randomUUID(),
     tenantId: randomUUID(),
     appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
     dmPolicy: "disabled",
   };
   await stack.api("PATCH", `${base}/configurations/${admission.configurationId}`, {

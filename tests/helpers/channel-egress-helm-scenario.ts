@@ -1387,6 +1387,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       appId: teams.appId,
       tenantId: teams.tenantId,
       appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+      authType: "secret",
       dmPolicy: "disabled",
       groupPolicy: "disabled",
     };

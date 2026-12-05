@@ -6070,7 +6070,7 @@ test("native channel settings require readable Credential Source bindings", asyn
   });
   const teamsConfiguration = {
     agents: { defaults: { model: "codex/gpt-5" } },
-    channels: { msteams: { enabled: true } },
+    channels: { msteams: { enabled: true, authType: "secret" } },
   };
   assert.doesNotThrow(() =>
     withoutCallback.validateHarnessAuth(
@@ -6103,7 +6103,7 @@ test("native channel settings require readable Credential Source bindings", asyn
     driver.validateHarnessAuth(
       revision.harness,
       revision.harnessAuth,
-      { ...teamsConfiguration, channels: { msteams } },
+      { ...teamsConfiguration, channels: { msteams: { authType: "secret", ...msteams } } },
       secretBindings,
     );
   }
@@ -6124,6 +6124,9 @@ test("native channel settings require readable Credential Source bindings", asyn
     // Federated settings make the native plugin authenticate without the app password that OCC
     // checks, and a service URL selects another cloud's Bot Connector.
     [{ authType: "federated" }, "authType", "must be secret"],
+    // Without the setting the native plugin reads MSTEAMS_AUTH_TYPE from the Gateway's
+    // environment, where a bound credential could select federated authentication.
+    [{ authType: undefined }, "authType", "must be secret"],
     [{ certificatePath: "/tmp/cert.pem" }, "certificatePath", appPasswordOnly],
     [{ useManagedIdentity: true }, "useManagedIdentity", appPasswordOnly],
     [{ managedIdentityClientId: appId }, "managedIdentityClientId", appPasswordOnly],
@@ -6140,22 +6143,14 @@ test("native channel settings require readable Credential Source bindings", asyn
     [{ teams: { team: { channels: ["${CHANNEL}"] } } }, "teams", "must use literal IDs"],
   ]) {
     assert.throws(
-      () => driver.validateConfiguration({ ...teamsConfiguration, channels: { msteams } }),
+      () =>
+        driver.validateConfiguration({
+          ...teamsConfiguration,
+          channels: { msteams: { authType: "secret", ...msteams } },
+        }),
       { message: `Configuration setting channels.msteams.${setting} ${requirement}.` },
     );
   }
-  // The native plugin reads these names when the setting is absent.
-  assert.throws(
-    () =>
-      driver.validateConfiguration({
-        ...teamsConfiguration,
-        env: { MSTEAMS_AUTH_TYPE: "federated" },
-      }),
-    {
-      message:
-        "Configuration setting env.MSTEAMS_AUTH_TYPE must not be set: configure Teams on channels.msteams.",
-    },
-  );
   driver.validateConfiguration({
     ...teamsConfiguration,
     channels: {

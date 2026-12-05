@@ -37,6 +37,7 @@ export async function verifyQaTeamsRejection(
           enabled: true,
           appId: randomUUID(),
           appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+          authType: "secret",
           dmPolicy: "disabled",
           groupPolicy: "disabled",
         },
