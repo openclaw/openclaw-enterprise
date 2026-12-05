@@ -81,7 +81,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	// A shell value wins over env files, so refuse its collision before any tool runs. Without
-	// one, .env or --env-file can still move the port: the rendered check below decides.
+	// one, .env or --env-file can still move the port: the configuration check below decides.
 	if r.env["OPENCLAW_DEV_PORT"] != "" {
 		apiPort, err := positiveSetting(r, "OPENCLAW_DEV_PORT", 3000, 65535)
 		if err != nil {
@@ -102,7 +102,16 @@ func Up(ctx context.Context, opts Options) (result error) {
 	state := &developmentState{Repository: opts.Repository, Version: 3, ComputeDriver: "kubernetes", SandboxDriver: sandboxDriver, ComposeProject: r.setting("OCC_DEVELOPMENT_COMPOSE_PROJECT", "openclaw-enterprise-development-kubernetes"), Cluster: r.setting("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-"+strings.ToLower(rand.Text()[:10])), directory: directory, KeyPath: opts.KeyOutput, KeyOwned: opts.KeyOutput == ""}
 	state.SandboxNetworkPolicies = networkPolicies
 	state.SandboxNetworkPolicyCeiling = ceiling
-	{
+	var external *externalOpenShell
+	if sandboxDriver == "openshell" {
+		var err error
+		external, err = selectExternalOpenShell(r.env, state.ProtectedEgress)
+		if err != nil {
+			return err
+		}
+		state.openShellExternal = external
+	}
+	if external == nil {
 		browserPort, err := positiveSetting(r, "OCC_DEVELOPMENT_BROWSER_PORT", 8443, 65535)
 		if err != nil {
 			return err
@@ -120,6 +129,11 @@ func Up(ctx context.Context, opts Options) (result error) {
 		r.env["OCC_AGENT_NATIVE_ADMIN_ENABLED"] = strconv.FormatBool(sandboxDriver == "openshell")
 		r.env["OCC_DEVELOPMENT_BROWSER_TLS_CERT"] = filepath.Join(directory, "browser-tls.crt")
 		r.env["OCC_DEVELOPMENT_BROWSER_TLS_KEY"] = filepath.Join(directory, "browser-tls.key")
+	} else if r.env["OCC_DEVELOPMENT_BROWSER_PORT"] != "" {
+		// The native-admin browser domain routes through the profile's in-cluster
+		// gateway relay; an external gateway has none, so fail closed here instead
+		// of silently ignoring the selection.
+		return fmt.Errorf("OCC_DEVELOPMENT_BROWSER_PORT requires the profile's in-cluster OpenShell gateway; unset it to use an external gateway")
 	}
 
 	if err := validateClusterName(state.Cluster); err != nil {
@@ -175,6 +189,23 @@ func Up(ctx context.Context, opts Options) (result error) {
 	r.env["OCC_DEVELOPMENT_INSTALLATION_CONFIG"] = filepath.Join(directory, "installation.yaml")
 	r.env["OCC_DEVELOPMENT_KUBECONFIG"] = filepath.Join(directory, "container-kubeconfig")
 	r.env["OCC_DEVELOPMENT_NETWORK_NAME"] = state.ComposeProject + "_development"
+	// The Compose control plane always mounts a client-secret file beside the
+	// kubeconfig; it is empty unless an external OpenShell gateway is selected.
+	// The path must be set before the Compose configuration is configuration below; the
+	// file itself is written once the state directory exists.
+	secret := []byte("")
+	var caBundle []byte
+	if state.openShellExternal != nil {
+		if secret, err = os.ReadFile(state.openShellExternal.clientSecretPath); err != nil {
+			return fmt.Errorf("read the OpenShell OIDC client secret: %w", err)
+		}
+		if state.openShellExternal.caPath != "" {
+			if caBundle, err = os.ReadFile(state.openShellExternal.caPath); err != nil {
+				return fmt.Errorf("read the OpenShell external CA bundle: %w", err)
+			}
+		}
+	}
+	r.env["OCC_DEVELOPMENT_OPENSHELL_CLIENT_SECRET"] = filepath.Join(directory, "openshell-client-secret")
 	configuration, err := r.resolveCompose(ctx, state)
 	if err != nil {
 		return err
@@ -189,10 +220,14 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	if sandboxDriver == "openshell" {
-		if err := addComposeGatewayRouting(configuration, state); err != nil {
-			return err
-		}
-		if err := validateComposeNativeAdmin(configuration, state); err != nil {
+		if state.openShellExternal == nil {
+			if err := addComposeGatewayRouting(configuration, state); err != nil {
+				return err
+			}
+			if err := validateComposeNativeAdmin(configuration, state); err != nil {
+				return err
+			}
+		} else if err := addComposeExternalOpenShell(configuration, state); err != nil {
 			return err
 		}
 	}
@@ -216,17 +251,17 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return fmt.Errorf("invalid analyzed API URL: %w", err)
 	}
 	// Compose files, .env and --env-file can move the published API port; this one binds.
-	renderedAPIPort, err := strconv.Atoi(parsedAPI.Port())
+	configurationAPIPort, err := strconv.Atoi(parsedAPI.Port())
 	if err != nil {
 		return fmt.Errorf("invalid analyzed API URL port: %q", parsedAPI.Port())
 	}
-	if err := checkAPIKubernetesPorts(renderedAPIPort, port); err != nil {
+	if err := checkAPIKubernetesPorts(configurationAPIPort, port); err != nil {
 		return err
 	}
 	if state.BrowserPort != 0 && parsedAPI.Port() == strconv.Itoa(state.BrowserPort) {
 		return fmt.Errorf("browser and controller API ports must differ")
 	}
-	hostPorts := []developmentHostPort{{renderedAPIPort, "OPENCLAW_DEV_PORT"}, {port, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
+	hostPorts := []developmentHostPort{{configurationAPIPort, "OPENCLAW_DEV_PORT"}, {port, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
 	if state.BrowserPort != 0 {
 		hostPorts = append(hostPorts, developmentHostPort{state.BrowserPort, "OCC_DEVELOPMENT_BROWSER_PORT"})
 	}
@@ -240,6 +275,17 @@ func Up(ctx context.Context, opts Options) (result error) {
 	lock, err := lockState(directory)
 	if err != nil {
 		return err
+	}
+	// The controller and worker containers run as a non-root user, so the mounted
+	// secret is readable like the kubeconfig and installation beside it; the state
+	// directory itself is private to this developer.
+	if err := exclusiveWrite(filepath.Join(directory, "openshell-client-secret"), secret, 0644); err != nil {
+		return err
+	}
+	if caBundle != nil {
+		if err := exclusiveWrite(filepath.Join(directory, "openshell-ca.crt"), caBundle, 0644); err != nil {
+			return err
+		}
 	}
 	started, clusterAttempted, clusterCreationFailed, keyWritten := false, false, false, false
 	defer func() {
@@ -396,7 +442,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 					return err
 				}
 			}
-			if sandboxDriver == "openshell" {
+			if sandboxDriver == "openshell" && state.openShellExternal == nil {
 				fmt.Fprintf(r.opts.Out, "Installing the deployment OpenShell gateway in Namespace %s...\n", openShellGatewayNamespace)
 				if err := r.installOpenShellGateway(ctx, state, openShellAssets, openShellGatewayNamespace, time.Duration(timeout)*time.Second); err != nil {
 					return err
@@ -467,7 +513,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	openShellGatewayAddress := ""
-	if sandboxDriver == "openshell" {
+	if sandboxDriver == "openshell" && state.openShellExternal == nil {
 		openShellGatewayAddress, err = r.openShellGatewayAddress(ctx, openShellGatewayNamespace)
 		if err != nil {
 			return err
@@ -588,8 +634,8 @@ func validateComposeArgs(args []string, repository string) error {
 	}
 	return nil
 }
-func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s *developmentState) error {
-	config, ok := rendered.(map[string]any)
+func (r *runner) validateResourceOwnership(ctx context.Context, configuration any, s *developmentState) error {
+	config, ok := configuration.(map[string]any)
 	if !ok {
 		return fmt.Errorf("invalid Compose configuration")
 	}
