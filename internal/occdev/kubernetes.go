@@ -502,6 +502,9 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"port":    8080,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
+		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
+			"id": openShellSandboxID, "implementation": "openshell",
+		}
 		config["backend"] = []any{openShellBackendConfiguration(s)}
 	}
 	data, err := yaml.Marshal(config)

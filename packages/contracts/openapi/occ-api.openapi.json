@@ -17368,6 +17368,10 @@
                                 "additionalProperties": {},
                                 "type": "object"
                               },
+                              "configuredDriverId": {
+                                "description": "Installation selector ID when it differs from the ID saved in Agent revisions.",
+                                "type": "string"
+                              },
                               "driverId": { "type": "string" },
                               "implementation": { "type": "string" },
                               "key": { "type": "string" },
