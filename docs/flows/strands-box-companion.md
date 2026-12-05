@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/7457906f-fb83-4ed5-9b35-8c925a4b45d4"
+updated: "2026-12-05"
+last_updated_session: "authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615"
 ---
 
 # Run the Strands Box companion
@@ -141,7 +141,12 @@ shutdown to a running Box. Dedicated keys remain startup snapshots.
 ### Managed Source startup
 
 In [staged mode](../reference/drivers/strands-box.md#use-a-managed-model-source),
-the [Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
+the operator selects the Proxy with the configured Sandbox ID.
+[OCC](../../apps/controller/src/composition/installation-config.ts) registers
+the pair under a separate ID for managed stock delivery. The revision records
+that registration. TokenService checks it again before renewal.
+
+The [Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
 uses the admitted network policy for connections. For each Source, only its
 injection rules allow Box to replace the placeholder. The operator must allow
 the destination in the Installation and approve the Agent and model Source.
@@ -274,6 +279,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-05 08:36: Distinguish the configured Proxy ID from the registration used for renewal. (authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615 - 9bc88c9172fac23fa0e510af0e1e19fa09a81f99)
 - 2026-12-04 22:55: Explain the Worker grant check before a new release (authoring-run/7457906f-fb83-4ed5-9b35-8c925a4b45d4 - 7e6ed508584ca2770dc41a7140da2be97c692bbd)
 
 [Earlier entries](strands-box-companion/history.md)

@@ -309,9 +309,17 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       })),
     });
     controller.installDriver(registration, ["sandbox", "credential_proxy"]);
+    const grant = driver.agentModelGrant;
+    assert.ok(grant);
     await installTokenServiceDriver(
       controller,
-      { ...runtime, credentialDeliveryRegistration: registration },
+      {
+        ...runtime,
+        nativeCredentialDelivery: { kind: "strands-box", sandbox: driver, proxy, grant },
+        sandboxDriver: driver,
+        sandboxRegistration: registration,
+        credentialDeliveryRegistration: registration,
+      },
       store,
     );
     assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
@@ -3273,9 +3281,22 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     ["iam"],
   );
   controller.installDriver(registration, ["sandbox", "credential_proxy"]);
+  const grant = grantDriver.agentModelGrant;
+  assert.ok(grant);
   await installTokenServiceDriver(
     controller,
-    { ...runtime, credentialDeliveryRegistration: registration },
+    {
+      ...runtime,
+      nativeCredentialDelivery: {
+        kind: "strands-box",
+        sandbox: grantDriver,
+        proxy: grantProxy,
+        grant,
+      },
+      sandboxDriver: grantDriver,
+      sandboxRegistration: registration,
+      credentialDeliveryRegistration: registration,
+    },
     store,
   );
   const [authorize] = renewalBinding.mock.calls[0]!.arguments;

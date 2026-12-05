@@ -3897,6 +3897,7 @@ Inspect selected Driver accepted startup values and configuration schemas
 | `data.configurations[].binding` | `"installation-startup" or "sandbox-policy"` | Yes | — |
 | `data.configurations[].capability` | `string` | Yes | — |
 | `data.configurations[].configurationSchema` | `object<string, any>` | Yes | — |
+| `data.configurations[].configuredDriverId` | `string` | No | Installation selector ID when it differs from the ID saved in Agent revisions. |
 | `data.configurations[].driverId` | `string` | Yes | — |
 | `data.configurations[].implementation` | `string` | Yes | — |
 | `data.configurations[].key` | `string` | Yes | — |

@@ -39,7 +39,11 @@ assert.equal(
   "Load exactly one approved codex-plugin-artifacts rule before editing the Installation.",
 );
 assert.equal(process.argv.length, 2);
-assert.ok(!drivers.credential_proxy, "Use the default Gateway profile for this quickstart.");
+assert.deepEqual(
+  drivers.credential_proxy,
+  { id: sandbox.id, implementation: "openshell" },
+  "Use the default OpenShell Sandbox and Credential Proxy pair for this quickstart.",
+);
 
 // Remove only the generated rule that bypasses inspection for GitHub Git.
 const sourceControl = networkPolicies.find((rule) => rule.name === "source-control");

@@ -177,9 +177,10 @@ access, block deployments and keep the RuntimeClass exemption off.
 [Install](../../guides/deploy/production-installation.md) with the stock settings
 below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
 that differs from the control-plane namespace. Never create or adopt it.
-Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
+Start in dedicated-key mode. Omit `drivers.credential_proxy`, `agentGrants`, the GitHub Backend,
 `repository` and its ceiling. Allow only `api.openai.com:443`.
-For managed Sources, select the `occ` TokenService now.
+For managed Sources, select the `occ` TokenService now and follow the
+[managed Source setup](#use-a-managed-model-source).
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
@@ -213,8 +214,6 @@ drivers:
               ports: [443]
 ```
 
-Keep `agentGrants` omitted for a dedicated key; add the [saved pair](#use-a-managed-openai-source) for a managed Source.
-
 [Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and retain the original until rollout and API/Worker startup checks pass.
 
 Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; the stock launcher rejects projected service account tokens) and use the OpenAI defaults above for dedicated-key mode.
@@ -230,8 +229,9 @@ Before changing controller or companion versions, [retire running revisions with
 Use an OCE-managed Namespace, `occ` TokenService and matching pinned companion. Before the first grant, keep only `api.openai.com:443` in `policy.network.endpoints`.
 
 1. Enroll the Source. Save a stopped Dedicated Codex draft to get the Agent ID. For a custom Template, use the Agent API. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`.
-2. Grant the deployer and Agent `credential_source:operate`. Configure the endpoint and `kubernetes.stockLauncher.agentGrants` together. Allow only requests **every process in this Agent** may make.
-3. Deploy. For a custom Responses endpoint, supply the matching `harnessOverrides.modelProvider`. Before releasing a held launcher, Box asks the Worker to recheck access. A denial blocks that release. See [managed startup](../../flows/strands-box-companion.md#managed-source-startup).
+2. Grant the deployer and Agent `credential_source:operate` on that Source.
+3. Set [`drivers.credential_proxy`](selection.md#select-a-credential-proxy) to `{ id: strands-box-sandbox, implementation: strands-box }`. In the same Installation change, configure the endpoint and `kubernetes.stockLauncher.agentGrants`. Allow only requests **every process in this Agent** may make.
+4. Deploy. For a custom Responses endpoint, supply the matching `harnessOverrides.modelProvider`. Before releasing a held launcher, Box asks the Worker to recheck access. A denial blocks that release. See [managed startup](../../flows/strands-box-companion.md#managed-source-startup).
 
 Choose the endpoint on port 443.
 

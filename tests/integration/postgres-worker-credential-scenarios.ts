@@ -79,6 +79,9 @@ export async function gatewaySourceWorkerFixture(
   const installation = paired ?? createInstallationDriverConfiguration();
   installation.drivers.compute.id = fixture.compute.id;
   if (paired) {
+    Object.assign(paired.drivers, {
+      credential_proxy: { id: paired.drivers.sandbox.id, implementation: "openshell" },
+    });
     if (options.paired === "openshell") {
       const backend = openShellSourceBackend(
         paired.drivers.sandbox.id,
@@ -139,7 +142,7 @@ export async function gatewaySourceWorkerFixture(
   };
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
     ...(paired && {
       nativeWorkerSupport: "custom-image",

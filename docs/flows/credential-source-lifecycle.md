@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da
+updated: 2026-12-05
+last_updated_session: authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615
 ---
 
 # Credential source lifecycle flow
@@ -230,7 +230,7 @@ A caller enrolls the PAT as a static `codex-pat` preset Source under ordinary So
 
 ## Debugging and Verification
 
-The [OpenShell integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks admission, Stop, pending withdrawal, confirmed detach and later maintenance through Fastify and PostgreSQL with controlled transports. The [Box integration](../../tests/integration/postgres-staged-github-source-admission.test.ts) checks repository downgrades, pending withdrawals and refusal auditing. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) checks PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
+The [OpenShell integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks admission, Stop, pending withdrawal, confirmed detach and later maintenance through Fastify and PostgreSQL with controlled transports. For Strands Box, the [model cases](../../tests/integration/postgres-staged-strands-credential-binding.test.ts) cover release and renewal. The [GitHub cases](../../tests/integration/postgres-staged-strands-github-admission.test.ts) check repository downgrades, pending withdrawals and refusal auditing. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) checks PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
 
 For retry failures, audit and `credential.resolution_failed` or `credential.delivery_failed` logs identify Namespace, Source, request and error code without credentials or backend errors.
 
@@ -248,6 +248,7 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-05 08:36: Link the Strands checks in their separate PostgreSQL suites. (authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615 - 9bc88c9172fac23fa0e510af0e1e19fa09a81f99)
 - 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
 - 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 - 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
