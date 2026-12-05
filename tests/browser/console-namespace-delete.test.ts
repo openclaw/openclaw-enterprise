@@ -195,10 +195,8 @@ test("Namespace deletion blockers name real Agent resources and keep cleanup nav
     .getByRole("dialog", { name: "Namespace still contains resources", exact: true })
     .getByRole("button", { name: "View credential sources", exact: true })
     .click();
-  await page
-    .locator(settledView)
-    .getByRole("heading", { name: "Credentials", exact: true })
-    .waitFor();
+  await page.getByRole("heading", { name: "Credentials", exact: true }).waitFor();
+  await page.getByRole("region", { name: "Credential Sources", exact: true }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("namespace"), namespace.id);
 });
 

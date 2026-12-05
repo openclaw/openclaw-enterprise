@@ -191,18 +191,17 @@ test("Create Agent names a provisioning Namespace's status before any start", as
     create,
     (await page.locator("#create-agent-capability-status").textContent())?.trim(),
   );
-  // An Embedded OpenClaw draft still saves (#2867).
+  // Embedded still saves a draft, but enrolling its model Source requires a ready Namespace.
   await view.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await view.getByLabel("Model credential", { exact: true }).selectOption("new");
   await view
     .getByText(
-      "Embedded Agents are saved as drafts. Deploy them from the Agent page after creation.",
+      "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.",
       { exact: true },
     )
     .waitFor();
-  // The status line follows the harness at once; Create Agent also waits for the form's
-  // repository discovery, which can still be loading.
-  await waitForEnabled(create);
-  assert.equal(await create.getAttribute("aria-describedby"), null);
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(await create.getAttribute("aria-describedby"), "create-agent-capability-status");
 });
 
 test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth Preset", async (t) => {

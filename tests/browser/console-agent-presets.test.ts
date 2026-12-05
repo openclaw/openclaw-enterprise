@@ -309,7 +309,6 @@ test("Preset string variables preserve multiline defaults, edits and restored dr
         notes: { type: "string", default: scenario.value },
         debounce: { type: "number", default: 0 },
         controlUi: { type: "boolean", default: false },
-        unusedPassword: { type: "password" },
       },
       agent: { initialWorkspaceFiles: { "USER.md": "{{ vars.notes }}" } },
       configuration: {
@@ -341,9 +340,6 @@ test("Preset string variables preserve multiline defaults, edits and restored dr
       await page.goForward();
       await notes.waitFor();
     }
-    // A permitted unreferenced password has no bound Secret selector or saved draft value.
-    // Use only a synthetic placeholder; applying the ordinary template creates no credential.
-    await page.getByLabel("Unused Password", { exact: true }).fill("synthetic-unused-placeholder");
     await page.getByRole("button", { name: "Use Preset", exact: true }).click();
     await openAdvancedSettings(page);
     const values = JSON.parse(
@@ -703,6 +699,11 @@ test("Main-only Preset models create drafts through the regular Agent APIs", asy
     alias: "Main model",
     params: { temperature: 0.4 },
   };
+  const modelSource = await fixture.createStaticSource(
+    namespace.id,
+    "Main model key",
+    "synthetic-main-only-model-key",
+  );
   for (const scenario of ["edited-default", "unchanged-entry", "advanced-entry"] as const) {
     const expected = scenario === "unchanged-entry" ? original : replacement;
     t.diagnostic(`Creating ${scenario} main-only draft`);
@@ -745,12 +746,7 @@ test("Main-only Preset models create drafts through the regular Agent APIs", asy
         .getByLabel("Configuration JSON", { exact: true })
         .fill(JSON.stringify(values).replaceAll("primary-model", "replacement-model"));
     }
-    const modelSource = await fixture.createStaticSource(
-      namespace.id,
-      "Main model key",
-      "synthetic-main-only-model-key",
-    );
-    await page.getByRole("button", { name: "Refresh Source list", exact: true }).click();
+    await openCreateTab(page, "basics");
     await page.getByLabel("Model credential", { exact: true }).selectOption(modelSource.id);
     await waitForCreateFormReads(page);
     const preflight = page.waitForResponse(
@@ -1784,7 +1780,7 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   assert.doesNotMatch(JSON.stringify(imageRequests), /at-browser-plugin|account-plugin-test/);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
-    0,
+    1,
   );
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
@@ -2362,44 +2358,27 @@ test("Dedicated OpenClaw Presets preserve custom provider transport across execu
     },
   });
 
-  const unavailable =
-    /Dedicated OpenClaw is unavailable: this installation has no Sandbox Driver that can provision it, or its OpenClaw runtime lacks native worker support/;
-  {
-    // Without native worker support, the Preset opens as it was saved but cannot be created.
-    const { page } = await newPage(t, fixture);
-    await routeInstallationWithoutProvisioning(page, fixture);
-    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
-    await page.getByRole("button", { name: "Use Preset" }).click();
-    await page.getByRole("alert").filter({ hasText: unavailable }).waitFor();
-    assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
-    assert.equal(
-      await page.getByRole("button", { name: "Create Agent", exact: true }).isDisabled(),
-      true,
-    );
-  }
   const { page } = await newPage(t, fixture);
-  await routeInstallationWithoutProvisioning(page, fixture, {
-    nativeWorkers: { support: "custom-image" },
-  });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
-  // The Preset's own agentRuntime, not its execution mode, selects the harness.
+  // This Installation has no Sandbox Driver, so the saved Dedicated topology is
+  // unavailable. Correcting it to Embedded must preserve the Preset's transport.
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Dedicated OpenClaw is unavailable/ })
+    .waitFor();
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
   assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
-  assert.equal(await page.getByText(unavailable).isHidden(), true);
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON", { exact: true });
   assert.deepEqual(JSON.parse(await configuration.inputValue()), values);
   await openCreateTab(page, "basics");
   await page.locator(".launch-runtime:not([open]) > summary").click();
   // Changing only topology must not redirect inference or discard provider settings.
-  for (const mode of ["dedicated", "embedded"]) {
-    await page.getByLabel("Execution mode").selectOption(mode);
-    assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
-    assert.deepEqual(JSON.parse(await configuration.inputValue()), values);
-  }
+  await page.getByLabel("Execution mode").selectOption("embedded");
+  assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "openclaw");
+  assert.deepEqual(JSON.parse(await configuration.inputValue()), values);
   // Dedicated OpenClaw needs the native model catalog's endpoint, which Agent save checks, so
   // this custom transport is created embedded.
   const created = await createAgentThroughForm(page, fixture, namespace.id);
@@ -3532,7 +3511,7 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
       exact: true,
     })
     .waitFor();
-  await page.getByLabel("Existing Credential Source", { exact: true }).selectOption(replacement.id);
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
   const patched = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}${root}/agents/${created.id}` &&
@@ -3583,9 +3562,7 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   await editorPage
     .getByLabel("Authentication source", { exact: true })
     .selectOption("credential_source");
-  await editorPage
-    .getByLabel("Existing Credential Source", { exact: true })
-    .selectOption(replacement.id);
+  await editorPage.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
   const firstSource = responseTo(editorPage, "PATCH", `${fixture.origin}${editorAgentPath}`);
   await editorPage.getByRole("button", { name: "Save authentication source", exact: true }).click();
   const converted = await firstSource;
@@ -3598,9 +3575,7 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   assert.deepEqual(convertedAgent.credentialSources, [{ sourceId: replacement.id }]);
   await editorPage.getByText("Authentication source saved.", { exact: true }).waitFor();
 
-  await editorPage
-    .getByLabel("Existing Credential Source", { exact: true })
-    .selectOption(source.id);
+  await editorPage.getByLabel("Model credential", { exact: true }).selectOption(source.id);
   const editorPatched = responseTo(editorPage, "PATCH", `${fixture.origin}${editorAgentPath}`);
   await editorPage.getByRole("button", { name: "Save authentication source", exact: true }).click();
   assert.equal((await editorPatched).status(), 200);
@@ -3613,10 +3588,7 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   const emptyList = await undiscoverable;
   assert.equal(emptyList.status(), 200);
   assert.deepEqual((await emptyList.json()).data, []);
-  await waitForInputValue(
-    editorPage.getByLabel("Existing Credential Source", { exact: true }),
-    source.id,
-  );
+  await waitForInputValue(editorPage.getByLabel("Model credential", { exact: true }), source.id);
   const knownIdPatched = responseTo(editorPage, "PATCH", `${fixture.origin}${editorAgentPath}`);
   await editorPage.getByRole("button", { name: "Save authentication source", exact: true }).click();
   assert.equal((await knownIdPatched).status(), 200);

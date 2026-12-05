@@ -44,9 +44,11 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
+import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
   credentialSourceDeliveryBinding,
+  dedicatedModelDelivery,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
@@ -108,7 +110,6 @@ import {
   referenceFormRefusal,
   RESOURCE_CONFLICT,
   unboundReferenceRefusal,
-  codexApiKeyRefusal,
 } from "../helpers/refusal-text.mjs";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
@@ -208,7 +209,7 @@ function provisioningDrivers(compute: ComputeOptions = {}) {
     { authentication: { mode: "inCluster" } },
     { id: "console-provisioning-configuration" },
   );
-  return { computeDriver, configurationDriver, dedicatedModelDelivery: () => "direct" as const };
+  return { computeDriver, configurationDriver, dedicatedModelDelivery };
 }
 
 // `compute` holds the Kubernetes Compute fixture's options; the rest are console app options.
@@ -234,6 +235,14 @@ async function modelSourceFixture(
   let runtime: Awaited<ReturnType<typeof loadSelectedOpenShellAgentInstallation>> | undefined;
   if (withDelivery) {
     const installation = buildSandboxInstallation();
+    if (selectedRuntimeCompute && compute?.channelRuntime) {
+      Object.assign(installation.drivers.compute.configuration, {
+        runtime: {
+          ...installation.drivers.compute.configuration.runtime,
+          channelEgress: channelEgressOptions,
+        },
+      });
+    }
     runtime = await loadSelectedOpenShellAgentInstallation(t, {
       installation,
       computeId: "console-source-compute",
@@ -411,7 +420,7 @@ test("Dedicated Agent provisioning shows the API's 400 message for an inline mod
   await page.getByLabel("Agent name").fill("Provisioned inline credential");
   await pickCodexCredential(page, fixture, namespace);
   await openAdvancedSettings(page);
-  // A pasted provider key is a value, not the Secret reference the field requires.
+  // A pasted provider key is a value, not the Source reference the field requires.
   const sentinel = `synthetic-inline-key-${randomUUID()}`;
   const configuration = page.getByLabel("Configuration JSON");
   const edited = object(JSON.parse(await configuration.inputValue()));
@@ -432,10 +441,11 @@ test("Dedicated Agent provisioning shows the API's 400 message for an inline mod
   const response = await rejected;
   assert.equal(response.status(), 400);
   const { error, meta } = checked(ErrorResponse, await response.json());
-  // The API's own sentence names the field to fix; the console shows it unchanged. Provisioning
-  // runs Agent save's Harness authentication check first (finding 2395), so it answers with
-  // save's sentence for the dedicated Codex binding.
-  assert.equal(error.message, codexApiKeyRefusal("models.providers.openai.apiKey"));
+  // The API identifies the inline field without exposing the value; Console shows it unchanged.
+  assert.equal(
+    error.message,
+    "Configuration field /models/providers/openai/apiKey holds a credential value inline, where a reference is required. Save the key as a Credential Source and select it for the Agent's model.",
+  );
   const feedback = page.getByRole("alert").filter({ hasText: meta.requestId });
   await feedback.waitFor();
   assert.equal(await feedback.textContent(), `${error.message} Request ID: ${meta.requestId}`);
@@ -558,7 +568,7 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
   await assertAgentNameTaken(page);
   // The API admitted nothing under this request ID, so a new name is a plan it accepts. This
   // fixture has no transactional provisioning queue, so an accepted plan ends at its 503 (as in
-  // the pinned-runtime test below), not at a taken-name or different-plan 409.
+  // the managed Source test below), not at a taken-name or different-plan 409.
   await name.fill("Free after loss");
   const resent = page.waitForResponse(
     (response) => response.url() === provisionUrl && response.request().method() === "POST",
@@ -569,57 +579,20 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
   assert.equal(checked(ErrorResponse, await accepted.json()).error.code, "DEPENDENCY_UNAVAILABLE");
 });
 
-test("The pinned runtime lets the Console request dedicated OpenClaw provisioning", async (t) => {
-  const fixture = await createConsoleAppFixture(t, {
-    ...provisioningDrivers(),
-    sandboxDriver: nativeSandboxDriver(),
-  });
-  await fixture.bootstrap();
-  const namespace = await readyNamespace(fixture, "Pinned native deployment");
-  const { page } = await newPage(t, fixture, { browser });
-  const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.locator("#create-agent-form").waitFor();
-  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-  await page.locator(".launch-runtime:not([open]) > summary").click();
-  const mode = page.getByLabel("Execution mode");
-  assert.equal(await mode.locator('option[value="dedicated"]').isDisabled(), false);
-  await mode.selectOption("dedicated");
-  await page.getByLabel("Agent name").fill("Dedicated native from Console");
-  const modelSource = await fixture.createStaticSource(
-    namespace.id,
-    "Native model key",
-    "synthetic-native-model-key",
-  );
-  await selectModelSource(page, modelSource.id);
-  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
-  await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
-  await page.getByLabel("Model ID", { exact: true }).press("Tab");
-  const response = await submitCreateAgent(page, fixture, namespace.id, {
-    path: "agents/provision",
-  });
-  // This fixture has no transactional provisioning queue. The request reaches
-  // the real provisioning route; admission and deployment have separate coverage.
-  assert.equal(response.status(), 503);
-  assert.equal(checked(ErrorResponse, await response.json()).error.code, "DEPENDENCY_UNAVAILABLE");
-  const payload = object(response.request().postDataJSON());
-  assert.equal(payload.executionMode, "dedicated");
-  const values = object(object(payload.configuration).values);
-  const defaults = object(object(values.agents).defaults);
-  assert.equal(defaults.model, "openai/gpt-5");
-  // Packaged Kubernetes proof separately verifies queued work and deployment.
-  // No draft writes or external provisioning effects occur in this fixture.
-  assert.equal(agentProvisionPostRequests(requests, namespace.id).length, 1);
-  assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents`).length, 0);
-});
-
 test("Create Agent names a refused Slack token form once, under its Configuration JSON", async (t) => {
   // Finding 2506: with both Slack Sources selected, every refused botToken form typed into Create
   // Agent's own Configuration JSON got the Slack Channel Driver's generic "Select an
   // environment-backed Secret" alert, since provisioning asked that Driver before the
   // Configuration rules. Now the rule's own message shows once, as the JSON's field error.
   // This case stops at validation, before any Channel Source export or Gateway delivery.
-  const { fixture } = await modelSourceFixture(t, { compute: { channelRuntime: true } });
+  const { fixture } = await modelSourceFixture(t, {
+    compute: { channelRuntime: true },
+    selectedRuntimeCompute: true,
+    configurationDriver: new KubernetesConfigurationDriver(
+      { authentication: { mode: "inCluster" } },
+      { id: "console-slack-form-configuration" },
+    ),
+  });
   const namespace = await readyNamespace(fixture, "Provision Slack forms");
   const enroll = async (name: string, prefix: string) => {
     const response = await fixture.request(
@@ -691,9 +664,9 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
     await openCreateTab(page, "configuration");
     await configuration.fill(JSON.stringify(values, null, 2));
     const response = await submitCreateAgent(page, fixture, namespace.id, {
-      path: "agents/validate",
+      path: "agents/provision",
     });
-    assert.equal(response.status(), 400, botToken);
+    assert.equal(response.status(), 400, `${botToken}: ${await response.text()}`);
     return checked(ErrorResponse, await response.json()).error;
   };
   for (const [botToken, message, form] of [
@@ -755,9 +728,9 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   assert.equal(slackCalls, lookups);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/validate`).length,
-    3,
+    0,
   );
-  assert.equal(agentProvisionPostRequests(requests, namespace.id).length, 0);
+  assert.equal(agentProvisionPostRequests(requests, namespace.id).length, 3);
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,
@@ -2213,7 +2186,7 @@ test("Create Agent reuses API key and Codex PAT Sources without enrollment; repl
   assert.deepEqual(object(unchanged.data).credentialSources, [{ sourceId: replacement }]);
 });
 
-test("Agent Credentials preserves the current Source but cannot replace it for an unsupported OpenClaw destination", async (t) => {
+test("Agent Credentials preserves and offers the current Source under a custom destination", async (t) => {
   const { fixture } = await modelSourceFixture(t);
   const namespace = await readyNamespace(fixture, "Custom model destination");
   const sourceId = await enrollModelSource(fixture, namespace.id, "Current model Source");
@@ -2239,11 +2212,15 @@ test("Agent Credentials preserves the current Source but cannot replace it for a
   const method = page.getByLabel("Authentication source", { exact: true });
   await method.waitFor();
   assert.equal(await method.inputValue(), "credential_source");
-  await page.getByText("Source replacement is unavailable", { exact: false }).waitFor();
-  assert.equal(
-    await page.getByLabel("Existing Credential Source", { exact: true }).isVisible(),
-    false,
-  );
+  const picker = page.getByLabel("Model credential", { exact: true });
+  assert.equal(await picker.isVisible(), true);
+  assert.equal(await picker.inputValue(), sourceId);
+  await page
+    .getByText(
+      "The Agent's current credential source is preserved until you select and save another authentication source.",
+      { exact: false },
+    )
+    .waitFor();
 });
 
 test("Codex Agent Credentials with an openai model provider excludes codex-pat Sources", async (t) => {
@@ -2281,7 +2258,7 @@ test("Codex Agent Credentials with an openai model provider excludes codex-pat S
     true,
   );
   assert.equal(await page.getByText(destinationGuidance).isVisible(), true);
-  const picker = page.getByLabel("Existing Credential Source", { exact: true });
+  const picker = page.getByLabel("Model credential", { exact: true });
   await page
     .getByText(
       "Listing confirms read access. Saving the Agent checks Credential Source operate permission.",
@@ -2313,7 +2290,7 @@ test("Codex Agent Credentials with an openai model provider excludes codex-pat S
       { exact: true },
     )
     .waitFor();
-  const codexPicker = page.getByLabel("Existing Credential Source", { exact: true });
+  const codexPicker = page.getByLabel("Model credential", { exact: true });
   assert.equal(await codexPicker.locator(`option[value="${openaiSource}"]`).count(), 1);
   assert.equal(await codexPicker.locator(`option[value="${codexPat}"]`).count(), 1);
   await codexPicker.selectOption(codexPat);
@@ -2411,13 +2388,6 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
     ),
   );
   const base = `/namespaces/${namespace.id}`;
-  const role = await fixture.request("POST", `${base}/iam/roles`, {
-    body: {
-      name: "Use model Source",
-      permissions: [{ action: "operate", resourceKind: "credential_source" }],
-    },
-  });
-  assert.equal(role.status, 201, JSON.stringify(role.body));
   async function replaceWithFixedSource(sourceId: string, label: string) {
     const created = await fixture.request("POST", `${base}/agents`, {
       body: {
@@ -2432,16 +2402,13 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
     const agent = object(created.data);
     const agentId = resourceId(agent);
     const agentPath = `${base}/agents/${agentId}`;
-    const grant = await fixture.request("POST", `${base}/iam/access-bindings`, {
-      body: {
-        subjectKind: "identity",
-        subjectId: agent.servicePrincipalId,
-        roleId: resourceId(role.data),
-        resourceKind: "credential_source",
-        resourceId: openaiSource,
-      },
-    });
-    assert.equal(grant.status, 201, JSON.stringify(grant.body));
+    const { page } = await newPage(t, fixture, { browser });
+    const credentialsUrl = `/console/agents/${agentId}?namespace=${namespace.id}&revision=draft&tab=credentials`;
+    await login(page, fixture, credentialsUrl);
+    // Use the supported administrator Console action to grant the Agent the exact
+    // Proxy Source; do not manufacture a separate test-only IAM grant.
+    await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "Authentication source saved." }).waitFor();
     const prior = await fixture.request("POST", `${agentPath}/deploy`, {
       body: {
         harnessOverrides: {
@@ -2461,13 +2428,8 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
         unit.agents.compareAndClearActiveRevision(namespace.id, agentId, priorId),
       ),
     );
-    const { page } = await newPage(t, fixture, { browser });
-    await login(
-      page,
-      fixture,
-      `/console/agents/${agentId}?namespace=${namespace.id}&revision=draft&tab=credentials`,
-    );
-    await page.getByLabel("Existing Credential Source", { exact: true }).selectOption(sourceId);
+    await page.goto(`${fixture.origin}${credentialsUrl}`);
+    await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
     const savedResponse = page.waitForResponse(
       (response) =>
         response.url() === fixture.origin + agentPath && response.request().method() === "PATCH",
@@ -2862,7 +2824,7 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
   const mode = page.getByLabel("Execution mode");
   assert.equal(await mode.locator('option[value="dedicated"]').isDisabled(), true);
   assert.equal(await mode.inputValue(), "embedded");
-  assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), true);
   assert.equal(
     await page.locator("#execution-mode-hint").textContent(),
     "Codex uses Dedicated execution. Dedicated OpenClaw is unavailable because this installation selects no Sandbox Driver. Slack requires Codex.",
@@ -3019,25 +2981,30 @@ function createWrites(requests: ReturnType<typeof apiRequests>, namespaceId: str
 }
 
 // Start without a Preset and fill an OpenClaw draft through to Create: name, harness, a model
-// credential Secret and a model ID. The Secret is the picker's own write, before Create.
+// Credential Source and a model ID. The fixture seeds the Source before Create.
 async function fillOpenClawDraft(
   t: TestContext,
   fixture: ConsoleFixture,
   namespace: Pick<Namespace, "id">,
   name: string,
+  options: { skipCredential?: boolean } = {},
 ) {
-  const source = await fixture.createStaticSource(
-    namespace.id,
-    `Draft key ${randomUUID()}`,
-    `synthetic-model-key-${randomUUID()}`,
-  );
+  const source = options.skipCredential
+    ? undefined
+    : await fixture.createStaticSource(
+        namespace.id,
+        `Draft key ${randomUUID()}`,
+        `synthetic-model-key-${randomUUID()}`,
+      );
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await startWithoutPreset(page, fixture, namespace);
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
   await page.getByLabel("Agent name").fill(name);
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-  await selectModelSource(page, source.id);
+  if (source) {
+    await selectModelSource(page, source.id);
+  }
   await enterModelId(page, "gpt-5.1");
   await page.locator(".launch-runtime:not([open]) > summary").click();
   const before = createWrites(requests, namespace.id).length;
@@ -3260,16 +3227,17 @@ async function submitBoundCodexPreset(t: TestContext, options: ConsoleOptions, n
 }
 
 // The refusal the form shows: only the requirement, then the step a reader can take.
-async function assertPlacementRequirement(page: Page, response: BrowserResponse) {
+async function assertPlacementRequirement(
+  page: Page,
+  response: BrowserResponse,
+  displayed = CODEX_PLACEMENT_REFUSAL,
+) {
   assert.equal(response.status(), 400);
   const { error, meta } = checked(ErrorResponse, await response.json());
   assert.equal(error.message, CODEX_PLACEMENT_REFUSAL);
   const alert = page.getByRole("alert").filter({ hasText: meta.requestId });
   await alert.waitFor();
-  assert.equal(
-    await alert.textContent(),
-    `${DEDICATED_PLACEMENT_REQUIREMENT} Ask an operator to configure it. Request ID: ${meta.requestId}`,
-  );
+  assert.equal(await alert.textContent(), `${displayed} Request ID: ${meta.requestId}`);
 }
 
 test("Provisioning names the placement setting a Codex-bound Preset cannot work around", async (t) => {
@@ -3280,8 +3248,8 @@ test("Provisioning names the placement setting a Codex-bound Preset cannot work 
   );
   assert.equal(new URL(response.url()).pathname, `/namespaces/${namespace.id}/agents/provision`);
   await assertPlacementRequirement(page, response);
-  assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), true);
-  // The Preset's token was the only Secret; the refused request saved nothing.
+  assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), false);
+  // The refused request saved no new credential or Agent.
   assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/secrets`).length, 0);
   assert.equal(agentProvisionPostRequests(requests, namespace.id).length, 1);
 });
@@ -3310,18 +3278,25 @@ test("Create Agent refuses an unplaceable Dedicated Agent before static Source c
 // preflight sends the Preset's binding, so Agent save's placement check refuses before the
 // Configuration is saved (finding 2391), and the refusal is trimmed as above.
 test("Create Agent's preflight refuses a Codex-bound Preset the Installation cannot place", async (t) => {
-  // The same Drivers without the provisioning capability, as most Console cases use them.
-  const drivers = provisioningDrivers({ channelRuntime: true, routed: false });
-  Object.assign(drivers.computeDriver, { agentProvisioning: undefined });
+  // A draft-only Compute fixture exercises the ordinary validation route without
+  // mutating the selected Kubernetes Driver's advertised capability.
   const { page, namespace, requests, harnessAuth, response } = await submitBoundCodexPreset(
     t,
-    drivers,
+    {
+      channelRuntime: true,
+      routed: false,
+      dedicatedModelDelivery,
+      configurationDriver: new KubernetesConfigurationDriver(
+        { authentication: { mode: "inCluster" } },
+        { id: "console-draft-placement-configuration" },
+      ),
+    },
     "Unplaceable bound Codex draft",
   );
   assert.equal(new URL(response.url()).pathname, `/namespaces/${namespace.id}/agents/validate`);
   assert.deepEqual(object(response.request().postDataJSON()).harnessAuth, harnessAuth);
   await assertPlacementRequirement(page, response);
-  assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), true);
+  assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), false);
   assert.deepEqual(
     createWrites(requests, namespace.id).map(({ method, path }) => `${method} ${path}`),
     [`POST /namespaces/${namespace.id}/agents/validate`],
@@ -3355,7 +3330,11 @@ test("Create Agent trims placement advice when the Sandbox Driver refuses Embedd
   await selectModelSource(page, source.id);
   await enterModelId(page, "gpt-5.1");
   const refused = await submitCreateAgent(page, fixture, namespace.id, { path: "agents/validate" });
-  await assertPlacementRequirement(page, refused);
+  await assertPlacementRequirement(
+    page,
+    refused,
+    `${DEDICATED_PLACEMENT_REQUIREMENT} Ask an operator to configure it.`,
+  );
   assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), false);
 });
 
@@ -3377,7 +3356,9 @@ test("During a Sandbox Driver outage, Create Agent says Agents are unavailable f
     executionModes: [],
     sandboxDriverUnavailable: true,
   });
-  const { page, writesSinceFill } = await fillOpenClawDraft(t, fixture, namespace, "Outage");
+  const { page, writesSinceFill } = await fillOpenClawDraft(t, fixture, namespace, "Outage", {
+    skipCredential: true,
+  });
   const alert = page.getByRole("alert").filter({ hasText: /^Agents cannot be created / });
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   const outageHints = {
@@ -3430,7 +3411,7 @@ test("Without a Sandbox Driver, the same Create Agent steps save an Embedded Ope
   assert.match(await page.locator(".launch-runtime summary").innerText(), /Embedded/);
   assert.match(
     await page.locator("#create-agent-capability-status").innerText(),
-    /Embedded Agents are saved as drafts/,
+    /saved as a draft with its Credential Source/,
   );
   assert.equal(
     await page

@@ -64,6 +64,7 @@ import {
   configuredModel,
   credentialSourceOperateDenial,
   createHarnessAuthFields,
+  STARTUP_MODEL_DESTINATION_HINT,
   harnessAuthDescription,
   type ModelDeliveryCapabilities,
 } from "./harness-auth.mjs";
@@ -5189,11 +5190,12 @@ export async function renderAgentDetail(
       });
     }
     const sourceDestinationHint = element("p", { className: "hint", hidden: true });
+    const harnessSettingsField = field({ label: "Harness settings", control: harnessChoice });
     const harnessControls = element(
       "details",
       { className: "card agent-harness-settings" },
       element("summary", {}, "Harness destination"),
-      field({ label: "Harness settings", control: harnessChoice }),
+      harnessSettingsField,
       providerFields,
       sourceDestinationHint,
       element(
@@ -5519,6 +5521,23 @@ export async function renderAgentDetail(
             !context.isCurrent() ||
             generation !== detailsGeneration
           ) {
+            return;
+          }
+          const delivery = permissions.modelDelivery?.dedicatedModelDelivery;
+          if (delivery === "direct" || delivery === "interceptor" || delivery === undefined) {
+            harnessChoice.querySelector('option[value="retain"]')?.remove();
+            const custom = harnessChoice.querySelector<HTMLOptionElement>('option[value="custom"]');
+            if (custom) {
+              custom.disabled = true;
+            }
+            harnessChoice.value = "default";
+            harnessSettingsField.hidden = true;
+            providerFields.hidden = true;
+            sourceDestinationHint.textContent =
+              delivery === undefined
+                ? "Model credential delivery could not be checked. Use the Installation default until it is available."
+                : STARTUP_MODEL_DESTINATION_HINT;
+            sourceDestinationHint.hidden = false;
             return;
           }
           const sourcePath = `/namespaces/${encodeURIComponent(namespaceId)}/credential-sources/${encodeURIComponent(harnessSourceId)}`;

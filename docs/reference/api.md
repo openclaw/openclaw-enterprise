@@ -8911,7 +8911,7 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.configurationUpdate` | `boolean` | Yes | Whether the selected IAM Driver allows update of the Agent's Configuration now, which saving its draft Configuration needs. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.delete` | `boolean` | Yes | Whether the selected IAM Driver allows Agent delete now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.deploy` | `boolean` | Yes | Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
-| `data.modelDelivery` | `object` | No | Current placement hints for an Agent editor. Each Source operation and deployment still requires authorization. |
+| `data.modelDelivery` | `object` | No | Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization. |
 | `data.modelDelivery.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
 | `data.modelDelivery.development` | `true` | No | Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply. |
 | `data.modelDelivery.deviceAuthorization` | `true` | No | — |

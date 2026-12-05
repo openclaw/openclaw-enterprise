@@ -855,18 +855,29 @@ export async function runProvisioningApiCase(
   assert.deepEqual(untouchedClaim.spec, wrongSizeClaim.spec);
   assert.equal(untouchedClaim.metadata.deletionTimestamp, undefined);
 
-  // Compatible configured state still follows ordinary Agent deletion. The
-  // deliberately incompatible claim is left to this fixture's namespace cleanup.
-  const compatibleDeletion = await fixture.request("DELETE", provisionedPath);
-  assert.equal(compatibleDeletion.status, 202, JSON.stringify(compatibleDeletion.body));
-  await waitFor("configured Agent deletion to complete", async () => {
-    const work = await fixture.readWork(`agent:${provisioned.agentId}:reconcile:deleted`);
-    assert.notEqual(work?.state, "failed_permanent", JSON.stringify(work));
-    // Successful deletion removes the Agent and its Work rows atomically.
-    const agent = await fixture.request("GET", provisionedPath);
-    assert.ok([200, 404].includes(agent.status), JSON.stringify(agent.body));
-    return agent.status === 404 ? true : undefined;
-  });
+  // The two failed deletions still hold the model Source. After proving that
+  // Compute preserved both incompatible test claims, remove just those claims
+  // and retry deletion through OCC before retiring the shared Source.
+  await kubectl(
+    "delete",
+    "persistentvolumeclaim",
+    workspaceName,
+    mismatchedClaimName,
+    "--namespace",
+    placement,
+  );
+  for (const agentId of [legacy.data.id, mismatched.data.id, provisioned.agentId]) {
+    const path = `${namespacePath}/agents/${agentId}`;
+    const deletion = await fixture.request("DELETE", path);
+    assert.equal(deletion.status, 202, JSON.stringify(deletion.body));
+    await waitFor(`Agent ${agentId} deletion to complete`, async () => {
+      const work = await fixture.readWork(`agent:${agentId}:reconcile:deleted`);
+      assert.notEqual(work?.state, "failed_permanent", JSON.stringify(work));
+      const agent = await fixture.request("GET", path);
+      assert.ok([200, 404].includes(agent.status), JSON.stringify(agent.body));
+      return agent.status === 404 ? true : undefined;
+    });
+  }
   await waitFor("configured Gateway state claim cleanup", async () =>
     (await missing("persistentvolumeclaim", provisionedClaimName, placement)) ? true : undefined,
   );

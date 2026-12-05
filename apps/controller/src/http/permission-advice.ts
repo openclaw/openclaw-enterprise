@@ -218,7 +218,7 @@ async function getAgentCallerPermissions({
     configurationRead &&
     !("configurationReadError" in agent) &&
     (await callerMayAll([...bindingGrants, ...agentBoundSourceGrants(namespaceId, agent)]));
-  const modelDelivery = update ? controller.modelDeliveryForEditor() : undefined;
+  const modelDelivery = update || deploy ? controller.modelDeliveryForAgent() : undefined;
   return {
     ...(modelDelivery && { modelDelivery }),
     update,

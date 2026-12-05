@@ -2839,15 +2839,15 @@ test("a deployer without update keeps the draft checklist", async (t) => {
     nativeValues("slack", { harnessId: "codex", channels: { slack: SOCKET_SLACK } }),
     { executionMode: "dedicated" },
   );
-  // Read and operate on the model Credential Source, so Deploy waits on the draft (finding D756).
+  // Exact Source operate is sufficient for a known startup binding; discovery read is absent.
   const deployer = await fixture.createNamespaceMember("draft-deployer", namespace.id, [
     ...AGENT_READ,
     ["deploy", "agent"],
-    ["read", "credential_source"],
     ["operate", "credential_source"],
   ]);
   const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
   const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
   const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
   await login(
     page,
@@ -2863,6 +2863,19 @@ test("a deployer without update keeps the draft checklist", async (t) => {
   assert.equal(answer.deploy, true);
   assert.equal(answer.update, false);
   assert.equal(answer.configurationUpdate, false);
+  assert.equal(answer.modelDelivery?.dedicatedModelDelivery, "direct");
+  await page.getByText("Harness destination", { exact: true }).click();
+  await page
+    .getByText(
+      "Startup model credentials use the Installation-configured provider destination. Model provider overrides are unavailable.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await page.getByLabel("Harness settings", { exact: true }).isVisible(), false);
+  assert.equal(
+    requests.some(({ method, path }) => method === "GET" && path.includes("/credential-sources/")),
+    false,
+  );
   await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
   await page.getByRole("heading", { name: "Prepare this version", exact: true }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "Version draft", exact: true }).count(), 0);

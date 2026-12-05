@@ -1129,6 +1129,7 @@ export async function importTenants(
       // Only an empty live Namespace is safe to fill: adopting a populated one would merge
       // the bundle into someone else's Credential Sources and Agents.
       const base = ns(same.id);
+      await requireNoNamespaceSecrets(api, base);
       const populated =
         (await list(api, `${base}/agents`)).length +
         (await list(api, `${base}/credential-sources`)).length;
