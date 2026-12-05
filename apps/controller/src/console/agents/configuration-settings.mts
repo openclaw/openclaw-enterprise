@@ -357,8 +357,8 @@ function matchesEmpty(pattern: string) {
 
 // Whether a control of `kind` can show `value`. Another shape (a group or named entries that
 // are not an object, a list that is not one, text that is a Secret reference or another object,
-// a number or a switch that holds text) is edited as JSON, so the control cannot replace or hide
-// it.
+// text with a line break, a number or a switch that holds text) is edited as JSON, so the
+// control cannot replace, change or hide it.
 function fits(kind: Kind, value: unknown) {
   switch (kind) {
     case "group":
@@ -373,6 +373,14 @@ function fits(kind: Kind, value: unknown) {
       return typeof value === "number";
     case "bool":
       return typeof value === "boolean";
+    case "string":
+    case "secret":
+    case "text":
+      // A text box has one line: it drops the line breaks of the text it is given, and the
+      // first edit would write the text without them.
+      return typeof value === "string"
+        ? !/[\r\n]/.test(value)
+        : typeof value !== "object" || value === null;
     default:
       return typeof value !== "object" || value === null;
   }
@@ -919,7 +927,12 @@ function renderConfigurationSettings(options: ConfigurationSettingsOptions): Con
       order: hintOf(field)?.order ?? Infinity,
       keys: [field.path[0] ?? ""],
       parent: field,
-      fields: () => childFields(field),
+      // A section whose value is not an object shows that value as one row to edit in JSON:
+      // a setting written under it would replace it.
+      fields: () => {
+        const value = current[field.path[0] ?? ""];
+        return value === undefined || fits("group", value) ? childFields(field) : [field];
+      },
     })),
     ...(loose.length
       ? [
