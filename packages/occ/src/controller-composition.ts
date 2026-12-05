@@ -187,8 +187,6 @@ export interface ControllerOptions {
   readonly supportsStagedRepositoryRecipient?: SupportsStagedRepositoryRecipient;
   /** Composition qualifies the selected implementations against the complete deployment policy. */
   readonly supportsCredentialDeployment?: SupportsCredentialDeployment;
-  /** Enforce one Proxy identity for the production Installation and its saved revisions. */
-  readonly pinCredentialProxySelection?: true;
   readonly driverConfigurations?: readonly DriverConfigurationRegistration[];
   readonly stagedRepositoryCeiling?: import("./repository-policy.ts").StagedRepositoryCeiling;
   readonly prepareStagedRepositorySource?: import("./repository-policy.ts").PrepareStagedRepositorySource;
@@ -1060,7 +1058,6 @@ export function createControllerComposition(
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,
     supportsCredentialDeployment: options.supportsCredentialDeployment,
-    pinCredentialProxySelection: options.pinCredentialProxySelection,
     sandboxNetworkPolicyCeiling,
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),

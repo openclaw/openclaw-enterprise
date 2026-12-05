@@ -143,10 +143,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     this.sandbox = selection.sandbox;
   }
 
-  isPairedWith(sandbox: SandboxDriver): boolean {
-    return sandbox === this.sandbox;
-  }
-
   /** Retire delivery copies for an OCC-owned Source. */
   async retireSource(
     namespace: Readonly<Namespace>,

@@ -1715,11 +1715,9 @@ export class ControllerWorker {
     if (installation === undefined) {
       throw new Error("The platform Installation must be bootstrapped before starting the worker.");
     }
-    if (this.mode === "production") {
-      await this.state.read(({ revisions }) =>
-        requireCredentialProxySelection(revisions, this.credentialDeliveryRegistration?.ref),
-      );
-    }
+    await this.state.read(({ revisions }) =>
+      requireCredentialProxySelection(revisions, this.credentialDeliveryRegistration?.ref),
+    );
     this.installation = installation;
     this.startedAt = this.healthClock();
     validatePersistedNativeIAMState(await this.loadIAMState());
@@ -1729,7 +1727,6 @@ export class ControllerWorker {
       this.tokenServiceDrivers,
     );
     const provisioningOptions = {
-      ...(this.mode === "production" && { pinCredentialProxySelection: true as const }),
       oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),

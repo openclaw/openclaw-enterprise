@@ -11,7 +11,7 @@ import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-ses
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import { composeProduction } from "../helpers/password-hasher.ts";
+import { composePostgresDevelopment, composeProduction } from "../helpers/password-hasher.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
@@ -26,7 +26,7 @@ const renamedProxy = "openshell-renamed-delivery";
 const restoreOwner = /Restore the recorded Credential Proxy selection/;
 
 test(
-  "production pins the Credential Proxy while staged revisions remain",
+  "PostgreSQL pins the Credential Proxy while staged revisions remain",
   requiresPostgres,
   async (t) => {
     const connectionString = databaseUrl;
@@ -127,10 +127,27 @@ test(
         nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
         drivers,
       });
-    const startWorker = async (drivers: Drivers, run: () => Promise<void> = async () => {}) => {
+    const startDevelopmentApi = (drivers: Drivers) =>
+      composePostgresDevelopment(
+        {
+          mode: "development",
+          host: "127.0.0.1",
+          databaseUrl: connectionString,
+          authSecret,
+          authBaseURL: "https://console.oce.localhost",
+          nativeAdmin: { enabled: false, domain: "agents.oce.localhost" },
+          controlPlaneAuditEnabled: false,
+        },
+        drivers,
+      );
+    const startWorker = async (
+      drivers: Drivers,
+      run: () => Promise<void> = async () => {},
+      mode: "production" | "development" = "production",
+    ) => {
       const worker = createControllerWorker({
         pool: new pg.Pool({ connectionString }),
-        mode: "production",
+        mode,
         drivers,
         pollIntervalMs: 15,
         maxAttempts: 1,
@@ -151,18 +168,34 @@ test(
     await startWorker(await loadDrivers(renamedProxy));
     const originalApi = await startApi(await loadDrivers(originalProxy));
     t.after(() => originalApi.close());
-    const renamedApi = await startApi(await loadDrivers(renamedProxy));
+    const renamedApi = await startDevelopmentApi(await loadDrivers(renamedProxy));
     t.after(() => renamedApi.close());
 
-    function requestFor(id: string, api: Awaited<ReturnType<typeof startApi>>) {
+    type TestApi = Awaited<ReturnType<typeof startApi>>;
+    type Session = Awaited<ReturnType<typeof signInToControllerApp>>;
+    const [originalSession, renamedSession] = await Promise.all([
+      signInToControllerApp(originalApi, adminAccount),
+      signInToControllerApp(renamedApi, adminAccount),
+    ]);
+    const requestHeaders = (session: Session) => ({
+      host: new URL(session.origin).host,
+      ...authenticatedHeaders(session),
+    });
+    function requestFor(id: string, api: TestApi, session: Session) {
       return async (
-        method: string,
+        method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
         path: string,
         status: number,
         body?: object,
         selectedApp = api,
       ) => {
-        const response = await inject(method, `/namespaces/${id}${path}`, body, selectedApp);
+        const response = await selectedApp.inject({
+          method,
+          url: `/namespaces/${id}${path}`,
+          headers: requestHeaders(session),
+          remoteAddress: "127.0.0.1",
+          ...(body === undefined ? {} : { payload: body }),
+        });
         assert.equal(response.statusCode, status, response.body);
         return response.json().data;
       };
@@ -170,9 +203,10 @@ test(
     const draftAgent = async (
       placed: Awaited<ReturnType<typeof createNamespace>>,
       proxyId: string,
-      api: Awaited<ReturnType<typeof startApi>>,
+      api: TestApi,
+      session: Session,
     ) => {
-      const request = requestFor(placed.id, api);
+      const request = requestFor(placed.id, api, session);
       const configuration = await request("POST", "/configurations", 201, {
         kind: "agent",
         values: createHarnessConfiguration("openclaw", "gpt-4.1"),
@@ -194,17 +228,14 @@ test(
       const policyPath = `${path}/sandbox-policy/networking`;
       await request("PATCH", `${policyPath}/editing`, 200, { enabled: true });
       await request("PUT", policyPath, 200, { expectedVersion: 1, additions: [grant] });
-      return { placed, proxyId, api, request, agent, path, source };
+      return { placed, proxyId, api, request, agent, path, source, session };
     };
     const candidates = [
-      await draftAgent(firstNamespace, originalProxy, originalApi),
-      await draftAgent(secondNamespace, renamedProxy, renamedApi),
+      await draftAgent(firstNamespace, originalProxy, originalApi, originalSession),
+      await draftAgent(secondNamespace, renamedProxy, renamedApi, renamedSession),
     ];
     // Each request needs its own session so it reaches the staged admission lock
     // without first blocking on the other request's authentication session.
-    const sessions = await Promise.all(
-      candidates.map(({ api }) => signInToControllerApp(api, adminAccount)),
-    );
     const barrier = await pool.connect();
     const submitted = [];
     try {
@@ -213,12 +244,13 @@ test(
         `occ:credential-proxy-admission:${controller.installation.id}`,
       ]);
       // Let both requests reach the commit boundary while each owns a different Namespace.
-      for (const [index, { placed, path, api }] of candidates.entries()) {
+      for (const { placed, path, api, session } of candidates) {
         submitted.push(
           api.inject({
             method: "POST",
             url: `/namespaces/${placed.id}${path}/deploy`,
-            headers: { host: "127.0.0.1", ...authenticatedHeaders(sessions[index]!) },
+            headers: requestHeaders(session),
+            remoteAddress: "127.0.0.1",
             payload: {},
           }),
         );
@@ -269,6 +301,14 @@ test(
           reject,
         );
         await assert.rejects(async () => startWorker(await loadDrivers(selector)), reject);
+        await assert.rejects(
+          async () => (await startDevelopmentApi(await loadDrivers(selector))).close(),
+          reject,
+        );
+        await assert.rejects(
+          async () => startWorker(await loadDrivers(selector), undefined, "development"),
+          reject,
+        );
       }
     };
     await refuseOtherSelectors();
@@ -399,6 +439,7 @@ test(
 
     // The replacement now starts and admits a staged revision on the same Installation.
     await (await startApi(await loadDrivers(null))).close();
+    await (await startDevelopmentApi(await loadDrivers(null))).close();
     await startWorker(await loadDrivers(losing.proxyId));
     const replacementApi = await startApi(await loadDrivers(losing.proxyId));
     try {

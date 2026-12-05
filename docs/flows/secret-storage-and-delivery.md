@@ -242,9 +242,10 @@ individually. If an update fails, repair it before deploying. For Gateway bindin
 and embedded model Sources, update the Source and redeploy each consumer. A Pod
 restart within a running revision reuses the staged copy.
 [OCC TokenService](../../apps/controller/src/drivers/token-service/occ/driver.ts)
-checks the saved Proxy owner of affected revisions before replacing a static
-Source value. Admission and replacement both lock the Namespace and Source.
-Staged admission also serializes the owner check and revision write across Namespaces.
+checks saved revision owners before replacing a static Source value.
+Admission and replacement lock the Namespace and Source. Staged admission
+serializes the owner check and write across Namespaces. Both PostgreSQL API
+modes and the Worker check saved owners at startup.
 
 If the model uses a Namespace Secret, update it and deploy each consuming Agent.
 `KubernetesComputeDriver.deliverHarnessAuth` stages the current value for the new
