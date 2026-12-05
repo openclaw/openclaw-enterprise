@@ -16,25 +16,32 @@ replacement value.
 Sources from either owner ([#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)).
 Only Envoy receives the value for this binding.
 
+TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
+directly for Source and Client values ([#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)).
+The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
+until the last workload stops using public Secrets.
+
+[Embedded OpenClaw](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+uses a static model Source ([#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)).
+The shared test Pod can read the key. Verify a native model turn and restart separately.
+
+[Gateway Configuration bindings](../../docs/reference/configuration/secrets.md#secret-bindings)
+now select Sources in the [API contract](https://github.com/openclaw/openclaw-enterprise/pull/8194)
+and [Console, provisioning and deployment](https://github.com/openclaw/openclaw-enterprise/pull/8195).
+Keep ordinary Slack user and channel IDs in Configuration.
+
+[ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
+[#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
+
 ## Remaining work
 
 Retire the public resource after the last caller moves.
 
-- [ ] **Internal storage.** After the Channel proxy change, [#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)
-      moves TokenService to the top-level Secret Driver methods. Keep `resolve`
-      while workloads still project public Secrets. The
-      [storage RFC](../rfcs/20261203-secret-driver-storage.md) also requires the
-      final cleanup below.
-- [ ] **Models.** [#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)
-      covers direct delivery of static keys to Embedded OpenClaw. Require a
-      Credential Proxy for Dedicated models. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-      proposes how Strands Box can enforce the Agent's approved requests. Verify
-      startup, denial and renewal. Reject unsupported placements before deployment.
-- [ ] **Configuration and provisioning.** Move remaining environment bindings
-      and their Console, CLI, Preset and Worker callers to Sources. Check saved
-      drafts and resumed provisioning. Track
-      [ServiceAccount references](https://github.com/openclaw/openclaw-enterprise/pull/7347)
-      separately.
+- [ ] **Dedicated models.** Require a Credential Proxy. Plain Kubernetes
+      Codex still uses a direct key. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+      covers managed stock Strands Box. Its default receiver still needs a
+      replacement. Verify startup, denial and renewal. Refuse unsupported placements
+      before deployment.
 - [ ] **Retirement.** Once no caller needs a public Secret, settle affected
       revisions and remove obsolete values through their original Driver. Confirm
       deletion before dropping ownership records. Retain enough state to retry if

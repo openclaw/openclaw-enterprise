@@ -16,7 +16,9 @@
   "files": [
     {
       "path": "tests/integration/ci-prepare-postgres-real.test.ts",
-      "env": { "OCC_TEST_CI_POSTGRES_REAL": "1" },
+      "env": {
+        "OCC_TEST_CI_POSTGRES_REAL": "1"
+      },
       "expectedTests": [
         "PostgreSQL preparation uses distinct engine-assigned loopback ports and cleans its projects"
       ]
@@ -37,6 +39,7 @@
         "An authenticated user can browse revisions retained across the Harness settings migration",
         "First installation requires empty migration history under the migration lock",
         "Canonical migration commands preserve main data and serialize fresh/repeat runners",
+        "Configuration migration rejects legacy revision and provisioning bindings and preserves Source bindings",
         "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
         "Canonical repository policy migration preserves stock TokenService metadata and revision egress",
         "Canonical migration refuses unexplained histories before mutation",
@@ -47,7 +50,7 @@
         "OAuth callback migration expires pending consent and retires existing Template grants",
         "Namespace GitHub App Clients enforce Source ownership after upgrading 0095",
         "Migration 0105 narrows broad GitHub App Sources and active native prepared Git families",
-        "Credential cutover retires obsolete Gateway bindings and preserves Channel Secrets",
+        "Credential cutover preserves the Channel Secret after its Configuration binding is removed",
         "TokenService Source migration refuses a retained pending OAuth Source without mutation",
         "Codex device cutover discards completed, cancelled and expired logins after live logins settle",
         "External ChatGPT migration rejects retired OAuth state and admits only source metadata",
@@ -55,7 +58,8 @@
         "Migration rejects legacy active_runtime state without changing persisted rows",
         "Migration rejects legacy harness_revision state without changing persisted rows",
         "Migration rejects legacy harness_account state without changing persisted rows",
-        "Drizzle second migration preserves the applied journal and PostgreSQL schema"
+        "Drizzle second migration preserves the applied journal and PostgreSQL schema",
+        "ServiceAccount Source migration preserves issued PATs and retires manual associations"
       ]
     },
     {

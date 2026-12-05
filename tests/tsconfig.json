@@ -334,7 +334,6 @@
     "fixtures/repository-credentials/module-guard.ts",
     "fixtures/repository-credentials/planning.ts",
     "helpers/openshell-worker-diagnostics.ts",
-    "helpers/protected-static-secret-read.ts",
     "../scripts/observe-worker-terminations.ts",
     "conformance/native-admin-upgrade-audit-cases.ts",
     "conformance/native-admin-upgrade-recovery-cases.ts",

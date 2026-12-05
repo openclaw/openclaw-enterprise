@@ -707,6 +707,14 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
       [
+        "old Configuration binding",
+        {
+          phase: "Failed",
+          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_CONFIGURATION_BINDINGS"}\n',
+        },
+        /MIGRATION_LEGACY_CONFIGURATION_BINDINGS.*No Agent or OCC writer was stopped.*Configuration drafts.*retained revision/,
+      ],
+      [
         "old authenticated channel proxy",
         {
           phase: "Failed",
@@ -796,6 +804,7 @@ exec "$0.fixture" "$@"
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
         const blocksBothModes =
+          scenario === "old Configuration binding" ||
           scenario === "old authenticated channel proxy" ||
           scenario === "credential cutover blocked" ||
           scenario === "pending device login" ||
