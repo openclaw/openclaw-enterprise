@@ -27,14 +27,8 @@ const (
 	developmentEnvoyNamespace   = "envoy-gateway-system"
 )
 
-type developmentRoutingEndpoint struct {
-	gatewayNamespace string
-	hostname         string
-	endpointPort     int
-}
-
 type composeDevelopmentRouting struct {
-	endpoint          developmentRoutingEndpoint
+	endpointPort      int
 	podCIDR           string
 	trustedProxyCIDRs []string
 	reference         string
@@ -344,7 +338,7 @@ func (r *runner) installDevelopmentRoutingControllers(ctx context.Context, state
 func configureDevelopmentRouting(
 	state *developmentState,
 	trustedProxyCIDRs []string,
-	endpoint developmentRoutingEndpoint,
+	compose *composeDevelopmentRouting,
 ) error {
 	path := filepath.Join(state.directory, "installation.yaml")
 	data, err := os.ReadFile(path)
@@ -373,18 +367,17 @@ func configureDevelopmentRouting(
 	}
 	delete(network, "gatewayClients")
 	network["gatewayTrustedProxyCidrs"] = append([]string(nil), trustedProxyCIDRs...)
-	routing := map[string]any{
-		"gatewayName":      developmentGatewayName,
-		"gatewayNamespace": endpoint.gatewayNamespace,
-		"envoyNamespace":   developmentEnvoyNamespace,
+	// Helm injects routing into its controllers. Compose runs them outside
+	// Helm and reaches the same private listener through the k3d NodePort.
+	if compose != nil {
+		compute["gatewayRouting"] = map[string]any{
+			"gatewayName":      developmentGatewayName,
+			"gatewayNamespace": developmentGatewayNamespace,
+			"envoyNamespace":   developmentEnvoyNamespace,
+			"hostname":         compose.nodeContainer,
+			"endpointPort":     compose.endpointPort,
+		}
 	}
-	if endpoint.hostname != "" {
-		routing["hostname"] = endpoint.hostname
-	}
-	if endpoint.endpointPort != 0 {
-		routing["endpointPort"] = endpoint.endpointPort
-	}
-	compute["gatewayRouting"] = routing
 	data, err = yaml.Marshal(installation)
 	if err != nil {
 		return err
@@ -526,10 +519,12 @@ func composeDevelopmentRoutingValues(
 			"enabled":          true,
 			"gatewayClassName": "eg",
 			"gatewayName":      developmentGatewayName,
-			"hostname":         routing.endpoint.hostname,
 			"serviceType":      "NodePort",
-			"apiKeySecretName": "occ-private-gateway-key",
-			"remoteNodeCidrs":  remoteNodeCIDRs,
+			"private": map[string]any{
+				"hostname":         routing.nodeContainer,
+				"apiKeySecretName": "occ-private-gateway-key",
+				"remoteNodeCidrs":  remoteNodeCIDRs,
+			},
 		},
 	}
 }
@@ -664,10 +659,6 @@ func (r *runner) prepareComposeDevelopmentRouting(
 		return nil, err
 	}
 	routing := &composeDevelopmentRouting{
-		endpoint: developmentRoutingEndpoint{
-			gatewayNamespace: developmentGatewayNamespace,
-			hostname:         nodeContainer,
-		},
 		podCIDR:       podCIDR,
 		reference:     reference,
 		postgresCIDR:  postgresAddress + "/32",
@@ -681,7 +672,7 @@ func (r *runner) prepareComposeDevelopmentRouting(
 	if err != nil {
 		return nil, err
 	}
-	routing.endpoint.endpointPort, err = r.composeGatewayNodePort(ctx)
+	routing.endpointPort, err = r.composeGatewayNodePort(ctx)
 	if err != nil {
 		return nil, err
 	}

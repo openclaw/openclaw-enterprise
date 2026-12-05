@@ -36,7 +36,6 @@ import {
   type RepositoryAccess,
   type ResourceRef,
   type SecretBindings,
-  type SecretDriver,
   type ComputeDriver,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -70,14 +69,11 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
   ConfigurationHarnessError,
-  NetworkProxySecretDriverError,
-  type SecretDriverOwnershipError,
 } from "./errors.ts";
 import {
   admitNetworkProxy,
-  authorizeNetworkProxySecret,
   requestNetworkProxy,
-  validateNetworkProxyCredential,
+  type createNetworkProxySourceAuthorization,
 } from "./agent-network-proxy.ts";
 import {
   harnessAuthBinding,
@@ -174,10 +170,7 @@ interface AgentDraftDependencies {
   ) => Promise<Readonly<Configuration>>;
   readonly installationId: string;
   readonly selectedCompute: () => ComputeDriver | undefined;
-  readonly ownedSecretDriver: (
-    id: string,
-    failure: () => SecretDriverOwnershipError,
-  ) => SecretDriver;
+  readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly refuseRepositoryNetworkOverlap: (
     principalId: string,
     policy: Awaited<ReturnType<PlatformReadView["sandboxPolicies"]["find"]>>,
@@ -560,13 +553,11 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       assertDistinctBindingEnvironments(credentialSources ?? [], configurationBindings);
       requireDedicatedGatewaySources(configurationBindings, executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, configurationBindings);
-      await authorizeNetworkProxySecret(
-        state,
-        dependencies.authority,
-        dependencies.ownedSecretDriver,
+      await dependencies.authorizeNetworkProxySource(
         principalId,
         namespace.id,
         networkProxy,
+        (id) => state.credentialSources.lockCredentialSource(namespace.id, id),
       );
       const configuration =
         configurationPreparation === undefined
@@ -733,27 +724,12 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       }
       const values = freezeConfigurationValues(input.configuration.values);
       await admitNetworkProxy(dependencies.selectedCompute(), networkProxy, executionMode, values);
-      if (networkProxy?.credentialSecretId !== undefined) {
-        await dependencies.authority.authorize(principalId, "operate", {
-          kind: "secret",
-          namespaceId: namespace.id,
-          id: networkProxy.credentialSecretId,
-        });
-        const secret = await state.secrets.findSecret(
-          namespace.id,
-          networkProxy.credentialSecretId,
-        );
-        if (!secret) {
-          throw new ScopeViolationError(
-            "The Network proxy Secret does not belong to the exact Namespace.",
-          );
-        }
-        const driver = dependencies.ownedSecretDriver(
-          secret.driverId,
-          () => new NetworkProxySecretDriverError(),
-        );
-        await validateNetworkProxyCredential(driver, secret);
-      }
+      await dependencies.authorizeNetworkProxySource(
+        principalId,
+        namespace.id,
+        networkProxy,
+        (id) => state.credentialSources.findCredentialSource(namespace.id, id),
+      );
       const secretBindings =
         input.configuration.secretBindings === undefined
           ? undefined
@@ -921,21 +897,19 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await dependencies.guardAgentProvisioning(state, namespace.id, agent.id);
       await dependencies.guardProvisioningConfiguration(state, namespace.id, configurationId);
       const previousAuth = harnessAuthBinding(agent.harnessAuth);
-      if (agent.networkProxy?.credentialSecretId !== undefined) {
+      if (agent.networkProxy?.credentialSourceId !== undefined) {
         await dependencies.authority.authorize(principalId, "operate", {
-          kind: "secret",
+          kind: "credential_source",
           namespaceId: namespace.id,
-          id: agent.networkProxy.credentialSecretId,
+          id: agent.networkProxy.credentialSourceId,
         });
       }
       if (requestedProxy != null) {
-        await authorizeNetworkProxySecret(
-          state,
-          dependencies.authority,
-          dependencies.ownedSecretDriver,
+        await dependencies.authorizeNetworkProxySource(
           principalId,
           namespace.id,
           requestedProxy,
+          (id) => state.credentialSources.lockCredentialSource(namespace.id, id),
         );
       }
       // Every update needs the caller's grant on each source the Agent binds now, but not a
@@ -1108,36 +1082,17 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         "request",
         review,
       );
-      if (repositoryAccess !== undefined) {
-        await dependencies.repositoryPolicy.validateRepositoryClientSelection(
-          state,
-          principalId,
-          { namespaceId: namespace.id, repositoryAccess },
-          agent.repositoryAccess,
-          review,
-        );
-      }
-      const removesAssignment =
-        repositoryAccess !== undefined &&
-        agent.repositoryAccess?.githubInstallationId !== undefined &&
-        repositoryAccess.githubInstallationId === undefined;
-      const expected = input.expectedRepositoryAssignmentVersion;
-      const current = agent.repositoryAccess?.assignmentVersion;
-      const assignmentChanged =
-        expected === null
-          ? agent.repositoryAccess?.githubInstallationId !== undefined
-          : (removesAssignment || expected !== undefined) && (!current || expected !== current);
-      // Any supplied precondition or assignment removal must match the current assignment
-      // version, and a prepared edit must still use the assignment it observed before discovery.
-      if (
-        (review !== undefined && review.previousAssignmentVersion !== current) ||
-        assignmentChanged
-      ) {
-        throw new ResourceStateConflictError(
-          "The GitHub account assignment changed. Reload the Agent before saving.",
-          [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-        );
-      }
+      await dependencies.repositoryPolicy.validateRepositoryClientSelection(
+        state,
+        principalId,
+        {
+          namespaceId: namespace.id,
+          ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
+        },
+        agent.repositoryAccess,
+        review,
+        input.expectedRepositoryAssignmentVersion,
+      );
       // The pair as it will be stored. A pending workspace setup is delivered by the first
       // deployment, so it is checked against the Configuration this update names. A completed
       // setup is delivered by every deployment, so it is checked when the update names another

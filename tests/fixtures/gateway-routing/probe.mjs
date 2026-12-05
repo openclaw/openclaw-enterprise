@@ -391,7 +391,7 @@ switch (input.action) {
         client.request(
           "canvas.document.preview",
           {
-            html: "<!doctype html><html><body><h1>OCE preview integration</h1></body></html>",
+            html: input.html,
           },
           { timeoutMs: 15_000 },
         ),

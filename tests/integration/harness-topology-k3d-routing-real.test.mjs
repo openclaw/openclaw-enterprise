@@ -8,6 +8,7 @@ import {
   assertRoutedWorkspaceFileReads,
   assertRoutedWorkspaceFilesThroughOcc,
   assertRoutedWorkspaceModelTurn,
+  deployPreviewPeer,
   kubectl,
   requiresGatewayRouting,
   resource,
@@ -17,7 +18,7 @@ import {
 
 test(
   "production dedicated Codex consumes Envoy-routed workspace files through OCC",
-  { ...requiresGatewayRouting, timeout: 900_000 },
+  { ...requiresGatewayRouting, timeout: 1_200_000 },
   async (context) => {
     try {
       const topology = await arrangeProductionTopology(context, "dedicated", undefined, {
@@ -62,7 +63,7 @@ test(
       );
       await connection.assertSecurity();
       await connection.assertNodeAuthentication();
-      await connection.assertSandboxPreview();
+      const original = await connection.assertSandboxPreview();
       context.diagnostic(
         "Compute enrollment observed native pairing and reconnect; missing attachment upload support failed readiness. Forged proxy identity and operator escalation were denied.",
       );
@@ -130,19 +131,65 @@ test(
       await assertRoutedWorkspaceFileReads(topology, proof.files);
       await assertRoutedWorkspaceModelTurn(topology, connection, proof.marker);
       await connection.assertNodeAuthentication();
-      await connection.assertSandboxPreview();
+      const recovered = await connection.assertSandboxPreview();
+      assert.equal(recovered.origin, original.origin);
+      const peer = await deployPreviewPeer(topology);
+      const surviving = await peer.assertSandboxPreview();
+      assert.notEqual(surviving.origin, recovered.origin);
+      await topology.workspaceGateway.assertPublishedPreviews([recovered.origin, surviving.origin]);
       context.diagnostic(
         "Gateway Pod UID changed; unchanged route served four persisted files and a second fresh model session.",
       );
-      // Stop through OCC so the normal worker must remove both serving routes
-      // and the node policy, rather than relying on namespace teardown.
-      const stopped = await topology.request(
-        "POST",
-        `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/stop`,
+      // Delay actual removal after Kubernetes accepts DELETE. The worker must
+      // retain the policy until the route is gone, then finish on retry.
+      const preview = `${topology.gatewayServiceName}-sandbox`;
+      const namespace = topology.gatewayPlacement;
+      const route = await resource("httproute", preview, namespace);
+      const hold = "tests.openclaw.dev/hold-preview";
+      const patchRoute = (...operations) =>
+        kubectl(
+          "patch",
+          "httproute",
+          preview,
+          "--namespace",
+          namespace,
+          "--type=json",
+          "-p",
+          JSON.stringify([
+            { op: "test", path: "/metadata/uid", value: route.metadata.uid },
+            ...operations,
+          ]),
+        );
+      await patchRoute(
+        { op: "test", path: "/metadata/resourceVersion", value: route.metadata.resourceVersion },
+        {
+          op: "add",
+          path: "/metadata/finalizers",
+          value: [...(route.metadata.finalizers ?? []), hold],
+        },
       );
-      assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
+      try {
+        const stopped = await topology.request(
+          "POST",
+          `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/stop`,
+        );
+        assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
+        await waitFor(
+          "worker to withdraw the preview route",
+          async () => (await resource("httproute", preview, namespace)).metadata.deletionTimestamp,
+        );
+        const policy = await resource("securitypolicy", preview, namespace);
+        assert.equal(policy.metadata.deletionTimestamp, undefined);
+      } finally {
+        const held = await resource("httproute", preview, namespace);
+        const index = held.metadata.finalizers.indexOf(hold);
+        assert.ok(index >= 0);
+        const path = `/metadata/finalizers/${index}`;
+        await patchRoute({ op: "test", path, value: hold }, { op: "remove", path });
+      }
       await waitFor("worker to remove stopped Agent routing", async () => {
         for (const [kind, name] of [
+          ["service", topology.gatewayServiceName],
           ["httproute", topology.gatewayServiceName],
           ["httproute", `${topology.gatewayServiceName}-node`],
           ["securitypolicy", `${topology.gatewayServiceName}-node`],
@@ -166,9 +213,16 @@ test(
         }
         return true;
       });
+      // Confirm withdrawal at the listener. The surviving Agent still needs the
+      // chart's shared preview egress after Compute removes the first Agent's grants.
+      await waitFor("Envoy to withdraw the stopped preview", async () =>
+        (await recovered.get()).status === 404 ? true : undefined,
+      );
+      assert.equal((await surviving.get()).status, 200);
+      await topology.workspaceGateway.assertPublishedPreviews([surviving.origin]);
     } catch (error) {
       // Emit the failure before Kubernetes teardown so the live run can be diagnosed promptly.
-      process.stderr.write(`Private routing proof failed: ${error.message}\n`);
+      process.stderr.write(`Gateway routing proof failed: ${error.message}\n`);
       throw error;
     }
   },
