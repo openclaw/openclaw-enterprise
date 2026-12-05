@@ -17,28 +17,21 @@ author: miguelbranco80
 
 ## Summary
 
-Some channel providers deliver messages by calling a public HTTPS address.
-Microsoft Teams is the first one that OCE supports. This RFC adds an optional
-method, `enablePublicListener()`, to the Channel Driver contract. A Driver that
-needs a callback declares where its handler listens inside the Agent's Gateway
-and returns the Gateway configuration that the callback requires. Kubernetes
+Some channel providers deliver messages by calling a public HTTPS address;
+Microsoft Teams is the first that OCE supports. This RFC adds an optional
+method, `enablePublicListener()`, to the Channel Driver contract. A Driver
+declares where its callback handler listens inside the Agent's Gateway and
+returns the Gateway configuration that the callback requires. Kubernetes
 Compute publishes one exact route for each Agent that enables such a provider,
-and contains no provider-specific callback code. The public listener, its
-hostname, certificate and peers come from the [Gateway routing domains
-RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072). This RFC does
-not add a listener.
+with no provider-specific code. The public listener comes from the
+[Gateway routing domains RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072).
 
 ## Motivation
 
-A Channel Driver already declares its provider's outbound destinations with
+A Channel Driver declares its provider's outbound destinations with
 `enableRouting()`, and Kubernetes Compute enforces them without knowing the
-provider. Slack needs nothing else, because its Gateway opens an outbound
-connection.
-
-Teams needs an inbound path. If Kubernetes Compute held a Teams route and
-Teams settings rules, each later provider with a callback would need more
-Compute code. A Driver declaration keeps Compute provider-neutral, as for
-outbound traffic.
+provider. Teams also needs an inbound path. A Driver declaration for it keeps
+Compute provider-neutral in the same way.
 
 ## Goals
 
@@ -52,9 +45,8 @@ outbound traffic.
 
 ## Non-goals
 
-- The public listener and its configuration. The
-  [Gateway routing domains RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072)
-  owns the listener, hostname, certificate, peers, and request limits.
+- The public listener, its hostname, certificate, peers, and request limits.
+  The [Gateway routing domains RFC](https://github.com/openclaw/openclaw-enterprise/pull/8072) owns them.
 - Authenticating the provider's request in Envoy or OCC. The provider's SDK in
   the Gateway owns it.
 - Callbacks for Compute Drivers other than Kubernetes.
@@ -80,10 +72,9 @@ interface ChannelDriver {
 }
 ```
 
-The listener properties describe the provider's handler inside the Agent's
-Gateway, not the public address. The operator owns the public hostname and
-port, in Helm, so a Driver cannot know them. Kubernetes Compute reaches the
-Gateway through its Service, so the declaration carries no bind host.
+These properties describe the handler inside the Agent's Gateway. The operator
+owns the public hostname and port, in Helm. Compute reaches the Gateway through
+its Service, so the declaration has no host.
 
 The method is deterministic, reads no credentials, and changes no
 infrastructure, as `enableRouting()`. Kubernetes Compute calls it at
@@ -195,9 +186,8 @@ No changes.
 
 ## Simplifications
 
-Kubernetes Compute needs no Teams route type and no Teams settings rules. The
-next provider with a callback needs a Driver and no Compute change. This RFC
-adds no listener, Helm values, or Compute setting.
+Kubernetes Compute needs no Teams route type and no Teams settings rules. A
+later provider with a callback needs a Driver and no Compute change.
 
 ## Acceptance Criteria
 
@@ -227,8 +217,6 @@ A token from another tenant is not yet tested against the Teams SDK check.
 
 ## Rationale and alternatives
 
-- **Driver declaration (proposed).** Matches `enableRouting()`, keeps provider
-  knowledge in the Driver, and keeps Compute provider-neutral.
 - **Provider code in Kubernetes Compute.** Each provider with a callback adds
   Compute code. Rejected.
 - **The Driver returns the public hostname or port.** The operator owns both,
