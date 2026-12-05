@@ -146,7 +146,7 @@ its matching identity fields and opt-in settings in the saved Configuration.
 
 ## Configure each Agent
 
-For a new Agent, use **Enable browser chat** on Create Agent. Use the procedure below for existing Agents after the API feature and wildcard route are enabled. Native browser availability requires the Agent's native configuration to trust the exact derived Agent origin. In an existing authenticated console browser session, open the status URL before the final compatible redeploy:
+For a new Agent, select **Enable browser chat** on Create Agent. For an existing Agent, enable the API feature and wildcard route first. The Agent must trust its exact browser origin. In a signed-in console session, open the status URL to get that origin:
 
 ```text
 https://occ.example.com/namespaces/<namespaceId>/agents/<agentId>/native-admin
@@ -191,7 +191,7 @@ The editor preserves Secret bindings. If someone saves a newer Configuration fir
 
 Do not set unsupported gateway authentication fields, `controlUi.dangerouslyDisableDeviceAuth`, or `controlUi.dangerouslyAllowHostHeaderOriginFallback`.
 
-If the current version uses staged managed credentials or the draft adds a staged managed model credential, [stop the Agent](../console/agent-details.md#stop-and-resume) before deploying the draft. **Stop requested** means shutdown can still be in progress. Select **Refresh stop status** and wait until **Current version** shows **No current version**.
+If the current version uses staged managed credentials or the draft adds a staged managed model credential, [stop the Agent](../console/agent-details.md#stop-and-resume) before deployment. **Stop requested** can still mean shutdown is in progress. Use **Refresh stop status** until you see **No current version**. If the Stop row is hidden, check `GET /namespaces/<namespaceId>/agents/<agentId>`. Wait for `data.desiredRuntimeState` to be `"stopped"` and `data.activeRevisionId` to be absent.
 
 Deploy the updated Agent revision, then call the status route again and expect `data.status: "available"` with the same `data.origin`. For `stopped` or `unavailable`, follow the [troubleshooting checks](#troubleshooting) before changing configuration.
 
