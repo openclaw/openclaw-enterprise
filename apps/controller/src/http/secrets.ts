@@ -22,7 +22,6 @@ function clientSecretDetail(secret: Readonly<SecretDetail>): Record<string, unkn
     ...clientSecret(secret),
     consumers: {
       agents: consumers.agents,
-      configurations: consumers.configurations,
       credentialSources: consumers.credentialSources,
       provisioningRequests: consumers.provisioningRequests,
       unreadable: consumers.unreadable,

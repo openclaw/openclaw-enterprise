@@ -191,7 +191,6 @@ export function secretsScenarios({
           "agt_00000000-0000-4000-8000-000000000001",
           "agt_00000000-0000-4000-8000-000000000099",
         ],
-        configurations: ["cfg_00000000-0000-4000-8000-000000000001"],
         credentialSources: [],
         provisioningRequests: [],
         unreadable: 2,
@@ -212,7 +211,6 @@ export function secretsScenarios({
       secretCallerPermissions: { update: false, delete: false },
       secretConsumers: {
         agents: ["agt_00000000-0000-4000-8000-000000000001"],
-        configurations: [],
         credentialSources: [],
         provisioningRequests: [],
         unreadable: 0,

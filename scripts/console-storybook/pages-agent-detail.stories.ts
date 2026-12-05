@@ -67,6 +67,9 @@ export const ConfigurationEditor = {
   }),
   name: "Edit Configuration",
 };
+export const GatewayConfigurationCredentialBinding = story("configurationGatewayCredentialBinding");
+export const GatewaySourceLoading = story("configurationGatewaySourceLoading");
+export const GatewaySourceDiscoveryDenied = story("configurationGatewaySourceDiscoveryDenied");
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");

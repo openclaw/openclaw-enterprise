@@ -155,7 +155,11 @@ export const ExistingSourceDestinationMismatch = story(
   "createExistingSourceUnsupportedDestination",
 );
 export const CreateDedicatedOpenclaw = story("createDedicatedOpenclaw");
+export const GatewayBindingEmbedded = story("createGatewayBindingEmbedded");
 export const CreateDedicatedCodexCredentialSource = story("createDedicatedCodexCredentialSource");
+export const GatewayConfigurationCredentialBinding = story(
+  "createGatewayConfigurationCredentialBinding",
+);
 export const CreateCredentialRegistrationRefused = story("createCredentialRegistrationRefused");
 export const CreateCredentialSourceDenied = story("createCredentialSourceDenied");
 export const CreateCredentialSourcePending = story("createCredentialSourcePending");

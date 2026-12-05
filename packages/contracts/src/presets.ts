@@ -137,15 +137,14 @@ function validateCredentials(
           binding,
           Object.hasOwn(binding, "delivery") ? ["source", "delivery"] : ["source"],
         ) ||
-        (!reference(binding.source, value.source, "secret") &&
-          !reference(binding.source, value.source, "credential_source")) ||
+        !reference(binding.source, value.source, "credential_source") ||
         (Object.hasOwn(binding, "delivery") &&
           (!hasFields(binding.delivery, ["type"]) ||
             !isRecord(value.delivery) ||
             !scalar(binding.delivery.type, value.delivery.type, Type.Literal("env"))))
       ) {
         throw new PresetValidationError(
-          "Preset Secret bindings require exact same-Namespace references and environment delivery.",
+          "Preset bindings require an exact Credential Source in the same Namespace and environment delivery.",
         );
       }
     }

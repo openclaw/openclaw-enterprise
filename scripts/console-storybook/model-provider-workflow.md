@@ -97,6 +97,10 @@ Inspect these list and failure stories:
 - **Pages/Create Agent → Existing Source destination mismatch** refuses an incompatible
   **Configuration** tab route before saving Configuration or Agent state.
 
+## Bind a Gateway Configuration credential
+
+Open **Pages/Create Agent → Gateway Configuration credential binding**. Under **Configuration**, inspect `WEB_FETCH_TOKEN`, its ready static Source and the direct Gateway delivery notice. Apply Slack settings on **Channels**. Return to **Configuration** and confirm the same Source is selected. Reference `${WEB_FETCH_TOKEN}` in Configuration JSON, then save the draft. Open **Pages/Agent detail → Edit Gateway Configuration credential binding** to save and reopen a staged binding. Check **Gateway Source list refused** for a simulated list refusal. These previews do not check real Source authorization, delivery or deployment.
+
 ## Correct an edited model catalog
 
 Open **Pages/Create Agent → Model choices before credential entry**. Use the

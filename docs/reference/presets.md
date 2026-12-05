@@ -162,7 +162,7 @@ Namespace-unique `name` and a `template`, which may be empty.
 | `agent.plugins`                | Plugin selections and policies.                                                   |
 | `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                  |
 | `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.    |
-| `configuration.secretBindings` | Namespace Secret bindings.                                                        |
+| `configuration.secretBindings` | Ready static Credential Sources for Gateway environment variables.                |
 
 Templates follow [Agent](agents.md) and [Configuration](configuration.md)
 contracts. Installation Driver selection, generated identities, runtime state,
@@ -292,8 +292,8 @@ Agent draft. The caller needs `credential_source:operate` on that Source.
 
 **Use existing Secret** lists readable same-Namespace
 metadata, requires exact `operate`, and never fetches the value. An unbound password
-enrolls a static Credential Source through TokenService when Dedicated OpenAI API-key or
-Codex-token capabilities require it; otherwise submission creates a Namespace Secret.
+enrolls a static Credential Source through TokenService for supported Embedded models
+and managed Dedicated credentials. Direct Harness Secret profiles still create a Namespace Secret.
 Rendering creates nothing. Values never enter Preset storage, Agent JSON or Configuration
 JSON; ordinary creation requires a complete binding and handles grants.
 

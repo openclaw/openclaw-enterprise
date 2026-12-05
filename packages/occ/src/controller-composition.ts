@@ -312,11 +312,7 @@ function createComputeConfigurationPolicy(
       requireChannelSecretBindings(
         values,
         enabledChannelEntries(values),
-        secretBindings === undefined
-          ? undefined
-          : (name, requiresSource) =>
-              Object.hasOwn(secretBindings, name) &&
-              (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
+        secretBindings === undefined ? undefined : (name) => Object.hasOwn(secretBindings, name),
         (setting, requirement) =>
           new ConfigurationHarnessError(configurationSettingMessage(setting, requirement)),
       );
@@ -650,7 +646,6 @@ export function createControllerComposition(
     selectDriver: () => publicController.selectedDriver("configuration"),
     validateComputeConfiguration,
     requireBundledChannelBindings,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
     ownedTokenServiceDriver: (instanceId) =>
       managedCredentialSources.ownedTokenServiceDriver(instanceId),
     nextIdentifier: resourceValues.nextIdentifier,
@@ -1067,7 +1062,6 @@ export function createControllerComposition(
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,
-    secretDriver: secretOperations.secretDriver,
     authorizeNetworkProxySource,
     validateComputeConfiguration,
     timestamp: resourceValues.timestamp,
