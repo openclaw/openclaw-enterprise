@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-03
-last_updated_session: authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62
+updated: 2026-12-05
+last_updated_session: authoring-run/7c4e91a2-3b8d-4f10-9e6a-51d2c8f4a019
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -210,7 +210,7 @@ Labels outside `allowed_pod_labels` fail with `SANDBOX_POD_LABELS_NOT_PERMITTED`
 updates only `node_setup_json`. `sandboxCommand` adds workspace links, setup wait,
 and account bootstrap. OpenShell caps arguments at 32 KiB each and 256 KiB total.
 Tests target 64 KiB serialized.
-`filesystemPolicy` defaults to read/execute access for `/opt/devtools`.
+`filesystemPolicy` defaults to read-only access for `/opt/devtools` and `/sys/fs/cgroup`.
 `provisionStagedHarness` selects the forwarding supervisor only for OpenClaw
 revisions with a saved direct binding. Detaching a Provider preserves the command.
 `verifyExistingSandbox` compares the full spec; differences require
@@ -396,6 +396,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-05 12:30: Include `/sys/fs/cgroup` in the default OpenShell read-only filesystem policy so processes can read their container CPU and memory limits. (authoring-run/7c4e91a2-3b8d-4f10-9e6a-51d2c8f4a019 - 5aabe167b8629dfc15c1d31cd415e7e40a512b10)
 
 - 2026-12-03 16:36: Link Git withdrawal to the native Credential Proxy implementation. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 

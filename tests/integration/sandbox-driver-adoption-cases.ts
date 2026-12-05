@@ -455,26 +455,30 @@ export async function verifyExistingSandboxAdoption(): Promise<void> {
   const filesystem = record(policy.filesystem);
   assert.ok(Array.isArray(filesystem.read_only));
   assert.ok(filesystem.read_only.includes("/opt/devtools"));
+  assert.ok(filesystem.read_only.includes("/sys/fs/cgroup"));
   assert.ok(Array.isArray(filesystem.read_write));
   assert.equal(filesystem.read_write.includes("/opt/devtools"), false);
-  const previous = {
-    ...installed,
-    spec: {
-      ...installed.spec,
-      policy: {
-        ...policy,
-        filesystem: {
-          ...filesystem,
-          read_only: filesystem.read_only.filter((path: unknown) => path !== "/opt/devtools"),
+  assert.equal(filesystem.read_write.includes("/sys/fs/cgroup"), false);
+  for (const omittedDefault of ["/opt/devtools", "/sys/fs/cgroup"]) {
+    const previous: typeof installed = {
+      ...installed,
+      spec: {
+        ...installed.spec,
+        policy: {
+          ...policy,
+          filesystem: {
+            ...filesystem,
+            read_only: filesystem.read_only.filter((path: unknown) => path !== omittedDefault),
+          },
         },
       },
-    },
-  };
-  sandboxes.set(name, previous);
-  calls.length = 0;
-  await assert.rejects(provision(), /without exact AgentRevision ownership and content/);
-  assert.deepEqual(calls, [["getSandbox", name, context.namespace.name]]);
-  assert.equal(sandboxes.get(name), previous);
+    };
+    sandboxes.set(name, previous);
+    calls.length = 0;
+    await assert.rejects(provision(), /without exact AgentRevision ownership and content/);
+    assert.deepEqual(calls, [["getSandbox", name, context.namespace.name]]);
+    assert.equal(sandboxes.get(name), previous);
+  }
   sandboxes.set(name, installed);
 
   const other = await provision([], dedicatedRevision(driver, context, "000000000004"));
@@ -483,6 +487,9 @@ export async function verifyExistingSandboxAdoption(): Promise<void> {
   );
   assert.ok(Array.isArray(otherFilesystem.read_only));
   assert.ok(otherFilesystem.read_only.includes("/opt/devtools"));
+  assert.ok(otherFilesystem.read_only.includes("/sys/fs/cgroup"));
+  assert.ok(Array.isArray(otherFilesystem.read_write));
+  assert.equal(otherFilesystem.read_write.includes("/sys/fs/cgroup"), false);
   const otherTemplate = templateFor(other.resourceName);
   assert.equal(otherTemplate.runtime_class_name, undefined);
   assert.deepEqual(resources(otherTemplate, "requests"), {
@@ -497,6 +504,24 @@ export async function verifyExistingSandboxAdoption(): Promise<void> {
     "example.com/gpu": "1",
     "ephemeral-storage": "1Gi",
   });
+
+  // Explicit policy.filesystem replaces the defaults and does not implicitly inject /sys/fs/cgroup.
+  const explicitPolicyDriver = openShellDriver(gatewayClient, {
+    ...options,
+    policy: {
+      ...options.policy,
+      filesystem: { readOnly: ["/app"] },
+    },
+  });
+  const explicitRevision = dedicatedRevision(explicitPolicyDriver, context, "000000000005");
+  const explicitProvisioned = await provision([], explicitRevision, explicitPolicyDriver);
+  const explicitFilesystem = record(
+    record(sandboxes.get(explicitProvisioned.resourceName)?.spec?.policy).filesystem,
+  );
+  assert.ok(Array.isArray(explicitFilesystem.read_only));
+  assert.equal(explicitFilesystem.read_only.includes("/sys/fs/cgroup"), false);
+  assert.equal(explicitFilesystem.read_only.includes("/opt/devtools"), false);
+  assert.ok(explicitFilesystem.read_only.includes("/app"));
   // Restarting the controller with different sizing cannot adopt the stale Sandbox.
   const changedOptions: OpenShellSandboxDriverOptions = {
     ...options,
