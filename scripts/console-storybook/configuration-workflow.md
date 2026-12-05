@@ -47,7 +47,7 @@ story names and proof limits with the media; refresh it after material UI edits.
 ## Change the shared model in a roster
 
 Open **Pages → Create Agent → Change a roster's shared primary model**. Change
-Model ID, then inspect Advanced settings → Configuration JSON. Defaults and
+Model ID, then inspect Configuration JSON on the Configuration tab. Defaults and
 explicit roster selections share the new primary; inherited selections remain
 omitted. Clear the field and select another model: local policies and ordered
 fallbacks remain. This story simulates the API and does not deploy a runtime.
@@ -56,7 +56,7 @@ fallbacks remain. This story simulates the API and does not deploy a runtime.
 
 Open **Pages → Create Agent → Enter another model ID** (`createModelManual`).
 Follow the [story steps](public/scenario-groups/create-agent.mts) at 1440 and
-390 px without creating an Agent. With invalid `plugins.allow`, try switching
+390 px without creating an Agent. With invalid `plugins.allow` on the **Configuration** tab, try switching
 to the list, then edit Model ID and press Tab. Both drafts should survive.
 Correct the JSON and retry.
 
@@ -118,34 +118,35 @@ On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
 open a plugin. Check that it has no **Not selected** label. Use the keyboard to
 activate **Back to plugins**. Focus should return to **Search plugins**.
 
-On the same signed-in Agent, restore readable JSON and open a plugin whose tools
-are still loading. At 390 px, focus **Back to plugins** before the tool list
-arrives. When the tools appear, focus should remain on **Back to plugins**.
-Press Enter. The list should return with **Search plugins** focused. Open another
-plugin and move focus to **Done** while its tools load. Check that focus stays
-on **Done**.
+Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
+**Back to plugins** while tools load. Focus should stay there when they arrive.
+Press Enter to return to the list with **Search plugins** focused. Open another
+plugin and check that **Done** also keeps focus through loading.
 
-At 1440 and 390 px, open a plugin with a saved tool override. Tab to
+At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
 **Tool policy** while the tool shows its ID. When its name appears, Enter
 should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
 Focus should stay there.
 
-Open **Pages → Agent detail → Saved Tool Policy While Loading** at each width.
-The preview is titled **Tool policy while saved tools load**. Click **Calendar**.
-From **Filter tools**, Tab to the saved tool's summary, then Tab to its checkbox.
-When the label changes to **Create event**, press Space. Check that only its
-override changes. Close without saving.
+At both widths, open **Pages → Agent detail → Saved Tool Policy While
+Loading**. Reset or reload before each check. In **Calendar**, find
+`app_calendar/create_event` while tools load. Close without saving.
 
-For the mouse checks, reset the same story at each width. Click **Calendar**. As soon as
-**Loading tools…** appears, press and hold the primary mouse button on the
-`app_calendar/create_event` summary, away from its enablement switch. Keep the
-pointer still until the tool names appear, then release. Only **Create event**
-should open.
-
-Choose **Reset story** or reload the standalone preview. Click **Calendar** and
-press and hold the same tool ID while **Loading tools…** is visible. When the
-names appear, keep holding the button, move onto the **Delete event** summary,
-and release. Both policies should remain closed.
+- Tab from **Filter tools** past the summary to its checkbox. After loading,
+  Space should toggle only this override.
+- Tab from **Filter tools** to the summary. Press Enter and Tab past the checkbox
+  to Enable. The dropdown should keep focus and its value after loading.
+- In the tool policy, Tab to **Set reviewer for all tools**. Focus should stay
+  visible there when **Create event** appears. Enter should reach Calendar’s
+  default reviewer without changing the draft.
+- Press the summary outside the switch. Release in place after loading. Only
+  **Create event** should open.
+- Repeat, releasing over **Delete event**. Both should stay closed.
+- Hold the checkbox, follow it if it shifts, and release on it after loading.
+  Only **Create event** should toggle, once.
+- Repeat, releasing outside. Neither override should change.
+- Hold **Enable plugin** while loading. Release on it to disable **Calendar**.
+  Repeat, releasing outside. **Calendar** should stay enabled.
 
 In **Pages → Create Agent → Load plugin tools**, choose **Add Calendar**.
 Open **Tool policy** for **Create event**. Choose **Set reviewer for all tools**
@@ -202,7 +203,7 @@ simulated saves; they do not prove Controller persistence or runtime behavior.
 To check the error in a short window, open **Pages → Create Agent → GitHub
 repository access with a registered App** at 1024 × 360 and 390 × 360. Under
 **Authentication method**, choose **Service Accounts**. Leave the credential
-field empty. Open **Advanced settings**, use the same nested array as above and
+field empty. Open the **Configuration** tab, use the same nested array as above and
 select `1e400` in **Configuration JSON**. Change **Model ID** and press Tab.
 Before scrolling, check that the selection and the whole error are visible above
 the buttons. Type `2` to replace just the selected number. Repeat with the

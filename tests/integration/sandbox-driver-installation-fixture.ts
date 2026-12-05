@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   ConfigurationValidationError,
   type OpenShellBackendConfiguration,

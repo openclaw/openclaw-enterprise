@@ -21,6 +21,17 @@ Enter to open. Use the keyboard, not the mouse.
    left edge fades. Press End: the focused tab scrolls into view clear of the
    fade, and stays in view if you resize again.
 
+## Keep keyboard focus during a Configuration save
+
+Open **Pages → Agent detail → Edit Configuration** in its own tab. Change
+a setting. Press Enter on **Save Configuration**. Focus returns to
+**Edit Configuration**.
+
+Repeat, but Shift+Tab to the model key link while saving. Focus stays
+there after the save. Press Enter. In Storybook, verify the new tab
+requests that key’s Credentials page. In the signed-in Console, verify
+the page opens the key’s dialog and lists the Agent.
+
 ## Return to a scrolled draft in the signed-in Console
 
 Use a disposable Agent with a failed deployment that offers **Open Configuration

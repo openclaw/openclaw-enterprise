@@ -6,10 +6,10 @@ import { createServer as createTcpServer, Socket } from "node:net";
 import { Writable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { TLSSocket } from "node:tls";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
 import type {
   AgentRevision,
   SandboxHarnessStatusContext,
@@ -531,7 +531,6 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
             endedAt = performance.now();
           }),
         );
-        const started = performance.now();
         const reading = client.serviceCodexReadinessStatus(
           serviceUrl,
           token,
@@ -549,13 +548,14 @@ export function registerOpenShellCodexReadinessCases(token: string, serviceUrl: 
                   ? error === reason
                   : error instanceof OpenShellServiceTransportError && error.reason === "timeout",
               );
-        await Promise.all([verified, ended]);
+        // A timed-out read has already waited one interval before normal Close begins.
+        const [settledAt] = await Promise.all([verified.then(() => performance.now()), ended]);
         assert.equal(closeCode, 1000);
         assert.ok(
           endedAt !== undefined && closeReceivedAt !== undefined,
           "expected both close timestamps",
         );
-        assert.ok(endedAt - started >= 950, "normal Close must get its cleanup interval");
+        assert.ok(endedAt - settledAt >= 950, "normal Close must get its cleanup interval");
         assert.ok(endedAt - closeReceivedAt < 1_500, "detached socket exceeded cleanup deadline");
       });
     }

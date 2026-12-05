@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import Type from "typebox";
 import { Check } from "typebox/value";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
 interface KubernetesObject {
   apiVersion: string;
@@ -25,8 +25,8 @@ import { composeProduction } from "../../apps/controller/src/composition/product
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
@@ -40,16 +40,16 @@ import {
   openshellHash,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
+  openShellTestGatewayValues,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
 import {
   createScopedController,
   apiServerPodProxySourceCidrs,
   withFirstPrepareRevisionFailureDiagnostic,
 } from "../helpers/openshell-sandbox-workflows.mjs";
 
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { redactedQaTail } from "../helpers/qa-secrets.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
@@ -357,18 +357,9 @@ test(
     // Rendering contributes configuration only. Neither Helm nor this test creates a gateway,
     // Service, gateway data volume, signing key, or Workspace.
     const gateway = await render(env.OCC_TEST_OPENSHELL_HELM_CHART!, [
-      "--set=pkiInitJob.enabled=false",
-      "--set=server.disableTls=true",
-      "--set=server.auth.allowUnauthenticatedUsers=true",
-      "--set=server.drivers.kubernetes.allowDriverConfig=true",
-      "--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
-      "--set-string=server.drivers.kubernetes.workspaceMode=operator",
-      "--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
-      "--set=workspaceResources.enabled=false",
+      ...openShellTestGatewayValues,
       "--set=sandboxServiceAccount.create=false",
       `--set-string=sandboxServiceAccount.name=${sandboxAccount}`,
-      "--set=podSecurityContext.seccompProfile.type=RuntimeDefault",
-      `--set-json=gatewayConfig.openshell\\.drivers\\.kubernetes.allowed_pod_labels=${JSON.stringify(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST)}`,
       ...openShellChartImageValues("gateway.image", env.OCC_TEST_OPENSHELL_GATEWAY_IMAGE),
       ...openShellChartImageValues("sandboxRuntime.image", env.OCC_TEST_OPENSHELL_SANDBOX_IMAGE),
       ...openShellChartImageValues("supervisor.image", env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE),
@@ -612,6 +603,7 @@ test(
     context.after(() => app.close());
     let request = await createAuthenticatedControllerRequest(app, credentials, authBaseURL);
     const namespaceOutcomes: unknown[] = [];
+    const namespacesDeniedTenantAccess = new Set<string>();
     const startWorker = (selectedDrivers: typeof drivers) =>
       createControllerWorker({
         mode: "production",
@@ -625,6 +617,13 @@ test(
         maxAttempts: 40,
         emit: (event) => {
           if (event.event === "worker.completed") {
+            if (
+              event.operation === "namespace.ensure" &&
+              event.hintCode === "KUBERNETES_TENANT_ACCESS_DENIED" &&
+              typeof event.namespaceId === "string"
+            ) {
+              namespacesDeniedTenantAccess.add(event.namespaceId);
+            }
             namespaceOutcomes.push({
               operation: event.operation,
               code: event.code,
@@ -1278,6 +1277,35 @@ test(
       );
     };
     await remove(refused.data.id);
+
+    // The scoped worker can create and delete its Kubernetes namespace. Without a tenant
+    // RoleBinding it cannot prepare tenant resources or run OpenShell cleanup there.
+    const unprovisioned = await request("POST", "/namespaces", { name: "tenant-access-missing" });
+    assert.equal(unprovisioned.status, 201);
+    const unprovisionedId = unprovisioned.data.id;
+    placements.push(kubernetesNamespaceName(unprovisionedId));
+    await fixture.waitFor("the scoped worker to hit the Kubernetes tenant access denial", () =>
+      Promise.resolve(namespacesDeniedTenantAccess.has(unprovisionedId) || undefined),
+    );
+    assert.equal(
+      (await request("GET", `/namespaces/${unprovisionedId}`)).data.status,
+      "provisioning",
+    );
+    await remove(unprovisionedId);
+    const unprovisionedCleanup = await pool.query(
+      `SELECT n.deleted_at, a.details->>'participantCleanupSkipped' AS cleanup_skip
+       FROM occ.namespaces n JOIN occ.audit_events a ON a.namespace_id = n.id
+       WHERE n.id = $1 AND a.action = 'openclaw.namespaces.lifecycle.delete'
+         AND a.outcome = 'success' AND a.details->>'namespaceDeleted' = 'true'`,
+      [unprovisionedId],
+    );
+    assert.equal(unprovisionedCleanup.rowCount, 1);
+    assert.ok(unprovisionedCleanup.rows[0].deleted_at instanceof Date);
+    assert.equal(unprovisionedCleanup.rows[0].cleanup_skip, "never-ready");
+    testContext.diagnostic(
+      "OpenShell Namespace proof: no tenant grants, Kubernetes namespace removed, OCC tombstone committed",
+    );
+
     await worker.stop();
     configuration.drivers.compute.configuration.resources.namespace.quota = originalQuota;
     for (const object of templates) {

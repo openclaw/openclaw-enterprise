@@ -229,6 +229,21 @@ export function registerGatewayPeerState(): void {
       previous.failConfigWrite = { remaining: 2, after };
       await pollPeerAndStopChild(previous, first);
       assert.deepEqual(previous.exits, [DELIBERATE_RESTART]);
+      assert.equal(
+        previous.failConfigWrite,
+        undefined,
+        "the config write should have been interrupted",
+      );
+      // The first rename removes the old bridge. The second installs the new one.
+      const saved = parseJson(previous.files.get("/home/node/.openclaw/openclaw.json"));
+      if (after) {
+        assert.equal(linearPluginEntry(saved).enabled, true);
+      } else {
+        assert.equal(
+          property(saved, "plugins", "entries", "codex", "config", "codexPlugins"),
+          undefined,
+        );
+      }
       const gateway = await startCodexGatewaySupervisor(t, {
         writableConfig: true,
         savedFiles: previous.files,

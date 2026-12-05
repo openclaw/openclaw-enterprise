@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
-import { MANAGED_BY, MANAGED_BY_LABEL } from "../../apps/controller/src/backends/openshell.ts";
+import {
+  MANAGED_BY,
+  MANAGED_BY_LABEL,
+} from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   AgentDeviceAuthorizationResponse,
   CredentialSourceListResponse,

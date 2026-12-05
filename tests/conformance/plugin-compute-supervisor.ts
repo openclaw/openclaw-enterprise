@@ -32,9 +32,10 @@ export function restartedPeerWithLinear(previous: PeerStatus): PeerStatus {
 export async function pollPeerAndStopChild(
   gateway: GatewaySupervisor,
   child: GatewaySupervisor["children"][number],
+  description = "the stale Gateway stop",
 ) {
   const poll = gateway.pollPeer();
-  await waitForCondition("the stale Gateway stop", () => child.killed.length === 1);
+  await waitForCondition(description, () => child.killed.length === 1);
   child.exit(null, "SIGTERM");
   await poll;
 }

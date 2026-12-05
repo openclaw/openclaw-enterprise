@@ -27,6 +27,7 @@ export const forwardedEnv = [
   "OCC_POSTGRES_PORT",
   "OPENCLAW_CI_POSTGRES_SOCKET_DIR",
   "CI_FIXTURE_LANE",
+  "CI_FIXTURE_ATTACHED_POSTGRES_PORT",
   "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
   "OCC_MIGRATION_DATABASE_URL",
   "OPENCLAW_CI_K3S_IMAGE",
@@ -81,7 +82,10 @@ type PinManifest = {
 };
 
 type StateStore = { json: string };
-type PostgresRegistry = Map<string, Awaited<ReturnType<typeof startFakePostgres>>>;
+type PostgresRegistry = Map<
+  string,
+  Awaited<ReturnType<typeof startFakePostgres>> & { publishedPort: number }
+>;
 type FixtureServerOptions = { root: string; hungCommandExitMs: number };
 type FakeCommandOptions = CommandRequest &
   FixtureServerOptions & { store: StateStore; postgresServers: PostgresRegistry };
@@ -363,21 +367,21 @@ async function fakeCommand({
         // Podman Compose needs an explicitly empty host port; Docker Compose uses 0.
         assert.equal(env.OCC_POSTGRES_PORT, command === "podman" ? "" : "0");
         const port = 45000 + postgresServers.size;
+        // Only the final mapping has a socket. Looking up the old port must fail at SQL setup.
+        const attachedPort = Number(env.CI_FIXTURE_ATTACHED_POSTGRES_PORT ?? port);
         assert.ok(env.OPENCLAW_CI_POSTGRES_SOCKET_DIR, "the fixture sets the socket directory");
-        postgresServers.set(
-          project,
-          await startFakePostgres({
-            port,
-            socketPath: join(env.OPENCLAW_CI_POSTGRES_SOCKET_DIR, `.s.PGSQL.${port}`),
-            onQuery: (query, { database }) => {
-              appendFileSync(
-                join(root, "commands.jsonl"),
-                JSON.stringify({ command: "postgres", args: [database, query], at: Date.now() }) +
-                  "\n",
-              );
-            },
-          }),
-        );
+        const server = await startFakePostgres({
+          port: attachedPort,
+          socketPath: join(env.OPENCLAW_CI_POSTGRES_SOCKET_DIR, `.s.PGSQL.${attachedPort}`),
+          onQuery: (query, { database }) => {
+            appendFileSync(
+              join(root, "commands.jsonl"),
+              JSON.stringify({ command: "postgres", args: [database, query], at: Date.now() }) +
+                "\n",
+            );
+          },
+        });
+        postgresServers.set(project, { ...server, publishedPort: port });
         return finish();
       }
       if (command === "docker" && equals(args.slice(5), ["ps", "-q", "postgres"])) {
@@ -400,18 +404,21 @@ async function fakeCommand({
     ) {
       return finish(JSON.stringify({ [`k3d-${state.cluster}`]: {} }));
     }
+    function postgresContainer(id: string) {
+      const [, server] =
+        [...postgresServers].find(([project]) => postgresContainerId(project) === id) ?? [];
+      assert.ok(server);
+      return server;
+    }
     if (equals(args.slice(0, 3), ["network", "connect", `k3d-${state.cluster}`])) {
-      assert.ok(
-        [...postgresServers.keys()].some((project) => postgresContainerId(project) === args[3]),
-      );
+      const server = postgresContainer(argument(3));
+      server.publishedPort = server.port;
       return finish();
     }
     if (equals(args.slice(0, 3), ["inspect", "--format", "{{json .NetworkSettings.Ports}}"])) {
-      const [, server] =
-        [...postgresServers].find(([project]) => postgresContainerId(project) === args[3]) ?? [];
-      assert.ok(server);
+      const port = postgresContainer(argument(3)).publishedPort;
       return finish(
-        JSON.stringify({ "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: String(server.port) }] }),
+        JSON.stringify({ "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: String(port) }] }),
       );
     }
     if (

@@ -256,7 +256,9 @@ function modelImageRoleNotices(stderr: string) {
 }
 
 test("model preparation notices follow completed CLI phases", async (t) => {
+  const attachedPort = 46000;
   const commands = await fixtureImageCommands(t, "local-digest", "k3d-model", {
+    CI_FIXTURE_ATTACHED_POSTGRES_PORT: String(attachedPort),
     GITHUB_ACTIONS: "true",
     GITHUB_RUN_ID: "12345",
     GITHUB_RUN_ATTEMPT: "2",
@@ -269,6 +271,17 @@ test("model preparation notices follow completed CLI phases", async (t) => {
     OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
   });
   const prepared = await commands.prepare();
+  try {
+    const { resources } = await commands.readState();
+    const postgres = resources.find(({ kind }) => kind === "compose-postgres");
+    assert.equal(postgres?.port, attachedPort, "record the port after network attachment");
+    assert.ok(
+      (await commands.commands()).some(({ command }) => command === "postgres"),
+      "expected SQL on the attached PostgreSQL socket",
+    );
+  } finally {
+    await commands.cleanupSuccessfully();
+  }
   assert.equal(prepared.status, 1, prepared.stderr);
   // The fixture kubectl refuses the seccomp namespace, the first step after image import.
   assertStderrMatch(prepared.stderr, /create namespace .* failed/);
@@ -279,7 +292,6 @@ test("model preparation notices follow completed CLI phases", async (t) => {
   ]);
   assert.deepEqual(modelImageRoleNotices(prepared.stderr), []);
   assert.doesNotMatch(prepared.stderr, /^::notice title=Production Observability timing::/m);
-  await commands.cleanupSuccessfully();
 });
 
 test("model image notices time only requested builds and preserve each outcome", async (t) => {
@@ -1351,6 +1363,153 @@ await template.cleanup();
     assert.deepEqual((await readdir(root)).sort(), ["state.json.lock"]);
   });
 
+  test("the CI state lock lets an active owner reenter directly and through another lock", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const otherPath = join(root, "other.json");
+    await writeState(statePath, []);
+    const update = (entry: string) =>
+      withStateLock(
+        statePath,
+        async () => {
+          const state: string[] = JSON.parse(await readFile(statePath, "utf8"));
+          await writeState(statePath, [...state, entry]);
+        },
+        { timeoutMs: 300 },
+      );
+    await withStateLock(statePath, async () => {
+      await update("direct");
+      await withStateLock(otherPath, () => update("nested"), { timeoutMs: 300 });
+    });
+    assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), ["direct", "nested"]);
+    assert.deepEqual(await readdir(root), ["state.json"]);
+  });
+
+  test("the CI state lock queues callbacks inherited from settled owners", async (t) => {
+    const lock = new URL("../../scripts/ci/state-lock.ts", import.meta.url).href;
+    for (const { outcome, nested } of [
+      { outcome: "completed", nested: false },
+      { outcome: "completed", nested: true },
+      { outcome: "rejected", nested: false },
+      { outcome: "rejected", nested: true },
+    ] as const) {
+      await t.test(`${outcome} owner with ${nested ? "nested" : "direct"} callback`, async (t) => {
+        const root = await fixture(t);
+        const statePath = join(root, "state.json");
+        const otherPath = join(root, "other.json");
+        const releasePath = join(root, "release-holder");
+        await writeState(statePath, []);
+        let releaseLate: (() => void) | undefined;
+        const gate = new Promise<void>((resolve) => {
+          releaseLate = resolve;
+        });
+        let entered = false;
+        let late: Promise<void> | undefined;
+        const schedule = () => {
+          // Register under the owner, but do not ask for the lock until it has settled.
+          late = gate.then(() =>
+            withStateLock(
+              statePath,
+              async () => {
+                entered = true;
+                const state: string[] = JSON.parse(await readFile(statePath, "utf8"));
+                await writeState(statePath, [...state, "late"]);
+              },
+              { timeoutMs: 10_000 },
+            ),
+          );
+        };
+        const failure = new Error("the original owner failed");
+        const owner = withStateLock(statePath, async () => {
+          if (nested) {
+            // A different lock copies the inherited ownership context.
+            await withStateLock(otherPath, schedule);
+          } else {
+            schedule();
+          }
+          if (outcome === "rejected") {
+            throw failure;
+          }
+        });
+        if (outcome === "rejected") {
+          await assert.rejects(owner, (error: unknown) => error === failure);
+        } else {
+          await owner;
+        }
+        assert.ok(releaseLate);
+        assert.ok(late);
+        const lateResult = late.then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+
+        // The other process retains its old state until told to save and release. An
+        // inherited callback that bypasses acquisition would have its update overwritten.
+        const holder = spawnResult(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+const { withStateLock } = await import(${JSON.stringify(lock)});
+const [statePath, root] = process.argv.slice(1);
+await withStateLock(statePath, async () => {
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  await writeFile(join(root, "holder-ready"), "held\\n");
+  const deadline = Date.now() + 25_000;
+  while (!(await readdir(root)).includes("release-holder")) {
+    if (Date.now() >= deadline) {
+      throw new Error("The test did not release the CI state lock holder.");
+    }
+    await delay(10);
+  }
+  await writeFile(statePath, JSON.stringify([...state, "holder"]) + "\\n");
+});`,
+            statePath,
+            root,
+          ],
+          { timeout: 30_000 },
+        );
+        let holderResult: Awaited<ReturnType<typeof spawnResult>> | undefined;
+        try {
+          await waitUntil(
+            "the other process to hold the state lock",
+            async () => (await readdir(root)).includes("holder-ready"),
+            { timeoutMs: 10_000, intervalMs: 10 },
+          );
+          releaseLate();
+          // Wait for an observable lock attempt instead of relying on a fixed sleep.
+          await waitUntil(
+            "the inherited callback to queue",
+            async () => entered || (await readdir(root)).some((name) => name.endsWith(".ticket")),
+            { timeoutMs: 5_000, intervalMs: 10 },
+          );
+          assert.equal(entered, false, "a settled owner's callback entered the held lock");
+          assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), []);
+        } finally {
+          releaseLate();
+          await writeFile(releasePath, "release\n");
+          holderResult = await holder;
+          await lateResult;
+        }
+        assert.ok(holderResult);
+        assert.equal(holderResult.status, 0, holderResult.stderr);
+        const result = await lateResult;
+        if (!result.ok) {
+          throw result.error;
+        }
+        assert.deepEqual(JSON.parse(await readFile(statePath, "utf8")), ["holder", "late"]);
+        assert.deepEqual((await readdir(root)).sort(), [
+          "holder-ready",
+          "release-holder",
+          "state.json",
+        ]);
+      });
+    }
+  });
+
   test("the CI state lock serves waiters in arrival order across processes", async (t) => {
     const root = await fixture(t);
     const statePath = join(root, "state.json");
@@ -2351,7 +2510,7 @@ if (args[0] === "pull") {
   test("OpenShell prepares the source selection once and passes the resulting inputs to a gateway file", async (t) => {
     const root = await fixture(t);
     const lane = "openshell";
-    const file = "tests/integration/openshell-refresh-real.test.ts";
+    const file = "tests/integration/openshell-withdrawal-real.test.ts";
     const sourceRevision = "a".repeat(40);
     const baseEnv = {
       OPENAI_API_KEY: "synthetic-fixture-credential",
@@ -2396,7 +2555,7 @@ if (args[0] === "pull") {
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: immutableImage,
     };
     for (const [name, version] of tuples([
-      ["stock", { OCC_TEST_OPENSHELL_CHART_VERSION: "0.1.9" }],
+      ["stock", { OCC_TEST_OPENSHELL_CHART_VERSION: "0.1.11" }],
       [
         "candidate",
         {
@@ -2431,17 +2590,14 @@ if (args[0] === "pull") {
            assert.equal(prepared.env[key], value);
          }
          const application = new URL(prepared.env.OCC_TEST_DATABASE_URL);
-         const migration = new URL(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL);
          assert.equal(application.username, "occ_app");
-         assert.equal(migration.username, "occ_migrator");
-         assert.equal(migration.host, application.host);
-         assert.equal(migration.pathname, application.pathname);
+         assert.equal(prepared.env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL, undefined);
          await prepared.cleanup();`,
         statePath,
         {
           ...baseEnv,
           ...env,
-          // Main's stock scratch case retains its PAT path; the candidate refresh uses API keys.
+          // The stock scratch case uses its PAT. The candidate withdrawal uses an API key.
           ...(name === "stock"
             ? { OPENAI_API_KEY: "", CODEX_ACCESS_TOKEN: "synthetic-fixture-credential" }
             : {}),

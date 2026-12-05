@@ -347,7 +347,7 @@ async function evaluatePreflight(
       throw new Error(`Full Integration schedule could not verify admission metadata${detail}.`);
     }
     if (decision.result === "skip") {
-      if (decision.reason === "cooldown") {
+      if (decision.reason === "cooldown" && decision.eligibleAt !== undefined) {
         progress.cooldownEligibleAt = decision.eligibleAt;
       }
       return { selectedLane: "skip", runAll: false, reason: decision.reason };

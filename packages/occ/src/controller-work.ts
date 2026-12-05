@@ -19,6 +19,9 @@ export type ControllerWorkKind = "lifecycle" | "provisioning";
  */
 export const CREDENTIAL_WITHDRAWAL_TARGET = "credentials_withdrawn";
 
+export type AgentWorkTarget =
+  "stopped" | "deleted" | "provisioned" | "sandbox_policy" | typeof CREDENTIAL_WITHDRAWAL_TARGET;
+
 export interface ControllerWork {
   readonly kind: ControllerWorkKind;
   readonly idempotencyKey: string;
@@ -28,8 +31,7 @@ export interface ControllerWork {
   readonly actorId: string;
   readonly namespaceTarget?: "ready" | "deleted";
   /** See `CREDENTIAL_WITHDRAWAL_TARGET` for the revision-scoped target. */
-  readonly agentTarget?:
-    "stopped" | "deleted" | "provisioned" | "sandbox_policy" | typeof CREDENTIAL_WITHDRAWAL_TARGET;
+  readonly agentTarget?: AgentWorkTarget;
   readonly state: ControllerWorkState;
   readonly availableAt: Date;
   readonly attemptCount: number;
@@ -162,8 +164,7 @@ export interface EnqueueWork {
   readonly actorId: string;
   readonly namespaceTarget?: "ready" | "deleted";
   /** See `CREDENTIAL_WITHDRAWAL_TARGET` for the revision-scoped target. */
-  readonly agentTarget?:
-    "stopped" | "deleted" | "provisioned" | "sandbox_policy" | typeof CREDENTIAL_WITHDRAWAL_TARGET;
+  readonly agentTarget?: AgentWorkTarget;
   readonly availableAt?: Date | string;
 }
 

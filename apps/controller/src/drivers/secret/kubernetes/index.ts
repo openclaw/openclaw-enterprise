@@ -40,8 +40,6 @@ import {
   type KubernetesAuthentication,
 } from "../../kubernetes/authentication.ts";
 
-type KubernetesRecord = Record<string, unknown>;
-
 export interface KubernetesSecretDriverOptions {
   readonly authentication: KubernetesAuthentication;
 }

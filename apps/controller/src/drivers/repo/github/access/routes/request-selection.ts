@@ -324,21 +324,35 @@ function operation(
     if (!matchesOrigin("https://github.com", request)) {
       return { denied: "origin_mismatch" };
     }
+    const raw = /^\/([a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_.-]{1,104})\//.exec(request.target.path)?.[1];
+    if (!raw) {
+      return { denied: "route_unsupported" };
+    }
+    if (binding.scope === "github-repository") {
+      // Match against the admitted repository identities first so literal `.git` repository names
+      // keep their suffix and still accept at most one optional `.git` transport suffix.
+      const lower = raw.toLowerCase();
+      const matched =
+        binding.repositories.find((r) => r.repository.toLowerCase() === lower) ??
+        (lower.endsWith(".git")
+          ? binding.repositories.find((r) => r.repository.toLowerCase() === lower.slice(0, -4))
+          : undefined);
+      return matched
+        ? gitOperation(request, head, matched.repository)
+        : { denied: "route_unsupported" };
+    }
     // The operator granted the installation, not one named repository. Still require exactly a
     // smart HTTP request; GitHub owns repository membership, ref protection and token permissions.
-    const repo = /^\/([a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_.-]{1,100})(?:\.git)?\//.exec(
-      request.target.path,
-    )?.[1];
+    // Strip at most one optional `.git` transport suffix so literal `.git` repository names keep
+    // their suffix while empty or reserved slugs are still refused before classification.
+    const repo = raw.replace(/\.git$/i, "");
     if (
-      binding.scope === "github-repository" &&
-      (!repo ||
-        !binding.repositories.some(
-          (r) => r.repository.toLowerCase() === repo.replace(/\.git$/, "").toLowerCase(),
-        ))
+      !/^[a-zA-Z0-9_-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/.test(repo) ||
+      /\/(?:\.\.?|\.git)$/i.test(repo)
     ) {
       return { denied: "route_unsupported" };
     }
-    return repo ? gitOperation(request, head, repo) : { denied: "route_unsupported" };
+    return gitOperation(request, head, repo);
   }
   if (request.target.path.startsWith("/repos/")) {
     if (head.contentEncoding !== "identity") {

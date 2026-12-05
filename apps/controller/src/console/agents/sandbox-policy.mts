@@ -1617,7 +1617,8 @@ export function renderAgentSandboxPolicy(
         (error === unconfirmedApply ||
           error === unconfirmedSave ||
           error === unconfirmedRepositorySave ||
-          error === unconfirmedWithdrawal)
+          error === unconfirmedWithdrawal ||
+          error === unconfirmedRepositoryReset)
           ? error.message
           : failureMessage(error);
       feedback.className = "error";
@@ -1648,23 +1649,25 @@ export function renderAgentSandboxPolicy(
     }
   }
 
-  async function saveRepositoryPolicy(loaded: SandboxPolicyViewWire, grants: RepositoryGrants) {
-    const additions = grants.length ? loaded.policy.additions : [];
-    const updated = await writePolicy(
-      loaded.configuration,
-      loaded.policy,
-      "save",
-      additions,
-      grants,
-    );
+  async function saveRepositoryPolicy(
+    loaded: SandboxPolicyViewWire,
+    grants: RepositoryGrants,
+    mode: "save" | "reset-repository" = "save",
+  ) {
+    const additions = grants.length || mode === "reset-repository" ? loaded.policy.additions : [];
+    const updated = await writePolicy(loaded.configuration, loaded.policy, mode, additions, grants);
     if (current() && view) {
       view.policy = updated;
       repositoryDraft = undefined;
       outcomeRequested = true;
       failedApplicationInspected = false;
-      feedback.textContent = grants.length
-        ? `Repository policy v${updated.version} saved.`
-        : `Repository policy v${updated.version} saved as deny all.`;
+      if (mode === "reset-repository") {
+        feedback.textContent = "Legacy repository policy reset.";
+      } else {
+        feedback.textContent = grants.length
+          ? `Repository policy v${updated.version} saved.`
+          : `Repository policy v${updated.version} saved as deny all.`;
+      }
       dialog.close();
       await loadPolicy();
     }
@@ -1994,8 +1997,8 @@ export function renderAgentSandboxPolicy(
       }
     }
     // A missing Sandbox descriptor leaves authorization to the policy endpoint.
-    // This path only clears saved grants. A present descriptor still gates the action.
-    const canSetDenyAll = () =>
+    // A present descriptor still gates withdrawal and reset.
+    const canSaveRepositoryPolicy = () =>
       loaded.repositoryNetworkPolicySaveSupported === true &&
       !mutation &&
       canChangePolicy(loaded) &&
@@ -2011,43 +2014,65 @@ export function renderAgentSandboxPolicy(
         hint(loaded.unavailableReason ?? "The active revision’s policy is unavailable."),
       );
     }
+    const resetting = saved?.length === 0;
+    const canReset = () =>
+      agent.desiredRuntimeState === "stopped" &&
+      !agent.activeRevisionId &&
+      !agent.repositoryAccess?.repositories.length;
+    if (resetting && !canReset()) {
+      panel.append(hint("Stop the Agent and clear its Git access before resetting this policy."));
+      return panel;
+    }
     if (saved?.length && policy.additions.length && loaded.capability !== null) {
-      if (canSetDenyAll()) {
+      if (canSaveRepositoryPolicy()) {
         panel.append(
           hint("Remove and save the ordinary network rules before withdrawing repository grants."),
         );
       }
       return panel;
     }
-    if (!canSetDenyAll() || (saved === undefined ? !canPropose : saved.length === 0)) {
+    if (!canSaveRepositoryPolicy() || (saved === undefined && !canPropose)) {
       return panel;
     }
 
-    const withdrawing = saved !== undefined;
-    const actionId = "sandbox-deny-all-repositories";
+    const withdrawing = !!saved?.length;
+    let actionLabel = "Deny all repositories";
+    if (resetting) {
+      actionLabel = "Reset legacy repository policy";
+    } else if (withdrawing) {
+      actionLabel = "Withdraw saved repository grants";
+    }
+    const actionId = "sandbox-change-repository-policy";
     const stillCurrent = () =>
-      current() && dialog.open && view === loaded && view.policy === policy && canSetDenyAll();
-    const denyAll = button(
-      withdrawing ? "Withdraw saved repository grants" : "Deny all repositories",
+      current() &&
+      dialog.open &&
+      view === loaded &&
+      view.policy === policy &&
+      canSaveRepositoryPolicy() &&
+      (!resetting || canReset());
+    const changePolicy = button(
+      actionLabel,
       () => {
         if (!stillCurrent() || !policyPanel.contains(panel)) {
           return;
         }
-        const title = element(
-          "h3",
-          { tabindex: -1 },
-          withdrawing ? "Withdraw saved repository grants?" : "Deny all repository access?",
-        );
+        const title = element("h3", { tabindex: -1 }, `${actionLabel}?`);
         const review = element(
           "section",
           { className: "sandbox-policy-review" },
           title,
           withdrawing ? repositoryGrantList(saved) : null,
-          element("p", {}, "This saves a deny-all repository policy."),
-          policy.additions.length
+          element(
+            "p",
+            {},
+            resetting
+              ? "This removes the saved deny-all policy. To grant access, configure Git on the Agent draft and deploy a new version."
+              : "This saves a deny-all repository policy.",
+          ),
+          !resetting && policy.additions.length
             ? element("p", {}, "This also removes the saved ordinary network rules.")
             : null,
-          agent.desiredRuntimeState === "running"
+          !resetting && agent.desiredRuntimeState === "running"
             ? element("p", {}, repositoryStopGuidance(loaded))
             : null,
         );
@@ -2058,16 +2083,18 @@ export function renderAgentSandboxPolicy(
             policyPanel.querySelector<HTMLButtonElement>(`#${actionId}`)?.focus();
           }),
           button(
-            "Save deny-all policy",
+            resetting ? "Reset policy" : "Save deny-all policy",
             () => {
               if (stillCurrent() && policyPanel.contains(review)) {
                 void mutate(
-                  () => saveRepositoryPolicy(loaded, []),
+                  () => saveRepositoryPolicy(loaded, [], resetting ? "reset-repository" : "save"),
                   true,
                   (error) =>
                     errorText(
                       error,
-                      "saving this Agent’s deny-all repository policy",
+                      resetting
+                        ? "resetting this Agent’s legacy repository policy"
+                        : "saving this Agent’s deny-all repository policy",
                       POLICY_APPLY_GRANT,
                     ),
                 );
@@ -2080,7 +2107,7 @@ export function renderAgentSandboxPolicy(
       },
       { id: actionId },
     );
-    panel.append(element("div", { className: "sandbox-outcome-actions" }, denyAll));
+    panel.append(element("div", { className: "sandbox-outcome-actions" }, changePolicy));
     return panel;
   }
 
@@ -2606,6 +2633,9 @@ export function renderAgentSandboxPolicy(
   const unconfirmedWithdrawal = new Error(
     "The Console could not confirm the deny-all repository policy.",
   );
+  const unconfirmedRepositoryReset = new Error(
+    "The Console could not confirm the legacy repository policy reset.",
+  );
   const unconfirmedApply = new Error(
     "The Console could not confirm the saved rules and pending application.",
   );
@@ -2613,11 +2643,12 @@ export function renderAgentSandboxPolicy(
   async function writePolicy(
     descriptor: Pick<DriverConfigurationDescriptor, "actions"> | undefined,
     policy: Policy,
-    mode: "save" | "apply",
+    mode: "save" | "apply" | "reset-repository",
     rules?: SandboxNetworkGrant[],
     repositoryGrants?: RepositoryGrants,
   ) {
     const apply = mode === "apply";
+    const reset = mode === "reset-repository";
     const action =
       descriptor === undefined && repositoryGrants !== undefined
         ? { href: policyPath, method: "PUT" }
@@ -2633,9 +2664,10 @@ export function renderAgentSandboxPolicy(
         ...(apply ? { revisionId } : {}),
         ...(rules === undefined ? {} : { additions: rules }),
         ...(repositoryGrants === undefined ? {} : { repositoryNetworkPolicy: repositoryGrants }),
+        ...(reset ? { resetLegacyRepositoryPolicy: true } : {}),
       },
     })) as Policy | null;
-    // An additions-only response can omit preserved grants. An explicit list must be echoed.
+    // An additions-only response can omit preserved grants. Reset must remove the saved list.
     const savedGrants =
       repositoryGrants === undefined && saved?.repositoryNetworkPolicy === undefined
         ? policy.repositoryNetworkPolicy
@@ -2646,7 +2678,10 @@ export function renderAgentSandboxPolicy(
       saved.namespaceId !== agent.namespaceId ||
       saved.version !== policy.version + (rules === undefined ? 0 : 1) ||
       !sameValue(saved.additions, rules ?? policy.additions) ||
-      !sameRepositoryGrants(repositoryGrants ?? policy.repositoryNetworkPolicy, savedGrants) ||
+      !sameRepositoryGrants(
+        reset ? undefined : (repositoryGrants ?? policy.repositoryNetworkPolicy),
+        savedGrants,
+      ) ||
       (repositoryGrants !== undefined && saved.application !== undefined) ||
       (apply &&
         (saved.application?.state !== "pending" ||
@@ -2656,6 +2691,9 @@ export function renderAgentSandboxPolicy(
           saved.application.revisionId !== revisionId ||
           saved.application.policyVersion !== saved.version))
     ) {
+      if (reset) {
+        throw unconfirmedRepositoryReset;
+      }
       if (repositoryGrants !== undefined) {
         throw repositoryGrants.length === 0 ? unconfirmedWithdrawal : unconfirmedRepositorySave;
       }
@@ -3142,7 +3180,7 @@ export function renderAgentSandboxPolicy(
     const saved = `Saved policy v${policy.version}`;
     const next = policy.repositoryNetworkPolicy.length
       ? "Deploy a new version to apply changes."
-      : "Native Git cannot deploy with an empty grant list.";
+      : "Reset the legacy policy before deploying with native Git.";
     if (!agent.activeRevisionId && !defaultsRevisionId && agent.desiredRuntimeState === "stopped") {
       return `Draft · ${saved}. ${next}`;
     }
