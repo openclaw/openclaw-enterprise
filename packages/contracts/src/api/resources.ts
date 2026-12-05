@@ -952,7 +952,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
             ["development", "dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
             {
               description:
-                "Current placement hints for an Agent editor. Each Source operation and deployment still requires authorization.",
+                "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
             },
           ),
         ),
