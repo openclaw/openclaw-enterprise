@@ -5,7 +5,12 @@ import {
   humanLoginConfiguration,
   resolveClientAddress,
 } from "../../apps/controller/src/auth/index.ts";
-import { assertSecretMount, deploymentEnv, signInSettings } from "../helpers/sign-in-chart.ts";
+import {
+  assertSecretMount,
+  chartRefusal,
+  deploymentEnv,
+  signInSettings,
+} from "../helpers/sign-in-chart.ts";
 import {
   defaultInstallSettings,
   fixtureOidcIssuer,
@@ -30,6 +35,77 @@ import {
 import { presets } from "./sign-in-chart-proxy-egress-cases.ts";
 
 export function registerProviderCases() {
+  test(
+    "SCIM operator selection requires a signed subject or tenant object ID",
+    tooling,
+    async () => {
+      const select = (values: Parameters<typeof render>[0]) =>
+        render(values).then((objects) => signInSettings(deploymentEnv(objects, "api")));
+      assert.equal((await select({})).OCC_SCIM_SOURCE, undefined);
+      assert.equal((await select({})).OCC_SCIM_ANCHOR, undefined);
+      // Helm upgrades can reuse values saved before these settings existed.
+      const previous = await select({
+        ...oidcUpgradeValues(recoveryUserId),
+        "auth.scim": "null",
+        "auth.oidc.scopes": "null",
+      });
+      assert.equal(previous.OCC_SCIM_SOURCE, undefined);
+      assert.equal(previous.OCC_AUTH_OIDC_SCOPES, undefined);
+      const values = {
+        ...oidcUpgradeValues(recoveryUserId),
+        "auth.scim.enabled": true,
+        "auth.scim.source": "directory",
+        "auth.passwordSignIn": "recovery-only",
+      };
+      const reserved = await select(values);
+      assert.equal(reserved.OCC_SCIM_SOURCE, "directory");
+      assert.equal(reserved.OCC_SCIM_ANCHOR, "sub");
+      assert.equal(reserved.OCC_AUTH_OIDC_SCOPES, undefined);
+
+      const tenant = "https://login.microsoftonline.com/11111111-1111-4111-8111-111111111111";
+      const objectId = await select({
+        ...values,
+        "auth.scim.anchor": "oid",
+        "auth.oidc.issuer": tenant + "/v2.0",
+        "auth.oidc.authorizationUrl": tenant + "/oauth2/v2.0/authorize",
+        "auth.oidc.tokenUrl": tenant + "/oauth2/v2.0/token",
+        "auth.oidc.jwksUrl": tenant + "/discovery/v2.0/keys",
+      });
+      assert.equal(objectId.OCC_SCIM_ANCHOR, "oid");
+
+      const signedSubjectValues = {
+        ...values,
+        "auth.scim.anchor": "sub",
+        "auth.oidc.scopes": "openid email",
+      };
+      const signedSubject = await select(signedSubjectValues);
+      assert.equal(signedSubject.OCC_SCIM_ANCHOR, "sub");
+      assert.equal(signedSubject.OCC_AUTH_OIDC_SCOPES, "openid email");
+      assert.equal(
+        (await select({ ...signedSubjectValues, "auth.oidc.scopes": "  openid  email openid  " }))
+          .OCC_AUTH_OIDC_SCOPES,
+        "  openid  email openid  ",
+      );
+
+      for (const overrides of [
+        { "auth.oidc.enabled": false },
+        { "auth.passwordSignIn": "all" },
+        { "auth.scim.source": "unsafe!" },
+        { "auth.scim.anchor": "email" },
+        { "auth.scim.anchor": "verified-email" },
+        { "auth.scim.anchor": "oid" },
+        { "auth.scim.bearer": "forbidden" },
+      ]) {
+        assert.match(await chartRefusal({ ...values, ...overrides }), /scim|auth\.recoveryUserId/i);
+      }
+      for (const scopes of ["email", "openid\temail"]) {
+        assert.match(
+          await chartRefusal({ ...signedSubjectValues, "auth.oidc.scopes": scopes }),
+          /scim|scopes/i,
+        );
+      }
+    },
+  );
   test(
     "the API accepts exactly the sign-in settings the chart renders for every proxy preset, with and without Google",
     tooling,

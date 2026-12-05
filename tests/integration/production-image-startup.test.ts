@@ -159,6 +159,60 @@ async function productionFixture(t: TestContext) {
 
 registerProductionImageControllerStartupCases({ productionFixture });
 
+test("production image packages the SCIM source operator", imageTestOptions, async () => {
+  assert.ok(image !== undefined);
+  // Resolve the shipped module and its dependencies without executing the guarded CLI actions.
+  const { stdout } = await runDocker([
+    "run",
+    "--rm",
+    "--pull=never",
+    "--network",
+    "none",
+    "--read-only",
+    image,
+    "--input-type=module",
+    "--eval",
+    'import { manageScimSource } from "./scripts/scim-source.mjs"; if (typeof manageScimSource !== "function") throw new Error("SCIM source operator export is missing"); console.log("scim-source-loaded");',
+  ]);
+  assert.equal(stdout, "scim-source-loaded\n");
+
+  // Neither configuration can reach a database or enter a source operation.
+  const configurations = [
+    ["OCC_MIGRATION_DATABASE_URL="],
+    [
+      "OCC_DATABASE_AUTH=azure-workload-identity",
+      "OCC_MIGRATION_DATABASE_URL=postgresql://scim_operator@localhost/scim?sslmode=disable",
+    ],
+  ];
+  for (const configuration of configurations) {
+    await assert.rejects(
+      runDocker([
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network",
+        "none",
+        "--read-only",
+        ...configuration.flatMap((setting) => ["--env", setting]),
+        image,
+        "scripts/scim-source.mjs",
+      ]),
+      (error) => {
+        assert.ok(
+          error instanceof Error && "code" in error && "stdout" in error && "stderr" in error,
+        );
+        assert.equal(error.code, 1);
+        assert.equal(error.stdout, "");
+        assert.equal(
+          error.stderr,
+          "Source operation unconfirmed. Check source generation and audit before retrying.\n",
+        );
+        return true;
+      },
+    );
+  }
+});
+
 test(
   "production image runs the chart's pre-upgrade Installation check",
   imageTestOptions,

@@ -189,8 +189,32 @@ export function createAuthPrincipalSeed(
   }
 
   const roleId = existingRoleId ?? `role_admin_${randomUUID()}`;
-  const administrator: Role = {
-    id: roleId,
+  let scope: Pick<AccessBinding, "namespaceId" | "resourceKind" | "resourceId"> = {};
+  if (existingRoleId !== undefined && requestedScope !== "all") {
+    scope =
+      typeof requestedScope === "object" &&
+      requestedScope !== null &&
+      "namespaceId" in requestedScope
+        ? { namespaceId: requestedScope.namespaceId as string }
+        : { resourceKind: "installation", resourceId: installationId };
+  }
+  return {
+    principal,
+    roles: existingRoleId === undefined ? [{ id: roleId, ...installationAdministrator() }] : [],
+    bindings: [
+      {
+        id: `binding_${existingRoleId === undefined ? "admin" : "auth"}_${randomUUID()}`,
+        subjectKind: "identity",
+        subjectId: principal.id,
+        roleId,
+        ...scope,
+      },
+    ],
+  };
+}
+
+function installationAdministrator(): Pick<Role, "name" | "permissions"> {
+  return {
     name: "Installation administrator",
     permissions: [
       ...(["administer", "read"] as const).map((action) => ({
@@ -231,28 +255,6 @@ export function createAuthPrincipalSeed(
         resourceKind: "agent" as const,
       })),
       { action: "read", resourceKind: "agent_revision" },
-    ],
-  };
-  let scope: Pick<AccessBinding, "namespaceId" | "resourceKind" | "resourceId"> = {};
-  if (existingRoleId !== undefined && requestedScope !== "all") {
-    scope =
-      typeof requestedScope === "object" &&
-      requestedScope !== null &&
-      "namespaceId" in requestedScope
-        ? { namespaceId: requestedScope.namespaceId as string }
-        : { resourceKind: "installation", resourceId: installationId };
-  }
-  return {
-    principal,
-    roles: existingRoleId === undefined ? [administrator] : [],
-    bindings: [
-      {
-        id: `binding_${existingRoleId === undefined ? "admin" : "auth"}_${randomUUID()}`,
-        subjectKind: "identity",
-        subjectId: principal.id,
-        roleId,
-        ...scope,
-      },
     ],
   };
 }
@@ -1143,6 +1145,28 @@ function identityAccessCovered(
     grant.permissions.every((permission) =>
       holderGrants.some((held) => grantCovers(held, grant, permission)),
     ),
+  );
+}
+
+/** Can the caller delegate all grants of the bootstrap administrator, even across Namespaces? */
+export function coversInstallationAdministrator(
+  principalId: string,
+  state: NativeIAMState,
+): boolean {
+  const policy = nativeIAMPolicy(state);
+  const identity = policy.identities.get(principalId);
+  if (identity === undefined) {
+    return false;
+  }
+  const grants = effectiveGrants(identity, policy);
+  const administrator: EffectiveGrant = {
+    namespaceId: undefined,
+    resourceKind: undefined,
+    resourceId: undefined,
+    permissions: installationAdministrator().permissions,
+  };
+  return administrator.permissions.every((permission) =>
+    grants.some((grant) => grantCovers(grant, administrator, permission)),
   );
 }
 

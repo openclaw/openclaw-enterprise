@@ -1598,7 +1598,7 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
 });
 
 // Settle all the Installation reads on Settings before revoking the administrator. A pending
-// template, OAuth client, or Driver configuration read would exercise a different race.
+// template, OAuth client, SCIM, or Driver configuration read would exercise a different race.
 async function waitForDriverConfigurations(page: Page) {
   await page.getByText(/^Inspect startup values accepted by the selected Drivers\./).waitFor();
   await waitForIdleFetches(page);
@@ -1606,18 +1606,18 @@ async function waitForDriverConfigurations(page: Page) {
 
 // Finding D760. An administrator revoked while signed in keeps the tab's settled answer, so the
 // first page she opens afterwards sends reads only Installation administration may make: sharing
-// policy, a bound Secret by ID, the Installation's Driver configuration. The API audits each refusal.
+// policy, a bound Secret by ID, SCIM, or Driver configuration. The API audits each refusal.
 // The first one is read and audited once and settles "not an administrator" for the tab; the
 // reads still waiting are refused unsent. The page takes the member path: the Access tab gives way
-// to Configuration and says why, the bound Secret's name is unavailable, Settings leaves out the
-// Driver configuration, and the Observability link goes away. The other pages read none of them again.
+// to Configuration and says why, the bound Secret's name is unavailable, Settings leaves out SCIM
+// and Driver configuration, and the Observability link goes away. The other pages read none of them again.
 // Each round starts on another page, opened right after the revoke, so it recalls the stale
 // answer. Then she may read the bound Secret herself. Last, a Restriction on Secret read refuses
 // one such read to an administrator: the permission answer, which audits nothing, still says she
 // administers, so nothing settles.
 test("Installation-administration reads after a revoke are refused and audited once", async (t) => {
   const url = "https://metrics.example.test/d/operations";
-  const fixture = await createConsoleAppFixture(t, { observabilityUrl: url });
+  const fixture = await createConsoleAppFixture(t, { observabilityUrl: url, publicOrigin: true });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Revoked mid-session", { ready: true });
   const secret = await fixture.createSecret(namespace.id, "Revoked model key", "hidden-model");
@@ -1636,7 +1636,7 @@ test("Installation-administration reads after a revoke are refused and audited o
   const adminDenials = () =>
     authorizationDenials(
       fixture.auditSink,
-      /^openclaw\.(observability|backends|iam|secrets|installation|connection_templates|oauth_clients)\./,
+      /^openclaw\.(observability|backends|iam|secrets|installation|auth\.scim|connection_templates|oauth_clients)\./,
     );
   const settingsUrl = `${fixture.origin}/console/settings?namespace=${namespace.id}`;
   const agentUrl = String(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
@@ -1658,6 +1658,10 @@ test("Installation-administration reads after a revoke are refused and audited o
       await page.goto(settingsUrl);
       await page.getByRole("heading", { name: "Signed-in account" }).waitFor();
       await waitForIdleFetches(page);
+      assert.equal(
+        await page.getByRole("heading", { name: "Directory provisioning (SCIM)" }).count(),
+        0,
+      );
       assert.equal(await driverSchemas.count(), 0);
       assert.equal(await page.getByRole("alert").count(), 0);
     },

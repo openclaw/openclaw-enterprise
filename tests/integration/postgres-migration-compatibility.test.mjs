@@ -19,6 +19,7 @@ import {
   assertPendingRegistrationGuard,
   assertPresetPolicyUpgrade,
   assertRetainedRevisionResponses,
+  createGrantSuspensionTable,
   prepareRetainedHarnessRevisions,
 } from "./postgres-historical-agent-migration-cases.ts";
 import {
@@ -1290,12 +1291,22 @@ async function assertCompletedHistory(
     WHERE n.nspname='occ' AND p.prosecdef ORDER BY identity`)
     ).rows,
     [
+      ["occ.admit_scim_source(text,text,text,bytea)", true, "search_path=pg_catalog, pg_temp"],
+      ["occ.apply_scim_group_membership_delta()", false, "search_path=pg_catalog, pg_temp"],
+      ["occ.approve_scim_binding(text,text)", true, "search_path=pg_catalog, pg_temp"],
+      [
+        "occ.change_scim_source(text,text,text,integer,text)",
+        true,
+        "search_path=pg_catalog, pg_temp",
+      ],
       // The app records a standing execution; only the Agent lifecycle trigger can close it.
       ["occ.close_repository_standing_execution()", false],
       ["occ.create_agent_sandbox_policy()", false, "search_path=pg_catalog, occ"],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
+      ["occ.guard_scim_user_binding()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.link_scim_group()", false, "search_path=pg_catalog, pg_temp"],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
@@ -1307,6 +1318,7 @@ async function assertCompletedHistory(
       ["occ.validate_access_binding_scope()", false],
       ["occ.validate_group_membership()", false],
       ["occ.validate_restriction_scope()", false],
+      ["occ.withdraw_scim_user_memberships()", false, "search_path=pg_catalog, pg_temp"],
     ].map(([identity, app_execute, searchPath = "search_path=pg_catalog, occ, pg_temp"]) => ({
       identity,
       owner: "occ_migrator",
@@ -1862,6 +1874,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3314,6 +3327,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5888,6 +5902,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6050,6 +6065,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6307,6 +6323,9 @@ async function assertLegacyProxySourceRetirement(context, db) {
   const instance = randomUUID();
   const managedSource = `cs_${randomUUID()}`;
   const secret = `sec_${randomUUID()}`;
+  // Bootstrap needs current IAM. Restore the exact predecessor catalog before testing retirement.
+  await createGrantSuspensionTable(db.migrator, migrationsDirectory);
+  await db.migrator.query("GRANT SELECT ON occ.scim_suspended_bindings TO occ_app");
   await ensureDevelopmentBootstrap(context, {
     databaseUrl: db.applicationUrl,
     email: adminEmail,
@@ -6315,6 +6334,7 @@ async function assertLegacyProxySourceRetirement(context, db) {
     installationName: "Migration fixture",
     inProcess: true,
   });
+  await db.migrator.query("DROP TABLE occ.scim_suspended_bindings");
   const { id: installation } = (await db.app.query("SELECT id FROM occ.installation")).rows[0];
   const { agent, revision } = await seedCanonicalAgent(db, namespace, {
     computeAdmission: true,
@@ -6714,6 +6734,7 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6746,6 +6767,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [117, "CREATE TRIGGER"],
                 [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
@@ -6799,6 +6821,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preScimDirectory") {
+          // Fail on the last trigger in 0120 after the SCIM grants have been applied.
+          failAt =
+            "IF to_regprocedure('occ.withdraw_scim_user_memberships()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubRepositoryReads") {
           // Abort the second replacement after the numeric read validator is installed.
           failAt =
