@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 
 const blockSize = 512;
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
@@ -188,7 +188,11 @@ export class DevUpImageArchives {
     if (!omitConfig) {
       entries.unshift([configPath, image.config]);
     }
-    writeFileSync(destination, tarFiles(entries), { flag: "wx", mode: 0o600 });
+    const output = lstatSync(destination);
+    assert.ok(output.isFile());
+    assert.equal(output.size, 0);
+    assert.equal(output.mode & 0o777, 0o600);
+    writeFileSync(destination, tarFiles(entries), { flag: "r+" });
   }
 
   imported(archive: string): { name: string; digest: string } {

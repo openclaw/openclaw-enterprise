@@ -43,7 +43,7 @@ The importer requires one Docker manifest entry and checks that its config
 and layer files exist in the archive. After import, it resolves the name to
 the digest reported by the node and registers the digest-qualified reference.
 
-The importer tries to remove its two archive files and then the empty directory.
+The importer removes the archive paths it acquired, then tries to remove the directory.
 If unexpected files remain, it leaves the directory in place, prints a warning
 with the path, and reports a cleanup failure. Separately, rollback after a failed
 startup can recursively remove the enclosing development state directory.

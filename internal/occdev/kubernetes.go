@@ -363,11 +363,13 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 	if err != nil {
 		return "", err
 	}
-	exported := filepath.Join(directory, "source.tar")
-	archive := filepath.Join(directory, developmentImportArchive(selected))
+	var exported, archive string
 	defer func() {
-		// Remove only our files. Report unexpected contents instead of deleting them.
+		// Only clean up paths we acquired. Leave unexpected directory entries in place.
 		for _, name := range []string{exported, archive, directory} {
+			if name == "" {
+				continue
+			}
 			if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
 				cleanupErr := fmt.Errorf("remove development image archive: %w", err)
 				fmt.Fprintf(r.opts.Err, "Warning: %v\n", cleanupErr)
@@ -382,16 +384,28 @@ func (r *runner) importDevelopmentImage(ctx context.Context, s *developmentState
 	if r.engine == "docker" && resolved == source {
 		saveArgs = append(saveArgs, "--platform", platform)
 	}
+	// Reserve the engine's output before taking responsibility for a partial export.
+	output, err := os.OpenFile(filepath.Join(directory, "source.tar"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", err
+	}
+	exported = output.Name()
+	if err := output.Close(); err != nil {
+		return "", err
+	}
 	saveArgs = append(saveArgs, "--output", exported, resolved)
 	if err := r.run(ctx, r.engine, saveArgs...); err != nil {
 		return "", err
 	}
-	if err := prepareDevelopmentImageArchive(ctx, exported, archive, selected); err != nil {
+	destination := filepath.Join(directory, developmentImportArchive(selected))
+	if err := prepareDevelopmentImageArchive(ctx, exported, destination, selected); err != nil {
 		return "", fmt.Errorf("prepare development image archive: %w", err)
 	}
+	archive = destination
 	if err := os.Remove(exported); err != nil {
 		return "", fmt.Errorf("remove development image export: %w", err)
 	}
+	exported = ""
 	if err := r.importArchiveDirect(ctx, archive, s.Cluster); err != nil {
 		return "", err
 	}

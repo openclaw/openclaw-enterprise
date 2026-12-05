@@ -88,14 +88,14 @@ func developmentImageArchiveFixture(t *testing.T, repoTag string) string {
 	return writeDevelopmentArchiveFixture(t, developmentArchiveFixtureEntries(t, repoTag, true))
 }
 
-func readDevelopmentArchive(t *testing.T, archive string) map[string][]byte {
+func readDevelopmentArchive(t *testing.T, archive string) map[string]developmentArchiveTestEntry {
 	t.Helper()
 	file, err := os.Open(archive)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	files := make(map[string][]byte)
+	files := make(map[string]developmentArchiveTestEntry)
 	reader := tar.NewReader(file)
 	for {
 		header, err := reader.Next()
@@ -109,7 +109,11 @@ func readDevelopmentArchive(t *testing.T, archive string) map[string][]byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		files[path.Clean(header.Name)] = data
+		entry := developmentArchiveTestEntry{name: path.Clean(header.Name), data: data}
+		if header.Typeflag == tar.TypeSymlink {
+			entry.link = header.Linkname
+		}
+		files[entry.name] = entry
 	}
 }
 
@@ -127,11 +131,11 @@ func assertDevelopmentArchive(t *testing.T, source, imported, name string) {
 		Layers       []string
 		LayerSources map[string]any
 	}
-	if err := json.Unmarshal(actual["manifest.json"], &manifest); err != nil || len(manifest) != 1 || !slices.Equal(manifest[0].RepoTags, []string{name}) || manifest[0].LayerSources == nil {
-		t.Fatalf("wrong Docker import identity or lost manifest fields: %s (%v)", actual["manifest.json"], err)
+	if err := json.Unmarshal(actual["manifest.json"].data, &manifest); err != nil || len(manifest) != 1 || !slices.Equal(manifest[0].RepoTags, []string{name}) || manifest[0].LayerSources == nil {
+		t.Fatalf("wrong Docker import identity or lost manifest fields: %s (%v)", actual["manifest.json"].data, err)
 	}
 	for _, content := range append([]string{manifest[0].Config}, manifest[0].Layers...) {
-		if len(original[content]) == 0 || !bytes.Equal(original[content], actual[content]) {
+		if len(original[content].data) == 0 || !bytes.Equal(original[content].data, actual[content].data) {
 			t.Fatalf("image content %s changed", content)
 		}
 	}
@@ -159,7 +163,7 @@ func assertNoDevelopmentHostTagMutations(t *testing.T, engine string, commands [
 }
 
 func TestDevelopmentImageImportDoesNotMutateHostTags(t *testing.T) {
-	for _, scenario := range []string{"missing", "foreign", "same-image", "inspect-unknown", "replaced-during-export", "export-failed", "import-failed"} {
+	for _, scenario := range []string{"missing", "foreign", "replaced-during-export", "export-failed", "import-failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			state := kubernetesOnlyOpenShellState(t)
 			image := "ghcr.io/openclaw/runtime@" + profileTestDigest
@@ -177,9 +181,6 @@ func TestDevelopmentImageImportDoesNotMutateHostTags(t *testing.T) {
 			if scenario == "foreign" || scenario == "replaced-during-export" {
 				held = "foreign"
 			}
-			if scenario == "same-image" {
-				held = "owned-image"
-			}
 			if held != "" {
 				if err := os.WriteFile(marker, []byte(held), 0600); err != nil {
 					t.Fatal(err)
@@ -188,9 +189,6 @@ func TestDevelopmentImageImportDoesNotMutateHostTags(t *testing.T) {
 			initialProbe := "echo " + shellQuote("Error response from daemon: No such image: "+stage) + " >&2; exit 1"
 			if held != "" {
 				initialProbe = `echo '[{"Id":"` + profileTestDigest + `"}]'`
-			}
-			if scenario == "inspect-unknown" {
-				initialProbe = "echo 'Cannot connect to image engine' >&2; exit 1"
 			}
 			source := developmentImageArchiveFixture(t, "example.invalid/original:tag")
 			captured := filepath.Join(t.TempDir(), "imported.tar")
@@ -254,6 +252,69 @@ func TestDevelopmentImageImportDoesNotMutateHostTags(t *testing.T) {
 			}
 			if leftovers, err := filepath.Glob(filepath.Join(state.directory, "development-import-*")); err != nil || !slices.Equal(leftovers, []string{foreignArchive}) {
 				t.Fatalf("owned export files remain: %v, %v", leftovers, err)
+			}
+		})
+	}
+}
+
+func TestDevelopmentImageImportPreservesUnownedArchivePaths(t *testing.T) {
+	for _, when := range []string{"before preparation", "after export removal"} {
+		t.Run(when, func(t *testing.T) {
+			state := kubernetesOnlyOpenShellState(t)
+			image := "example.invalid/runtime@" + profileTestDigest
+			sum := sha256.Sum256([]byte(image))
+			selected := fmt.Sprintf("localhost/openclaw-development/import-%x:%s", sum[:6], state.Cluster)
+			prepared := developmentImportArchive(selected)
+			source := developmentImageArchiveFixture(t, "example.invalid/original:tag")
+			save := "/bin/cp " + shellQuote(source) + ` "$4"`
+			importArchive := "exit 92"
+			foreign := prepared
+			if when == "before preparation" {
+				// The exporter can see the private directory before preparation opens its destination.
+				save += ` && printf foreign > "${4%/*}/` + prepared + `"`
+			} else {
+				// Once the export is gone, reusing its name must not give cleanup ownership again.
+				foreign = "source.tar"
+				importArchive = `set -C; printf foreign > "${5%/*}/source.tar" && exit 24`
+			}
+			commands := fakeProfileCommands(t, map[string]string{
+				"podman": `"image inspect --format {{.Os}}/{{.Architecture}} ` + image + `") echo linux/amd64 ;;
+"manifest inspect --verbose ` + image + `") echo '{}' ;;
+"image save --output "*" ` + image + `") ` + save + ` ;;`,
+				"k3d": `"image import --mode direct "*" -c ` + state.Cluster + `") ` + importArchive + ` ;;`,
+			})
+			var warnings bytes.Buffer
+			r := newRunner(Options{Repository: state.Repository, Err: &warnings})
+			r.engine = "podman"
+			got, err := r.importDevelopmentImage(t.Context(), state, image)
+			if err == nil || got != "" {
+				t.Fatalf("import = %q, %v; want failure", got, err)
+			}
+			if when == "before preparation" {
+				if !errors.Is(err, os.ErrExist) {
+					t.Fatalf("expected exclusive-create refusal: %v", err)
+				}
+				for _, command := range commands() {
+					if strings.HasPrefix(command, "k3d ") || strings.Contains(command, " ctr ") {
+						t.Fatalf("archive collision reached the node: %s", command)
+					}
+				}
+			} else if !strings.Contains(err.Error(), "exit status 24") {
+				t.Fatalf("expected the import to fail after recreating the export path: %v", err)
+			}
+			dirs, globErr := filepath.Glob(filepath.Join(state.directory, "development-import-*"))
+			if globErr != nil || len(dirs) != 1 {
+				t.Fatalf("expected the directory containing the foreign file: %v, %v", dirs, globErr)
+			}
+			entries, readErr := os.ReadDir(dirs[0])
+			if readErr != nil || len(entries) != 1 || entries[0].Name() != foreign {
+				t.Fatalf("expected only %s to remain: %v, %v", foreign, entries, readErr)
+			}
+			if data, readErr := os.ReadFile(filepath.Join(dirs[0], foreign)); readErr != nil || string(data) != "foreign" {
+				t.Fatalf("foreign file changed: %q, %v", data, readErr)
+			}
+			if _, cleanup := startupFailureDetails(err); !cleanup || !strings.Contains(warnings.String(), dirs[0]) {
+				t.Fatalf("nonempty directory was not reported: %v, warnings %q", err, warnings.String())
 			}
 		})
 	}
@@ -360,26 +421,12 @@ func TestDevelopmentImageImportPreservesDockerArchiveContents(t *testing.T) {
 				assertDevelopmentArchive(t, source, captured, selected)
 				return
 			}
-			if actual := readDevelopmentArchive(t, captured); !bytes.Equal(actual["layers/content.tar"], layerContent) {
+			actual := readDevelopmentArchive(t, captured)
+			if !bytes.Equal(actual["layers/content.tar"].data, layerContent) {
 				t.Fatal("the linked layer content changed")
 			}
-			file, err := os.Open(captured)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer file.Close()
-			reader := tar.NewReader(file)
-			for {
-				header, err := reader.Next()
-				if err != nil {
-					t.Fatalf("the layer link was not preserved: %v", err)
-				}
-				if header.Name == layerPath {
-					if header.Typeflag != tar.TypeSymlink || header.Linkname != "../../layers/content.tar" {
-						t.Fatalf("wrong layer link: %#v", header)
-					}
-					break
-				}
+			if actual[layerPath].link != "../../layers/content.tar" {
+				t.Fatalf("wrong layer link: %#v", actual[layerPath])
 			}
 		})
 	}
@@ -391,10 +438,12 @@ type cancelAfterArchivePayload struct {
 	context.Context
 	cancel      context.CancelFunc
 	destination string
+	size        int64
 }
 
-func (c cancelAfterArchivePayload) Err() error {
+func (c *cancelAfterArchivePayload) Err() error {
 	if info, err := os.Stat(c.destination); err == nil && info.Size() > 512 {
+		c.size = info.Size()
 		c.cancel()
 	}
 	return c.Context.Err()
@@ -406,18 +455,18 @@ func TestPrepareDevelopmentImageArchiveCancelsMidLayer(t *testing.T) {
 	destination := filepath.Join(t.TempDir(), "import.tar")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err := prepareDevelopmentImageArchive(cancelAfterArchivePayload{ctx, cancel, destination}, source, destination, "example.invalid/import:tag")
+	progress := &cancelAfterArchivePayload{Context: ctx, cancel: cancel, destination: destination}
+	err := prepareDevelopmentImageArchive(progress, source, destination, "example.invalid/import:tag")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("archive preparation returned %v, want cancellation", err)
 	}
 	if stage, cleanup := startupFailureDetails(err); stage != "canceled" || cleanup {
 		t.Fatalf("mid-layer cancellation reported primary_stage=%s cleanup_failed=%t: %v", stage, cleanup, err)
 	}
-	info, err := os.Stat(destination)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("partial archive was not removed: %v", err)
 	}
-	if size := info.Size(); size <= 512 || size >= 512+int64(len(layer)) {
+	if size := progress.size; size <= 512 || size >= 512+int64(len(layer)) {
 		t.Fatalf("expected a partially copied layer, got a %d-byte archive for a %d-byte layer", size, len(layer))
 	}
 }

@@ -78,8 +78,17 @@ func prepareDevelopmentImageArchive(ctx context.Context, source, destination, na
 	if err != nil {
 		return err
 	}
-	defer func() { resultErr = joinStartupCleanup(resultErr, input.Close()) }()
-	output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	var output *os.File
+	defer func() {
+		resultErr = joinStartupCleanup(resultErr, input.Close())
+		// Transfer cleanup to the caller only when the complete archive is ready.
+		if resultErr != nil && output != nil {
+			if err := os.Remove(destination); err != nil && !os.IsNotExist(err) {
+				resultErr = joinStartupCleanup(resultErr, fmt.Errorf("remove development image archive: %w", err))
+			}
+		}
+	}()
+	output, err = os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
