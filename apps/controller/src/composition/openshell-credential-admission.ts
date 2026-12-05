@@ -6,6 +6,7 @@ import {
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
+  type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
