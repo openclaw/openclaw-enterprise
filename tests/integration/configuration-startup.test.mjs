@@ -581,12 +581,15 @@ test("production embedded replacements preserve their active Service across fail
     service.spec.selector = structuredClone(manifest.spec.selector);
     serviceWrites.push(structuredClone(manifest.spec.selector));
   };
-  computeDriver.prepareRevision = async (revision) => ({
-    namespaceId: revision.namespaceId,
-    agentId: revision.agentId,
-    revisionId: revision.id,
-    ready: true,
-  });
+  computeDriver.prepareRevision = async (revision, context) => {
+    assert.deepEqual(context?.harnessAuth, authContext.harnessAuth);
+    return {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      ready: true,
+    };
+  };
   const now = new Date();
   const claim = {
     idempotencyKey: `revision:${candidate.id}:reconcile`,
@@ -620,7 +623,13 @@ test("production embedded replacements preserve their active Service across fail
     });
 
   // Preparation must leave the currently serving selector untouched before CAS.
-  const observation = await worker.observeRevision(claim, candidate, predecessor, predecessor.id);
+  const observation = await worker.observeRevision(
+    claim,
+    candidate,
+    predecessor,
+    predecessor.id,
+    authContext,
+  );
   assert.deepEqual(service.spec.selector, activeSelector);
   assert.deepEqual(serviceWrites, []);
   assert.equal(observation.expectedActiveRevisionId, predecessor.id);
@@ -739,7 +748,7 @@ test("production embedded replacements preserve their active Service across fail
     { name: kubernetesNamespaceName(namespaceId), plane: "execution" },
     inactiveSelector,
   ).spec.selector;
-  const initial = await worker.observeRevision(claim, candidate, undefined, undefined);
+  const initial = await worker.observeRevision(claim, candidate, undefined, undefined, authContext);
   assert.equal(initial.outcome, "success");
   assert.equal(initial.code, "REVISION_ACTIVATED");
   assert.equal(Object.hasOwn(initial, "expectedActiveRevisionId"), false);

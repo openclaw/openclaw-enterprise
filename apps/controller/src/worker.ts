@@ -2264,13 +2264,13 @@ export class ControllerWorker {
   private withRevisionDispatch<T>(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
-    effect: () => Promise<T>,
+    effect: (committed: Promise<void>) => Promise<T>,
   ): Promise<T> {
     if (
       !isScopedDeployment(claim, revision) &&
       !(this.repositoryAdmission?.live && revision.repositoryCredentials)
     ) {
-      return this.withClaimHeartbeat(claim, effect);
+      return this.withClaimHeartbeat(claim, () => effect(Promise.resolve()));
     }
     return this.withClaimHeartbeat(claim, (signal) =>
       this.dispatchFencedRevisionWrite(claim, revision, effect, signal),
@@ -2280,7 +2280,7 @@ export class ControllerWorker {
   private async dispatchFencedRevisionWrite<T>(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
-    effect: () => Promise<T>,
+    effect: (committed: Promise<void>) => Promise<T>,
     signal?: AbortSignal,
     check?: (
       unit: PlatformUnitOfWork,
@@ -2290,22 +2290,25 @@ export class ControllerWorker {
   ): Promise<T> {
     // Hand off under the same IAM, Namespace, Agent and claim locks as the
     // decision. Keep the Driver in its original context and await it after release.
-    const dispatch = AsyncLocalStorage.bind(async () => effect());
+    const dispatch = AsyncLocalStorage.bind(async (committed: Promise<void>) => effect(committed));
     let pending: Promise<T> | undefined;
     try {
-      await this.state.transactWithQueue(
+      // The callback awaits the fence before dispatch. Give the Driver this transaction's
+      // completion so nested writes can wait outside the locks, including on rollback.
+      const committed: Promise<void> = this.state.transactWithQueue(
         async (unit, queue) => {
           const agent = await this.fenceScopedDeployment(unit, claim, revision);
           await check?.(unit, queue, agent);
           requireClaimRenewal(await queue.heartbeat(claim));
           signal?.throwIfAborted();
           this.untouchedCandidate = undefined;
-          pending = dispatch();
+          pending = dispatch(committed);
           // The Driver can reject while the transaction is finishing.
           void pending.catch(() => {});
         },
         { ...this.queueOptions, readCommitted: true },
       );
+      await committed;
     } catch (error) {
       await pending?.catch(() => {});
       throw error;
@@ -2318,7 +2321,7 @@ export class ControllerWorker {
     revision: Readonly<AgentRevision>,
     activating: boolean,
     preparedSourceIds: ReadonlySet<string>,
-    effect: () => Promise<T>,
+    effect: (committed: Promise<void>) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
     return this.dispatchFencedRevisionWrite(
@@ -2411,12 +2414,12 @@ export class ControllerWorker {
       validateRepositoryNetworkPolicy(this.compute, revision);
     }
     signal.throwIfAborted();
-    const applyStage = async () => {
+    const applyStage = async (stageContext = context) => {
       if (operation === "activateRevision") {
         this.stoppedPredecessors.delete(revision.id);
       }
       try {
-        await Reflect.apply(stage, this.compute, [revision, context]);
+        await Reflect.apply(stage, this.compute, [revision, stageContext]);
       } catch (error) {
         throw primaryComputeFailure(error);
       }
@@ -2431,14 +2434,35 @@ export class ControllerWorker {
         revision,
         activating,
         preparedSourceIds,
-        applyStage,
+        (committed) =>
+          applyStage(
+            context && {
+              ...context,
+              // Activation can re-enter preparation. Bind configuration to this handoff too.
+              ...(context.configureCredentialDeployment && {
+                configureCredentialDeployment: (expected, signal) =>
+                  this.configureCredentialDeployment(claim, revision, expected, signal, committed),
+              }),
+              dispatchStagedWrite: async (send) => {
+                await committed;
+                return this.withStagedHandoffFence(
+                  claim,
+                  revision,
+                  activating,
+                  preparedSourceIds,
+                  () => send(),
+                  signal,
+                );
+              },
+            },
+          ),
         signal,
       );
     } else if (
       operation === "activateRevision" &&
       revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined
     ) {
-      await this.withRevisionDispatch(claim, revision, applyStage);
+      await this.withRevisionDispatch(claim, revision, () => applyStage());
     } else {
       await applyStage();
     }
@@ -2805,30 +2829,39 @@ export class ControllerWorker {
       }
     }
     await this.recheckRevokedCredentialSources(claim, revision);
-    if (revision.credentialDeployment !== undefined) {
-      // Retained Box maintenance can update DNS grants but never configures
-      // credentials. Authorize even if the execution proves unready.
-      if (
-        context.existingHarnessOnly &&
-        revision.credentialDeployment.driver.implementation === "strands-box"
-      ) {
-        const authorized = await this.withClaimHeartbeat(claim, (signal) =>
-          this.authorizedCredentialDeployment(claim, revision, signal),
-        );
-        preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
-      }
-      prepared = {
-        ...prepared,
-        configureCredentialDeployment: (expected, signal) =>
-          this.configureCredentialDeployment(claim, revision, expected, signal, (sourceIds) => {
-            preparedSourceIds = mergeSourceIds(preparedSourceIds, sourceIds);
-          }),
-      };
+    // Retained Box maintenance can update DNS grants but never configures
+    // credentials. Authorize even if the execution proves unready.
+    if (
+      context.existingHarnessOnly &&
+      revision.credentialDeployment?.driver.implementation === "strands-box"
+    ) {
+      const authorized = await this.withClaimHeartbeat(claim, (signal) =>
+        this.authorizedCredentialDeployment(claim, revision, signal),
+      );
+      preparedSourceIds = mergeSourceIds(preparedSourceIds, authorized.sources.keys());
     }
+    const prepare = () =>
+      this.withRevisionDispatch(claim, revision, (committed) => {
+        if (revision.credentialDeployment !== undefined) {
+          prepared = {
+            ...prepared,
+            configureCredentialDeployment: (expected, signal) =>
+              this.configureCredentialDeployment(
+                claim,
+                revision,
+                expected,
+                signal,
+                committed,
+                (sourceIds) => {
+                  preparedSourceIds = mergeSourceIds(preparedSourceIds, sourceIds);
+                },
+              ),
+          };
+        }
+        return this.compute.prepareRevision(revision, prepared);
+      });
     this.preparedThisPass = revision.id;
-    let observation = await this.withRevisionDispatch(claim, revision, () =>
-      this.compute.prepareRevision(revision, prepared),
-    );
+    let observation = await prepare();
     if (!validRevisionObservation(observation, revision, this.compute)) {
       throw new RepositoryCredentialAuthorityError("INVALID_DRIVER_OBSERVATION");
     }
@@ -2862,9 +2895,7 @@ export class ControllerWorker {
       prepared = { ...prepared, repositoryCredentials };
       await this.assertRepositoryAuthority(claim, revision);
       this.repositoryCredentials.validate(revision);
-      observation = await this.withRevisionDispatch(claim, revision, () =>
-        this.compute.prepareRevision(revision, prepared),
-      );
+      observation = await prepare();
       if (
         !validRevisionObservation(observation, revision, this.compute) ||
         observation.repositoryCredentialMaterialMissing !== undefined
@@ -7145,6 +7176,7 @@ export class ControllerWorker {
     revision: Readonly<AgentRevision>,
     expected: CredentialDeploymentConfiguration,
     signal: AbortSignal,
+    computeCommitted: Promise<void>,
     onPreparedSources?: (sourceIds: ReadonlySet<string>) => void,
   ) {
     const target = expected.targetRef;
@@ -7257,9 +7289,29 @@ export class ControllerWorker {
         revision,
         false,
         preparedSourceIds,
-        () =>
+        (configurationCommitted) =>
           proxy.configureDeployment(
-            { namespace, revision, signal } satisfies CredentialDeploymentContext,
+            {
+              namespace,
+              revision,
+              signal,
+              dispatchStagedWrite: async (send) => {
+                await computeCommitted;
+                await configurationCommitted;
+                requireOpen();
+                return this.withStagedHandoffFence(
+                  claim,
+                  revision,
+                  false,
+                  preparedSourceIds,
+                  () => {
+                    requireOpen();
+                    return send();
+                  },
+                  signal,
+                );
+              },
+            } satisfies CredentialDeploymentContext,
             {
               ...expected,
               injectionPolicies: current.policy.injectionPolicies,
