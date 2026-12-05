@@ -254,14 +254,12 @@ authorizing a different Configuration. A stale tuple, existing history, or read 
 ends the request from that snapshot. Only preparation after a valid fresh tuple can
 fall back to locked recovery.
 
-`prepareDeploymentChannels` shares ordinary deployment's Configuration and Channel
-validation outside the transaction. It captures the Namespace, Agent, and reviewed
-Configuration IDs before asynchronous work. `validateChannelCredentials` enforces
-exact Secret scope. Before `withValue` reads the backend and again before its value
-callback dispatches to the provider, OCC rechecks exact Agent `deploy`, reviewed
-Configuration `read`, and Secret `operate`. Revocation at either boundary prevents
-the next credential operation. Ordinary deployment uses the same checks and
-credential reader. Concurrent fresh submissions can repeat preparation.
+`prepareDeploymentChannels` validates the reviewed Configuration outside the
+admission transaction. As in ordinary deployment, OCC checks Agent `deploy`,
+Configuration `read` and exact Source `operate`. It asks the selected TokenService
+to resolve the ready static Source in that Namespace. OCC checks access again
+before the Channel Driver sends the value to the provider. Revocation blocks
+the next step. Concurrent submissions can repeat preparation.
 
 The private `admitAgentDeployment` reuses ordinary admission's Namespace and Agent
 locks. Under the Agent lock it rechecks current exact receipt permissions and performs

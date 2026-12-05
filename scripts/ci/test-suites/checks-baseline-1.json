@@ -724,7 +724,7 @@
     {
       "path": "tests/integration/secret-driver-startup.test.ts",
       "expectedTests": [
-        "TokenService startup keeps marker ownership with the selected private Secret Driver"
+        "TokenService startup checks the identity marker in the selected Secret Driver"
       ]
     },
     {
