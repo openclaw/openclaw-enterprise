@@ -48,8 +48,6 @@ import {
   type GitHubAppEnrollment,
 } from "../connections/github-app-enrollment.ts";
 import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
-import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
-import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import {
@@ -107,12 +105,6 @@ async function credentialStoreIdentity(
     throw new Error("The TokenService credential store identity is invalid.");
   }
   return value;
-}
-
-export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers | undefined) {
-  return drivers?.openShellTokenServiceBackend
-    ? { ...oauthIssuerOperations, supportsRenewal: supportsOpenShellRenewal }
-    : oauthIssuerOperations;
 }
 
 export function bindGitHubApp(
@@ -425,6 +417,10 @@ export async function installTokenServiceDriver(
             ({ consumer, sourceRef: bound }) =>
               consumer.kind === "credential_source" && bound.id === sourceRef.id,
           ) === true;
+        const pushedBinding = deployment?.bindings.find(
+          ({ sourceRef: bound }) =>
+            bound.namespaceId === sourceRef.namespaceId && bound.id === sourceRef.id,
+        );
         if (
           namespace?.status !== "ready" ||
           agent?.status !== "active" ||
@@ -439,7 +435,7 @@ export async function installTokenServiceDriver(
           deployment.bindings.some(
             ({ sourceRef: bound }) => bound.namespaceId !== sourceRef.namespaceId,
           ) ||
-          !deployment.bindings.some(({ sourceRef: bound }) => bound.id === sourceRef.id) ||
+          !pushedBinding ||
           source?.ownerCapability !== "token_service" ||
           source.state !== "ready" ||
           source.tokenServiceInstanceId !== instanceId ||
@@ -482,15 +478,15 @@ export async function installTokenServiceDriver(
           }
         }
         const iam = controller.selectedDriver("iam");
-        for (const { sourceRef: bound } of deployment.bindings) {
-          const decision = await iam.authorize({
-            principalId: agent.servicePrincipalId,
-            action: "operate",
-            resource: bound,
-          });
-          if (decision.driverId !== iam.id || !decision.allowed) {
-            return false;
-          }
+        // Recheck live operate only on the pushed Source; any pending withdrawal on this revision
+        // is already refused above.
+        const decision = await iam.authorize({
+          principalId: agent.servicePrincipalId,
+          action: "operate",
+          resource: pushedBinding.sourceRef,
+        });
+        if (decision.driverId !== iam.id || !decision.allowed) {
+          return false;
         }
         signal.throwIfAborted();
         return true;

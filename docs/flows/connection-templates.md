@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-03
-last_updated_session: authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719
+updated: 2026-12-04
+last_updated_session: authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579
 ---
 
 # How OCC saves a connection template
@@ -32,9 +32,10 @@ graph TD
   Secret -->|Commit receipt and audit| Publish
   Secret -->|Publication fails| Recover["Worker checks the hidden reservation"]
   Recover -->|Failed registration in a deleting Namespace| Teardown["Confirm removal of the original store"]
-  Publish -->|Delete client| Cleanup["Worker removes its private value"]
+  Publish -->|Delete unused public client| Removed["OCC removes the registration and audits success"]
+  Publish -->|Retire client with a secret| Cleanup["Worker removes its private value"]
   Cleanup -->|Removal fails| Retry["OCC schedules and audits a retry"]
-  Cleanup -->|Removal succeeds| Removed["OCC removes the registration and audits success"]
+  Cleanup -->|Removal succeeds| Removed
 ```
 
 ### Consent and token custody
@@ -100,7 +101,7 @@ Registration leaves the template unchanged.
 
 OCC saves the Client's scope and exact allowed HTTPS token URLs. Public OAuth Clients need only metadata. For confidential Clients, OCC passes the URLs to the selected TokenService. Before writing private material for a confidential Client or GitHub App, OCC reserves the Client ID, TokenService instance and any Driver-supplied external store ID. OCC locks the reservation, calls the Driver once and commits the receipt, publication and audit together. Listings omit both private references. Rotation and retirement use the original object. The bundled OCC Driver derives its address from the Client and needs no receipt.
 
-OAuth2 code exchange and refresh read the current secret. The GitHub issuer
+Confidential OAuth code exchange and refresh use the current secret. The GitHub issuer
 checks the Client's scope against the Source's Namespace before it reads the
 current signing key.
 
@@ -137,10 +138,10 @@ checks availability, authentication method and TokenService ownership. Before
 consent and again before exchange, OCC checks that the IAM Driver can grant the
 creator read and operate access to the new Source.
 
-`apps/controller/src/composition/token-service.ts:oauthIssuerForTokenService`
-identifies which grants the selected owner can renew. OCC checks this when
-listing Clients, starting consent and authorizing the code exchange. A Client
-can remain available for administration even if the owner cannot renew its grant.
+`packages/occ/src/credential-client-administration.ts:supportsClientRegistration`
+checks the scope for the Client's authentication method. Both Drivers accept
+public Clients from the Installation or the destination Namespace. OpenShell
+accepts confidential Clients only in that Namespace with operator credentials.
 
 OCC verifies the person's Namespace permission and selected TokenService, then saves the chosen client and Template version in an `oauth_connection` row in `occ.authentication_states`. The row contains the state hash, callback URL, browser session, principal, requested scopes, and Proof Key for Code Exchange (PKCE) verifier. The provider receives the state and the challenge derived from the verifier. OCC includes the OAuth resource for MCP consent and omits the scope parameter when the person requests provider defaults. The worker removes expired attempts. Device login uses the same store with a different kind and lifecycle.
 
@@ -174,8 +175,9 @@ OCC records the requested scopes and the issuer’s valid initial granted scopes
 `apps/controller/src/composition/token-service.ts:scheduleTokenServiceMaintenance` and `apps/controller/src/backends/token-service/oauth-connection.ts:renew`
 
 With [OpenShell custody](../reference/credential-sources/openshell.md#oauth-accounts),
-the Gateway renews grants directly. OCC records initial consent. Use a
-controlled issuer that preserves the account and scopes across renewals.
+the Gateway renews each Provider directly. It uses the saved token URL, Client
+and, for MCP, resource. Use a trusted endpoint that responds without redirects
+and preserves the account and scopes. The Gateway resolves the host independently.
 If the Gateway reports `reauthorize`, OCC stops deployment and asks the user
 to reconnect.
 
@@ -239,6 +241,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-04 20:20: Trace public registration scopes and native MCP renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
 - 2026-12-03 23:10: Explain how an OAuth template can supply client settings before its callback is available. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - ebbe548d4d22620251cc2ed45d4e88c20ab607df)
 
 - 2026-12-03 20:43: Move OAuth client registration to the saved template row. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - b206e5f876e875be91186b0f9afd6b0134dcb260)

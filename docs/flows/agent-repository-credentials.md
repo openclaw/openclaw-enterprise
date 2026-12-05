@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f"
+last_updated_session: "authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9"
 ---
 
 # Agent repository credential flow
@@ -171,7 +171,14 @@ identity and grants. Legacy sessions include the configured deadline.
 reuses a ready GitHub App Source only for an exact repository set; issuance drops
 unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. OCC freezes Source and rules; Worker and Proxy
+when the Agent reads every Source repo. On a live GitHub App account with OCC
+TokenService, a reviewed Agent with Write on every repository on the token
+can also create issues if the App permits Issues write. OpenShell and Box
+admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
+all issue fields, including parent links. Verify uncertain writes before retrying.
+Eligible OpenShell revisions also get [private issue and pull request reads](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
+OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
 and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
@@ -376,6 +383,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
 

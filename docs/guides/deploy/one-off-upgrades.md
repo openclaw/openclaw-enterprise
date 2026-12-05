@@ -5,6 +5,9 @@ Use this page for release-specific transitions before the
 Later upgrades use the normal command. Fresh installations use
 [installation setup](production-installation.md).
 
+For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
+If you also need the Slack proxy transition, use the procedure below.
+
 ## Envoy channel egress
 
 Use `scripts/upgrade-channel-egress` to replace the chart-managed Slack proxy
@@ -66,6 +69,10 @@ at admission. Agent identities, credentials, and workspace state follow ordinary
 [Stop and resume](../../reference/agents/deployment.md#stop-and-resume) semantics.
 Settle deployments, pending Stops, and Agent deletions under the old controller.
 Previously stopped Agents stay stopped. Do not delete Agents for this procedure.
+
+If the baseline uses flat Gateway settings, [prepare routing changes](gateway-routing-upgrade.md#prepare-the-change)
+before preflight. Keep public ingress closed until you
+[reconcile and verify](gateway-routing-upgrade.md#reconcile-and-verify).
 
 Provide an OCC service key with Installation inventory, Agent read/operate/deploy,
 Configuration read, and AgentRevision read access for the affected fleet. Configure
@@ -152,9 +159,10 @@ scripts/upgrade-channel-egress prepare \
 ```
 
 This command preserves the original files and changes no cluster resources.
-It updates the channel fields and omits the ignored `images.gateway` and
-`images.agent` keys from candidate Helm values. It preserves the Installation
-images and checks the other protected settings. Review `$ATTEMPT_DIRECTORY/candidate/values.yaml` and
+It updates the channel fields, converts equivalent flat Gateway settings,
+and omits `images.gateway` and `images.agent` from candidate Helm values.
+It preserves the Installation images and checks the other protected settings.
+Review `$ATTEMPT_DIRECTORY/candidate/values.yaml` and
 `$ATTEMPT_DIRECTORY/candidate/installation.yaml` in a private editor.
 For an immutable Installation Secret,
 prepare an owned replacement using the
