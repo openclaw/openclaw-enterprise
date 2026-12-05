@@ -543,18 +543,21 @@ export function compileOpenShellCredentialPolicy(
   );
   // A new route cannot remove installed network access at another destination. Model staging
   // narrows its own destination: the render strips an exact default host's listed port.
-  for (const route of defaultNetworks === undefined ? [] : stagedRoutes) {
-    const onModel = modelRoutes.some(
-      (model) => model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
-    );
-    if (onModel && defaultLeftOnModelRoute(defaultNetworks!, route)) {
-      // OpenShell rejects a policy that keeps a plain rule on a credentialed host and port.
-      throw new OpenShellSandboxConfigurationFailure(
-        "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+  if (defaultNetworks !== undefined) {
+    for (const route of stagedRoutes) {
+      const onModel = modelRoutes.some(
+        (model) =>
+          model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
       );
-    }
-    if (!onModel && openShellNetworkRouteMayOverlap(defaultNetworks, route)) {
-      credentialPolicyFailure();
+      if (onModel && defaultLeftOnModelRoute(defaultNetworks, route)) {
+        // OpenShell rejects a policy that keeps a plain rule on a credentialed host and port.
+        throw new OpenShellSandboxConfigurationFailure(
+          "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+        );
+      }
+      if (!onModel && openShellNetworkRouteMayOverlap(defaultNetworks, route)) {
+        credentialPolicyFailure();
+      }
     }
   }
   for (const grant of policy.networkAccessPolicy.allowed) {

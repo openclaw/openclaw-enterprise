@@ -97,10 +97,11 @@ Configure RuntimeClass in Kubernetes or OpenShell.
 Set `policy.process.runAsUser` and `runAsGroup`. The pinned OpenShell runs
 Sandbox processes as the workload identity, normally `10001:10001`.
 
-The credential provider already configures TLS inspection for `api.openai.com`.
-An uninspected rule for that host conflicts.
-A default rule that reaches a model credential host must name that host exactly
-and list the port in `ports`; otherwise deploying an Agent with that model credential is refused.
+The credential provider configures TLS inspection for `api.openai.com:443`.
+An uninspected default that remains on that host and port conflicts.
+If an Installation default matches both a model credential host and its port,
+name the host exactly and include that port in `ports`, or remove the
+overlapping endpoint. OpenShell admission refuses any other default that remains on that destination.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
 

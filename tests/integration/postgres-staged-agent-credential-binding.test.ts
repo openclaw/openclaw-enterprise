@@ -2209,13 +2209,13 @@ test(
     assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
     // Saved exact rules for other executables on the model host lose port 443 to the model route.
     await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
-    // An Installation default that the render cannot strip from the model host is refused by
-    // name at deploy, instead of failing in OpenShell after retries.
+    // The native bracket selector matches the model host and survives rendering.
+    // Refuse it before deployment could reach OpenShell.
     const installedDefaults: unknown[] = Reflect.get(sandbox, "options").policy.networkPolicies;
     installedDefaults.push({
       name: "wildcard-model-default",
       binaries: [{ path: "/usr/bin/python3" }],
-      endpoints: [{ host: wildcardGrant.host, ports: [443] }],
+      endpoints: [{ host: "a[p_]i.openai.com", ports: [443] }],
     });
     try {
       const refusedDefault = await inject(

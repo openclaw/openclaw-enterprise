@@ -80,9 +80,9 @@ The complete requested scope must fit the ceiling. An addition's `binary` must
 equal the ceiling entry's text: a symlink or alternate interpreter path is a
 different executable, and a glob in the ceiling delegates only that same glob.
 OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
-and its ancestors, so `/**` covers every process. It pins each executable's content
-at first connection: a replaced executable and its children lose every connection until the
-Sandbox restarts or the content is restored.
+and its ancestors, so `/**` covers every process. OpenShell pins executable content
+on first connection. Changed executables and affected descendants cannot open new
+proxied connections until restart or content restoration.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
