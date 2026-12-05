@@ -171,7 +171,8 @@ visible until **Credentials** opens. Repeat signed in.
    In **Browser chat off**, the panel says browser chat is off and offers
    **Open draft** and **Browser chat settings**. In **Browser chat off,
    read-only caller**, it asks you to ask someone who can edit the
-   Configuration and offers no settings link.
+   Configuration and offers no settings link. Both explain when an operator
+   must stop the Agent and wait for shutdown before deploying the draft.
 5. In **Components / Workspace / Workspace Navigation** (Keep unsaved files),
    clear User context. Switch files and check role descriptions, **Unsaved**
    badges and selection across Agent tabs. Select Instructions, visit Namespaces
