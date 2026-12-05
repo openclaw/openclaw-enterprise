@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
 updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+last_updated_session: authoring-run/840b01ac-e614-442f-b73f-ef40ea0ece1f
 ---
 
 # Channel egress flow
@@ -182,8 +182,21 @@ Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
 
 ### 1. Resolve one coherent set of requirements
 
-A public `channels` domain does not change outbound validation. Compute
-publishes no inbound callback route. Slack Socket Mode needs none.
+A public `channels` domain does not change outbound validation. In
+`apps/controller/src/drivers/compute/kubernetes/channel-callbacks.ts`,
+`resolveChannelCallbacks` applies declarations from enabled Drivers in
+provider order. Slack Socket Mode declares none. In the same directory,
+`index.ts:prepareChannelCallbacks` checks the stored revision against the
+current domain and withdraws stale exceptions. Preparation renders the
+returned configuration into the immutable Gateway snapshot.
+
+After readiness checks, `publishPublicGatewayRoutes` binds exact POST rules
+to the revision Service. `callbackService` checks its selector, port and
+immutable Gateway configuration before retaining or granting access.
+`reconcileGatewayException` verifies the route
+before exempting it from the OCC service key. The provider authenticates
+the request. Stop and replacement withdraw the route before its exception.
+See [ingress requirements and checks](../reference/drivers/channel.md#callback-ingress).
 
 `apps/controller/src/drivers/channel/routing.ts:resolveChannelRouting`
 
@@ -307,6 +320,8 @@ and remaining acceptance evidence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 16:11: Trace callback declaration, publication and withdrawal. (authoring-run/840b01ac-e614-442f-b73f-ef40ea0ece1f - 75de38be88c9c451b162e32906ebeaa245062f57)
 
 - 2026-12-04 14:58: Keep outbound channel checks independent of public domains. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)

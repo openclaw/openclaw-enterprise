@@ -1909,6 +1909,7 @@ export type {
 } from "./drivers/plugin/index.ts";
 export type {
   ChannelDriver,
+  ChannelPublicListener,
   ChannelDirectoryLookupInput,
   ChannelDirectoryResult,
   ChannelCredentialReader,
