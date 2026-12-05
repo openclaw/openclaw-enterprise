@@ -273,17 +273,19 @@ function withCredentialDeliveryRegistration(
       assert.fail("Shutdown does not remove deployments.");
     },
   };
+  const registration = new InstalledDriver(selection, {
+    capabilities: { sandbox, credential_proxy: proxy },
+    close,
+  });
   return {
     ...runtime,
     installation: {
       ...runtime.installation,
-      drivers: { ...runtime.installation.drivers, sandbox: selection },
+      drivers: { ...runtime.installation.drivers, sandbox: selection, credential_proxy: selection },
     },
     sandboxDriver: sandbox,
-    credentialDeliveryRegistration: new InstalledDriver(selection, {
-      capabilities: { sandbox, credential_proxy: proxy },
-      close,
-    }),
+    sandboxRegistration: registration,
+    credentialDeliveryRegistration: registration,
   };
 }
 
@@ -1297,22 +1299,8 @@ test(
       assert.equal(createdAccount.status, 201);
       const accountPath = `${accountsPath}/${recordId(createdAccount.data)}`;
       assert.deepEqual((await request("GET", accountPath)).data, createdAccount.data);
-      const credential = {
-        kind: "api_key",
-        secretRef: { name: "production-model-source", key: "provider-api-key" },
-      };
-      const updatedAccount = await request("PATCH", `${accountPath}/credential`, credential);
-      assert.equal(updatedAccount.status, 200);
-      assert.deepEqual(updatedAccount.data, {
-        ...record(createdAccount.data),
-        credential: { kind: credential.kind },
-      });
-      const visibleAccount = await request("GET", accountPath);
-      assert.deepEqual(visibleAccount, updatedAccount);
-      for (const response of [updatedAccount, visibleAccount]) {
-        assert.equal(JSON.stringify(response).includes(credential.secretRef.name), false);
-        assert.equal(JSON.stringify(response).includes(credential.secretRef.key), false);
-      }
+      // The administrator passes both issuance grants. This installation has no issuer.
+      assert.equal((await request("POST", `${accountPath}/credentials`, {})).status, 409);
       assert.equal((await request("DELETE", accountPath)).status, 204);
       assert.equal((await request("GET", accountPath)).status, 404);
       const serviceNamespace = await requestWithBootstrapKey("/namespaces", {

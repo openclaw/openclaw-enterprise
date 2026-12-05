@@ -54,9 +54,8 @@ Select a Secret name to read its ID and current consumers. Agents found in the
 subsequent readable Agent list show by name, with their IDs, and link to their
 console pages. If an Agent is no longer listed, its row omits the identity and
 asks you to reopen the Secret to check again. This does not establish why it is
-absent. Configurations, CredentialSources, and pending provisioning
-requests show their IDs; manage those references through their supported APIs or
-CLI commands. Hidden consumers appear as a count, and incomplete results are
+absent. CredentialSources and pending provisioning requests show their IDs; manage
+those references through their supported APIs or CLI commands. Hidden consumers appear as a count, and incomplete results are
 marked. Ask an administrator to inspect references you cannot read.
 
 After following an Agent link, use the keyboard shortcut for browser Back to return to the filtered list; if the Secret is still visible after the list is checked again, it receives focus, and Enter reopens it.

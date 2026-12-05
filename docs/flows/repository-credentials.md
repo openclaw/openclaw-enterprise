@@ -1,18 +1,19 @@
 ---
 created: "2026-09-17"
-updated: 2026-12-03
-last_updated_session: authoring-run/85213802-995c-4d54-9338-9a11b3239fc8
+updated: "2026-12-04"
+last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
 ---
 
 # Repository credential service flow
 
 ## Overview
 
-This separate broker, including its exact-ref and draft-PR modes, is outside
-Credential 1.0 and independent of `LegacyEgressProxyDriver`. Operators or workers
-admit sessions over private Unix control; clients send Git or selected API requests
-over HTTPS with a gateway bearer. The [Agent flow](agent-repository-credentials.md)
-owns admission and material delivery.
+The optional Repository broker gives Dedicated Codex private Git access on
+Kubernetes without a Sandbox Driver. It accepts pushes to one approved ref
+and can also allow one draft pull request (PR) per grant. This broker is
+outside Credential Design 1.0. The Worker prepares GitHub App tokens. The Agent receives a session bearer. This flow follows
+the broker from startup through session disposal. The [Agent flow](agent-repository-credentials.md)
+covers admission, delivery and withdrawal.
 
 ## Entry Points
 
@@ -20,41 +21,36 @@ owns admission and material delivery.
 - `apps/controller/src/drivers/repo/github/access/client/operator.ts:callControl` carries operator admission/status/close requests over the private Unix socket.
 - `apps/controller/src/drivers/repo/access/server.ts:startListeners` accepts HTTPS client traffic after protected startup succeeds.
 
-Standalone configuration selects one repository; the registry supports several
-under one App installation. Sessions bind exactly one repository. Operators own
-protected files and control; clients receive session files and public connection/trust settings.
+The registry can list several repositories under one GitHub App installation.
+Each session binds one repository. Only the Worker and trusted operators can
+use the control socket. Clients connect over HTTPS.
 
 ## Flow
 
 ```mermaid
 graph TD
-  Operator["Worker or operator<br/>opens session"] --> Admission["Reserve slot, resolve grant<br/>then construct session"]
-  Admission -->|Construction failed| ConstructionCleanup["Seal renewal access<br/>drain unpublished custody"]
-  Operator -->|Uncertain admission| Recovery["Inspect original owner<br/>and known session status"]
-  Admission --> Files["CLI publishes private<br/>client directory"]
-  Files --> Client["Stock Git helper or pinned gh<br/>selects exact session"]
-  Staged["Staged runtime generation"] --> Native["Prepare native include<br/>without reading bearers"]
-  Native -->|Compute publishes complete generation| Client
-  Client --> Route["Validate auth, profile route<br/>and request capacity"]
-  Route -->|Denied| Denial["Local failure without private details"]
-  Route -->|Admitted| Credential["Reuse valid credential<br/>or acquire and capture"]
-  Credential -->|Uncertain issue| Blocked["Block minting<br/>retain cleanup obligation"]
-  Credential -->|Usable| Gate["Authorize first write<br/>recheck lease and deadline"]
-  Gate --> Upstream["Upstream exchange with size limits and deadlines"]
-  Upstream --> Result["Response or uncertainty<br/>without write replay"]
-  Operator -->|Close| Closed["Deny local use<br/>cancel exchanges"]
-  Closed --> Cleanup["Join original settlement<br/>retire and finalize"]
-  Cleanup -->|Resolved| Disposed["Session disposed"]
-  Cleanup -->|Unresolved| Pending["Pending records within session capacity"]
-  Disposed -->|Finite native removal| NativeCustody["Check settled prepared Git custody"]
-  NativeCustody -->|Confirmed| NativeRuntime["Observe retained runtime"]
-  NativeCustody -->|Settlement outstanding| NativeWithdrawalPending["Defer Git withdrawal"]
-  NativeRuntime -->|Ready| NativeAuthority["Recheck model authority"]
-  NativeRuntime -->|Unconfirmed| NativeWithdrawalPending
-  NativeAuthority -->|Current| NativeKeep["Record withdrawal"]
-  NativeAuthority -->|Unconfirmed| NativeWithdrawalPending
-  NativeAuthority -->|Lost| NativeStop["Queue runtime retirement"]
-  NativeCustody -->|Unsafe| NativeStop
+  Operator["<b>Open session</b><br/>Worker sends grant"] --> Admission["<b>Broker</b><br/>Check grant and reserve<br/>the original attempt"]
+  Admission -->|Uncertain| Recovery["<b>Recover</b><br/>Check original receipt"]
+  Admission -->|Created| Files["<b>Compute</b><br/>Deliver client files"]
+  Files --> Client["<b>Agent</b><br/>Git or draft helper"]
+  Client --> Route["<b>Broker</b><br/>Check session, route<br/>and request body"]
+  Route -->|Denied| Denial["<b>Refuse</b><br/>No send to GitHub"]
+  Route -->|Allowed| Credential["<b>Worker</b><br/>Check live grant and<br/>prepared token"]
+  Credential -->|Unavailable| Denial
+  Credential -->|Existing draft result| Result
+  Credential -->|One use| Gate["<b>Before first write</b><br/>Check permit, session<br/>and deadline"]
+  Gate -->|Refused| Cancel["<b>Cancel</b><br/>No send to GitHub"]
+  Gate -->|Allowed| Upstream["<b>GitHub</b><br/>Send over TLS"]
+  Upstream --> Result["<b>Return outcome</b><br/>Never replay a write"]
+  Admission -->|Close or expire| Closed["<b>End local use</b><br/>Cancel exchanges"]
+  Closed --> Cleanup["<b>Broker</b><br/>Drain pending work"]
+  Cleanup -->|Resolved| Disposed["<b>Record disposal</b><br/>Keep receipt"]
+  Cleanup -->|Unresolved| Pending["<b>Keep session slot</b><br/>Await settlement"]
+  Disposed --> Handoff["<b>Worker</b><br/>Check token cleanup<br/>and withdrawal"]
+  classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
+  classDef blocked fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
+  class Operator,Admission,Files,Client,Route,Credential,Gate,Upstream,Result,Closed,Cleanup,Disposed,Handoff operation
+  class Recovery,Denial,Cancel,Pending blocked
 ```
 
 ## Execution Trace
@@ -67,33 +63,19 @@ and [validate](../../apps/controller/src/drivers/repo/access/configuration.ts) g
 session and capacity settings. The [configuration flow](repository-credential-configuration.md)
 covers protected paths and Kubernetes projections. The standalone check needs no listeners or sessions.
 
-`apps/controller/src/composition/repository-credentials/service.ts:runService` uses the configured
-factory's `createPrepared` capability to select a session constructor before either listener starts.
-Both constructors share admission, capacity and shutdown:
+`apps/controller/src/composition/repository-credentials/service.ts:runService`
+starts the broker with the [prepared factory](../../apps/controller/src/drivers/repo/github/access/warm-registry-factory.ts).
+The API, Worker and broker use the same registry. The Worker holds the App
+signing key. The broker holds its TLS private key. Startup reclaims a stale
+Unix socket only if the broker owns it, the socket is private, its identity
+has not changed and a connection attempt fails with a refusal. Neither
+listener admits requests until the control socket has mode `0600` and the
+broker records its identity.
 
-- **Prepared:** [Pass the original authority and selection to `createPrepared`](../../apps/controller/src/drivers/repo/access/session-construction.ts)
-  and verify the returned binding. The sender reads READY material from the worker Token Service;
-  it cannot mint installation tokens. It loads neither development custody nor the development lifecycle.
-- **Development:** [Construct custody and lifecycle locally](../../apps/controller/src/drivers/repo/access/development-session.ts)
-  and drain failed construction. The [GitHub factory](../../apps/controller/src/drivers/repo/github/access/factory.ts)
-  uses the [grant resolver](../../apps/controller/src/drivers/repo/github/access/grants.ts) and
-  [client authentication](../../apps/controller/src/drivers/repo/github/access/gateway-authentication.ts).
-  It requires both `developmentOnly: true` and `--development-authority`.
-
-The [public contracts](../../packages/contracts/src/drivers/repo/index.ts) define
-`RepositoryPolicyDriver`, `NativeRepositorySender`, grant identity and four-field status.
-Private contracts separate [admission and bearer results](../../apps/controller/src/drivers/repo/access/service-contracts.ts),
-the [six-field client DTO](../../apps/controller/src/drivers/repo/access/client-contracts.ts) and
-[backend custody handles](../../apps/controller/src/drivers/repo/access/backend-contracts.ts).
-Type-only imports keep service startup out of Compute and Git/gh. The frozen facade exposes
-`open`, `status`, `close` and `shutdown`; listeners own exchanges.
-See the [Agent flow](agent-repository-credentials.md) for platform session control and policy.
-
-The [prepared factory](../../apps/controller/src/drivers/repo/github/access/warm-registry-factory.ts)
-uses the API and worker's canonical registry and preserves repository identity and access profile.
-The worker owns the App signing key; the sender holds its TLS private key. Startup reclaims
-only a refused, private, owned Unix socket whose identity is unchanged. Neither listener
-admits requests until the control socket has mode `0600` and its identity is recorded.
+The [Repo Driver contract](../../packages/contracts/src/drivers/repo/index.ts)
+defines policy, grant identity and public status. Only the original private
+[admission result](../../apps/controller/src/drivers/repo/access/service-contracts.ts)
+includes the bearer.
 
 ### 2. Admit and publish a client session
 
@@ -102,9 +84,8 @@ request method, target, content type, and body before invoking the common
 service. The body limit is the smaller of 16,384 bytes and `controlBodyBytes`. `apps/controller/src/drivers/repo/access/service.ts:createCredentialService`
 reserves capacity through binding resolution and construction. Shutdown cancels unclaimed
 selections and drains in-flight work within grace; expiry or shutdown closes unpublished
-sessions. GitHub maps `git-read`, `git-write` and `git-full` to
-[permissions](../reference/repository-credentials.md#configuration); startup rejects
-unknown profiles. Only the original response contains the bearer; lookup stores its digest.
+sessions. The broker accepts `git-write` for the selected repository and
+Namespace. It verifies the session binding against the original selection.
 
 `apps/controller/src/drivers/repo/access/server.ts:startListeners` owns the
 correlation registry from
@@ -138,15 +119,11 @@ backend control reports retryable `RepositoryCredentialControlError`.
 [`callControl`](../../apps/controller/src/drivers/repo/github/access/client/operator.ts)
 retains `control-request-failed`, the admission ID, and request teardown.
 
-Development factory failure or an invalid binding closes construction admission before
-`apps/controller/src/drivers/repo/access/custody.ts:disposeAllRenewal`.
-All handles are sealed before awaiting callbacks. Unpublished custody occupies
-the configured session capacity until callbacks settle and bytes are disposed.
-
 `apps/controller/src/drivers/repo/github/access/client/config.ts:writeClientConfiguration`
-sets files `0600` and directories `0700` despite umask. `operator open` checks
-`--output` before admission and again when writing; after a write failure it
-closes the session and reports its ID.
+sets files `0600` and directories `0700` despite umask. `operator open` reads
+the [bound request](../reference/repository-credentials.md#recover-an-admission)
+from `--request-json` after it validates the saved `--admission-id`. It checks
+`--output` before admission and again when writing. If publication fails, it requests closure and reports the session ID.
 
 ### 3. Authenticate the selected client
 
@@ -168,25 +145,11 @@ matches effective HTTPS origin and case-insensitive owner/repository with option
 expired selections release no bearer. The helper reads only the selected bearer,
 clears its buffer after use, and leaves material unchanged for store/erase.
 
-`apps/controller/src/drivers/repo/github/access/client/router.ts:routeRepositoryClient`
-handles only gh. It validates the supported API/explicit-head PR invocation,
-selects a binding from its explicit target, inherited pin or native Git remotes,
-and propagates the exact generation/reference/session pin to children.
-Before launching gh, the router and single-session launcher compare the private
-bearer and generated host configuration and check the deadline again after
-reading them. A mismatch or unsafe file refuses the launch. This preflight is
-not an atomic snapshot or authorization.
-`apps/controller/src/drivers/repo/github/access/client/environment.ts:createClientEnvironment`
-keeps gh token/config isolation while preserving normal HOME and system Git
-configuration. `apps/controller/src/drivers/repo/github/access/client/commands.ts:prepareGhCommand`
-checks gh 2.103.2 and the canonical host/port profile.
-`apps/controller/src/drivers/repo/github/access/client/launch.ts:launchClient`
-provides single-session stock Git execution, signal forwarding and original child
-exit status. `executeClientCommand` preserves numeric exits and maps signal
-termination to `128 + signal number` (SIGINT 130; SIGTERM 143), without Git
-command parsing or temporary-HOME cleanup. The
-[reference](../reference/repository-credentials.md#client-routing-and-limits)
-owns configuration overrides and generation limits.
+For a draft PR,
+`apps/controller/src/drivers/repo/github/access/client/draft-pr.ts:createDraftPull`
+uses the selected binding or the only binding in the manifest. It checks
+the session and sends the draft request with a fresh operation ID to the
+broker. See [client routing](../reference/repository-credentials.md#client-routing-and-limits).
 
 ### 4. Reserve, acquire and dispatch
 
@@ -203,82 +166,53 @@ factory. Unauthenticated valid Git routes receive a Basic challenge; authenticat
 requests reserve capacity before forwarding bodies. Each refusal of an authenticated
 request, and each framing refusal whose credential names an open session, emits one
 [`repository-credentials.denied`](../reference/repository-credentials/prepared-native-git.md#read-broker-refusals)
-record. GitHub plans routes through
-`apps/controller/src/drivers/repo/github/access/routes.ts:createRoutePolicy`, using
-`apps/controller/src/drivers/repo/github/access/routes/classification.ts:classifyRoute`
-to classify target, method, profile and query. All profiles admit upload-pack discovery and execution;
-`git-read` rejects receive-pack, including discovery. Git paths match admitted
-owner/repository case-insensitively with one optional `.git` suffix, then use the
-canonical identity upstream. A literal `.git` repository keeps its suffix.
-Raw-target, endpoint, method, media, query and profile checks remain. All profiles
-admit selected repository, README, PR, issue and comment reads, `GET /meta` and
-`POST /graphql`. REST writes require the matching profile permission; Reader
-rejects them before dispatch. The shared PR/issue comment routes also rely on
-GitHub's resource authorization. Raw README and diff/patch replies retain the configured API response-size limit
-and bypass JSON rewriting. GraphQL uses the exact installation-token grant without
-field-level or branch-only authorization. GitHub may return permitted public
-information; every GraphQL POST is a possible write. The GraphQL plan carries
-`apps/controller/src/drivers/repo/github/access/graphql-input.ts:allowsGraphqlInput`:
-`apps/controller/src/drivers/repo/access/transport/agent.ts:createAgentHandler`
-buffers the body within the input bounds before credential use and refuses
-invalid JSON or any decoded string naming `tempCloneToken` with 400.
+record.
 
-`apps/controller/src/drivers/repo/access/service.ts:createCredentialService`
-reserves the exchange.
+The broker's [Git policy](../../apps/controller/src/drivers/repo/github/access/routes.ts)
+admits discovery, fetch and push.
+[`classifyGitRoute`](../../apps/controller/src/drivers/repo/github/access/routes/classification.ts)
+matches the approved repository without regard to case and allows one
+optional `.git` suffix. The broker sends the canonical name upstream. Before
+asking the Worker to authorize a push, the broker checks
+[every receive-pack command](../../apps/controller/src/drivers/repo/github/access/routes/receive-pack.ts)
+against the exact approved ref. An explicit draft grant adds one
+[create operation](../../apps/controller/src/drivers/repo/github/access/prepared-draft-pull.ts).
+The broker requires the approved head, base and draft flag. It rejects
+general REST and GraphQL requests.
+
 `apps/controller/src/drivers/repo/access/lifecycle/exchange.ts:executeExchange`
-reuses a valid credential or acquires one through
-`apps/controller/src/drivers/repo/access/lifecycle.ts:createLifecycle`.
-Concurrent misses share acquisition; the last departing waiter cancels it. Until
-settlement, dependent requests return `not-dispatched` without new acquisition.
-The original owner retains capture, settlement and cleanup obligations. Use
-lifetime starts at capture and cannot exceed cleanup expiry; wall-clock changes
-cannot shorten custody or restart use lifetime. An exchange retains its selected
-credential through replacement. Its selected authenticator gets a temporary copy,
-cleared after use; a reference alone cannot retrieve authentication bytes.
-Production native requests use
+checks the session and passes the request digest to
 `apps/controller/src/drivers/repo/github/access/warm-use.ts:authorizePreparedGitSend`.
-The worker validates the live grant and lends prepared material for that exchange.
-`executeExchange` checks the session before and after prepared authorization.
-`apps/controller/src/drivers/repo/access/transport/upstream.ts:createUpstreamSender`
-checks it again at the first HTTP write. If an issued permit cannot be submitted,
-the original settlement receives `not-submitted`.
-Missing or uncertain material does not cause request-time issuance. The explicit
-development token factory instead borrows its process-owned static token.
+The [Worker](../../apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts)
+checks the live grant and prepared token. It records possible use before
+returning a one-use permit and credential. Missing or uncertain material
+blocks the send. The broker cannot mint a token. For a draft, the Worker
+records the claim against the grant before dispatch. An existing receipt
+can answer the request without a second send.
 
 Handler and sender each capture allowed origins.
 `apps/controller/src/drivers/repo/access/transport/request-headers.ts:createUpstreamHeaders`
 enforces adapter header byte and count limits, rejects duplicates case-insensitively,
 and strips reserved fields such as `Expect` before request construction.
-After TLS, the first-write gate rechecks the owned lease or the original
-prepared permit, cancellation and deadline. Withdrawal blocks new permits;
-an issued permit allows one send before its deadline. Denial or confirmed
-pre-write closure sends no HTTP request. The response-header timer starts after
+After TLS, `apps/controller/src/drivers/repo/access/transport/upstream.ts:createUpstreamSender`
+checks the session, permit, cancellation and deadline before the first
+HTTP write. Withdrawal blocks new permits. An issued permit allows one send
+before its deadline. Denial or confirmed closure before dispatch prevents
+the HTTP request. The response-header timer starts after
 upload unless headers arrived. Connection, upload, stall and total deadlines
 apply. Upload-pack uses separate response-byte, first-header, stall and total
-budgets. Plans obey `maxExchangeMs` and session deadlines; static-token
-upload-pack also obeys its lease. Byte counting applies backpressure without
-pack buffering.
+budgets. By limiting how fast it reads from upstream, the broker can stream
+the response without buffering a whole pack.
 
 ### 5. Deliver an outcome and release ownership
 
 `apps/controller/src/drivers/repo/access/transport/response-headers.ts:responseHeaders`
-checks upstream header bounds and framing. GitHub uses `apps/controller/src/drivers/repo/github/access/response.ts:createResponsePolicy`
-for headers, pagination and followed resource fields, composing
-`apps/controller/src/drivers/repo/github/access/response-urls.ts:createUrlRewriter`
-and `rewritePaginationLinks` with
-`apps/controller/src/drivers/repo/github/access/response-resources.ts:createResourceRewriter`.
-Before releasing size-limited JSON, it removes `temp_clone_token` from repository
-objects, their `parent`/`source` relationships and PR `head.repo`/`base.repo`.
-GraphQL cannot select `tempCloneToken`.
-This is not a generic credential-string scanner.
-The URL owner maps the configured repository ID to admitted
-`/repos/owner/repository` before checking route and resource purpose; it refuses other IDs. Issue pagination accepts `after`/`before` cursors with 1–1,024 allowed
-characters and up to two trailing `=` characters. Rewritten
-gateway links require subsequent session/profile checks.
-Nested labels, milestones, repository metadata and human content
-remain unchanged. Transport applies
-`apps/controller/src/drivers/repo/access/transport/response-headers.ts:safeResponseHeaders`
-before writing client headers.
+checks upstream header bounds and framing. The transport applies
+`safeResponseHeaders` before it writes client headers. For a draft,
+[`validateDraftProjection`](../../apps/controller/src/drivers/repo/github/access/prepared-draft-pull.ts)
+checks the returned PR identity, URL, draft state, branches and repository IDs.
+The broker reports the outcome to the Worker for the original receipt. If
+it cannot confirm creation, inspect GitHub. Never repeat an uncertain request.
 
 After successful input, failure before upstream headers stops upstream I/O,
 then sends fixed `502 exchange-uncertain` after settlement. Cancellation,
@@ -286,18 +220,14 @@ deadlines, input failure and post-header failure destroy the incoming connection
 including cancellation during error delivery.
 
 `apps/controller/src/drivers/repo/access/lifecycle/exchange.ts:executeExchange`
-closes a rejecting authenticator's gate, drains its admitted sender, then classifies
-the result: completed, not-dispatched or possibly-dispatched. Committed writes remain
-possibly dispatched, never replayed. It joins tracked I/O before releasing credential use and capacity. The handler
-ignores response `close` after `writableFinished`; premature close cancels the
-exchange. Original provider settlement and cleanup outlive requests.
+joins tracked I/O before releasing capacity. Once dispatch starts, the broker
+treats an inconclusive result as possibly sent. It never repeats the write.
 
 ### 6. Close locally and finish cleanup
 
 `apps/controller/src/drivers/repo/access/service.ts:createCredentialService` closes
-sessions before cancelling exchanges. Disposal joins the exchanges, original actions,
-captures, renewal and auxiliary cleanup. A full provider queue registers a waiter
-and resumes cleanup when capacity returns.
+sessions before cancelling exchanges. A session retains its slot while
+work drains. The Worker checks token cleanup separately from broker disposal.
 
 `apps/controller/src/composition/repository-credentials/service.ts:runService` stops
 admission and gives terminal writes ten seconds beyond shutdown grace. The Helm
@@ -309,28 +239,27 @@ the claim and receipt under the attempt lock. Committed receipts supply missing
 session IDs. Unconfirmed locked reads stay pending. Without an initial terminal
 receipt, the original sender handles disposal.
 
-PostgreSQL fences finite native removal. The Worker verifies disposal, token custody,
-draft outcomes and model authority. Retention requires the same ready Gateway and Harness
-and a connected workspace node. Usable Gateway Service endpoints must match the
-observed Gateway Pod. Uncertain routing keeps withdrawal pending.
+When an operator removes a finite grant, the Worker checks disposal,
+token custody, draft outcomes and model access. To retain the Agent, it
+must find the same ready Gateway and Harness and a connected workspace
+node. Usable Gateway Service endpoints must match the observed Gateway
+Pod. Uncertain routing keeps withdrawal pending. If the Agent cannot keep
+running safely, the Worker queues retirement. See the
+[Agent flow](agent-repository-credentials.md) for withdrawal and cleanup.
 
 Only committed observations survive restart. The original issuer owns unresolved
-custody. Unpublished failures count against `pendingAuxiliary` until disposed.
+custody.
 
 ## Emitted packaging
 
 `scripts/build-repository-credentials.ts` packages the controller's emitted credential
 entrypoints into separate service/client artifacts.
 
-| Artifact context                        | Runtime entrypoints beneath `dist/`                                                   |
-| --------------------------------------- | ------------------------------------------------------------------------------------- |
-| `.build/repository-credentials/service` | `repository-credentials.js`, `composition/repository-credentials/check-config.js`     |
-| `.build/repository-credentials/client`  | `drivers/repo/github/access/client/{launch,operator,git-helper,native-git,router}.js` |
-
-`deploy/runtime/repository-credentials/` Dockerfiles consume these contexts. `deploy/examples/repository-credentials/compose.yaml` separates service
-inputs/control from client session/workspace mounts. See
-[image builds and entrypoints](../guides/repository-credentials/standalone-service.md#container-images). The
-[test guide](../testing/repository-credentials.md#record-each-evidence-boundary)
+The service includes startup, configuration validation, Kubernetes projection
+and health checks. The client includes the operator CLI, Git helpers, hooks
+and the draft helper. The Dockerfiles in `deploy/runtime/repository-credentials/`
+use the corresponding contexts under `.build/repository-credentials/`.
+The [test guide](../testing/repository-credentials.md#record-each-evidence-boundary)
 distinguishes packaging, container, live-provider and platform proof.
 
 ## Debugging and Verification
@@ -341,9 +270,8 @@ integration tests cover private files, Git helper behavior and detached loading.
 After close, inspect session status for pending or uncertain cleanup.
 
 Helper failures report fixed categories, never credentials. Check HTTPS host/path
-and private file ownership. For API failures, check
-`git-full`, the pinned CLI, canonical host, gateway DNS/SAN and port 443.
-Inspect gh session files and ownership without exposing credentials.
+and private file ownership. For a draft refusal, check the grant, head and
+base and the [broker log](../reference/repository-credentials/prepared-native-git.md#read-broker-refusals).
 The [test guide](../testing/repository-credentials.md) covers controlled upstream,
 client and alternate-adapter checks; qualify live providers separately.
 
@@ -359,6 +287,9 @@ client and alternate-adapter checks; qualify live providers separately.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 22:37: Require the saved admission ID and remove the broker GitHub CLI launcher. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
+- 2026-12-04 19:56: Trace broker admission, requests and cleanup through the prepared GitHub App sender. (authoring-run/d27859e2-5586-41e1-afe3-c56623e8bd9b - 8975bbd33f05d4b18a6c6a86b4460a25454ff94a)
 
 - 2026-12-03 13:20: Check native withdrawal endpoints. (authoring-run/85213802-995c-4d54-9338-9a11b3239fc8 - f0252bcf4718fd426064359f261b4a681a001665)
 

@@ -37,9 +37,9 @@ as the reason Dedicated OpenClaw is disabled.
    For another [Preset](../presets.md), choose it in **Preset**, fill its variables,
    and select **Use Preset**; **Create Agent** waits until then.
    Review defaults and choose the model credential.
-3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI offers Dedicated **Codex** by default and **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw normally starts Embedded, which uses a Secret. For Source reuse, choose Dedicated under **Runtime details** when supported.
+3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI defaults to Dedicated **Codex** and also offers **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw starts Embedded. If the Installation supports direct model Source delivery, Embedded can create or reuse a ready static Credential Source.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
-   When Source authentication is supported, use **Model credential** to select a saved Source, choose **Add new credential…** for an API key or PAT, or choose **Sign in with OAuth** for a new Codex login. Saved Sources must be readable, ready, in this Namespace, and match the API-key/PAT preset or built-in Codex OAuth consent. Template OAuth cannot authenticate a model. Saving requires exact Source `operate`; a new credential or sign-in creates a Source and saves a draft for later deployment. Changing provider or method clears the choice. Other supported configurations use the Namespace Secret picker.
+   Use **Model credential** to select a Source, **Add new credential…** for an API key or PAT, or **Sign in with OAuth** for Codex login. Dedicated Sources match the preset or built-in Codex consent. Embedded accepts static Sources, including static Template Sources, not renewable Sources. Sources must be ready and in this Namespace. Discovery requires Source `read`; saving requires exact Source `operate`. Enrollment saves a draft for later deployment. Changing provider or method clears the selection. Other configurations use the Namespace Secret picker.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 4. Check Installation, credential, and runtime model support. Primary and
    fallback models must share a supported provider and Harness. Model changes keep
@@ -55,17 +55,16 @@ as the reason Dedicated OpenClaw is disabled.
    with Slack. If they block **Create Agent**, the action row says so beside
    **Open Repositories**.
 
-6. For Slack, select **Dedicated** execution and open the **Channels** Slack card.
-   Each token menu offers readable Namespace Secrets and **Create new Secret...**.
-   **Apply channel settings** stages settings and bindings. **Cancel** discards selections.
-   Configuration stores settings and Secret bindings. The Agent stores plugin selections.
-   After creation, you can supply Slack credentials on the Agent's **Credentials** tab.
+6. For Slack, select **Dedicated** and open **Channels**. Select or create a
+   static Credential Source for each token. **Apply channel settings** keeps
+   other Gateway bindings. **Cancel** discards selections but keeps new Sources.
+   To change tokens later, open the Agent's **Credentials** tab.
    See [Gateway channel proxy](../../guides/deploy/channel-egress.md#select-an-agent-proxy).
 7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
-8. Select **Create Agent** to submit Configuration, Secret references,
-   Agent inputs, repositories, and workspace files for supported Dedicated provisioning.
+8. Select **Create Agent** to submit Configuration Source bindings, Agent inputs, any direct
+   Harness Secret reference, repositories, and workspace files for supported Dedicated provisioning.
    A field to correct selects its tab.
    Create opens the first revision's **Deployment** tab for progress and recovery as soon as
    it can read the deployment. If Create sees job success first, it opens **Configuration**.
@@ -100,18 +99,23 @@ selections JSON** preserves selections separately from Configuration. Check perm
 or outbound access on failure, then retry. Editing follows installation capabilities
 and the [policy contract](../agent-plugins.md); browsing proves no runtime permission.
 
-The Console submits a new static [Credential Source](../credential-sources.md) directly
-to the selected TokenService through OCC. Creating it requires CredentialSource `create`;
-binding it requires `operate`. Source reads return metadata, not the credential value.
-Guided provisioning does not accept managed Sources or direct Template-associated `agent.credentialSources` (including from a Preset), so those choices save an ordinary draft (`POST /agents`) for later deployment; see [Direct API credentials](../../guides/console/channels-and-credentials.md#direct-api-credentials).
+OCC stores a new [Credential Source](../credential-sources.md) through the selected
+TokenService. You need `create` to enroll it and `operate` to bind it. Reads return metadata only.
+
+A Dedicated Preset can supply the model Source for guided provisioning, including
+through a Preset variable. Selecting a Source under **Model credential** or adding
+a [direct API credential](../../guides/console/channels-and-credentials.md#direct-api-credentials)
+saves a draft for separate deployment. See also
+[Gateway bindings](../../guides/console/channels-and-credentials.md#gateway-configuration-credential-bindings).
+
 For Secret-backed authentication, each Secret menu disables a readable Secret if the caller
 lacks Secret `operate`. A new Secret has no `operate` grant, so a Preset's **Create new Secret**
 is disabled when that access is denied. Credential values stay out of Configuration JSON,
 Agent responses, and browser storage.
 
-Presets preselect their authentication method or retain saved bindings.
-Method-only Presets require a model Secret. Bound API-key and Service Accounts
-Presets fix the provider, including JSON edits; saved service account tokens also fix Codex.
+For a method-only Preset, choose the credential in the form. A bound API key
+fixes the provider, even in JSON edits. A bound `codex_pat` requires Codex.
+A Preset bound to a ServiceAccount also fixes the provider.
 OpenClaw Presets retain their configured Harness independently of execution mode.
 Without model runtime policy, Presets keep the default Harness.
 Mode changes preserve provider transport settings.
@@ -172,7 +176,7 @@ existing Namespace Secrets before starting again.
 If Source creation is uncertain, open **Credentials** and refresh Credential Sources. If absent, ask the owner to inspect custody before retrying.
 The Console clears the entered key and does not repeat the write automatically. If a later
 Agent save fails after Source creation succeeds, retry in the same form to reuse that Source.
-See the [provisioning flow](../../flows/agent-provisioning.md) for Secret-backed provisioning.
+See the [provisioning flow](../../flows/agent-provisioning.md).
 
 If the first deployment fails with valid Agent and version IDs, follow the linked
 version's recovery guidance even without an error message. A stopped or superseded

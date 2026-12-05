@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  ANY_EXECUTABLE,
   injectionRequestMatch,
   pathCovered,
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
+  type DeploymentPolicy,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
@@ -16,7 +18,7 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
@@ -25,6 +27,8 @@ import {
 import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
+  githubIssueCreationRequest,
+  githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
@@ -43,22 +47,15 @@ import {
 } from "../connections/github-app-enrollment.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
-export const supportsOpenShellCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
-  if (
-    !(sandbox instanceof OpenShellSandboxDriver) ||
-    !(proxy instanceof OpenShellCredentialProxyDriver) ||
-    sandbox.id !== proxy.id ||
-    sandbox.implementation !== proxy.implementation ||
-    typeof sandbox.provisionStagedHarness !== "function" ||
-    typeof sandbox.prepareStagedHarness !== "function" ||
-    typeof sandbox.activateStagedHarness !== "function" ||
-    typeof sandbox.applyNetworkPolicy !== "function" ||
-    typeof sandbox.observeNetworkPolicy !== "function"
-  ) {
-    return false;
-  }
+export function supportsOpenShellCredentialDeployment({
+  sandbox,
+  proxy,
+  policy,
+}: {
+  sandbox: OpenShellSandboxDriver;
+  proxy: OpenShellCredentialProxyDriver;
+  policy: DeploymentPolicy;
+}): boolean {
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
@@ -91,7 +88,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
   } catch {
     return false;
   }
-};
+}
 
 type OpenShellRepositorySourceSelection = {
   readonly namespaceId: string;
@@ -210,7 +207,10 @@ export function prepareOpenShellRepositorySource(
       // Do not request PR Write for the entire token when only a subset permits it.
       return undefined;
     }
+    const issues = selected.createIssues && requested.every(({ access }) => access === "write");
     const permissions = {
+      ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
+      ...(issues && { issues: "write" }),
       metadata: "read",
       contents: write ? "write" : "read",
       ...(write && selected.permissions.workflows === "write" && { workflows: "write" }),
@@ -267,13 +267,19 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
-/** Verify Source + grants against the Namespace registry and resolve PR-eligible repositories. */
+/** Verify Source + grants against the Namespace registry and resolve eligible GitHub requests. */
 export function resolveStagedRepositoryEligibility(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
   },
-): { readonly pullRequestRepositories: readonly string[] } | undefined {
+):
+  | {
+      readonly pullRequestRepositories: readonly string[];
+      readonly issueRepositories: readonly string[];
+      readonly reads: readonly DeploymentRequestMatch[];
+    }
+  | undefined {
   if (!registry || !input.grants.length) {
     return undefined;
   }
@@ -294,9 +300,6 @@ export function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  if (source.scope.permissions.pull_requests !== "write") {
-    return { pullRequestRepositories: [] };
-  }
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -308,10 +311,46 @@ export function resolveStagedRepositoryEligibility(
     source.scope.repositories,
     grants,
   );
-  const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
-    ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
-  );
-  return { pullRequestRepositories };
+  const operations = repositoryGitRestOperations(grants, authority);
+  const pullRequestRepositories =
+    source.scope.permissions.pull_requests === "write"
+      ? operations.flatMap(({ repository, pull_requests }) =>
+          pull_requests === "write" ? [repository] : [],
+        )
+      : [];
+  const issues =
+    scope.createIssues &&
+    source.scope.permissions.issues === "write" &&
+    source.scope.repositories.every(({ repository }) =>
+      operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
+    );
+  const members = source.scope.repositories;
+  const readable = (resource: "issues" | "pull_requests") =>
+    (source.scope.permissions[resource] === "read" ||
+      source.scope.permissions[resource] === "write") &&
+    members.every(({ repository }) =>
+      operations.some(
+        (op) => op.repository === repository.toLowerCase() && op[resource] !== "none",
+      ),
+    );
+  const reads =
+    registry.repositoryReads &&
+    members.length === grants.length &&
+    readable("issues") &&
+    readable("pull_requests")
+      ? [
+          ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+          ...members
+            .map(({ repositoryId }) => repositoryId)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            .flatMap((repositoryId) => githubRepositoryReadRequests("repositories", repositoryId)),
+        ]
+      : [];
+  return {
+    reads,
+    pullRequestRepositories,
+    issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
+  };
 }
 
 /** Revalidate the Source and saved Agent grants against the currently selected Namespace registry. */
@@ -335,7 +374,14 @@ export function admitOpenShellRepositoryCredentials(
       githubPullRequestCreationRequest(repository),
     );
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [
+        ...gitRequests,
+        ...publication,
+        ...eligibility.issueRepositories.map((repository) =>
+          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
+        ),
+        ...eligibility.reads,
+      ].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {

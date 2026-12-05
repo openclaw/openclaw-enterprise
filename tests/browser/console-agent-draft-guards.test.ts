@@ -661,8 +661,11 @@ test("A policy read grant after the page loaded shows the policy on the first vi
   assert.equal(record(record(await (await answer).json()).data).sandboxPolicyRead, false);
   await settlePageRequests(page);
 
+  const policy = page.getByRole("tab", { name: "Policy denials", exact: true });
+  assert.equal(await policy.count(), 0);
   role.permissions.push({ action: "read", resourceKind: "sandbox_policy" });
-  await page.getByRole("tab", { name: "Policy denials", exact: true }).click();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await policy.click();
   const tab = page.locator(".sandbox-policy");
   await tab.getByText("0 explicit rules", { exact: true }).waitFor();
   await settlePageRequests(page);
@@ -1112,7 +1115,7 @@ async function repositoryPolicyConsole(
           backendId: repositoryAdmission.backendId,
           policy: repositoryAdmission.policy,
         },
-    ...installationControllerOptions(installation.installation, repositoryRegistry),
+    ...installationControllerOptions(installation, repositoryRegistry),
     ...(modelCredentialSourcePresets && { modelCredentialSourcePresets }),
     ...(!live && { repositoryNetworkPolicyCeiling: [...grants, limited] }),
     sandboxNetworkPolicyCeiling: [
@@ -1151,8 +1154,7 @@ async function repositoryPolicyConsole(
     controller.registerDriver(repositoryAdmission.policy);
     controller.selectDriver("repo", repositoryAdmission.policy.id);
   }
-  const store = controller.selectedDriver("secret").privateSecrets;
-  assert.ok(store);
+  const store = controller.selectedDriver("secret");
   const instance = await controller.activateTokenServiceInstance(
     "console-model-owner",
     crypto.randomUUID(),
@@ -1440,7 +1442,9 @@ async function discoveryConsole(t: TestContext) {
     clock,
     repository: "acme/site",
     repositoryId: "73",
-    additionalPermissions: [{ metadata: "read", contents: "read" }],
+    additionalPermissions: [
+      { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
+    ],
     additionalRepositories: [{ repository: "acme/payroll", repositoryId: "74" }],
   });
   const account = github.installations[0]!;
@@ -1582,6 +1586,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(selected.access, "read");
 
   // Reach real admission through Deploy. This fixture stops before Worker activation.
+  const beforeDeploy = github.issuesOfTokens.length;
   await editor.reload();
   const deployment = responseTo(
     editor,
@@ -1591,6 +1596,17 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await editor.getByRole("button", { name: "Deploy new version", exact: true }).click();
   const admitted = await deployment;
   assert.equal(admitted.status(), 202, await admitted.text());
+  const issued = github.issuesOfTokens
+    .slice(beforeDeploy)
+    .filter(({ permissions }) => permissions.contents);
+  assert.equal(issued.length, 1);
+  assert.deepEqual(issued[0]!.repositoryIds, [73]);
+  assert.deepEqual(issued[0]!.permissions, {
+    metadata: "read",
+    contents: "read",
+    issues: "read",
+    pull_requests: "read",
+  });
   await editor.getByText("Read-only admitted snapshot.").waitFor();
   await editor.getByText("acme/site · Read-only Git", { exact: true }).waitFor();
 
