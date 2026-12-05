@@ -155,7 +155,7 @@ auth:
 ```
 
 Set both values or neither. Clear both when disabling OIDC. The IdP CA Secret may
-be the public trust bundle Secret named by `gatewayRouting.caSecretName` (with its
+be the public trust bundle Secret named by `gatewayRouting.private.caSecretName` (with its
 own key), never a credential Secret or `database.caSecretName`. The API's
 `assemble-api-ca` init container validates this bundle and any selected Gateway
 CA bundle, then combines them. Each input must contain only PEM CA certificates
@@ -192,7 +192,7 @@ It is one line that names the value, Secret and key you set and the problem, for
 assemble-api-ca: auth.oidc.caSecretName Secret "occ-oidc-ca-v1" key "ca.pem": certificate 1 of 1 (CN=sso.example.com) is not a CA certificate; use the issuing root or intermediate CA, not the server certificate
 ```
 
-A Gateway bundle problem names `gatewayRouting.caSecretName` (or the chart-managed
+A Gateway bundle problem names `gatewayRouting.private.caSecretName` (or the chart-managed
 Gateway root) the same way. A database CA problem stops the `api` container instead,
 with a `check-api-database-ca:` line naming `database.caSecretName` and its key. A
 missing Secret or key leaves the Pod at `Init:0/1`; its events

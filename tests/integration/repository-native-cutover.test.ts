@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { rootCertificates } from "node:tls";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import {
   loadInstallationConfiguration,
@@ -525,6 +526,8 @@ test("native sender startup requires explicit selection, prepared custody, and n
   const drivers = configuration.drivers as Record<string, unknown>;
   delete drivers.plugin;
   const compute = drivers.compute as { configuration: { network: Record<string, unknown> } };
+  // This standalone loader has no release to supply the example's private Gateway.
+  Object.assign(compute.configuration, { gatewayRouting });
   compute.configuration.network.gatewayTrustedProxyCidrs = ["127.0.0.1/32"];
   compute.configuration.network.repositoryCredentials = {
     namespace: "controller",
