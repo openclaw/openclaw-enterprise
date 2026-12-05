@@ -818,7 +818,21 @@
       "idx": 119,
       "version": "7",
       "when": 1787000000119,
-      "tag": "0119_github_assignment_version",
+      "tag": "0119_github_repository_reads",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1787000000120,
+      "tag": "0120_agent_network_proxy_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1787000000121,
+      "tag": "0121_github_assignment_version",
       "breakpoints": true
     }
   ]
