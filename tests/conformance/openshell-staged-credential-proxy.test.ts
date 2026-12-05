@@ -4022,10 +4022,12 @@ test("OpenShell requires Git and pull request endpoint paths to match the admitt
   assert.deepEqual(narrowOpenShellRepositoryRoutes(context.revision, [publicationRoute]), [
     publicationRoute,
   ]);
+  // A revision admitted for every process cannot render the route for one program instead.
+  assert.equal(publicationRoute.binary, ANY_EXECUTABLE);
   assert.throws(
     () =>
       narrowOpenShellRepositoryRoutes(context.revision, [
-        { ...publicationRoute, binary: ANY_EXECUTABLE },
+        { ...publicationRoute, binary: RETAINED_PULL_REQUEST_EXECUTABLE },
       ]),
     /repository route differs from its admitted grant/,
   );
