@@ -5,13 +5,10 @@ import type { IncomingHttpHeaders } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import type { CredentialClientFixture } from "../fixtures/repository-credentials/clients.ts";
-import { runPinnedClients } from "../fixtures/repository-credentials/clients.ts";
+import { runNativeGit } from "../fixtures/repository-credentials/clients.ts";
 import { runInFixtureContainer } from "../fixtures/repository-credentials/container.ts";
 import { run } from "../fixtures/repository-credentials/process.ts";
-import {
-  gatewayRequest,
-  startCredentialServiceFixture,
-} from "../fixtures/repository-credentials/service-fixture.ts";
+import { startCredentialServiceFixture } from "../fixtures/repository-credentials/service-fixture.ts";
 
 type RawRequestOptions = { method?: string; headers?: Record<string, string> };
 
@@ -49,16 +46,8 @@ function rawRequest(
   );
 }
 
-function gitAuthorization(fixture: CredentialClientFixture) {
-  return `Basic ${Buffer.from(
-    `${fixture.opened.client.gitUsername}:${fixture.opened.bearer}`,
-  ).toString("base64")}`;
-}
-
 function assertCold(fixture: CredentialClientFixture) {
-  assert.equal(fixture.github.issuesOfTokens.length, 0);
-  assert.equal(fixture.github.trace.length, 0);
-  assert.equal(fixture.github.authenticationAttempts.length, 0);
+  assert.equal(fixture.permits, 0);
   assert.equal(fixture.git.trace.length, 0);
 }
 
@@ -76,10 +65,8 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD !== "1") {
   for (const suffix of ["", ".git"]) {
     const spelling = `/FiXtUrE/RePoSiToRy${suffix}`;
     test(`native Git clones, fetches and pushes through ${spelling}`, async (t) => {
-      const fixture = await startCredentialServiceFixture(t, {
-        profile: "git-write",
-        configuration: { pushRefAllowlist: ["refs/heads/native-path"] },
-      });
+      const ref = "refs/heads/caf\u00e9";
+      const fixture = await startCredentialServiceFixture(t, { pushRef: ref });
       // Both unauthenticated discovery shapes must challenge before any upstream dispatch.
       for (const service of ["git-upload-pack", "git-receive-pack"]) {
         const response = await rawRequest(fixture, `${spelling}/info/refs?service=${service}`);
@@ -92,7 +79,7 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD !== "1") {
         assertCold(fixture);
       }
 
-      const client = await runPinnedClients(t, fixture);
+      const client = await runNativeGit(t, fixture);
       const checkout = join(client.directory, "checkout");
       const remote = `https://github.com${spelling}`;
       await client.git(["clone", remote, checkout]);
@@ -146,11 +133,11 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD !== "1") {
       await client.git(["commit", "-m", "Native path fixture"], { cwd: checkout });
       const head = (await client.git(["rev-parse", "HEAD"], { cwd: checkout })).stdout.trim();
       const beforePush = fixture.git.trace.length;
-      await client.git(["push", "origin", "HEAD:refs/heads/native-path"], { cwd: checkout });
-      assert.equal(await fixture.git.ref("refs/heads/native-path"), head);
+      await client.git(["push", "origin", `HEAD:${ref}`], { cwd: checkout });
+      assert.equal(await fixture.git.ref(ref), head);
       assert.equal(
         (
-          await run("/usr/bin/git", ["show", "refs/heads/native-path:native-path.txt"], {
+          await run("/usr/bin/git", ["show", `${ref}:native-path.txt`], {
             cwd: fixture.git.bare,
           })
         ).stdout,
@@ -172,41 +159,24 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD !== "1") {
           ].includes(path),
         ),
       );
-      assert.equal(fixture.github.issuesOfTokens.length, 0);
-    });
-
-    test(`cold git-read denies receive-pack through ${spelling}`, async (t) => {
-      const fixture = await startCredentialServiceFixture(t, { profile: "git-read" });
-      const authorization = gitAuthorization(fixture);
-      const refs = () =>
-        run("/usr/bin/git", ["for-each-ref", "--format=%(refname) %(objectname)"], {
-          cwd: fixture.git.bare,
-        });
-      const before = (await refs()).stdout;
-      for (const [path, options] of [
-        [`${spelling}/info/refs?service=git-receive-pack`, {}],
-        [
-          `${spelling}/git-receive-pack`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/x-git-receive-pack-request" },
-          },
-        ],
-      ] satisfies [string, RawRequestOptions][]) {
-        const response = await rawRequest(fixture, path, {
-          ...options,
-          headers: { ...options.headers, authorization },
-        });
-        assert.equal(response.status, 400);
-        assert.equal(response.headers.location, undefined);
-        assertCold(fixture);
-        assert.equal((await refs()).stdout, before);
-      }
+      // The client must also reject the visually identical decomposed spelling.
+      const start = fixture.git.trace.length;
+      const denied = await client.git(["push", "origin", "HEAD:refs/heads/cafe\u0301"], {
+        cwd: checkout,
+        allowFailure: true,
+      });
+      assert.notEqual(denied.code, 0);
+      assert.match(denied.stderr, /repository-push-ref-not-allowed/);
+      assert.equal(
+        fixture.git.trace.slice(start).some((entry) => entry.path.endsWith("/git-receive-pack")),
+        false,
+      );
+      assert.equal(fixture.permits, fixture.git.trace.length);
     });
   }
 
-  test("native path normalization preserves raw-target denials and exact API routes", async (t) => {
-    const fixture = await startCredentialServiceFixture(t, { profile: "git-full" });
+  test("prepared Git refuses malformed paths and ungranted API routes", async (t) => {
+    const fixture = await startCredentialServiceFixture(t);
     const authorization = `Bearer ${fixture.opened.bearer}`;
     // Non-Git shapes use the API authentication scheme; the real planner must still deny them.
     for (const [path, options] of [
@@ -220,6 +190,7 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD !== "1") {
         "/FiXtUrE/RePoSiToRy/git-upload-pack",
         { method: "POST", headers: { "content-type": "application/json" } },
       ],
+      ["/repos/fixture/repository", {}],
       ["/repos/FiXtUrE/RePoSiToRy", {}],
       ["/repos/fixture/repository.git", {}],
     ] satisfies [string, RawRequestOptions][]) {
@@ -230,13 +201,5 @@ if (process.env.REPOSITORY_CREDENTIALS_CONTAINER_CHILD !== "1") {
       assert.equal(response.status, 400, path);
       assertCold(fixture);
     }
-    const metadata = await gatewayRequest(fixture, "/repos/fixture/repository");
-    assert.equal(metadata.status, 200);
-    const body: unknown = JSON.parse(metadata.body);
-    assert.ok(body !== null && typeof body === "object" && "full_name" in body);
-    assert.equal(body.full_name, "fixture/repository");
-    assert.ok(fixture.github.trace.some(({ target }) => target === "/repos/fixture/repository"));
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
-    assert.equal(fixture.git.trace.length, 0);
   });
 }

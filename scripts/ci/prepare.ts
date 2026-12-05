@@ -85,10 +85,7 @@ import {
   readRuntimeProvenance,
 } from "./runtime-provenance.ts";
 import { metricsMonitoringImages } from "./metrics-monitoring-images.ts";
-import {
-  prepareRepositoryCredentials,
-  prepareRepositoryCredentialsFile,
-} from "./repository-credentials.ts";
+import { prepareRepositoryCredentials } from "./repository-credentials.ts";
 import { prepareCodexSeccompProfile } from "../lib/codex-seccomp-k3d.ts";
 import { prepareOpenShell, validateOpenShellSelection } from "./openshell.ts";
 import {
@@ -110,7 +107,6 @@ import {
   nativeIAMBarrierFile,
   normalizeFile,
   productionUpgradeImages,
-  repositoryCredentialsFileNeedsBinary,
   repositoryRoot,
   requireEnv,
   selectedLaneFile,
@@ -2379,21 +2375,10 @@ async function prepareFileWithState({
     if (state?.lane !== name) {
       throw new Error("Repository credential images require their own lane state.");
     }
-    if (!repositoryCredentialsFileNeedsBinary(relativeFile)) {
-      return {
-        defaults: laneDefaults(name, { ...state.defaults, ...env }),
-        env,
-        cleanup: null,
-      };
-    }
-    const prepared = await prepareRepositoryCredentialsFile({
-      clientImage: env.REPOSITORY_CREDENTIALS_CLIENT_IMAGE,
-      execFile,
-    });
     return {
       defaults: laneDefaults(name, { ...state.defaults, ...env }),
-      env: { ...env, ...prepared.env },
-      cleanup: prepared.cleanup,
+      env,
+      cleanup: null,
     };
   }
 
