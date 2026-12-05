@@ -1381,24 +1381,15 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       readonly networkProxy?: AgentNetworkProxy;
     },
   ): Promise<readonly (SecretReference | CredentialSourceReference)[]> {
-    const ids = new Set<string>();
-    const sourceIds = new Set<string>();
-    for (const binding of Object.values(input.secretBindings ?? {})) {
-      if (binding.source.kind === "secret") {
-        ids.add(binding.source.id);
-      } else {
-        sourceIds.add(binding.source.id);
-      }
-    }
-    if (isSecretHarnessAuth(input.harnessAuth)) {
-      ids.add(input.harnessAuth.source.id);
-    }
+    const sourceIds = new Set(
+      Object.values(input.secretBindings ?? {}).map(({ source }) => source.id),
+    );
     if (input.networkProxy?.credentialSourceId !== undefined) {
       sourceIds.add(input.networkProxy.credentialSourceId);
     }
     const sources: (SecretReference | CredentialSourceReference)[] = [];
-    for (const id of ids) {
-      const secret = await state.secrets.lockSecret(namespaceId, id);
+    if (isSecretHarnessAuth(input.harnessAuth)) {
+      const secret = await state.secrets.lockSecret(namespaceId, input.harnessAuth.source.id);
       if (secret === undefined) {
         throw new ScopeViolationError("Agent provisioning Secret grant source is unavailable.");
       }
