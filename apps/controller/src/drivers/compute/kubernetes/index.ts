@@ -4,6 +4,7 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
+import { currentRepositoryRequest } from "../../credential-proxy/openshell/repository-requests.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelRouting } from "../../channel/routing.ts";
@@ -14829,7 +14830,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         return injection?.allowedRequests.some((rule) => {
           const request = injectionRequestMatch(rule);
           return (
-            isDeepStrictEqual(request, publication) || isDeepStrictEqual(request, agentPublication)
+            isDeepStrictEqual(currentRepositoryRequest(request), publication) ||
+            isDeepStrictEqual(request, agentPublication)
           );
         });
       });

@@ -232,6 +232,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 117 && completedCount > 117) {
     return "preUpstreamProxyCredentialSources";
   }
+  if (count === 118 && completedCount > 118) {
+    return "prePullRequestCreationAnyExecutable";
+  }
   if (count === completedCount) {
     return "completed";
   }
