@@ -600,6 +600,13 @@ const at = (field, value) =>
 const savePreset = (context, template, name = "Refused") =>
   request(context.app, "POST", context.presets, { body: { name, template } });
 
+async function saveAcceptedPreset(context, template, name, label) {
+  const saved = await savePreset(context, template, name);
+  const body = JSON.stringify(saved.body);
+  assert.equal(saved.status, 201, label === undefined ? body : `${label}: ${body}`);
+  return saved;
+}
+
 // A 400 that names `message` and never echoes `sentinel`.
 function assertRefused(response, message, { label: detail = "", sentinel } = {}) {
   // Some credential cases use the input itself as the label.
@@ -650,12 +657,11 @@ async function refusedOnSave(context, values, message, { item, preset = true, se
 async function acceptedOnSave(context, values, { variables, presetValues = values } = {}) {
   const created = await createAgentConfiguration(context, values);
   assert.deepEqual(created.body.data.values, values);
-  const preset = await savePreset(
+  await saveAcceptedPreset(
     context,
     { variables, configuration: { values: presetValues } },
     `Accepted-${created.body.data.id}`,
   );
-  assert.equal(preset.status, 201, JSON.stringify(preset.body));
   return created;
 }
 
@@ -1084,10 +1090,9 @@ test("Configuration save refuses a Gateway tool policy that every OpenClaw topol
   const toolTemplate = presetVariableTemplate("tool", withPolicy({ allow: ["{{ vars.tool }}"] }));
   const filled = await savePreset(context, toolTemplate({ type: "string", default: "terminal" }));
   assertRefused(filled, administrative);
-  const deferred = await savePreset(context, toolTemplate({ type: "string" }), "Tool-deferred");
-  assert.equal(deferred.status, 201, JSON.stringify(deferred.body));
+  await saveAcceptedPreset(context, toolTemplate({ type: "string" }), "Tool-deferred");
   // A variable can also name an action key; that policy waits too.
-  const keyed = await savePreset(
+  await saveAcceptedPreset(
     context,
     presetVariableTemplate(
       "tool",
@@ -1095,7 +1100,6 @@ test("Configuration save refuses a Gateway tool policy that every OpenClaw topol
     )({ type: "string" }),
     "Tool-key-deferred",
   );
-  assert.equal(keyed.status, 201, JSON.stringify(keyed.body));
 });
 
 test("Configuration save refuses workspace bootstrap settings native setup refuses, with deployment's text", async () => {
@@ -1166,8 +1170,7 @@ test("Configuration save refuses workspace bootstrap settings native setup refus
     await savePreset(context, fileTemplate({ type: "string", default: "NOPE.md" })),
     optionalFiles,
   );
-  const deferredFile = await savePreset(context, fileTemplate({ type: "string" }), "File-deferred");
-  assert.equal(deferredFile.status, 201, JSON.stringify(deferredFile.body));
+  await saveAcceptedPreset(context, fileTemplate({ type: "string" }), "File-deferred");
   // Written text around the variable that no accepted name can spell is refused now.
   assertRefused(
     await savePreset(
@@ -1185,12 +1188,7 @@ test("Configuration save refuses workspace bootstrap settings native setup refus
     "skip",
     withDefaults({ skipBootstrap: "{{ vars.skip }}" }),
   );
-  const deferredSkip = await savePreset(
-    context,
-    skipTemplate({ type: "boolean" }),
-    "Skip-deferred",
-  );
-  assert.equal(deferredSkip.status, 201, JSON.stringify(deferredSkip.body));
+  await saveAcceptedPreset(context, skipTemplate({ type: "boolean" }), "Skip-deferred");
   assertRefused(
     await savePreset(context, skipTemplate({ type: "string" }), "Skip-string"),
     skipBootstrap,
@@ -1361,8 +1359,7 @@ test("Configuration save and deployment refuse OpenClaw's sandbox, which the OCE
     await savePreset(context, modeTemplate({ type: "string", default: "all" })),
     defaultsMode,
   );
-  const deferred = await savePreset(context, modeTemplate({ type: "string" }), "Mode-deferred");
-  assert.equal(deferred.status, 201, JSON.stringify(deferred.body));
+  await saveAcceptedPreset(context, modeTemplate({ type: "string" }), "Mode-deferred");
   assertRefused(
     await savePreset(context, modeTemplate({ type: "boolean" }), "Mode-boolean"),
     defaultsMode,
@@ -1380,12 +1377,11 @@ test("Configuration save and deployment refuse OpenClaw's sandbox, which the OCE
       message,
     );
   }
-  const deferredHost = await savePreset(
+  await saveAcceptedPreset(
     context,
     presetVariableTemplate("host", withHost("{{ vars.host }}"))({ type: "string" }),
     "Host-deferred",
   );
-  assert.equal(deferredHost.status, 201, JSON.stringify(deferredHost.body));
 });
 
 test("Agent save, deployment and the Console's draft hold name the same first stored-row refusal", async () => {
@@ -1608,8 +1604,12 @@ test("Preset save refuses an agents roster every deployment refuses, as Configur
       withModel({ "{{ vars.id }}": "openai/gpt-4.1" }),
     ];
     for (const [index, values] of accepted.entries()) {
-      const saved = await savePreset(context, template(values), `Templated-${index}`);
-      assert.equal(saved.status, 201, `${JSON.stringify(values)}: ${JSON.stringify(saved.body)}`);
+      await saveAcceptedPreset(
+        context,
+        template(values),
+        `Templated-${index}`,
+        JSON.stringify(values),
+      );
     }
     const launch = (values, inputs) =>
       launchPreset(context, template(values), { count: 1, ...inputs });
@@ -1651,10 +1651,26 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     ...base,
     plugins: { ...base.plugins, entries: { ...base.plugins?.entries, ...entries } },
   });
+  const withBeamToken = (token) =>
+    withPluginEntries(valid, {
+      beam: {
+        enabled: true,
+        config: {
+          mirror: { endpoint: "https://beam.example.test/mirror", catalogs: ["main"], token },
+        },
+      },
+    });
   const searchHeader = (header, value) => ({
     google: { config: { webSearch: { headers: { [header]: value } } } },
   });
+  const withSearchHeader = (header, value) => withPluginEntries(valid, searchHeader(header, value));
   const withPluginAllow = (base, allow) => ({ ...base, plugins: { ...base.plugins, allow } });
+  const unreadableSearchHeader = (header, ...reason) =>
+    unreadablePluginSecretRefusal(
+      `plugins.entries.google.config.webSearch.headers.${header}`,
+      "google",
+      ...reason,
+    );
   const unboundSearchHeader = (header) =>
     unboundPluginSecretRefusal(
       `plugins.entries.google.config.webSearch.headers.${header}`,
@@ -1788,14 +1804,13 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     }),
     unreadableGatewayPasswordRefusal("provider", "vault"),
   );
-  const deferredProvider = await savePreset(
+  await saveAcceptedPreset(
     context,
     { variables: { alias: { type: "string" } }, configuration: { values: waitingProvider } },
     "Password-provider-deferred",
   );
-  assert.equal(deferredProvider.status, 201, JSON.stringify(deferredProvider.body));
   // The default env alias waits on a variable too: the alias the password names may be it.
-  const deferredAlias = await savePreset(
+  await saveAcceptedPreset(
     context,
     {
       variables: { alias: { type: "string" } },
@@ -1808,7 +1823,6 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     },
     "Password-alias-deferred",
   );
-  assert.equal(deferredAlias.status, 201, JSON.stringify(deferredAlias.body));
   // A variable default fills the alias at Preset save, where the alias rule checks it.
   assertRefused(
     await savePreset(context, {
@@ -1842,35 +1856,15 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
       ),
     ],
     [
-      withPluginEntries(
-        valid,
-        searchHeader("X-Goog-User-Project", {
-          source: "env",
-          provider: "default",
-          id: "search_header",
-        }),
-      ),
-      unreadablePluginSecretRefusal(
-        "plugins.entries.google.config.webSearch.headers.X-Goog-User-Project",
-        "google",
-        "id",
-        "search_header",
-        "SEARCH_HEADER",
-      ),
+      withSearchHeader("X-Goog-User-Project", {
+        source: "env",
+        provider: "default",
+        id: "search_header",
+      }),
+      unreadableSearchHeader("X-Goog-User-Project", "id", "search_header", "SEARCH_HEADER"),
     ],
     [
-      withPluginEntries(valid, {
-        beam: {
-          enabled: true,
-          config: {
-            mirror: {
-              endpoint: "https://beam.example.test/mirror",
-              catalogs: ["main"],
-              token: { source: "env", provider: "vault", id: "BEAM_TOKEN" },
-            },
-          },
-        },
-      }),
+      withBeamToken({ source: "env", provider: "vault", id: "BEAM_TOKEN" }),
       unreadablePluginSecretRefusal(
         "plugins.entries.beam.config.mirror.token",
         "beam",
@@ -1880,34 +1874,21 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     ],
     [
       {
-        ...withPluginEntries(valid, searchHeader("X-Key", "$SEARCH_HEADER")),
+        ...withSearchHeader("X-Key", "$SEARCH_HEADER"),
         secrets: {
           providers: { default: { source: "env", allowlist: ["OPENCLAW_GATEWAY_PASSWORD"] } },
         },
       },
-      unreadablePluginSecretRefusal(
-        "plugins.entries.google.config.webSearch.headers.X-Key",
-        "google",
-        "allowlist",
-        "SEARCH_HEADER",
-      ),
+      unreadableSearchHeader("X-Key", "allowlist", "SEARCH_HEADER"),
     ],
     // A plugins.allow that omits google does not make its entry inactive: at startup OpenClaw adds
     // every known plugin entry with config to a non-empty plugins.allow, then resolves its inputs.
     [
       withPluginAllow(
-        withPluginEntries(
-          valid,
-          searchHeader("X-Key", { source: "env", provider: "vault", id: "SEARCH_HEADER" }),
-        ),
+        withSearchHeader("X-Key", { source: "env", provider: "vault", id: "SEARCH_HEADER" }),
         ["codex"],
       ),
-      unreadablePluginSecretRefusal(
-        "plugins.entries.google.config.webSearch.headers.X-Key",
-        "google",
-        "provider",
-        "vault",
-      ),
+      unreadableSearchHeader("X-Key", "provider", "vault"),
     ],
   ];
   for (const [values, message] of unreadablePluginInputs) {
@@ -1929,20 +1910,20 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     await savePreset(context, { configuration: { values: unreadableValues } }),
     unreadableMessage,
   );
-  const waitingPluginInput = await savePreset(
+  await saveAcceptedPreset(
     context,
     {
       variables: { provider: { type: "string" } },
       configuration: {
-        values: withPluginEntries(
-          valid,
-          searchHeader("X-Key", { source: "env", provider: "{{ vars.provider }}", id: "SEARCH" }),
-        ),
+        values: withSearchHeader("X-Key", {
+          source: "env",
+          provider: "{{ vars.provider }}",
+          id: "SEARCH",
+        }),
       },
     },
     "Plugin-input-deferred",
   );
-  assert.equal(waitingPluginInput.status, 201, JSON.stringify(waitingPluginInput.body));
   // A stored unreadable row does not strand its Configuration: save checks only the new values,
   // so an edit to a document without the reference saves.
   await writePastOcc(configurationDriver, agent.configurationId, unreadableValues);
@@ -1955,7 +1936,7 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     "$SEARCH_HEADER",
   ]) {
     const values = {
-      ...withPluginEntries(valid, searchHeader("X-Key", value)),
+      ...withSearchHeader("X-Key", value),
       secrets: {
         providers: {
           default: { source: "env", allowlist: ["OPENCLAW_GATEWAY_PASSWORD", "SEARCH_HEADER"] },
@@ -2005,24 +1986,18 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     // Any other variable a plugin secret input reads stops the embedded Gateway the same way
     // unless a Configuration Secret binding sets it (finding 3041). The save cannot know the
     // Agent's bindings; deployment names the binding to add or the entry to disable.
-    [
-      withPluginEntries(valid, searchHeader("X-Key", "${SEARCH_HEADER}")),
-      400,
-      unboundSearchHeader("X-Key"),
-    ],
+    [withSearchHeader("X-Key", "${SEARCH_HEADER}"), 400, unboundSearchHeader("X-Key")],
     // OpenClaw trims a secret-input value before it reads `${NAME}`, so a padded reference stops
     // the Gateway too (finding 3046). Save accepts it here: the header name marks no credential.
     [
-      withPluginEntries(valid, searchHeader("X-Goog-User-Project", " ${SEARCH_HEADER} ")),
+      withSearchHeader("X-Goog-User-Project", " ${SEARCH_HEADER} "),
       400,
       unboundSearchHeader("X-Goog-User-Project"),
     ],
     // OpenClaw adds the google entry to a plugins.allow that omits it, so the unbound variable
     // still stops the Gateway.
     [
-      withPluginAllow(withPluginEntries(valid, searchHeader("X-Key", "${SEARCH_HEADER}")), [
-        "codex",
-      ]),
+      withPluginAllow(withSearchHeader("X-Key", "${SEARCH_HEADER}"), ["codex"]),
       400,
       unboundSearchHeader("X-Key"),
     ],
@@ -2030,18 +2005,7 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     // allowlist's denial of the SecretRef OpenClaw then keeps stops the Gateway (finding 3060).
     [
       {
-        ...withPluginEntries(valid, {
-          beam: {
-            enabled: true,
-            config: {
-              mirror: {
-                endpoint: "https://beam.example.test/mirror",
-                catalogs: ["main"],
-                token: "${APP_SERVER_TOKEN}",
-              },
-            },
-          },
-        }),
+        ...withBeamToken("${APP_SERVER_TOKEN}"),
         secrets: {
           providers: { default: { source: "env", allowlist: ["OPENCLAW_GATEWAY_PASSWORD"] } },
         },
@@ -2127,12 +2091,7 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     });
     assertRefused(
       await request(context.app, "PATCH", item, { body: { values: unreadableShadowed } }),
-      unreadablePluginSecretRefusal(
-        "plugins.entries.google.config.webSearch.headers.X-Key",
-        "google",
-        "provider",
-        "vault",
-      ),
+      unreadableSearchHeader("X-Key", "provider", "vault"),
       { label: JSON.stringify(disabling) },
     );
   }
@@ -2362,8 +2321,7 @@ test("Preset save refuses a Codex approval policy every Gateway refuses, as Conf
     "on-{{ vars.policy }}",
     "{{ vars.policy }}ever",
   ].entries()) {
-    const saved = await savePreset(context, template(policy), `Accepted-${index}`);
-    assert.equal(saved.status, 201, `${policy}: ${JSON.stringify(saved.body)}`);
+    await saveAcceptedPreset(context, template(policy), `Accepted-${index}`, policy);
   }
   // The filled Preset reaches the same rule on the Configuration its launch creates.
   const launched = await launchPreset(context, template("{{ vars.policy }}"), {
@@ -2810,8 +2768,7 @@ test("Preset save refuses a model selection or apiKey off the primary model's pr
     ];
     for (const [index, values] of accepted.entries()) {
       const template = { variables, configuration: { values } };
-      const saved = await savePreset(context, template, `Templated-${index}`);
-      assert.equal(saved.status, 201, `${JSON.stringify(values)}: ${JSON.stringify(saved.body)}`);
+      await saveAcceptedPreset(context, template, `Templated-${index}`, JSON.stringify(values));
     }
     // Filled with another provider, the launch's Configuration is refused by name.
     const launched = await launch({ variables, configuration: { values: unresolvedPrimary } });
@@ -2940,12 +2897,11 @@ test("Configuration and Preset saves refuse an OpenRouter compatibility selector
     configuration: { values: waiting },
   });
   assertRefused(filled, providerModel("agents.defaults"));
-  const deferred = await savePreset(
+  await saveAcceptedPreset(
     context,
     { variables: { kind: { type: "string" } }, configuration: { values: waiting } },
     "OpenRouter-deferred",
   );
-  assert.equal(deferred.status, 201, JSON.stringify(deferred.body));
 
   // Fallbacks on the primary model's provider save, and so do the selectors outside the model
   // selection. Only the two selectors name openrouter there: another bare name is an alias.
@@ -2970,8 +2926,7 @@ test("Configuration and Preset saves refuse an OpenRouter compatibility selector
   ].entries()) {
     const label = JSON.stringify(values);
     await updateSaved(context, item, values, label);
-    const preset = await savePreset(context, { configuration: { values } }, `Accepted-${index}`);
-    assert.equal(preset.status, 201, `${label}: ${JSON.stringify(preset.body)}`);
+    await saveAcceptedPreset(context, { configuration: { values } }, `Accepted-${index}`, label);
   }
 });
 
@@ -3240,7 +3195,7 @@ test("Without Kubernetes Compute, Configuration and Preset saves refuse what eve
     header: { type: "string" },
     port: { type: "string" },
   };
-  const templated = await savePreset(
+  await saveAcceptedPreset(
     context,
     {
       variables,
@@ -3283,7 +3238,6 @@ test("Without Kubernetes Compute, Configuration and Preset saves refuse what eve
     },
     "Templated",
   );
-  assert.equal(templated.status, 201, JSON.stringify(templated.body));
   // Finding 1214: an escaped token, or a default that reads like one, stays literal text in the
   // launch render, so it is checked as written: these saved and then failed every launch.
   // Finding 1251: a name whose first character is invalid is named by that character's code
@@ -3654,7 +3608,7 @@ test("Configuration and Preset saves refuse a user name or password in a URL in 
   });
   await assertNothingStored(context, [`${created.body.data.id}.json`]);
 
-  const saved = await savePreset(
+  const saved = await saveAcceptedPreset(
     context,
     {
       variables,
@@ -3664,7 +3618,6 @@ test("Configuration and Preset saves refuse a user name or password in a URL in 
     },
     "Whole variable",
   );
-  assert.equal(saved.status, 201, JSON.stringify(saved.body));
   const launch = (url) =>
     launchPreset(context, saved.body.data.template, { url, host: "", scheme: "" });
   await t.test("refuses a whole Preset variable at launch", async () => {
@@ -4171,8 +4124,7 @@ test("Preset and Configuration saves refuse a baseUrl or api that a variable fil
     ...hostVariable,
     models: [{ id: "m", baseUrl: "{{ vars.u }}", contextWindow: "{{ vars.n }}" }],
   };
-  const saved = await savePreset(context, template(variables, values), "Filled at launch");
-  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  const saved = await saveAcceptedPreset(context, template(variables, values), "Filled at launch");
   const launch = (inputs) => launchPreset(context, saved.body.data.template, inputs);
   assertRefused(await launch({ h: "", n: 1000, u: "https://models.example.test/v1" }), baseUrl());
   const oneSlash = await launch({ h: "models.example.test", n: 1000, u: "https:/v1" });
@@ -4422,7 +4374,7 @@ test("Configuration and Preset save refuse utilityModel shapes the pinned OpenCl
 
   // Preset variables: a templated object key saves only when a candidate key AND its value are
   // compatible; impossible key/value pairings and number/boolean variables are refused.
-  const templatedKey = await savePreset(
+  await saveAcceptedPreset(
     context,
     {
       variables: { key: { type: "string" } },
@@ -4434,9 +4386,8 @@ test("Configuration and Preset save refuse utilityModel shapes the pinned OpenCl
     },
     "Utility-key-variable",
   );
-  assert.equal(templatedKey.status, 201, JSON.stringify(templatedKey.body));
 
-  const templatedFallbacksKey = await savePreset(
+  await saveAcceptedPreset(
     context,
     {
       variables: { key: { type: "string" } },
@@ -4448,7 +4399,6 @@ test("Configuration and Preset save refuse utilityModel shapes the pinned OpenCl
     },
     "Utility-fallbacks-key-variable",
   );
-  assert.equal(templatedFallbacksKey.status, 201, JSON.stringify(templatedFallbacksKey.body));
 
   for (const [label, template] of [
     [
