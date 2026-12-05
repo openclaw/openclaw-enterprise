@@ -165,8 +165,14 @@ export async function withdrawOutsidePolicy(
     (source, revision) => {
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
       if (
-        source.scope.permissions.issues === "write" &&
-        (account?.permissions.issues !== "write" || account.suspended)
+        ["issues", "pull_requests"].some((resource) => {
+          const needed = source.scope.permissions[resource];
+          const current = account?.permissions[resource];
+          return (
+            needed !== undefined &&
+            (account?.suspended || (current !== needed && current !== "write"))
+          );
+        })
       ) {
         return true;
       }

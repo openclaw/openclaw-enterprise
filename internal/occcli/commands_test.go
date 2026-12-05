@@ -400,7 +400,7 @@ func TestPresetCommandsListShowAndDeleteNamespacePresets(t *testing.T) {
 	const presetID = "pre_66666666-6666-4666-8666-666666666666"
 	collection := "/namespaces/" + testNamespaceID + "/presets"
 	preset := `{"id":"` + presetID + `","namespaceId":"` + testNamespaceID + `","name":"default-codex",` +
-		`"template":{"agent":{"name":"{{ vars.name }}"}},"createdAt":"2026-09-30T00:00:00.000Z"}`
+		`"template":{"variables":{"name":{"type":"string"}},"agent":{"name":"{{ vars.name }}"},"configuration":{"values":{"<<":{"nested":"literal"}}}},"createdAt":"2026-09-30T00:00:00.000Z"}`
 	responses := map[string]string{
 		"GET " + collection:                     "[" + preset + "]",
 		"GET " + collection + "/" + presetID:    preset,
@@ -428,6 +428,19 @@ func TestPresetCommandsListShowAndDeleteNamespacePresets(t *testing.T) {
 	}
 	if template, _ := shown["template"].(map[string]any); shown["id"] != presetID || template["agent"] == nil {
 		t.Fatalf("expected the Preset with its template, got %v", shown)
+	}
+
+	// A literal "<<" key in the template must survive YAML round-trip as data.
+	out, _, err = runOCC(t, responses, "--namespace", testNamespaceID, "-o", "yaml", "preset", "get", presetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := yaml.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("decode Preset YAML: %v\n%s", err, out)
+	}
+	if !reflect.DeepEqual(decoded["template"], shown["template"]) {
+		t.Fatalf("YAML template = %v, want %v", decoded["template"], shown["template"])
 	}
 
 	out, requested, err = runOCC(t, responses, "--namespace", testNamespaceID, "preset", "delete", presetID)
