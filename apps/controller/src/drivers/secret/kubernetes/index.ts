@@ -28,6 +28,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import {
   type PreprovisionedKubernetesNamespace,
+  type StockKubernetesNamespace,
   resolveKubernetesControlNamespace,
 } from "../../compute/kubernetes/index.ts";
 import { withComputeOperationDeadline } from "../../compute/operation-context.ts";
@@ -46,6 +47,7 @@ export interface KubernetesSecretDriverOptions {
 
 interface KubernetesSecretDriverSelection {
   readonly installationSecretNamespace?: string | undefined;
+  readonly stockNamespace?: StockKubernetesNamespace | undefined;
   readonly preprovisionedNamespace?: PreprovisionedKubernetesNamespace | undefined;
   readonly id?: string;
   readonly implementation?: string;
@@ -201,6 +203,7 @@ export class KubernetesSecretDriver implements SecretDriver {
   readonly capability = "secret" as const;
   readonly privateSecrets: PrivateSecretStore;
   readonly implementation: string;
+  private readonly stockNamespace: StockKubernetesNamespace | undefined;
   private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
   private readonly options: KubernetesSecretDriverOptions;
   private client: Promise<CoreV1Api> | undefined;
@@ -216,6 +219,7 @@ export class KubernetesSecretDriver implements SecretDriver {
       throw new SecretValidationError("Unsupported Kubernetes Secret implementation.");
     }
     this.preprovisionedNamespace = selection.preprovisionedNamespace;
+    this.stockNamespace = selection.stockNamespace;
     this.privateSecrets = this.privateSecretStore(
       selection.installationSecretNamespace ?? "oce-installation-secrets",
     );
@@ -738,7 +742,7 @@ export class KubernetesSecretDriver implements SecretDriver {
       const placement = await this.request(
         () =>
           this.preprovisionedNamespace?.read(client, namespaceId) ??
-          resolveKubernetesControlNamespace(client, namespaceId),
+          resolveKubernetesControlNamespace(client, namespaceId, this.stockNamespace),
         "namespace verification",
       );
       return placement.name;
