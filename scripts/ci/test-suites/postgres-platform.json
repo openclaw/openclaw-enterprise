@@ -40,7 +40,9 @@
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
     "tests/integration/postgres-credential-proxy-selection.test.ts",
     "tests/integration/postgres-staged-agent-credential-binding.test.ts",
+    "tests/integration/postgres-staged-strands-credential-binding.test.ts",
     "tests/integration/postgres-staged-github-source-admission.test.ts",
+    "tests/integration/postgres-staged-strands-github-admission.test.ts",
     "tests/integration/workspace-setup-worker.test.ts",
     "tests/integration/postgres-repository-sessions.test.ts",
     "tests/integration/postgres-secret-state.test.ts",
@@ -217,9 +219,22 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
+      "expectedTests": [
+        "Strands Box admitted credentials preserve exact Agent and Source authority",
+        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
       "expectedTests": [
         "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-staged-strands-github-admission.test.ts",
+      "expectedTests": [
+        "Strands Box refuses activation when Stop commits after material preparation"
       ]
     },
     {
