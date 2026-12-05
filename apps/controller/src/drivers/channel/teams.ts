@@ -206,17 +206,15 @@ export class TeamsChannelDriver implements ChannelDriver {
     }
     // Access lists name who reaches the Agent. A reference would resolve only in the Gateway,
     // where it could widen them to anyone.
-    const teamsMap = asRecord(teams?.teams) ?? {};
+    // A map that is not an object has no keys to check, so it is refused as well.
+    const map = (value: unknown) => (value === undefined ? {} : asRecord(value));
+    const teamsMap = map(teams?.teams);
+    const channelMaps = Object.values(teamsMap ?? {}).map((team) => map(asRecord(team)?.channels));
     for (const [setting, ids] of [
       ["allowFrom", teams?.allowFrom],
       ["groupAllowFrom", teams?.groupAllowFrom],
-      ["teams", Object.keys(teamsMap)],
-      [
-        "teams",
-        Object.values(teamsMap).flatMap((team) =>
-          Object.keys(asRecord(asRecord(team)?.channels) ?? {}),
-        ),
-      ],
+      ["teams", teamsMap ? Object.keys(teamsMap) : null],
+      ["teams", channelMaps.flatMap((channels) => (channels ? Object.keys(channels) : [null]))],
     ] as const) {
       if (ids !== undefined && (!Array.isArray(ids) || ids.some(isReference))) {
         throw refuse(`channels.msteams.${setting}`, "must use literal IDs");

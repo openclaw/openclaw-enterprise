@@ -6136,6 +6136,8 @@ test("native channel settings require readable Credential Source bindings", asyn
     [{ allowFrom: ["${TEAMS_USERS}"] }, "allowFrom", "must use literal IDs"],
     [{ groupAllowFrom: ["$TEAMS_USERS"] }, "groupAllowFrom", "must use literal IDs"],
     [{ teams: { "${TEAM}": { channels: {} } } }, "teams", "must use literal IDs"],
+    [{ teams: ["${TEAM}"] }, "teams", "must use literal IDs"],
+    [{ teams: { team: { channels: ["${CHANNEL}"] } } }, "teams", "must use literal IDs"],
   ]) {
     assert.throws(
       () => driver.validateConfiguration({ ...teamsConfiguration, channels: { msteams } }),
