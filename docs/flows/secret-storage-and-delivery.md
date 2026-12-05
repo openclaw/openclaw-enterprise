@@ -175,11 +175,13 @@ the Agent's `servicePrincipalId`, including Roles left by failed bindings.
 OpenShell grants `credential_source:operate` on a static Source (`openai` or
 `codex-pat`). TokenService notifies Credential Proxy after update. Without
 OpenShell, replacement updates the Namespace Secret.
-`--replace-key` saves the credential ID in a v4 record before PATCH. It stores no
-key. Older helpers refuse v4. An unconfirmed PATCH requires
+Before PATCH, `--replace-key` saves the Agent ID, creating a stopped Agent if
+needed. It records replacement intent in v4 without the key. Older helpers
+refuse v4. An unconfirmed PATCH requires
 [explicit replacement](../guides/operate/local-setup-troubleshooting.md#first-agent-cannot-confirm-a-key-replacement).
-After acknowledgement, the helper reads the newest revision if the Agent exists.
-It saves v3 once it has the Agent ID, allowing a retry after a lost Deploy reply.
+After acknowledgement, the helper reads the newest revision and saves v3,
+so a retry can recover a lost Deploy reply. A known Agent name conflict requires
+a different name.
 `scripts/first-agent.ts:withRecord` takes a PID lock and atomically replaces the
 record at `0600` regardless of umask. Only a missing file starts a record.
 Invalid records and failed writes keep prior bytes. Only the lock creator removes

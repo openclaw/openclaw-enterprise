@@ -7,6 +7,7 @@ import { lstat, open, readFile, rm, symlink, unlink, writeFile } from "node:fs/p
 import type { RequestListener } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { servedAs } from "../helpers/agent-identity.ts";
 import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
@@ -74,7 +75,25 @@ export function registerFirstAgentFailureAdviceCases({
         code: "RUNTIME_AUTHENTICATION_FAILED",
         pendingReads: 0,
         replacement: "Secret",
-        competitorDuringPatch: true,
+        partialCreate: "conflict",
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "conflict-truncated",
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "lost-reply",
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "after-create-read",
       },
     ];
     for (const {
@@ -83,13 +102,19 @@ export function registerFirstAgentFailureAdviceCases({
       pendingReads,
       replacement,
       dropBeforeApply,
-      competitorDuringPatch,
+      partialCreate,
     } of cases) {
-      const caseName = competitorDuringPatch
-        ? "keeps replacement pending when an Agent appears during PATCH"
-        : replacement
-          ? `recovers from a lost ${replacement} PATCH reply ${dropBeforeApply ? "before" : "after"} apply`
-          : code;
+      const nameConflict = partialCreate === "conflict" || partialCreate === "conflict-truncated";
+      const replacementCaseName = replacement
+        ? `recovers from a lost ${replacement} PATCH reply ${dropBeforeApply ? "before" : "after"} apply`
+        : code;
+      const caseName = nameConflict
+        ? `does not replace a key after a ${partialCreate === "conflict" ? "complete" : "truncated"} Agent name conflict`
+        : partialCreate === "lost-reply"
+          ? "recovers a committed Agent create before replacing its key"
+          : partialCreate === "after-create-read"
+            ? "saves the confirmed Agent before reading its revisions"
+            : replacementCaseName;
       await t.test(caseName, async (t) => {
         const suffix = "00000000-0000-4000-8000-000000000001";
         const installationId = `ins_${suffix}`;
@@ -225,25 +250,8 @@ export function registerFirstAgentFailureAdviceCases({
                 );
                 replacementPatches++;
                 recordBeforePatch = await readFile(recordPath, "utf8");
-                if (competitorDuringPatch) {
-                  // The first list was empty. The competing Agent appears before the create.
-                  assert.equal(agent, undefined);
+                if (partialCreate) {
                   storedCredentialGeneration = 2;
-                  agent = {
-                    id: competingAgentId,
-                    namespaceId,
-                    name,
-                    configurationId,
-                    executionMode: mode,
-                    harnessAuth: {
-                      method: "api_key",
-                      source: { kind: "secret", namespaceId, id: secretId },
-                    },
-                    servicePrincipalId: "sp_competing",
-                    activeRevisionId: null,
-                    desiredRuntimeState: "stopped",
-                    backendId: null,
-                  };
                   data = secret;
                   break;
                 }
@@ -287,17 +295,9 @@ export function registerFirstAgentFailureAdviceCases({
                 break;
               case `POST ${base}/agents`:
                 agentCreations++;
-                if (competitorDuringPatch) {
-                  const occupied = agent !== undefined;
-                  response.writeHead(occupied ? 409 : 503, { "content-type": "application/json" });
-                  response.end(
-                    JSON.stringify({
-                      error: {
-                        code: occupied ? "RESOURCE_STATE_CONFLICT" : "DEPENDENCY_UNAVAILABLE",
-                      },
-                      meta,
-                    }),
-                  );
+                if (partialCreate && agentCreations === 1) {
+                  response.writeHead(503, { "content-type": "application/json" });
+                  response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
                   return;
                 }
                 status = 201;
@@ -310,6 +310,27 @@ export function registerFirstAgentFailureAdviceCases({
                   activeRevisionId: null,
                   desiredRuntimeState: "stopped",
                 };
+                if (nameConflict) {
+                  // A different owner won the name using the same saved resources.
+                  agent = { ...agent, id: competingAgentId, servicePrincipalId: "sp_competing" };
+                  response.writeHead(409, { "content-type": "application/json" });
+                  if (partialCreate === "conflict-truncated") {
+                    // Deliver the status; then make JSON decoding fail.
+                    response.flushHeaders();
+                    response.write("{");
+                    await delay(50);
+                    response.destroy();
+                  } else {
+                    response.end(JSON.stringify({ error: { code: "RESOURCE_CONFLICT" }, meta }));
+                  }
+                  return;
+                }
+                if (partialCreate === "lost-reply") {
+                  // Creation is committed at the fixture boundary. Drop only the reply.
+                  response.destroy();
+                  return;
+                }
+                failNextRevisionList = partialCreate === "after-create-read";
                 data = agent;
                 break;
               case `GET ${agentPath}`:
@@ -516,25 +537,65 @@ export function registerFirstAgentFailureAdviceCases({
         }
         if (replacement) {
           const run = (...args: string[]) => runFirstAgentAsync(env, "--harness", harness, ...args);
-          if (competitorDuringPatch) {
+          if (partialCreate) {
             assert.match(await run(), /rejected POST .*\/agents \(HTTP 503/);
             await writeFile(credentialFile, replacementValue, { mode: 0o600 });
-            assert.match(await run("--replace-key"), /rejected POST .*\/agents \(HTTP 409/);
-            const bytes = await readFile(recordPath, "utf8");
-            const pending = record(JSON.parse(bytes));
-            assert.equal(pending.version, 4);
-            assert.equal(pending.agentId, undefined);
-            assert.equal(storedCredentialGeneration, 2);
-            await unlink(credentialFile);
-            delete env[credentialVariable];
-            const reads = agentReads;
-            assert.match(await run(), /previous model key replacement is unconfirmed/);
-            assert.equal(agentReads, reads);
+            const result = await run("--replace-key");
             assert.equal(agentCreations, 2);
+            assert.equal(replacementPatches, 0, "Agent creation must precede the key PATCH");
+            assert.equal(storedCredentialGeneration, 1);
             assert.equal(deploys, 0);
-            assert.equal(deploymentReads, 0);
-            assert.equal(replacementPatches, 1);
-            assert.equal(await readFile(recordPath, "utf8"), bytes);
+            const bytes = await readFile(recordPath, "utf8");
+            const saved = record(JSON.parse(bytes));
+            if (nameConflict) {
+              assert.equal(saved.agentId, undefined);
+              assert.match(
+                result,
+                partialCreate === "conflict"
+                  ? /rejected POST .*\/agents \(HTTP 409/
+                  : /invalid response \(HTTP 409\)/,
+              );
+              assert.equal(saved.version, 5, "older helpers must refuse the conflict");
+              assert.equal(saved.agentCreateConflict, true);
+              const reads = agentReads;
+              assert.match(
+                await run("--replace-key"),
+                /could not create this Agent because the name was taken/,
+              );
+              assert.match(await run(), /could not create this Agent because the name was taken/);
+              assert.equal(agentReads, reads);
+              assert.equal(replacementPatches, 0);
+              assert.equal(deploys, 0);
+              assert.equal(await readFile(recordPath, "utf8"), bytes);
+            } else if (partialCreate === "after-create-read") {
+              assert.match(result, /rejected GET .*\/revisions\?limit=1 \(HTTP 503/);
+              assert.equal(saved.version, 3);
+              assert.equal(saved.agentId, agentId);
+              assert.ok(agent);
+              agent = { ...agent, id: competingAgentId, servicePrincipalId: "sp_competing" };
+              assert.match(await run("--replace-key"), /Agent with this name already exists/);
+              assert.match(await run(), /Agent with this name already exists/);
+              assert.equal(replacementPatches, 0);
+              assert.equal(deploys, 0);
+              assert.equal(await readFile(recordPath, "utf8"), bytes);
+            } else {
+              assert.equal(saved.agentId, undefined);
+              assert.match(result, /did not answer POST .*\/agents/);
+              assert.equal(saved.version, 3);
+              assert.equal(agent?.id, agentId);
+              assert.match(
+                await run("--replace-key"),
+                /The Agent deployment failed \(RUNTIME_AUTHENTICATION_FAILED\)/,
+              );
+              const resumed = record(JSON.parse(await readFile(recordPath, "utf8")));
+              assert.equal(resumed.agentId, agentId);
+              assert.equal(resumed.version, 3);
+              assert.equal(resumed.pendingKeyReplacement, undefined);
+              assert.equal(replacementPatches, 1);
+              assert.equal(record(JSON.parse(recordBeforePatch ?? "")).agentId, agentId);
+              assert.deepEqual(deploymentGenerations, [2]);
+            }
+            assert.equal(agentCreations, 2, "retry must not post another Agent create");
             assert.deepEqual(unexpected, []);
             return;
           }
@@ -568,6 +629,7 @@ export function registerFirstAgentFailureAdviceCases({
           );
           const pending = record(JSON.parse(pendingBytes));
           assert.equal(pending.version, 4, "older helpers must refuse the pending record");
+          assert.equal(pending.agentId, agentId);
           assert.equal(pending.pendingKeyReplacement, embedded ? secretId : sourceId);
           assert.equal(storedCredentialGeneration, dropBeforeApply ? 1 : 2);
           assert.doesNotMatch(pendingBytes, /synthetic-(?:replacement-value|source-enrollment)/);
@@ -601,6 +663,14 @@ export function registerFirstAgentFailureAdviceCases({
           assert.equal(replacementPatches, 1);
           assert.equal(deploys, 1);
           await writeFile(recordPath, pendingBytes);
+          const agentBeforePendingRetry = agent;
+          assert.ok(agentBeforePendingRetry);
+          agent = { ...agentBeforePendingRetry, id: competingAgentId };
+          assert.match(await run("--replace-key"), /Agent with this name already exists/);
+          agent = agentBeforePendingRetry;
+          assert.equal(await readFile(recordPath, "utf8"), pendingBytes);
+          assert.equal(replacementPatches, 1);
+          assert.equal(deploys, 1);
 
           // Both a controller refusal and an unavailable post-PATCH revision list must keep
           // the pending record. Keep the controller's safe diagnostic so the operator can act.
