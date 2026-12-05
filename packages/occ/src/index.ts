@@ -11,7 +11,7 @@ export type {
   NamespaceLifecycleEvidence,
   NamespaceLifecycleOptions,
 } from "./namespace-lifecycle.ts";
-export type { PersistedNamespace } from "./ports/namespaces.ts";
+export { publicNamespaceShape, type PersistedNamespace } from "./ports/namespaces.ts";
 export { recognizedRuntimeFailureValues, runtimeFailureCause } from "./runtime-failure-cause.ts";
 export type {
   CompleteNamespaceConnectionInput,

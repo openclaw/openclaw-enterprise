@@ -35,6 +35,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   CredentialDeliveryFailedError,
+  publicNamespaceShape,
   ResourceStateConflictError,
   ScopeViolationError,
   TokenServiceSourceInputError,
@@ -144,7 +145,7 @@ async function lockReadyNamespace(tx: PlatformUnitOfWork, namespaceId: string) {
   if (namespace?.status !== "ready") {
     throw new ResourceStateConflictError("The credential source Namespace is not ready.");
   }
-  return namespace;
+  return publicNamespaceShape(namespace);
 }
 
 function workspaceFailure(error: unknown) {
@@ -735,7 +736,12 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
         throw new ResourceStateConflictError("The credential source Namespace is unavailable.");
       }
       const found = await credentialSources.lockCredentialSource(ref.namespaceId, ref.id);
-      const stored = this.storedProvider(namespace, ref.id, found, "deleting");
+      const stored = this.storedProvider(
+        publicNamespaceShape(namespace),
+        ref.id,
+        found,
+        "deleting",
+      );
       const { source: saved } = stored;
       if (saved.type === "oauth2-refresh-token" && !saved.consent.revocationRequestedBy) {
         throw new ResourceStateConflictError("The OAuth Source is not retiring.");
