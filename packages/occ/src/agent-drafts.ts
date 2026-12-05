@@ -1108,32 +1108,17 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         "request",
         review,
       );
-      if (repositoryAccess !== undefined) {
-        await dependencies.repositoryPolicy.validateRepositoryClientSelection(
-          state,
-          principalId,
-          { namespaceId: namespace.id, repositoryAccess },
-          agent.repositoryAccess,
-          review,
-        );
-      }
-      const removesAssignment =
-        repositoryAccess !== undefined &&
-        agent.repositoryAccess?.githubInstallationId !== undefined &&
-        repositoryAccess.githubInstallationId === undefined;
-      const expected = input.expectedRepositoryAssignmentVersion;
-      const current = agent.repositoryAccess?.assignmentVersion;
-      // Any supplied precondition or assignment removal must match the current assignment
-      // version, and a prepared edit must still use the assignment it observed before discovery.
-      if (
-        (review !== undefined && review.previousAssignmentVersion !== current) ||
-        ((removesAssignment || expected !== undefined) && (!current || expected !== current))
-      ) {
-        throw new ResourceStateConflictError(
-          "The GitHub account assignment changed. Reload the Agent before saving.",
-          [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-        );
-      }
+      await dependencies.repositoryPolicy.validateRepositoryClientSelection(
+        state,
+        principalId,
+        {
+          namespaceId: namespace.id,
+          ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
+        },
+        agent.repositoryAccess,
+        review,
+        input.expectedRepositoryAssignmentVersion,
+      );
       // The pair as it will be stored. A pending workspace setup is delivered by the first
       // deployment, so it is checked against the Configuration this update names. A completed
       // setup is delivered by every deployment, so it is checked when the update names another

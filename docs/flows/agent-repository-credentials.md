@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f"
+last_updated_session: "authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7"
 ---
 
 # Agent repository credential flow
@@ -128,9 +128,12 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
 The picker and OCC require matching token permissions. Before discovery,
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the Agent's
-assignment version. After discovery, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
-holds session and IAM authority through save and compares the version under the Agent lock;
-a mismatch returns `409 RESOURCE_CONFLICT` without saving the selection.
+assignment version. At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
+holds session and IAM authority through the Agent update. Under the Agent lock,
+`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks assignment
+authority and the version before checking whether the edit only removes repositories.
+A mismatch returns `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** on the first refusal, even if another editor just saved the same removal.
 Deployment rechecks IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -382,6 +385,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
 

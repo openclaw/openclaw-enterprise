@@ -1733,12 +1733,49 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const partial = await reduced;
   assert.equal(partial.status(), 200, await partial.text());
   assert.deepEqual((await partial.json()).data.repositoryAccess.repositories, [retained]);
-  await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
-  const removed = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
-  await memberPage.getByRole("button", { name: "Save repository access" }).click();
-  const update = await removed;
-  assert.equal(update.status(), 200, await update.text());
-  assert.deepEqual((await update.json()).data.repositoryAccess, agent.repositoryAccess);
+  await t.test(
+    "overlapping removals offer Reload draft on the first refused Save",
+    async (child) => {
+      const agentPath = agents + "/" + agent.id;
+      const controller = checkedController(fixture.controller);
+      const prepare = controller.prepareUpdateAgent.bind(controller);
+      // Let a second editor commit the same removal between the real preparation and save.
+      const pause = child.mock.method(
+        controller,
+        "prepareUpdateAgent",
+        async (...args: Parameters<typeof prepare>) => {
+          const commit = await prepare(...args);
+          pause.mock.restore();
+          const winner = await fixture.request("PATCH", agentPath, {
+            body: {
+              configurationId: agent.configurationId,
+              repositoryAccess: agent.repositoryAccess,
+            },
+          });
+          assert.equal(winner.status, 200);
+          assert.deepEqual(winner.data.repositoryAccess, agent.repositoryAccess);
+          return commit;
+        },
+      );
+      await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+      const refused = responseTo(memberPage, "PATCH", fixture.origin + agentPath);
+      await save.click();
+      const conflict = await refused;
+      assert.equal(conflict.status(), 409, await conflict.text());
+      const { error } = await conflict.json();
+      assert.equal(error.code, "RESOURCE_CONFLICT");
+      assert.deepEqual(error.details, [
+        { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+      ]);
+      const reload = memberPage.getByRole("button", { name: "Reload draft", exact: true });
+      await reload.waitFor({ state: "visible", timeout: 5_000 });
+      assert.equal(await save.isDisabled(), true);
+      await reload.click();
+      await memberPage.getByText("Draft reloaded.", { exact: true }).waitFor();
+      const current = await fixture.request("GET", agentPath);
+      assert.deepEqual(current.data.repositoryAccess, agent.repositoryAccess);
+    },
+  );
 
   // The old assignment was withdrawn. Explicitly approve the renamed path.
   const manage = page.getByRole("button", { name: /Manage repositories for/ });
