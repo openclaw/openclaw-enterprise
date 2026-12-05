@@ -532,6 +532,7 @@ test(
         requestAudit: true,
         controllerOptions: {
           ...installationControllerOptions(undefined),
+          development: true,
           iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
           recordOperations: true,
         },
@@ -622,7 +623,7 @@ test(
       },
     );
     const enrollmentMaterial = randomUUID();
-    const material = [enrollmentMaterial];
+    const material: string[] = [enrollmentMaterial];
     const scannedNamespaces = [namespaceId];
     const publicResponses: string[] = [];
     const remember = <T extends { body: string }>(response: T): T => {
@@ -1764,10 +1765,10 @@ test(
     };
     const createStaticSource = async (
       name: string,
-      options: { config?: object; connectionTemplateId?: string } = {},
+      options: { config?: object; connectionTemplateId?: string; secret?: string } = {},
       selectedApp = nativeApp,
     ) => {
-      const secret = randomUUID();
+      const secret = options.secret ?? randomUUID();
       material.push(secret);
       return request(
         "POST",
@@ -3754,7 +3755,7 @@ test(
       const drivers = await loadInstallationFile(context, config);
       assert.ok(drivers?.sandboxDriver);
       assert.ok(Reflect.set(drivers.computeDriver, "apiClients", clients));
-      const boxed = selectedController(drivers);
+      const boxed = selectedController(drivers, owner.id);
       const boxOwner = await installTokenServiceDriver(boxed, withCustody(drivers), state);
       assert.ok(boxOwner);
       return { drivers, controller: boxed, owner: boxOwner, app: createApp(boxed) };
@@ -3807,10 +3808,7 @@ test(
         const other = await draft();
         await assertStopped();
         const missing = await assertRefusedBoxDeploy(approved, bootstrap.app, model.id);
-        assert.equal(
-          missing.message,
-          "The selected Sandbox and Credential Proxy have no qualified staged credential enforcement.",
-        );
+        assert.match(missing.message, /stock launcher requires a plain static API key Source/);
         await assertStopped();
 
         // The real namespace and Agent alone are insufficient if the grant names another Source.
@@ -4058,6 +4056,76 @@ test(
         assert.equal(unrelated.statusCode, 200, unrelated.body);
       },
     );
+
+    for (const stockLauncher of [false, true]) {
+      const recipient = stockLauncher ? "stock interceptor" : "ARM64 receiver";
+      const scenario = stockLauncher
+        ? "the stock interceptor receives the selected model with development off"
+        : "the ARM64 receiver delivers the selected model only with development enabled";
+      await t.test(scenario, async (subtest) => {
+        const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
+        let box = await mountStockBox(subtest, config);
+        const secret = randomUUID();
+        const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
+        const target = await createDedicatedAgent(
+          `${recipient} Codex`,
+          { configurationId: codexConfiguration.id, sourceId: model.id },
+          box.app,
+        );
+        if (!stockLauncher) {
+          const refusal = await assertRefusedBoxDeploy(target, box.app, model.id);
+          assert.match(refusal.message, /occ\.development/);
+          const development = { ...config, occ: { ...config.occ, development: true } };
+          box = await mountStockBox(subtest, development);
+        }
+        const path = `${base}/agents/${target.id}`;
+        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, target.id, deployed.id),
+        );
+        assert.ok(revision);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: target.id,
+          revision,
+          core,
+        });
+        await withWorker(box.drivers, async () => {
+          const deployment = await waitFor("the Box Deployment", () =>
+            harness.getObject<V1Deployment>("Deployment", harness.harnessName),
+          );
+          const pod = deployment.spec?.template.spec;
+          let copyName: string | undefined;
+          let key = "OPENAI_API_KEY";
+          if (stockLauncher) {
+            const projection = pod?.containers
+              .find(({ name }) => name === "box-workload")
+              ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")?.valueFrom?.secretKeyRef;
+            assert.ok(projection);
+            copyName = projection.name;
+            key = projection.key;
+          } else {
+            copyName = pod?.volumes?.find(({ secret }) =>
+              secret?.items?.some((item) => item.key === key),
+            )?.secret?.secretName;
+          }
+          assert.ok(copyName);
+          const copy = harness.getObject<V1Secret>("Secret", copyName);
+          assert.ok(
+            copy?.data?.[key] === Buffer.from(secret).toString("base64"),
+            `the ${recipient} must get the selected Source value`,
+          );
+          await request("POST", `${path}/stop`, undefined, 202, box.app);
+          const stopped = await waitForStopWork(target.id);
+          assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+          assert.equal(harness.hasObject("Secret", copyName), false);
+        });
+      });
+    }
 
     await t.test(
       "AMD64 rejects a Strands Box installation without the stock launcher",

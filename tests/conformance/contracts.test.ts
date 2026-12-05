@@ -26,7 +26,6 @@ import {
   freezeAgentRevision,
   validPluginRevisionState,
   isDriverCapability,
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
   isResourceKind,
   isSandboxFacet,
@@ -39,7 +38,6 @@ import {
   type AgentRevision,
   type PluginApprovalMode,
   type PluginReviewer,
-  type SecretReference,
   type ServiceAccountReference,
   type SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
@@ -952,33 +950,22 @@ test("only a codex_pat Harness binding names a ServiceAccount source, and only e
     kind: "secret",
     namespaceId,
     id: `sec_${randomUUID()}`,
-  } satisfies SecretReference;
+  };
   const managed = { method: "codex_pat", source: account } as const;
   assert.deepEqual(normalizeHarnessAuthBinding(managed), managed);
   assert.equal(isServiceAccountHarnessAuth(managed), true);
-  assert.equal(isSecretHarnessAuth(managed), false);
-  for (const binding of [
-    { method: "api_key", source: secret },
-    { method: "codex_pat", source: secret },
-  ] as const) {
-    const { method } = binding;
-    assert.deepEqual(normalizeHarnessAuthBinding(binding), binding);
-    assert.equal(isSecretHarnessAuth(binding), true, method);
-    assert.equal(isServiceAccountHarnessAuth(binding), false, method);
-  }
-  // The predicates read the method and the source kind together.
   for (const method of ["api_key", "oauth"] as const) {
     const binding = { method, source: account };
     // @ts-expect-error Exercise the predicate on an unsupported JavaScript input.
     assert.equal(isServiceAccountHarnessAuth(binding), false, method);
-    // @ts-expect-error Exercise the predicate on an unsupported JavaScript input.
-    assert.equal(isSecretHarnessAuth(binding), false, method);
   }
   for (const invalid of [
     // A managed account authenticates only through the Codex PAT login.
     { method: "api_key", source: account },
     { method: "oauth", source: account },
-    // Browser OAuth now binds a Gateway credential source, never a Secret.
+    // Only a Credential Source can supply a model key or token.
+    { method: "api_key", source: secret },
+    { method: "codex_pat", source: secret },
     { method: "oauth", source: secret },
     // The retired managed-account shape.
     { method: "chatgpt_service_account", serviceAccountId: account.id },

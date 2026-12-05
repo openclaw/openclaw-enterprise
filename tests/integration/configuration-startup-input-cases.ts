@@ -222,6 +222,14 @@ export function registerStartupYamlInputCases({
     });
     assert.ok(loaded);
     assert.equal(loaded.installation.occ.cluster, "production-west");
+    await writeFile(
+      path,
+      yaml.replace("production-west", 'production-west\n  development: "true"'),
+    );
+    await assert.rejects(
+      loadInstallationConfiguration({ mode: "production", environment: { OCC_CONFIG_PATH: path } }),
+      /occ\.development must be a boolean/,
+    );
   });
 
   test("production requires one YAML while development may start without a ConfigurationDriver", async (t) => {

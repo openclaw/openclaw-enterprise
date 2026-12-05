@@ -20,7 +20,7 @@ import type {
   NamespaceResponse,
 } from "../../packages/contracts/src/index.ts";
 import type { ControllerWork } from "../../packages/occ/src/index.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
+import type { Pool } from "pg";
 import {
   adminEmail,
   admitted,
@@ -28,7 +28,7 @@ import {
   cleanupKubernetesNamespaces,
   createConfiguration,
   createKubernetesConfiguredAgent,
-  createKubernetesHarnessAuth,
+  createKubernetesModelBinding,
   defaultAgentConfigurationValues,
   grantTenantAccess,
   pollUntil,
@@ -51,6 +51,22 @@ type NamespaceCompletion = WorkerEvent & {
   operation: "namespace.ensure";
   namespaceId: string;
 };
+
+async function persistedModel(pool: Pool, sourceId: string) {
+  const {
+    rows: [owner],
+  } = await pool.query<{ token_service_instance_id: string }>(
+    "SELECT token_service_instance_id FROM occ.credential_sources WHERE id=$1",
+    [sourceId],
+  );
+  assert.ok(owner);
+  const source = {
+    sourceId,
+    tokenServiceInstanceId: owner.token_service_instance_id,
+    sourceType: "static",
+  };
+  return { harness_auth: { method: "credential_source", ...source }, credential_sources: [source] };
+}
 
 type Revision = AgentRevisionResponse["data"];
 type Configuration = ConfigurationResponse["data"];
@@ -191,7 +207,6 @@ stateCase(
     assert.equal(ready.workId, denied.workId);
 
     const { agent } = await createKubernetesConfiguredAgent(
-      pool,
       first,
       namespace.data.id,
       `agent-${randomUUID()}`,
@@ -335,13 +350,13 @@ stateCase(
       request<KubernetesFixtureAgent>(process, "POST", `/namespaces/${namespace.data.id}/agents`, {
         name: `first-${randomUUID()}`,
         configurationId: firstConfiguration.id,
-        harnessAuth: await createKubernetesHarnessAuth(process, namespace.data.id),
+        ...(await createKubernetesModelBinding(process, namespace.data.id)),
         gatewayManagedMode: false,
       }),
       request<KubernetesFixtureAgent>(process, "POST", `/namespaces/${namespace.data.id}/agents`, {
         name: `second-${randomUUID()}`,
         configurationId: secondConfiguration.id,
-        harnessAuth: await createKubernetesHarnessAuth(process, namespace.data.id),
+        ...(await createKubernetesModelBinding(process, namespace.data.id)),
         gatewayManagedMode: false,
       }),
     ]);
@@ -354,12 +369,6 @@ stateCase(
     assert.notEqual(first.data.servicePrincipalId.trim(), "");
     assert.equal(typeof second.data.servicePrincipalId, "string");
     assert.notEqual(second.data.servicePrincipalId.trim(), "");
-    await Promise.all(
-      [first.data, second.data].map((agent) =>
-        grantAgentSecretOperate(pool, agent, agent.harnessAuth.source.id),
-      ),
-    );
-
     const stillReady = await request<Namespace>(process, "GET", `/namespaces/${namespace.data.id}`);
     assert.equal(stillReady.status, 200);
     assert.equal(stillReady.data.status, "ready");
@@ -428,10 +437,8 @@ stateCase(
     assert.equal(revision.configurationId, firstConfiguration.id);
     assert.equal(revision.configurationKind, "agent");
     assert.equal(revision.configurationGeneration, 1);
-    assert.deepEqual(revision.harnessAuth, {
-      method: "api_key",
-      source: first.data.harnessAuth.source,
-    });
+    assert.deepEqual(revision.harnessAuth, first.data.harnessAuth);
+    assert.deepEqual(revision.credentialSources, [{ sourceId: first.data.harnessAuth.sourceId }]);
     assert.deepEqual(revision.configuration, admitted(servedAs(firstValues, first.data.name)));
     assert.deepEqual(revision.harness, {
       id: "openclaw",
@@ -524,11 +531,7 @@ stateCase(
       configuration_kind: revision.configurationKind,
       configuration_generation: revision.configurationGeneration,
       draft_spec: admitted(servedAs(firstValues, first.data.name)),
-      harness_auth: {
-        method: "api_key",
-        source: first.data.harnessAuth.source,
-        secretDriverId: "secret-kubernetes",
-      },
+      ...(await persistedModel(pool, first.data.harnessAuth.sourceId)),
       harness: revision.harness,
       compute: persistedCompute(revisionRow.admitted_spec, revision.compute),
       execution_admission: { version: 2, mode: "unprotected" },
@@ -617,7 +620,6 @@ stateCase(
     }
 
     const { agent } = await createKubernetesConfiguredAgent(
-      pool,
       api,
       retained.data.id,
       `worker-agent-${randomUUID()}`,
@@ -795,21 +797,20 @@ stateCase(
       { agent: restricted },
     ] = await Promise.all([
       createKubernetesConfiguredAgent(
-        pool,
         api,
         namespaceA,
         `revision-primary-${randomUUID()}`,
         originalConfigValues,
       ),
-      createKubernetesConfiguredAgent(pool, api, namespaceA, `revision-sibling-${randomUUID()}`, {
+      createKubernetesConfiguredAgent(api, namespaceA, `revision-sibling-${randomUUID()}`, {
         ...defaultAgentConfigurationValues,
         model: { id: "tenant-a-sibling" },
       }),
-      createKubernetesConfiguredAgent(pool, api, namespaceB, `revision-foreign-${randomUUID()}`, {
+      createKubernetesConfiguredAgent(api, namespaceB, `revision-foreign-${randomUUID()}`, {
         ...defaultAgentConfigurationValues,
         model: { id: "tenant-b" },
       }),
-      createKubernetesConfiguredAgent(pool, api, namespaceA, `revision-restricted-${randomUUID()}`),
+      createKubernetesConfiguredAgent(api, namespaceA, `revision-restricted-${randomUUID()}`),
     ]);
     for (const created of [primary, sibling, foreign, restricted]) {
       assert.equal(typeof created.servicePrincipalId, "string");
@@ -915,6 +916,7 @@ stateCase(
       "configurationId",
       "configurationKind",
       "createdAt",
+      "credentialSources",
       "gatewayManagedMode",
       "harness",
       "harnessAuth",
@@ -928,10 +930,8 @@ stateCase(
     assert.equal(firstRevision.configurationId, primaryConfiguration.id);
     assert.equal(firstRevision.configurationKind, "agent");
     assert.equal(firstRevision.configurationGeneration, 2);
-    assert.deepEqual(firstRevision.harnessAuth, {
-      method: "api_key",
-      source: primary.harnessAuth.source,
-    });
+    assert.deepEqual(firstRevision.harnessAuth, primary.harnessAuth);
+    assert.deepEqual(firstRevision.credentialSources, [{ sourceId: primary.harnessAuth.sourceId }]);
     assert.deepEqual(
       firstRevision.configuration,
       admitted(servedAs(persistedConfigValues, primary.name)),
@@ -1145,16 +1145,13 @@ stateCase(
     const [firstPersistedRevision, secondPersistedRevision] = persistedRevisions.rows;
     assert.ok(firstPersistedRevision);
     assert.ok(secondPersistedRevision);
+    const model = await persistedModel(pool, primary.harnessAuth.sourceId);
     assert.deepEqual(firstPersistedRevision.admitted_spec, {
       configuration_id: firstRevision.configurationId,
       configuration_kind: firstRevision.configurationKind,
       configuration_generation: firstRevision.configurationGeneration,
       draft_spec: admitted(servedAs(persistedConfigValues, primary.name)),
-      harness_auth: {
-        method: "api_key",
-        source: primary.harnessAuth.source,
-        secretDriverId: "secret-kubernetes",
-      },
+      ...model,
       harness: firstRevision.harness,
       compute: persistedCompute(firstPersistedRevision.admitted_spec, firstRevision.compute),
       execution_admission: { version: 2, mode: "unprotected" },
@@ -1164,11 +1161,7 @@ stateCase(
       configuration_kind: secondRevision.configurationKind,
       configuration_generation: secondRevision.configurationGeneration,
       draft_spec: admitted(servedAs(replacementConfigValues, primary.name)),
-      harness_auth: {
-        method: "api_key",
-        source: primary.harnessAuth.source,
-        secretDriverId: "secret-kubernetes",
-      },
+      ...model,
       harness: secondRevision.harness,
       compute: persistedCompute(secondPersistedRevision.admitted_spec, secondRevision.compute),
       execution_admission: { version: 2, mode: "unprotected" },

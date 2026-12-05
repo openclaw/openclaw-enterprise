@@ -30,6 +30,7 @@ import { createReadyComputeDriver } from "../helpers/development.ts";
 import { presetVariableTemplate } from "../helpers/configuration-preset-template.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   authenticatedHeaders,
@@ -158,8 +159,12 @@ async function sharedApp(withCompute, withConfiguration, computeImplementation) 
   const app = createControllerApp({
     createController(installation) {
       controller = new OpenClawController(installation, {
+        development: true,
         state: platformState,
         recordOperations: false,
+        gatewayStartupSourceDelivery: (compute, owner) =>
+          compute.id === "compute-configuration-integration" &&
+          owner.implementation === "occ/token-service",
       });
       return controller;
     },
@@ -407,22 +412,29 @@ function kubernetesRuleFixture(id, ...rules) {
   return fixture({ configurationDriver, computeDriver: kubernetesRules(id, ...rules) });
 }
 
-// Readies the Namespace and binds the Agent's Harness authentication to a new Secret, so
+// Readies the Namespace and binds the Agent's Harness authentication to a new Source, so
 // deployment admission reaches the Configuration.
 async function readyAgent(context, namespace, agentId, configurationId, secretName) {
   await context.controller.transact((state) =>
     state.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
-  const harnessSecret = await context.controller.createSecret(context.principal.id, {
-    namespaceId: namespace.id,
-    name: secretName,
-    value: "synthetic-configuration-key",
-  });
+  await ensureStaticTokenService(context.controller, context.platformState);
+  const created = await request(
+    context.app,
+    "POST",
+    `/namespaces/${namespace.id}/credential-sources`,
+    {
+      body: { name: secretName, type: "static", secret: "synthetic-configuration-key" },
+    },
+  );
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const sourceId = created.body.data.id;
   const admittedAgent = await context.controller.updateAgent(context.principal.id, {
     namespaceId: namespace.id,
     agentId,
     configurationId,
-    harnessAuth: { method: "api_key", source: harnessSecret.ref },
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
   });
   context.identities.push({
     kind: "service_principal",
@@ -433,7 +445,7 @@ async function readyAgent(context, namespace, agentId, configurationId, secretNa
   if (!context.roles.some(({ id }) => id === "model-consumer")) {
     context.roles.push({
       id: "model-consumer",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
   }
   // One binding per Agent, so a second Agent in the fixture gets its own grant.
@@ -441,7 +453,7 @@ async function readyAgent(context, namespace, agentId, configurationId, secretNa
     id: `model-consumer-${admittedAgent.id}`,
     roleId: "model-consumer",
     namespaceId: namespace.id,
-    resource: { kind: "secret", id: harnessSecret.id },
+    resource: { kind: "credential_source", id: sourceId },
   });
 }
 
@@ -575,7 +587,7 @@ const inline = (field) =>
 const literalKey = (field) =>
   `${inline(field)} Make the value a \${NAME} reference or a SecretRef.`;
 const literalModelKey = (field) =>
-  `${inline(field)} Store the key as a Secret and select it as the Agent's model credential instead.`;
+  `${inline(field)} Save the key as a Credential Source and select it for the Agent's model.`;
 const gatewayPassword = `${inline("/gateway/auth/password")} Use the OPENCLAW_GATEWAY_PASSWORD environment reference, whose value the Compute Driver generates, instead.`;
 const openaiOnly =
   "must select openai/<model>, the provider of the Agent's Harness authentication binding";
@@ -4303,7 +4315,7 @@ test("A stored Configuration with a literal Gateway password an older release ac
 
 // Exercise regular Configuration/Agent/deployment routes with real Kubernetes
 // admission and OCC Secret authorization; runtime execution is a separate proof.
-test("embedded custom provider deploys through the existing Secret binding workflow", async () => {
+test("embedded custom provider deploys through a static Credential Source workflow", async () => {
   const { namespace, ...context } = await fixture({
     computeDriver: kubernetesRules("compute-configured-provider", ...configurationRules),
   });
@@ -4333,7 +4345,7 @@ test("embedded custom provider deploys through the existing Secret binding workf
   assert.equal(revision.harness.mode, "embedded");
   const bound = await request(context.app, "GET", agentPath);
   assert.equal(bound.status, 200);
-  assert.equal(bound.body.data.harnessAuth.method, "api_key");
+  assert.equal(bound.body.data.harnessAuth.method, "credential_source");
   for (const apiKey of [
     "${OPENAI_API_KEY}",
     { source: "env", provider: "default", id: "OTHER_KEY" },

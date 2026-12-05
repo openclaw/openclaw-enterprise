@@ -23,7 +23,9 @@ OpenClaw Control Plane (OCC) uses one `SecretDriver` for two kinds of storage.
   Namespace Secret that users can list or bind.
 - **Namespace Secrets.** OCC also manages these as separate API resources.
   It assigns each Secret an ID, checks permissions and returns only metadata.
-  Compute can deliver the value to an authorized workload.
+  Agents use [Credential Sources](../credential-sources.md) for model access
+  and [Gateway bindings](../configuration/secrets.md). Neither accepts a
+  Namespace Secret.
 
 OpenShell TokenService uses OpenShell Providers and Workspace Secrets for its own credentials.
 Compute manages any copies it makes for an Agent revision separately.
@@ -44,7 +46,7 @@ It uses the [common Driver properties](../../../packages/contracts/src/drivers/i
 | <a id="method-update"></a>`update`                 | Required    | Replace the value at its existing address.                                                                                                   |
 | <a id="method-compareandswap"></a>`compareAndSwap` | Required    | Replace a TokenService value only if it still matches the expected value. This prevents a late OAuth refresh from overwriting a newer grant. |
 | <a id="method-delete"></a>`delete`                 | Required    | Delete the owned value and confirm its absence. A retry succeeds if the value is already gone.                                               |
-| <a id="method-resolve"></a>`resolve`               | Required    | Verify a Namespace Secret and return the reference that Compute needs for delivery. The reference contains no credential.                    |
+| <a id="method-resolve"></a>`resolve`               | Required    | Check a Namespace Secret and return its backend reference. No Agent delivery path calls this method.                                         |
 
 ### Source and Client storage
 
@@ -79,21 +81,11 @@ OCC authorizes creation on the Namespace's Secret collection.
 only Secrets on which the caller also has exact-resource `read`. An empty list
 means no readable Secrets. Exact Secret reads, updates, and deletion require
 `read`, `update`, and `delete`, respectively. Reads return metadata from OCC;
-they do not call the Driver or return a value. Binding or assigning a Secret
-also requires the caller to have `operate` on it. Deployment requires both the
-deploying actor and the consuming Agent's ServicePrincipal to have `operate` on
-each Secret. The worker rechecks access before delivery. Namespace membership,
-possession of a reference, and backend permissions grant no OCC authority.
-Secret references must belong to the target Namespace. Keep values out of
-responses, Configuration, audit, and logs. A running version can still use an
-older projected value.
-For Slack directory lookup, the request names `sourceId` for a ready static
-Credential Source in the same Namespace. OCC checks the target create or update
-permission and exact Source `operate`, then rechecks permissions and Source
-readiness before giving the token to the Channel Driver. The result never
-contains the token. See [Agent channel directory lookup](../../flows/agent-channel-directory.md).
-Backend permissions and encryption remain the operator's responsibility. See
-[Secret binding permissions](../configuration/secrets.md) and [authorization](../authorization.md).
+they do not call the Driver or return a value.
+
+Agent delivery checks [Source permissions](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+Permission on a Namespace Secret gives no access to a Source. Operators
+manage Kubernetes permissions and encryption separately.
 
 ## Lifecycle
 
@@ -119,35 +111,16 @@ sequenceDiagram
 To create or update a Namespace Secret, OCC requires a ready Namespace.
 On creation, OCC records the backend reference. If the transaction fails,
 OCC requests cleanup. If the commit outcome is unknown, OCC keeps the value.
-An update overwrites the stored value. Redeploy to deliver it.
+An update replaces only that Namespace Secret. Deletion returns `409` if
+a stored reference remains. See [Find a Secret's consumers](kubernetes-secret.md#find-a-secrets-consumers).
+OCC removes the record after the Driver confirms deletion. If the selected
+Driver does not own the Secret, reads still work. Updates and deletion return
+`503`. Select the original Driver to finish cleanup.
 
-Deletion is refused with `409` while a Configuration, credential source, Agent
-draft, selected version, pending deployment, or queued or running Agent
-provisioning request still references the Secret. The message names each
-referencing resource the caller may read, by kind and ID, as many as fit the
-256-character message, and only counts the others. The exact Secret read lists
-the same references as `consumers`; see
-[Find a Secret's consumers](kubernetes-secret.md#find-a-secrets-consumers).
-A failed provisioning request does not block
-deletion; reading or retrying it then names the deleted Secret. Otherwise OCC calls the
-Driver before removing its own record.
-
-After the Installation selects another Secret Driver, Secrets stored through the
-previous one keep their metadata, and exact reads still work. Updating or
-deleting one fails with `503` and a message naming the fix, only after the grant,
-lookup, and reference checks: create a new Secret through the selected driver and
-bind it instead, or delete the old Secret once the Installation selects its
-Driver again. OCC never calls a Driver that does not own the Secret.
-
-Hosted Codex Plugin discovery uses a ready TokenService account Source.
-Curated catalogs can support discovery without a credential. See
-[Plugin discovery](plugin.md#selection-and-catalogs).
-
-During admission, the API calls `resolve` to check a Namespace Secret against
-OCC's record. The revision records the Driver ID and binding. The Worker
-checks permissions again and passes a delivery reference to Compute.
-Kubernetes Compute delivers Gateway bindings to the selected Gateways and
-model keys to the Harness that executes the model.
+For model and Gateway delivery, the Worker checks the saved Source and
+permissions. It uses the selected TokenService to supply an authorized
+recipient. Compute manages [startup copies](kubernetes-compute/gateway-credentials.md)
+separately from the Source.
 
 ## Configuration
 
@@ -158,10 +131,9 @@ Compose without Installation YAML selects no Secret Driver. See
 
 ## Limits
 
-- No public value reads, version history, rollback, credential issuance, or general
-  per-access broker. Workload delivery uses environment projection.
-- Updating a Secret does not restart workloads. Redeploy only intended running
-  consumers through OCE to refresh projections for the Agent revision.
+- The Namespace Secret API exposes no value read, version history or rollback.
+- [Replace a Source](../credential-sources/managed-static.md#update-a-source)
+  through TokenService. Redeploy workloads that use a startup copy.
 - Kubernetes is the only selectable implementation. Arbitrary installed Secret
   packages and SSH delivery are unsupported; selection alone does not enable them.
 

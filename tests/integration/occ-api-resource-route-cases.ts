@@ -88,7 +88,7 @@ export async function runResourceRoutes({
   // No Sandbox Driver is selected: Embedded OpenClaw is the one mode admission accepts (#2670).
   assert.deepStrictEqual(singleton.data, {
     ...installation,
-    capabilities: { openclaw: { executionModes: ["embedded"] } },
+    capabilities: { development: true, openclaw: { executionModes: ["embedded"] } },
   });
   const bootstrappedDefault = await defaultNamespace(controller);
 

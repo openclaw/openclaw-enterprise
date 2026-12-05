@@ -114,6 +114,10 @@ built-in `default` namespace.
 
 ## Deploy an Agent
 
+Local Setup enables [development delivery](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
+when it creates the Installation. Use test credentials. The Agent and its
+tools can copy keys that they receive directly.
+
 Prepare the shared deployment guide's operator variables in Bash from this
 checkout. Keep `OCC_URL` and `OCC_SERVICE_KEY_FILE` from the authenticated check
 above. The launcher configured private routing and Envoy source CIDRs. It grants

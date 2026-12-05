@@ -382,11 +382,15 @@ export interface BackendSummary {
 }
 
 export interface InstallationCapabilities {
+  /** The running Installation allows development deployments that expose usable credentials to Agent tools. */
+  readonly development?: true;
   /** The API can configure Agent browser access during creation or provisioning. */
   readonly nativeAdmin?: true;
   readonly agentProvisioning?: ComputeAgentProvisioningCapabilities;
   /** The selected TokenService supports Codex device authorization. */
   readonly deviceAuthorization?: true;
+  /** Placement selected by the Installation. Admission checks each Agent and Source. */
+  readonly dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
   /** Model presets that enroll credentials through the selected TokenService and native delivery. */
   readonly modelCredentialSourcePresets?: readonly import("./model-providers.ts").SourceProviderPresetId[];
   /** Plugin catalogs by Harness. */
@@ -907,28 +911,15 @@ export function revisionCredentialSourceSnapshot(
   );
 }
 
-// Expand source alternatives so callers can still Extract a binding by source.kind.
-type ReadonlyAuthBinding<Binding> = Binding extends { source: infer Source }
-  ? Source extends unknown
-    ? { readonly [Key in keyof Binding]: Key extends "source" ? Readonly<Source> : Binding[Key] }
-    : never
-  : Readonly<Binding>;
+export type HarnessAuthBinding = Readonly<Static<typeof HarnessAuthBindingSchema>>;
 
-export type HarnessAuthBinding = ReadonlyAuthBinding<Static<typeof HarnessAuthBindingSchema>>;
+/** Compute checks the login before enrollment. Only an admitted snapshot can launch a revision. */
+export interface PlannedModelAuth {
+  readonly method: "planned";
+  readonly loginMode?: "api_key" | "codex_pat";
+}
 
 type RuntimeAuthSnapshot = { readonly method: "runtime" };
-
-type ApiKeyAuthSnapshot = {
-  readonly method: "api_key";
-  readonly source: SecretReference;
-  readonly secretDriverId: string;
-};
-
-type CodexPatAuthSnapshot = {
-  readonly method: "codex_pat";
-  readonly source: SecretReference;
-  readonly secretDriverId: string;
-};
 
 type ServiceAccountAuthSnapshot = {
   readonly method: "codex_pat";
@@ -950,6 +941,7 @@ type GatewayAuthSnapshot = CredentialSourceIdentity & {
   readonly credentialGatewayId: string;
   readonly loginMode: CredentialSourceLoginMode;
   readonly tokenServiceInstanceId?: never;
+  readonly startup?: never;
 };
 
 type TokenServiceAuthSnapshot = CredentialSourceIdentity & {
@@ -957,20 +949,16 @@ type TokenServiceAuthSnapshot = CredentialSourceIdentity & {
   readonly tokenServiceInstanceId: string;
   readonly credentialGatewayId?: never;
   readonly loginMode?: never;
+  /** Only Dedicated Codex startup needs a pinned recipient and native login. */
+  readonly startup?: {
+    readonly delivery: "direct" | "interceptor";
+    readonly loginMode: "api_key" | "codex_pat";
+  };
 };
 
 /** Private admission metadata. Public APIs expose only HarnessAuthBinding. */
 export type HarnessAuthSnapshot =
-  | RuntimeAuthSnapshot
-  | ApiKeyAuthSnapshot
-  | CodexPatAuthSnapshot
-  | ServiceAccountAuthSnapshot
-  | GatewayAuthSnapshot
-  | TokenServiceAuthSnapshot;
-
-type ResolvedSecretAuth = (ApiKeyAuthSnapshot | CodexPatAuthSnapshot) & {
-  readonly backendRef: SecretBackendRef;
-};
+  RuntimeAuthSnapshot | ServiceAccountAuthSnapshot | GatewayAuthSnapshot | TokenServiceAuthSnapshot;
 
 type ResolvedGatewayAuth = GatewayAuthSnapshot & {
   readonly source: Readonly<LegacyCredentialSource>;
@@ -980,11 +968,7 @@ type ResolvedTokenServiceAuth = TokenServiceAuthSnapshot & { readonly source?: n
 
 /** Authoritative delivery references, resolved again at dispatch; never secret values. */
 export type ResolvedHarnessAuth =
-  | ResolvedSecretAuth
-  | ResolvedGatewayAuth
-  | ResolvedTokenServiceAuth
-  | RuntimeAuthSnapshot
-  | ServiceAccountAuthSnapshot;
+  ResolvedGatewayAuth | ResolvedTokenServiceAuth | RuntimeAuthSnapshot | ServiceAccountAuthSnapshot;
 
 export type PluginReviewer = "human" | "auto";
 
@@ -1997,7 +1981,8 @@ export {
   embeddedModelSourceAuth,
   normalizeHarnessAuthBinding,
   harnessAuthBindingFromSnapshot,
-  isSecretHarnessAuth,
+  startupModelSourceAuth,
+  startupCodexLogin,
   isServiceAccountHarnessAuth,
 } from "./harness-auth.ts";
 

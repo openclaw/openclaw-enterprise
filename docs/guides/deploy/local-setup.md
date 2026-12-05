@@ -12,7 +12,7 @@ selects OCC TokenService and native Credential Proxy delivery for dedicated Code
 ## Before you start
 
 - [Prepare your Linux host](local-kubernetes-tools.md). Check that your operator account can use Docker, pnpm and the Kubernetes tools.
-- Use an operator account with permission to create CredentialSources, Configurations, Agents, roles and bindings, and to update and operate the Agent. Channel setup separately requires Namespace Secret permissions.
+- Use an operator account with permission to create Credential Sources, Configurations, Agents, roles and bindings, and to update and operate the Agent. For a Channel, also request `operate` on each bound Credential Source.
 
 The local launcher prepares [managed channel egress](channel-egress.md), including
 the Envoy dependencies and matching network exclusions. After deploying a

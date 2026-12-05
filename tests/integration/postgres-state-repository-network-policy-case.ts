@@ -1104,7 +1104,7 @@ const testChannelToken = "xoxb-synthetic-channel";
 async function createChannelDeployment(fixture: PolicyApp) {
   const { controller, inject, state } = fixture;
   const starter = await fixture.deployAgent("setup");
-  const { namespace, secretRef } = starter;
+  const { namespace } = starter;
   const root = "/namespaces/" + namespace.id;
   const config = await inject("GET", root + "/configurations/" + starter.agent.configurationId);
   assert.equal(config.statusCode, 200);
@@ -1137,7 +1137,7 @@ async function createChannelDeployment(fixture: PolicyApp) {
     name: "channel deployment",
     executionMode: "dedicated",
     configurationId: bound.json().data.id,
-    harnessAuth: { method: "api_key", source: secretRef },
+    harnessAuth: { method: "runtime" },
   });
   assert.equal(created.statusCode, 201);
   const agent = created.json().data;

@@ -13,6 +13,7 @@ type DriverConfigurationsScenario = {
 };
 
 type InstallationScenario = {
+  group?: string;
   nativeAdminSetup?: boolean;
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
@@ -21,6 +22,8 @@ type InstallationScenario = {
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
+  development?: true;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -180,6 +183,16 @@ export function installationFixture(
   scenario: InstallationScenario,
   createdAt: Installation["createdAt"],
 ): Installation {
+  const dedicatedModelDelivery =
+    scenario.dedicatedModelDelivery ??
+    (scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Components/Credentials" ||
+    scenario.group === "Pages/Agent detail"
+      ? "proxy"
+      : undefined);
+  const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
+    scenario.modelCredentialSourcePresets ??
+    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
   return {
     id: "ins_00000000-0000-4000-8000-000000000001",
     name: "Demo installation",
@@ -205,9 +218,9 @@ export function installationFixture(
             },
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
-      ...(scenario.modelCredentialSourcePresets === undefined
-        ? {}
-        : { modelCredentialSourcePresets: scenario.modelCredentialSourcePresets }),
+      ...(scenario.development ? { development: true } : {}),
+      ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
       pluginCatalogs:
         scenario.pluginCatalogs ??
         (scenario.pluginCapabilities

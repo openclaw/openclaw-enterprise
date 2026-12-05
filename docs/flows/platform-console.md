@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-30
-last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
+updated: 2026-12-05
+last_updated_session: authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad
 ---
 
 # Platform console request flow
@@ -45,7 +45,7 @@ graph TD
     E --> ND["Confirm deletion"]
     E --> SEC["Manage Namespace Secret metadata and values"]
     E --> E1["Edit starter JSON and select associations"]
-    E1 --> S1["Select Secret or open creation modal"]
+    E1 --> S1["Select or create a Credential Source"]
     S1 -->|select| S3["Stage binding until Apply"]
     S3 -->|apply| E1
     E --> E2["Open new version draft or admitted version by URL"]
@@ -59,7 +59,7 @@ graph TD
     F -->|Agents or Namespaces| G["OCC reads and filters by IAM"]
     F -->|Backends and Installation admin| H["Project loaded Backend IDs and types"]
     NC --> NPOST["POST authorizes, persists and queues provisioning"]
-    S1 -->|create| S2["POST stores Namespace Secret immediately"]
+    S1 -->|create| S2["POST creates a reusable Source"]
     S2 --> S3
     SEC --> SAPI["Authorize Secret list, read, create, replace or delete"]
     SAPI -->|metadata or confirmed mutation| I
@@ -69,9 +69,9 @@ graph TD
     E1 -->|supported Dedicated and valid repository selection| M3["POST queues provisioning with inline Configuration"]
     M3 --> M4["Worker creates resources, grants and first deployment"]
     M1 -->|returned Configuration ID| M["POST creates Agent draft only"]
-    M --> M2["Console grants Agent use of selected Secrets"]
+    M --> M2["Check Agent access to the model Source"]
     E2 --> N["GET draft Configuration or Agent revision"]
-    E3 --> O["PATCH Configuration, then grant selected Secret access"]
+    E3 --> O["PATCH Configuration with Source references"]
     E4 --> P["DELETE exact Agent"]
     E5 --> P2["POST exact Agent stop"]
   end
@@ -282,10 +282,8 @@ Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears 
 place. Tabs retain drafts across visits except during pending or failed reads,
 password entry, or mutations. The Console ignores responses for unmounted tabs.
 [Draft captures](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-exclude passwords. Secret saves update the shared snapshot. `boundSecretsDenied`
-reuses Deploy's authorized names. Configuration excludes Harness-only Secrets.
-Plugins and Credentials include them. Rechecks clear stale names. Deploy keeps
-its last Secret operate answer until it receives a fresh one.
+exclude passwords. Console saves Source references in the draft. Deployment
+checks current permissions even if the editor previously showed access.
 
 [Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
 owns receipts and draft retirement.
@@ -389,6 +387,8 @@ gateway startup and file availability.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-05 05:42: Describe Source selection and permission checks in the Agent editor. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 
 - 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
 

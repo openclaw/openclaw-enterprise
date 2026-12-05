@@ -167,7 +167,7 @@ interface ComputeConfiguration {
   };
 }
 interface RenderedInstallation {
-  occ: { cluster: string };
+  occ: { cluster: string; development?: boolean };
   observability?: { url: string };
   backend: Backend[];
   presets: { includeDefaults: boolean; files?: unknown[] };
@@ -1344,6 +1344,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "releaseName",
       "namespace",
       "clusterName",
+      "development",
       "controllerImage",
       "authBaseUrl",
       "adminEmail",
@@ -2093,6 +2094,9 @@ function buildRendered(
   const installation: RenderedInstallation = {
     occ: {
       cluster: clusterName,
+      ...(asBoolean(controlPlane, ["controlPlane", "development"], diagnostics)
+        ? { development: true }
+        : {}),
     },
     ...(observabilityUrl === undefined ? {} : { observability: { url: observabilityUrl } }),
     backend: [],
@@ -2428,11 +2432,11 @@ function buildRendered(
   if (profile.name === "codex") {
     diagnostics.prerequisites.push(
       "Configured Codex seccomp profile installed and verified on every node selected by runtime.nodeSelector.",
-      "Hosted discovery and codex_pat runtime tokens stored later as Namespace Secrets or entered in the Console; the renderer does not create or verify those credentials.",
+      "Register a Credential Source in the Agent Namespace. Hosted discovery needs a supported account Source. Select a static Source for direct model delivery.",
     );
     if (Object.keys(managedServiceAccounts).length === 0) {
       diagnostics.warnings.push(
-        "Managed ChatGPT service-account issuance is not configured; Codex Agents must use an existing codex_pat token until backend provisioning is supplied and verified.",
+        "Managed ChatGPT service-account issuance is not configured. You can enroll an existing Codex PAT as a static Credential Source.",
       );
     } else {
       diagnostics.prerequisites.push(

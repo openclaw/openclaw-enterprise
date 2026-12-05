@@ -90,6 +90,8 @@ test(
       gatewayImage: runtime,
       codexImage: runtime,
       cluster: `channel-off-${suffix}`,
+      // The historical controller predates the development setting.
+      development: false,
     });
     const sourceCidrs = process.env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS;
     assert.ok(sourceCidrs);

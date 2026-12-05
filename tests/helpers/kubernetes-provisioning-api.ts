@@ -26,10 +26,7 @@ import {
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
 } from "../../packages/contracts/src/api/resources.ts";
-import type {
-  CredentialSourceReference,
-  SecretReference,
-} from "../../packages/contracts/src/index.ts";
+import type { CredentialSourceReference } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { PostgresPlatformState, type ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "./auth-session.ts";
@@ -68,14 +65,12 @@ export function readProvisioningResponse<Schema extends TSchema>(
 }
 
 export function provisioningRequestBody({
-  modelSecretRef,
+  modelSourceId,
   slackBotSourceRef,
-  authMethod = "api_key",
   gatewayAuth,
 }: {
-  modelSecretRef: SecretReference;
+  modelSourceId: string;
   slackBotSourceRef: CredentialSourceReference;
-  authMethod?: "api_key" | "codex_pat";
   gatewayAuth: Readonly<Record<string, unknown>>;
 }) {
   const model = `codex/${defaultAgentModel}`;
@@ -109,8 +104,8 @@ export function provisioningRequestBody({
       },
     },
     harnessAuth: {
-      method: authMethod,
-      source: modelSecretRef,
+      method: "credential_source",
+      sourceId: modelSourceId,
     },
   } as const;
 }
@@ -122,7 +117,7 @@ function runtimeDrivers(
 ): InstallationRuntimeDrivers {
   return {
     installation: {
-      occ: { cluster: "kubernetes-agent-provisioning" },
+      occ: { cluster: "kubernetes-agent-provisioning", development: true },
       logging: { level: "info" },
       backend: [],
       drivers: {

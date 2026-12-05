@@ -12,7 +12,6 @@ import {
   ACCESS_NOT_INCLUDED,
   AGENT_PAGE_READ_DENIED,
   AGENT_SAVE_REFUSED,
-  ASK_INSTALLATION_ADMINISTRATOR,
   askAdministratorTo,
   askForGrant,
   CONFIGURATION_SAVE_REFUSED,
@@ -76,7 +75,7 @@ export function namespaceCreation(
   if (status === "provisioning" && namespace.existingNamespace === undefined) {
     return {
       blocked: false,
-      note: `${label} ${NAMESPACE_NOT_READY_MESSAGE} Until then, Agents can be saved as drafts that need no new Secret or sign-in, but none can be deployed.`,
+      note: `${label} ${NAMESPACE_NOT_READY_MESSAGE} Until then, Agents can be saved as drafts that need no new Credential Source or sign-in, but none can be deployed.`,
     };
   }
   return {
@@ -198,7 +197,7 @@ export function message(cause: unknown, mutation = false, need?: AccessNeed): st
       plugins: "plugin selections",
       pluginApprovers: "plugin approvers",
       harnessAuth: "harness authentication",
-      secretBindings: "Secret bindings",
+      secretBindings: "credential bindings",
       repositoryCredentials: "repository credentials",
       configuration: "native configuration",
     };
@@ -303,16 +302,6 @@ export function agentPageReadRefusal(cause: unknown) {
   return namedDenial(cause) ?? AGENT_PAGE_READ_DENIED;
 }
 
-// A refused save that binds Secrets a permission answer read after the refusal says the caller
-// may not operate: it names them and that grant, not the Configuration update the caller may
-// have (finding 2453). The names are the caller's own choices, read from the Secret list.
-export function secretOperateRefusal(names: readonly string[]) {
-  const them = names.length > 1 ? "them" : "it";
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  return `Save was refused: your access does not include Secret operate on ${listed}, which each save needs on every Secret it binds. Choose another Secret, or ${ASK_INSTALLATION_ADMINISTRATOR} for Secret operate on ${them}.`;
-}
-
 // Shown beside Agent-side save controls when the caller's permission answer denies Agent update.
 // Gating only: an unknown answer keeps the controls, and the API still decides.
 export const AGENT_UPDATE_DENIED = notIncluded(
@@ -324,11 +313,11 @@ export const AGENT_UPDATE_DENIED = notIncluded(
 export const AGENT_CONFIGURATION_READ_DENIED = `Saving these settings needs read access to this Agent's Configuration, which your access does not include. ${askForGrant("Configuration read on it")}`;
 // Shown instead when the answer allows Agent update but not the source grants each Agent update
 // also checks on what the Agent and its Configuration bind (finding 2441).
-export const AGENT_SOURCES_DENIED = `Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, which your access does not include. ${askForGrant("that access")}`;
+export const AGENT_SOURCES_DENIED = `Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, which your access does not include. ${askForGrant("that access")}`;
 // Shown instead when the Agent uses a ServiceAccount for Harness authentication: each Agent update
 // also checks read on it, and the answer does not say which of the grants is missing (finding
 // 2459).
-export const AGENT_SOURCES_SERVICE_ACCOUNT_DENIED = `Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication. Your access does not include all of them. ${askForGrant("that access")}`;
+export const AGENT_SOURCES_SERVICE_ACCOUNT_DENIED = `Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, and read on the ServiceAccount it uses for Harness authentication. Your access does not include all of them. ${askForGrant("that access")}`;
 
 // Which grant the permission answer says an Agent-side save lacks, or undefined when it allows the
 // save or is unknown. Each Agent update also needs Configuration read and checks the caller's

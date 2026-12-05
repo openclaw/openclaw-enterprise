@@ -17,7 +17,6 @@ import {
   type Permission,
   type PluginDesiredState,
   type SecretBindings,
-  type SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { BOOTSTRAP_DEFAULT_NAMESPACE_NAME } from "../../packages/occ/src/index.ts";
 import { AGENT_NAME_CONFLICT, SECRET_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
@@ -75,10 +74,6 @@ async function configuredController() {
 
 async function readyNamespaceFixture(name: string) {
   return bootstrapReadyNamespace(await configuredController(), name);
-}
-
-function exactSecretRef(namespaceId: string, id: string): SecretReference {
-  return { kind: "secret", namespaceId, id };
 }
 
 function pluginPolicy(): PluginDesiredState[string] {
@@ -476,18 +471,18 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
   const { fixture } = controller;
   await bootstrap(controller, "Binding validation installation");
   const { id: namespaceId } = await createReadyNamespace(controller, "binding-validation");
-  const secret = await injectedRequest(fixture.app, "POST", `/namespaces/${namespaceId}/secrets`, {
-    body: { name: "tool-api-key", value: `tool-key-${randomUUID()}` },
-  });
-  const { data: createdSecret } = checkedInjectedBody(secret, 201, SecretResponse);
-  const own = exactSecretRef(namespaceId, createdSecret.id);
-  const foreign = exactSecretRef(`ns_${randomUUID()}`, createdSecret.id);
-  const missing = exactSecretRef(namespaceId, `sec_${randomUUID()}`);
+  const other = await createReadyNamespace(controller, "other-binding-validation");
+  const { source: foreign } = await enrollStaticSource(
+    controller.fixture,
+    other.id,
+    "Other model",
+    "synthetic-model",
+  );
   const values: OpenClawConfigurationDocument = {
     agents: { defaults: { model: "codex/gpt-6-astra" } },
   };
   const { source: token } = await enrollStaticSource(
-    controller,
+    controller.fixture,
     namespaceId,
     "Tool Source",
     "test-value",
@@ -549,17 +544,12 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
       }),
     ],
   ];
-  // A Namespace Secret remains valid for direct Harness authentication only.
-  const retiredBinding = await injectedRequest(fixture.app, "PATCH", configurationPath, {
-    body: { values, secretBindings: { TOOL_API_KEY: { source: own } } },
-  });
-  assertApiError(retiredBinding, 400, "INVALID_REQUEST");
   for (const [path, method, url, body] of writes) {
     for (const [description, bindings, status, message] of [
       ["reserved destination", bindingsTo("OPENCLAW_TOKEN", token.ref), 400, reserved],
       [
         "cross-Namespace Source",
-        bindingsTo("TOOL_API_KEY", { ...token.ref, namespaceId: foreign.namespaceId }),
+        bindingsTo("TOOL_API_KEY", { ...token.ref, namespaceId: other.id }),
         400,
         "Credential Source references cannot cross Namespaces.",
       ],
@@ -586,10 +576,9 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
     }
   }
 
-  // Agents select Secrets only through their Harness authentication source.
   type HarnessAuthInput = {
-    method: "api_key" | "runtime" | "password";
-    source?: SecretReference;
+    method: "credential_source" | "runtime" | "password";
+    sourceId?: string;
   };
   type AgentWriteBody = {
     name?: string;
@@ -623,49 +612,43 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
     ],
   ];
   for (const [path, method, url, body] of agentWrites) {
-    for (const [description, source, status, message] of [
-      ["cross-Namespace Secret", foreign, 400, "Secret references cannot cross Namespaces."],
-      ["missing Secret", missing, 404, undefined],
-    ] as const) {
+    for (const sourceId of [foreign.id, `cs_${randomUUID()}`]) {
       const result = await injectedRequest(fixture.app, method, url, {
-        body: body({ method: "api_key", source }),
+        body: {
+          ...body({ method: "credential_source", sourceId }),
+          credentialSources: [{ sourceId }],
+        },
       });
-      const label = `${path}, ${description}: ${JSON.stringify(result.body)}`;
-      assertApiError(result, status, status === 400 ? "INVALID_REQUEST" : "NOT_FOUND", label);
-      if (message !== undefined) {
-        assert.equal(result.body.error.message, message, label);
-      }
+      assertApiError(result, 404, "NOT_FOUND", path);
     }
-    // The method selects the api_key shape: only its missing source is reported. An unknown
-    // method selects no shape, so every shape's problem stays.
     const withoutSource = await injectedRequest(fixture.app, method, url, {
-      body: body({ method: "api_key" }),
+      body: body({ method: "credential_source" }),
     });
     assertApiError(withoutSource, 400, "INVALID_REQUEST", path);
     assert.equal(
       withoutSource.body.error.message,
-      "The request does not match the operation contract: body /harnessAuth/source is required.",
+      "The request does not match the operation contract: body /harnessAuth/sourceId is required.",
       path,
     );
     assert.deepEqual(
       withoutSource.body.error.details,
-      [{ path: "/harnessAuth/source", code: "REQUIRED" }],
+      [{ path: "/harnessAuth/sourceId", code: "REQUIRED" }],
       path,
     );
     // Switching to the runtime method while leaving the old source in place: the method
     // selects the runtime shape, so only the field it does not accept is reported.
     const runtimeWithSource = await injectedRequest(fixture.app, method, url, {
-      body: body({ method: "runtime", source: foreign }),
+      body: body({ method: "runtime", sourceId: foreign.id }),
     });
     assertApiError(runtimeWithSource, 400, "INVALID_REQUEST", path);
     assert.equal(
       runtimeWithSource.body.error.message,
-      "The request does not match the operation contract: body /harnessAuth/source is not an accepted field.",
+      "The request does not match the operation contract: body /harnessAuth/sourceId is not an accepted field.",
       path,
     );
     assert.deepEqual(
       runtimeWithSource.body.error.details,
-      [{ path: "/harnessAuth/source", code: "UNKNOWN_FIELD" }],
+      [{ path: "/harnessAuth/sourceId", code: "UNKNOWN_FIELD" }],
       path,
     );
     const unknownMethod = await injectedRequest(fixture.app, method, url, {
@@ -697,7 +680,8 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
       `/namespaces/${namespaceId}/agents/agt_${randomUUID()}`,
       {
         configurationId: createdConfiguration.id,
-        harnessAuth: { method: "api_key", source: foreign },
+        harnessAuth: { method: "credential_source", sourceId: foreign.id },
+        credentialSources: [{ sourceId: foreign.id }],
       },
     ],
   ] as const) {

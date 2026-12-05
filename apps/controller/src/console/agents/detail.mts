@@ -10,12 +10,16 @@ import type {
   HarnessAuthBinding,
   OpenClawConfigurationDocument,
   SecretBindings,
-  SecretMetadata,
   RepositoryNetworkGrant,
   RepositoryRevisionStateSchema,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
+import {
+  INSTALLATION_ADMINISTRATION,
+  namedDenial,
+  requestFailure,
+  responseFields,
+} from "../api-client.mjs";
 import { readCredentialSourceMetadata } from "../credential-source-metadata.mjs";
 import type { AgentRecheck, ConsolePageContext, LeaveGuard } from "../page-context.mjs";
 import { renderAgentDriverConfigurations } from "../driver-configurations.mjs";
@@ -60,8 +64,9 @@ import {
   configuredModel,
   credentialSourceOperateDenial,
   createHarnessAuthFields,
+  STARTUP_MODEL_DESTINATION_HINT,
   harnessAuthDescription,
-  renderHarnessAuthSummary,
+  type ModelDeliveryCapabilities,
 } from "./harness-auth.mjs";
 import { renderAgentAccess } from "./access.mjs";
 import { renderNativeAdminAccess } from "./native-admin.mjs";
@@ -76,7 +81,6 @@ import {
   credentialCheckedAtDeploy,
   DEPLOY_SANDBOX_POLICY_READ_DENIED,
   deployAcceptedVersionUnreadable,
-  deployUnreadableSecretsReason,
   FORMER_CURRENT_VERSION_UNREADABLE,
   PREVIOUS_DEPLOYMENT_AUTH_FAILURE,
   MODEL_CREDENTIAL_REJECTED_REPLACED,
@@ -113,7 +117,6 @@ import {
   shortId,
   namespacePath,
   refusedSave,
-  secretOperateRefusal,
   channelBindingRefusal,
   channelMissingBindingRefusal,
   agentSaveDenial,
@@ -137,7 +140,7 @@ import {
 } from "./list.mjs";
 import {
   type CarriedChannelSources,
-  type SecretGrantProblem,
+  type CredentialGrantProblem,
   grantProblemFor,
   grantWarning,
   harnessGrantSubject,
@@ -159,11 +162,7 @@ import {
   changeConfigurationBinding,
   createConfigurationCredentialBindings,
 } from "./configuration-credentials.mjs";
-import {
-  credentialOperateGrants,
-  ensureCredentialOperateBinding,
-  secretOperateAnswer,
-} from "./credential-access.mjs";
+import { credentialOperateGrants, ensureCredentialOperateBinding } from "./credential-access.mjs";
 import {
   createDirectCredentialSourcesEditor,
   createDirectCredentialWithdrawalPanel,
@@ -185,7 +184,6 @@ import {
   credentialFixAccess,
   credentialRejectedAsk,
 } from "./deployment-recovery.mjs";
-import { sameNamespaceSecretHref, secretMetadata } from "./secret-picker.mjs";
 
 type ForegroundAgentRecheck = AgentRecheck & { isCurrent(): boolean };
 export type AgentRecheckHandler = (recheck: ForegroundAgentRecheck) => void | Promise<void>;
@@ -196,6 +194,7 @@ type DetailContext = Omit<ConsolePageContext, "onRechecked"> & {
   agentId: string;
   onProtectedReadDenied(error: unknown, receipt: HTMLElement): void;
   isPageCurrent?(): boolean;
+  sourceListOwner?: object;
 };
 type Permissions = Static<typeof AgentCallerPermissionsResponse>["data"];
 const unconfirmedPermissions: Permissions = {
@@ -213,12 +212,70 @@ const unconfirmedPermissions: Permissions = {
   readLogs: false,
 };
 
+function isEditorModelDelivery(value: unknown): value is NonNullable<Permissions["modelDelivery"]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const fields = responseFields(value);
+  if (
+    Object.keys(fields).some(
+      (key) =>
+        !["development", "dedicatedModelDelivery", "deviceAuthorization", "openclaw"].includes(key),
+    ) ||
+    (fields.development !== undefined && fields.development !== true) ||
+    (fields.deviceAuthorization !== undefined && fields.deviceAuthorization !== true) ||
+    (fields.dedicatedModelDelivery !== undefined &&
+      (typeof fields.dedicatedModelDelivery !== "string" ||
+        !["direct", "interceptor", "proxy"].includes(fields.dedicatedModelDelivery)))
+  ) {
+    return false;
+  }
+  if (fields.openclaw === undefined) {
+    return true;
+  }
+  if (
+    typeof fields.openclaw !== "object" ||
+    fields.openclaw === null ||
+    Array.isArray(fields.openclaw)
+  ) {
+    return false;
+  }
+  const openclaw = responseFields(fields.openclaw);
+  const modes = openclaw.executionModes;
+  const refusals = openclaw.settingRefusals;
+  return (
+    Object.keys(openclaw).every((key) =>
+      [
+        "executionModes",
+        "embeddedModelSources",
+        "settingRefusals",
+        "sandboxDriverUnavailable",
+      ].includes(key),
+    ) &&
+    Array.isArray(modes) &&
+    modes.length <= 2 &&
+    new Set(modes).size === modes.length &&
+    modes.every((mode) => mode === "dedicated" || mode === "embedded") &&
+    (openclaw.embeddedModelSources === undefined || openclaw.embeddedModelSources === true) &&
+    (openclaw.sandboxDriverUnavailable === undefined ||
+      openclaw.sandboxDriverUnavailable === true) &&
+    (refusals === undefined ||
+      (typeof refusals === "object" &&
+        refusals !== null &&
+        !Array.isArray(refusals) &&
+        Object.keys(refusals).every((key) => key === "dedicated") &&
+        (responseFields(refusals).dedicated === undefined ||
+          typeof responseFields(refusals).dedicated === "string")))
+  );
+}
+
 export function isAgentPermissionSummary(answer: unknown): answer is Permissions {
   const fields = responseFields(answer);
   const keys = Object.keys(unconfirmedPermissions);
-  const { configurationSecretsOperateDeniedBindings: denied } = fields;
+  const { configurationSecretsOperateDeniedBindings: denied, modelDelivery } = fields;
   return (
-    Object.keys(fields).length === keys.length &&
+    Object.keys(fields).every((key) => keys.includes(key) || key === "modelDelivery") &&
+    (modelDelivery === undefined || isEditorModelDelivery(modelDelivery)) &&
     Array.isArray(denied) &&
     denied.length <= 64 &&
     denied.every((name) => typeof name === "string" && name.length > 0) &&
@@ -270,7 +327,7 @@ interface AuthenticationDraft {
   savedAuthentication: Agent | null;
   outcomeUnknown: boolean;
   // Why the saved source's grant is outstanding, once a grant attempt answered (finding 2259).
-  grantProblem?: SecretGrantProblem;
+  grantProblem?: CredentialGrantProblem;
 }
 
 interface DirectCredentialsDraft {
@@ -294,6 +351,7 @@ interface DraftDetails {
     refreshConfigurationSave?: () => void;
   };
   setAuthenticationPending(pending: boolean): void;
+  setManagedGrantState(state: "checking" | "missing" | "clear"): void;
   setAuthenticationUnsaved(unsaved: boolean): void;
   setDirectCredentialsUnsaved(unsaved: boolean): void;
   setDraftEditorState(state: Partial<EditorState>): void;
@@ -304,7 +362,6 @@ interface DraftDetails {
   setPluginEditorState(state: Partial<EditorState>): void;
   // Whether this draft's IAM policy shows the harness authentication grant missing; the first
   // call reads it (finding 2260).
-  harnessGrantMissing(): Promise<boolean>;
 }
 
 interface VersionDetails {
@@ -416,29 +473,8 @@ function deployFailureText(cause: unknown, submitted: boolean) {
     return error.serverMessage;
   }
   return error.status === 403
-    ? `Deployment denied. Check Agent deploy permission and access to selected Secrets. First deployment also needs Agent read and operate permissions to create connection credentials. ${askAdministratorTo("check these grants")}`
+    ? `Deployment denied. Check Agent deploy permission and access to selected Credential Sources. First deployment also needs Agent read and operate permissions to create connection credentials. ${askAdministratorTo("check these grants")}`
     : "Deployment conflicts with the saved Agent state. Refresh this Agent to check for changed Configuration or missing connection credentials. If credentials are missing after an earlier version, ask an operator to restore them.";
-}
-
-// The bound Secrets a deployment would be refused on: readable ones by name, and how many the
-// caller may neither read nor operate, which are never named.
-interface DeploySecretsDenied {
-  names: readonly string[];
-  unreadable: number;
-}
-// Deployment authorizes Secret operate on every Secret the draft binds (finding 2546), including
-// one the caller may not read (finding D756). Empty when nothing is known to be refused.
-function deploySecretsOperateReason({ names, unreadable }: DeploySecretsDenied) {
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  return [
-    names.length
-      ? `Deploying needs Secret operate on ${listed}, which your access does not include. ${askAdministratorTo("grant it")}`
-      : "",
-    unreadable ? deployUnreadableSecretsReason(unreadable) : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
 }
 
 // Embedded model Sources use the Agent grant checked or written by deployment admission.
@@ -452,7 +488,7 @@ function harnessCredentialGrantTarget(
       ? null
       : { kind: "credential_source" as const, namespaceId, id: binding.sourceId };
   }
-  return binding && "source" in binding && binding.source.kind === "secret" ? binding.source : null;
+  return null;
 }
 
 // The draft is the Agent's Configuration: an Agent reader without Configuration read is refused it.
@@ -576,7 +612,6 @@ const READ_ONLY_DRAFT_NOTICE =
   "Version draft · read-only with your access. The next deployment uses it as saved.";
 const CHANNELS_ACCESS_UNCONFIRMED =
   "Could not check your edit access. Select Refresh to try again.";
-const CHECKING_CREDENTIAL_ACCESS_STEP = "Checking credential access…";
 const CHECKING_COMPUTE_CONFIGURATION =
   "Checking the Configuration with this Installation's Compute before deploying.";
 const ENTRY_KEY_STEP = "Fix the plugin entry key";
@@ -867,12 +902,6 @@ export async function renderAgentDetail(
     }
     return answer as Permissions;
   }
-  // The readable Secrets this caller may not operate: each Secret field lists them disabled and
-  // never stages one, since the save would answer 403 (finding 2453). Read when a field first
-  // needs it, and again after a permission reread or an inline Secret create. A failed read keeps
-  // the last answer; before any answer it marks none.
-  const secretsOperateAnswer = secretOperateAnswer(() => request(`${path}/permissions/secrets`));
-  const secretsOperateDenied = secretsOperateAnswer.read;
   context.setTitle(agent.name);
   // Ordinary navigation keeps each control's missing-summary behavior. A replacement after
   // refocus starts with restricted controls unless this view's permission read confirms them.
@@ -941,9 +970,6 @@ export async function renderAgentDetail(
   const cannotKeepBindings = () =>
     configurationReadOnly() || callerPermissions?.configurationSecretsOperate === false;
   let viewedSnapshot: Snapshot | null = null;
-  let agentDeniedSecretNames: readonly string[] = [];
-  let agentNamesGeneration = 0;
-  let refreshDeniedSecretNames: (() => void) | undefined;
   const viewedBindings = () =>
     viewedSnapshot && "secretBindings" in viewedSnapshot
       ? viewedSnapshot.secretBindings
@@ -968,16 +994,9 @@ export async function renderAgentDetail(
     if (agentSaveGap(permissions, agent) !== "sources") {
       return agentSaveDenial(permissions, agent);
     }
-    const names = agentDeniedSecretNames;
     const sourceIds = deniedConfigurationSourceIds(permissions);
-    const listed =
-      names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-    const requirements = [
-      ...(names.length ? [`Secret operate on ${listed}`] : []),
-      ...(sourceIds.length ? [`Credential Source operate on ${sourceIds.join(", ")}`] : []),
-    ];
-    return requirements.length
-      ? `${agentSaveDenial(permissions, agent)} Missing ${requirements.join(" and ")}.`
+    return sourceIds.length
+      ? `${agentSaveDenial(permissions, agent)} Missing Credential Source operate on ${sourceIds.join(", ")}.`
       : agentSaveDenial(permissions, agent);
   };
   // Channel saves can replace denied Source bindings; every retained Source still needs operate.
@@ -4177,10 +4196,12 @@ export async function renderAgentDetail(
     let snapshot: Configuration = found;
     let values = snapshot.values;
     const executionMode = agent.executionMode;
+    const embeddedStartup =
+      executionMode === "embedded" && configuredHarnessId(values) === "openclaw";
     const harnessSourceId =
       agent.harnessAuth?.method === "credential_source" &&
-      executionMode === "dedicated" &&
-      configuredHarnessId(values) === "codex"
+      (embeddedStartup ||
+        (executionMode === "dedicated" && configuredHarnessId(values) === "codex"))
         ? agent.harnessAuth.sourceId
         : undefined;
     let sourceDestinationChecking = harnessSourceId !== undefined;
@@ -4238,7 +4259,7 @@ export async function renderAgentDetail(
         return;
       }
     }
-    let deployFeedbackIsSecretRefusal = false;
+    let deployFeedbackIsCredentialRefusal = false;
     // A refusal only Kubernetes Compute gives, with its step (checkComputeEntryKeys).
     let computeEntryKeyRefusal: { readonly message: string; readonly step: string } | null = null;
     let computeEntryKeyChecking = false;
@@ -4350,7 +4371,6 @@ export async function renderAgentDetail(
           proxyFields.reset(agent.networkProxy);
           proxyFeedback.textContent = "Network proxy saved. Deploy a new version to apply it.";
           setStatusTone(proxyFeedback, "success");
-          void readDeploySecretsDenied({ fresh: true });
         }
       } catch (error) {
         if (!context.isCurrent()) {
@@ -4382,6 +4402,7 @@ export async function renderAgentDetail(
     let authenticationPending = Boolean(
       retainedAuthentication?.outcomeUnknown || retainedAuthentication?.savedAuthentication,
     );
+    let managedGrantState: "checking" | "missing" | "clear" = "clear";
     // Authentication edits staged in Credentials but not yet saved.
     let authenticationUnsaved = false;
     const retainedDirect = context.drafts.get("directCredentials") as
@@ -4460,9 +4481,8 @@ export async function renderAgentDetail(
             updateDeployControls();
             // The answer's denied binding names describe the bindings before this save. Read it
             // again, so the panel and the Channels drawer stop asking to replace a binding the
-            // save rebound (findings 2444, 2457), and Deploy names the Secrets now bound.
+            // save rebound (findings 2444, 2457), and Deploy names the Credential Sources now bound.
             void rereadPermissions();
-            void readDeploySecretsDenied();
           },
           onReload: (carried = null) => {
             carriedChannelSources = carried;
@@ -4486,107 +4506,11 @@ export async function renderAgentDetail(
         ? "Your channel Credential Source choices were not reapplied: this Agent now uses operator-managed credentials."
         : "";
     activeCredentials = credentials;
-    // An Installation administrator's Credentials tab reads whether the Agent may use its harness
-    // authentication Secret or credential source, as it reads bound Slack Secrets' grants: a
-    // missing grant then blocks Deploy until Credentials grants it. The read runs once per draft;
-    // a failed or undecided read changes nothing (findings 1920, 2260).
-    let harnessGrantMissing = false;
-    // Deploy waits while that read is in flight (#3686 review).
-    let harnessGrantChecking = false;
-    let harnessGrantRead: Promise<boolean> | null = null;
-    function readHarnessGrant() {
-      const credential = harnessCredentialGrantTarget(
-        agent.harnessAuth,
-        context.namespaceId,
-        agent.executionMode,
-      );
-      if (
-        context.installationAdmin !== true ||
-        credential?.namespaceId !== context.namespaceId ||
-        typeof agent.servicePrincipalId !== "string"
-      ) {
-        return Promise.resolve(false);
-      }
-      harnessGrantChecking = true;
-      updateDeployControls();
-      return credentialOperateGrants(context, agent, credential.kind, [credential.id])
-        .then(
-          (grants) => grants.get(credential.id) === false && context.isCurrent(),
-          () => false,
-        )
-        .then((missing) => {
-          harnessGrantChecking = false;
-          harnessGrantMissing ||= missing;
-          if (context.isCurrent()) {
-            updateDeployControls();
-          }
-          return missing;
-        });
-    }
-    // The separate direct Harness Secret path keeps its own operate answer; Configuration Sources
-    // use the binding-denial answer above and never require Source read for a known binding.
-    let deploySecretsDenied: DeploySecretsDenied = { names: [], unreadable: 0 };
-    function deployCredentialOperateReason(denied: DeploySecretsDenied) {
+    function deployCredentialOperateReason() {
       const sourceIds = deniedConfigurationSourceIds();
-      return [
-        deploySecretsOperateReason(denied),
-        sourceIds.length
-          ? `Deploying needs Credential Source operate on ${sourceIds.join(", ")}, which your access does not include. ${askAdministratorTo("grant it")}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-    }
-    let deploySecretsRead = 0;
-    async function boundSecretsDenied({ fresh = false } = {}): Promise<DeploySecretsDenied> {
-      const harness = harnessCredentialGrantTarget(agent.harnessAuth, namespaceId, executionMode);
-      if (harness?.kind !== "secret") {
-        return { names: [], unreadable: 0 };
-      }
-      const denied = await secretsOperateDenied({ fresh });
-      const unreadable = secretsOperateAnswer.unreadable();
-      const names: string[] = [];
-      if (denied?.has(harness.id)) {
-        const href = sameNamespaceSecretHref(harness, namespaceId);
-        let name = harness.id;
-        try {
-          name = href ? (secretMetadata(await request(href), namespaceId)?.name ?? name) : name;
-        } catch {
-          // Keep the admitted identifier if the summary is no longer readable.
-        }
-        names.push(name);
-      }
-      return { names, unreadable: unreadable ?? 0 };
-    }
-    function readDeploySecretsDenied(options?: { fresh?: boolean }) {
-      const read = ++deploySecretsRead;
-      const namesGeneration = agentNamesGeneration;
-      return boundSecretsDenied(options).then(
-        (denied) => {
-          if (
-            generation === detailsGeneration &&
-            namesGeneration === agentNamesGeneration &&
-            read === deploySecretsRead &&
-            context.isCurrent()
-          ) {
-            deploySecretsDenied = denied;
-            agentDeniedSecretNames = denied.names;
-            redrawConfigurationAccessViews();
-            updateDeployControls();
-          }
-          return denied;
-        },
-        () => deploySecretsDenied,
-      );
-    }
-    if (generation === detailsGeneration) {
-      // Deploy keeps the last answer until the reread lands. Clearing it first enabled Deploy
-      // and said "Ready to deploy." on every refocus while the Secrets were read (finding 2987).
-      refreshDeniedSecretNames = () => {
-        if (generation === detailsGeneration && context.isCurrent()) {
-          void readDeploySecretsDenied();
-        }
-      };
+      return sourceIds.length
+        ? `Deploying needs Credential Source operate on ${sourceIds.join(", ")}, which your access does not include. ${askAdministratorTo("grant it")}`
+        : "";
     }
     function editedSubject() {
       if (selectedTab === "repositories") {
@@ -4618,13 +4542,12 @@ export async function renderAgentDetail(
         proxyUnknown ||
         networkProxySaving ||
         callerPermissions?.deploy === false ||
-        Boolean(deployCredentialOperateReason(deploySecretsDenied)) ||
+        Boolean(deployCredentialOperateReason()) ||
         authenticationSaveState !== "idle" ||
         directCredentialsSaveState !== "idle" ||
         Boolean(deployReloadMessage) ||
         authenticationPending ||
-        harnessGrantMissing ||
-        harnessGrantChecking ||
+        managedGrantState !== "clear" ||
         authenticationUnsaved ||
         directCredentialsUnsaved ||
         retainedConfiguration.dirty ||
@@ -4868,24 +4791,24 @@ export async function renderAgentDetail(
           channelCredentialBlockReason(values) !== null ||
           (Boolean(agent.harnessAuth) &&
             !authenticationPending &&
-            !harnessGrantMissing &&
             credentials?.canDeploy() === true);
         setupCredentials.disabled = deployPending || Boolean(draftEditorNavigationBlock);
       }
-      const secretReason = deployCredentialOperateReason(deploySecretsDenied);
-      if (deployFeedbackIsSecretRefusal) {
-        // This alert follows the current Secret permission answer, including a grant on refocus.
-        setText(deployFeedback, secretReason);
-        deployFeedbackIsSecretRefusal = Boolean(secretReason);
+      const credentialReason = deployCredentialOperateReason();
+      if (deployFeedbackIsCredentialRefusal) {
+        // This alert follows the current Source permission answer, including a grant on refocus.
+        setText(deployFeedback, credentialReason);
+        deployFeedbackIsCredentialRefusal = Boolean(credentialReason);
       }
       let pendingDeploymentHint: string | null = null;
       if (!deployPending) {
         let deployMessage: string | undefined;
         if (callerPermissions?.deploy === false) {
           deployMessage = AGENT_DEPLOY_DENIED;
-        } else if (secretReason) {
+        } else if (credentialReason) {
           // A refused deployment's alert already says it.
-          const deployReason = deployFeedback.textContent === secretReason ? "" : secretReason;
+          const deployReason =
+            deployFeedback.textContent === credentialReason ? "" : credentialReason;
           deployMessage = rejectedAccess
             ? [modelCredentialRejectedReadOnly(rejectedAccess), deployReason]
                 .filter(Boolean)
@@ -4908,18 +4831,18 @@ export async function renderAgentDetail(
         } else if (directCredentialsSaveState === "uncertain") {
           deployMessage =
             "Direct API credentials may have been saved. Reload this draft before deploying.";
-        } else if (harnessGrantChecking) {
-          // A read that settles within 250 ms never shows this text (finding 2576).
-          setDelayedText(deployStatus, "", CHECKING_CREDENTIAL_ACCESS);
         } else if (proxyUnknown) {
           deployMessage = "Reload the Network proxy draft before deploying.";
         } else if (networkProxySaving) {
           deployMessage = "Wait for the Network proxy save before deploying.";
         } else if (proxyDirty) {
           deployMessage = "Save or cancel Network proxy edits before deploying.";
-        } else if (authenticationPending || harnessGrantMissing) {
-          deployMessage =
-            "Confirm authentication and Secret access in Credentials before deploying.";
+        } else if (managedGrantState === "checking") {
+          deployMessage = CHECKING_CREDENTIAL_ACCESS;
+        } else if (managedGrantState === "missing") {
+          deployMessage = "Confirm authentication access in Credentials before deploying.";
+        } else if (authenticationPending) {
+          deployMessage = "Confirm authentication access in Credentials before deploying.";
         } else if (authenticationUnsaved) {
           deployMessage =
             "Save or reload the authentication source in Credentials before deploying.";
@@ -5113,12 +5036,7 @@ export async function renderAgentDetail(
         step.item.dataset.state = value;
         step.state.textContent = done ? "Done: " : "Not done: ";
       }
-      if (detail === CHECKING_CREDENTIAL_ACCESS_STEP) {
-        // Shown only if the grant read outlasts 250 ms (finding 2576).
-        setDelayedText(step.detail, "", detail);
-      } else {
-        setText(step.detail, detail);
-      }
+      setText(step.detail, detail);
     }
     function updateChecklist() {
       // A caller who can change nothing here and cannot deploy gets no editor's checklist
@@ -5169,7 +5087,7 @@ export async function renderAgentDetail(
         Boolean(agent.harnessAuth) &&
         authenticationSaveState === "idle" &&
         !authenticationPending &&
-        !harnessGrantMissing &&
+        managedGrantState === "clear" &&
         !authenticationUnsaved &&
         (runtimeAuth || Boolean(credentials?.credentialsReady()));
       setStep(
@@ -5185,9 +5103,7 @@ export async function renderAgentDetail(
                 ? "Saving…"
                 : authenticationSaveState === "uncertain"
                   ? "Reload this draft"
-                  : harnessGrantChecking
-                    ? CHECKING_CREDENTIAL_ACCESS_STEP
-                    : "Finish in Credentials",
+                  : "Finish in Credentials",
       );
       setStep(checklistSteps[2], false, requestedDestination());
     }
@@ -5277,11 +5193,12 @@ export async function renderAgentDetail(
       });
     }
     const sourceDestinationHint = element("p", { className: "hint", hidden: true });
+    const harnessSettingsField = field({ label: "Harness settings", control: harnessChoice });
     const harnessControls = element(
       "details",
       { className: "card agent-harness-settings" },
       element("summary", {}, "Harness destination"),
-      field({ label: "Harness settings", control: harnessChoice }),
+      harnessSettingsField,
       providerFields,
       sourceDestinationHint,
       element(
@@ -5295,7 +5212,7 @@ export async function renderAgentDetail(
     const deploy = button(
       "Deploy new version",
       async () => {
-        deployFeedbackIsSecretRefusal = false;
+        deployFeedbackIsCredentialRefusal = false;
         deployFeedback.textContent = "";
         deploy.disabled = true;
         deploy.removeAttribute("aria-description");
@@ -5371,9 +5288,9 @@ export async function renderAgentDetail(
               credentials?.deployGateMessage() ?? "Credential readiness could not be confirmed.";
             return;
           }
-          if (harnessGrantMissing || harnessGrantChecking) {
+          if (managedGrantState !== "clear") {
             deployFeedback.textContent =
-              "Confirm authentication and Secret access in Credentials before deploying.";
+              "Confirm authentication access in Credentials before deploying.";
             return;
           }
           if (
@@ -5430,27 +5347,15 @@ export async function renderAgentDetail(
               deployReloadMessage = "Reload this draft before deploying again.";
             }
           }
-          // A caller's own denial names no bound Secret: an older API's says nothing, and a named
-          // one (finding 2534) names no ID the request did not send. When the Secret operate
-          // answer, read again, names bound Secrets this caller may not operate, the alert names
-          // them and Deploy stays disabled until a grant is read (finding 2546).
-          const deniedSecrets =
-            submitted &&
-            failure.status === 403 &&
-            (failure.serverMessage === undefined ||
-              failure.serverMessage === GENERIC_DENIAL ||
-              namedDenial(error) !== undefined)
-              ? await readDeploySecretsDenied({ fresh: true })
-              : null;
+          if (submitted && failure.status === 403) {
+            await rereadPermissions();
+          }
           if (!context.isCurrent()) {
             return;
           }
-          deployFeedbackIsSecretRefusal = Boolean(
-            deniedSecrets && deployCredentialOperateReason(deniedSecrets),
-          );
-          if (!deployFeedbackIsSecretRefusal) {
-            deployFeedback.textContent = deployFailureText(error, submitted);
-          }
+          const credentialReason = deployCredentialOperateReason();
+          deployFeedbackIsCredentialRefusal = Boolean(credentialReason);
+          deployFeedback.textContent = credentialReason || deployFailureText(error, submitted);
           if (
             !submitted ||
             deployRefusedBeforeAdmission(error) ||
@@ -5573,7 +5478,6 @@ export async function renderAgentDetail(
     }
     void checkComputeEntryKeys();
     updateDeployControls();
-    void readDeploySecretsDenied();
     const draftActions = element(
       "section",
       { className: "card agent-draft-actions" },
@@ -5620,6 +5524,28 @@ export async function renderAgentDetail(
             !context.isCurrent() ||
             generation !== detailsGeneration
           ) {
+            return;
+          }
+          const delivery = permissions.modelDelivery?.dedicatedModelDelivery;
+          if (embeddedStartup || delivery === "direct" || delivery === "interceptor") {
+            harnessChoice.querySelector('option[value="retain"]')?.remove();
+            const custom = harnessChoice.querySelector<HTMLOptionElement>('option[value="custom"]');
+            if (custom) {
+              custom.disabled = true;
+            }
+            harnessChoice.value = "default";
+            harnessSettingsField.hidden = true;
+            providerFields.hidden = true;
+            sourceDestinationHint.textContent = embeddedStartup
+              ? "Embedded OpenClaw uses its saved Configuration. Model provider overrides are unavailable."
+              : STARTUP_MODEL_DESTINATION_HINT;
+            sourceDestinationHint.hidden = false;
+            return;
+          }
+          if (delivery === undefined) {
+            sourceDestinationHint.textContent =
+              "Model credential delivery could not be checked. Refresh this Agent to check the available destination settings. Deployment validates the requested overrides.";
+            sourceDestinationHint.hidden = false;
             return;
           }
           const sourcePath = `/namespaces/${encodeURIComponent(namespaceId)}/credential-sources/${encodeURIComponent(harnessSourceId)}`;
@@ -5674,6 +5600,10 @@ export async function renderAgentDetail(
         authenticationPending = pending;
         updateDeployControls();
       },
+      setManagedGrantState(state) {
+        managedGrantState = state;
+        updateDeployControls();
+      },
       setAuthenticationUnsaved(unsaved) {
         if (authenticationUnsaved !== unsaved) {
           authenticationUnsaved = unsaved;
@@ -5718,10 +5648,6 @@ export async function renderAgentDetail(
       setDirectCredentialsForm(form) {
         directCredentialsForm = form;
         updateDeployControls();
-      },
-      harnessGrantMissing() {
-        harnessGrantRead ??= readHarnessGrant();
-        return harnessGrantRead;
       },
       setPluginEditorState(nextState) {
         Object.assign(pluginEditorState, nextState);
@@ -5830,35 +5756,7 @@ export async function renderAgentDetail(
     }
   }
 
-  // Why a save that bound these chosen Secrets was refused: the Secret answer, read again, names
-  // each one the caller may not operate (finding 2453). It is named only when the permission
-  // answer, read again too, allows the save's own grants: update on the Configuration for a
-  // Configuration save; update, Configuration read and the bound sources for an Agent save.
-  // Otherwise the save's usual refusal names every grant it needs: so it does when the permission
-  // read fails, or when the Secret read fails before any answer (a failed reread keeps the last).
-  async function refusedSecretBinding(secrets: readonly Pick<SecretMetadata, "id" | "name">[]) {
-    secretsOperateAnswer.reset();
-    const [permissions, denied] = await Promise.all([
-      readPermissions().catch(() => null),
-      secretsOperateDenied(),
-    ]);
-    const ownGrants =
-      permissions?.update === true &&
-      permissions.configurationRead === true &&
-      permissions.agentSourcesOperate === true;
-    const names = secrets.filter((secret) => denied?.has(secret.id)).map((secret) => secret.name);
-    return ownGrants && names.length ? secretOperateRefusal(names) : undefined;
-  }
-
   function rereadPermissions(recheck?: ForegroundAgentRecheck) {
-    // Rechecking grants invalidates names immediately. The admitted answer refreshes the
-    // existing authorized Secret reads; an older metadata completion cannot restore them.
-    ++agentNamesGeneration;
-    agentDeniedSecretNames = [];
-    if (!deleting) {
-      redrawConfigurationAccessViews();
-    }
-    secretsOperateAnswer.reset();
     const previous = latestPermissionsRead;
     const reread = ++permissionsRereads;
     if (recheck) {
@@ -5893,13 +5791,6 @@ export async function renderAgentDetail(
         if (deleting) {
           deletion.applyDelete(permissions?.delete, reread);
           return callerPermissions;
-        }
-        if (
-          permissions &&
-          permissions !== unconfirmedPermissions &&
-          reread === permissionsRereads
-        ) {
-          refreshDeniedSecretNames?.();
         }
         agentSaveDenied =
           reread === permissionsRereads
@@ -6213,6 +6104,7 @@ export async function renderAgentDetail(
     mountedTab = state;
     const tabContext: DetailContext = {
       ...context,
+      sourceListOwner: context,
       isCurrent: () => context.isCurrent() && mountedTab === state,
       isPageCurrent: () => context.isCurrent(),
       request: async (readPath, options) => {
@@ -6499,12 +6391,48 @@ export async function renderAgentDetail(
       state.reusable = false;
       content.append(snapshotErrorPanel(data.error, tabContext));
     } else if (data) {
-      renderConfigurationTab(tabContext, tab, data);
+      const permissions = tab === "credentials" && data.draft ? await latestPermissionsRead : null;
+      const modelCapability = permissions?.modelDelivery;
+      let grantDelivery = modelCapability?.dedicatedModelDelivery;
+      if (
+        tab === "credentials" &&
+        data.draft &&
+        !modelCapability &&
+        permissions?.update === false &&
+        permissions.deploy &&
+        tabContext.installationAdmin === true
+      ) {
+        // A deploy-only Installation administrator can still diagnose a missing managed grant
+        // through their independently authorized Installation read. The editor hint remains private.
+        try {
+          const installation = await tabContext.request(
+            "/installation",
+            INSTALLATION_ADMINISTRATION,
+          );
+          grantDelivery = (
+            responseFields(installation).capabilities as ModelDeliveryCapabilities | undefined
+          )?.dedicatedModelDelivery;
+        } catch (cause) {
+          if (requestFailure(cause).status === 401) {
+            tabContext.onExpired();
+          }
+        }
+      }
+      if (!tabContext.isCurrent()) {
+        return;
+      }
+      renderConfigurationTab(tabContext, tab, data, modelCapability, grantDelivery);
     }
     content.style.minHeight = "";
   }
 
-  function renderConfigurationTab(context: DetailContext, selectedTab: string, data: Details) {
+  function renderConfigurationTab(
+    context: DetailContext,
+    selectedTab: string,
+    data: Details,
+    modelCapability?: ModelDeliveryCapabilities,
+    grantDelivery?: ModelDeliveryCapabilities["dedicatedModelDelivery"],
+  ) {
     const { snapshot, values, draft, executionMode } = data;
     content.append(
       statusBlock("info", null, versionNotice(), [], { className: "version-selection-notice" }),
@@ -6776,17 +6704,24 @@ export async function renderAgentDetail(
       };
       let syncUnsavedAuthentication = () => {};
       let recordAuthentication = () => {};
+      let enrollmentPending = false;
+      let applyEnrollmentPending = () => {};
       const auth = createHarnessAuthFields(
-        { ...context, secretsOperateDenied },
+        context,
         agent.harnessAuth,
         configuredHarnessId(values),
         {
-          agentName: agent.name,
           executionMode: agent.executionMode,
           configuration: values,
+          ...(modelCapability ? { capabilities: modelCapability } : {}),
           draft: retained?.fields,
           onChange: () => syncUnsavedAuthentication(),
           onStartSettled: () => recordAuthentication(),
+          onEnrollmentPending(value) {
+            enrollmentPending = value;
+            data.setAuthenticationSaveState(value ? "saving" : "idle");
+            applyEnrollmentPending();
+          },
         },
       );
       const feedback = element("p", { role: "status", className: "hint" }, savedNotice);
@@ -6794,7 +6729,7 @@ export async function renderAgentDetail(
       // "staged" hint is the card's one status, not both at once (finding D748).
       const shownSavedNotice = savedNotice;
       // Progress stays a quiet hint; a refusal is a danger block that takes focus, and a save
-      // whose Secret access is unconfirmed a warning (finding 1966).
+      // whose Credential Source access is unconfirmed a warning (finding 1966).
       const say = (text: string, tone: "danger" | "warning" | null = null) => {
         // The tone first: a refusal or warning is written into an alert (finding 2010).
         setStatusTone(feedback, tone);
@@ -6861,8 +6796,15 @@ export async function renderAgentDetail(
         setSaveUnavailable(saveUnavailable);
         setAuthUnavailable(authUnavailable);
       };
+      applyEnrollmentPending = () => {
+        setSaveUnavailable(enrollmentPending || outcomeUnknown || updateDenied);
+        reload.disabled = enrollmentPending;
+        if (!enrollmentPending) {
+          setAuthUnavailable(outcomeUnknown || updateDenied);
+        }
+      };
       const applyUpdateDenial = (reason: string | undefined) => {
-        // Retry credential access only rechecks the Secret grant; it is not an Agent update.
+        // Retry credential access only rechecks the Source grant; it is not an Agent update.
         if (savedAuthentication || (reason === undefined && !updateDenied)) {
           return;
         }
@@ -6870,49 +6812,67 @@ export async function renderAgentDetail(
         updateNote.textContent = reason ?? "";
         updateNote.hidden = !updateDenied;
         // A save in flight sets the controls when it ends.
-        if (!pending) {
+        if (!pending && !enrollmentPending) {
           saveUnavailable = outcomeUnknown || updateDenied;
           // An edit that cannot be saved would only block Deploy (finding 1539).
           authUnavailable = outcomeUnknown || updateDenied;
         }
         describeUpdateDenial();
-        // The missing-grant warning names who grants it once Save is refused (finding 2949).
-        applySavedGrantWarning();
       };
       void agentSaveDenied.then(() => {
         if (context.isCurrent()) {
           applyUpdateDenial(agentSaveReason());
         }
       });
-      // A newer answer updates the form in place: the channel credentials panel below it keeps its
-      // state and focus (finding 2470).
+      // Ordinary permission changes update controls in place. If the selected delivery profile
+      // changes, rebuild the authentication editor from its tracked draft so its options follow
+      // the authoritative hint. Never discard a write-only entry during a background refresh.
       followConfigurationAccess(() => {
-        if (context.isCurrent() && form.isConnected) {
-          applyUpdateDenial(agentSaveReason());
+        if (!context.isCurrent() || !form.isConnected) {
+          return;
         }
+        const changedDelivery =
+          JSON.stringify(callerPermissions?.modelDelivery) !== JSON.stringify(modelCapability);
+        const hasCredentialEntry = [
+          ...form.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+        ].some((input) => input.value !== "");
+        if (
+          changedDelivery &&
+          mountedTab &&
+          !pending &&
+          !enrollmentPending &&
+          !outcomeUnknown &&
+          !hasCredentialEntry
+        ) {
+          const focusedId =
+            document.activeElement instanceof HTMLElement ? document.activeElement.id : "";
+          recordAuthentication();
+          mountedTab.reusable = false;
+          void renderTab().then(() => {
+            if (focusedId && context.isPageCurrent?.() && selectedTab === "credentials") {
+              const target = document.getElementById(focusedId);
+              if (target && content.contains(target)) {
+                target.focus({ preventScroll: true });
+              }
+            }
+          });
+          return;
+        }
+        applyUpdateDenial(agentSaveReason());
       });
       let savedAuthentication = retained?.savedAuthentication ?? null;
       let grantProblem = retained?.grantProblem ?? null;
       // The shared grant wording (finding 1920), for the saved source's credential kind. A
       // refused grant request keeps Retry: it works once the reader's access is restored.
-      const grantText = (problem: SecretGrantProblem) =>
-        grantWarning(
-          problem,
-          harnessGrantSubject(
-            savedAuthentication?.harnessAuth?.method === "credential_source"
-              ? "credential_source"
-              : "secret",
-          ),
-        ) +
+      const grantText = (problem: CredentialGrantProblem) =>
+        grantWarning(problem, harnessGrantSubject()) +
         (problem === "refused" ? " Select Retry credential access once you have that access." : "");
+      let managedGrantMissing = false;
+      const missingManagedGrant = () =>
+        grantWarning("missing", harnessGrantSubject(), !updateDenied);
       const originalFields = retained?.originalFields ?? auth.capture();
-      const bindingFields = ({
-        method,
-        secretSource,
-        credentialSource,
-        account,
-      }: AuthenticationFields) =>
-        JSON.stringify({ method, secretSource, credentialSource, account });
+      const bindingFields = ({ method, credentialSource }: AuthenticationFields) =>
+        JSON.stringify({ method, credentialSource });
       syncUnsavedAuthentication = () => {
         const changed = bindingFields(auth.capture()) !== bindingFields(originalFields);
         // Pending and saved states already gate deployment with their own messages.
@@ -6922,73 +6882,10 @@ export async function renderAgentDetail(
         if (changed && shownSavedNotice && feedback.textContent === shownSavedNotice) {
           feedback.textContent = "";
         }
-        applySavedGrantWarning();
-      };
-      // The IAM answer is about the saved Secret. A later selection is what Save would grant,
-      // so the warning follows that selection: another Secret clears it, and returning to the
-      // saved Secret restores it. A submit since the read began still owns the status line.
-      let submitted = false;
-      form.addEventListener("submit", () => {
-        if (
-          !pending &&
-          !saveUnavailable &&
-          !form.inert &&
-          directCredentialsSaveState === "idle" &&
-          !credentials?.mutationPending()
-        ) {
-          submitted = true;
-        }
-      });
-      let savedGrantMissing = false;
-      // A reader whose Agent update is refused, such as an administrator whose administration
-      // ended after the IAM read, is told who saves the source instead of a Save they cannot
-      // use (finding 2949).
-      const missingGrantWarning = (canSave = !updateDenied) =>
-        grantWarning(
-          "missing",
-          harnessGrantSubject(
-            agent.harnessAuth?.method === "credential_source" ? "credential_source" : "secret",
-          ),
-          canSave,
-        );
-      const selectionMatchesSavedGrant = () => {
-        const saved = baseline.harnessAuth;
-        const credential = harnessCredentialGrantTarget(
-          saved,
-          context.namespaceId,
-          agent.executionMode,
-        );
-        if (!credential) {
-          return false;
-        }
-        const fields = auth.capture();
-        if (credential.kind === "secret") {
-          return (
-            saved?.method === fields.method &&
-            fields.secretSource?.kind === "secret" &&
-            fields.secretSource.id === credential.id &&
-            fields.secretSource.namespaceId === credential.namespaceId
-          );
-        }
-        return (
-          fields.method === "credential_source" &&
-          (fields.credentialSource === null || fields.credentialSource.id === credential.id)
-        );
-      };
-      const applySavedGrantWarning = () => {
-        if (submitted || savedAuthentication || outcomeUnknown) {
-          return;
-        }
-        const warning = missingGrantWarning();
-        if (savedGrantMissing && selectionMatchesSavedGrant()) {
+        if (managedGrantMissing && !changed && !savedAuthentication && !outcomeUnknown) {
           setStatusTone(feedback, "warning");
-          feedback.textContent = warning;
-          return;
-        }
-        // Either wording: the answer may have changed since it was shown.
-        if (
-          [true, false].some((canSave) => feedback.textContent === missingGrantWarning(canSave))
-        ) {
+          feedback.textContent = missingManagedGrant();
+        } else if (feedback.textContent === missingManagedGrant()) {
           setStatusTone(feedback, null);
           feedback.textContent = "";
         }
@@ -7022,7 +6919,7 @@ export async function renderAgentDetail(
         setStatusTone(feedback, "warning");
         feedback.textContent = grantProblem
           ? grantText(grantProblem)
-          : "Authentication source saved. Retry credential access to confirm this Agent can use the selected Secret.";
+          : "Authentication source saved. Retry credential access to confirm this Agent can use the selected Credential Source.";
       }
       if (outcomeUnknown) {
         setSaveUnavailable(true);
@@ -7030,18 +6927,33 @@ export async function renderAgentDetail(
         setStatusTone(feedback, "danger");
         feedback.textContent = "Outcome unknown. Reload authentication source before saving again.";
       }
-      // This administrator's console read the saved source's grant as missing: saving the source
-      // again grants it, which the shared wording names (finding 2260). The form is retained
-      // while another tab is shown, so the answer is applied even when this tab is parked.
-      void data.harnessGrantMissing().then((missing) => {
-        savedGrantMissing = missing;
-        applySavedGrantWarning();
-      });
+      const savedModelSourceId =
+        agent.harnessAuth?.method === "credential_source" ? agent.harnessAuth.sourceId : undefined;
+      if (
+        grantDelivery === "proxy" &&
+        context.installationAdmin === true &&
+        savedModelSourceId !== undefined &&
+        typeof agent.servicePrincipalId === "string"
+      ) {
+        data.setManagedGrantState("checking");
+        void credentialOperateGrants(context, agent, [savedModelSourceId]).then(
+          (grants) => {
+            if (!(context.isPageCurrent?.() ?? context.isCurrent())) {
+              return;
+            }
+            managedGrantMissing = grants.get(savedModelSourceId) === false;
+            data.setManagedGrantState(managedGrantMissing ? "missing" : "clear");
+            syncUnsavedAuthentication();
+          },
+          () => data.setManagedGrantState("clear"),
+        );
+      }
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
         // Serialize credential-card saves so competing Agent PATCHes cannot overwrite each other.
         if (
           pending ||
+          enrollmentPending ||
           saveUnavailable ||
           form.inert ||
           directCredentialsSaveState !== "idle" ||
@@ -7057,7 +6969,7 @@ export async function renderAgentDetail(
         try {
           harnessAuth = savedAuthentication?.harnessAuth ?? (await auth.readBinding());
         } catch (error) {
-          // Incomplete fields (no Secret, unfinished ChatGPT sign-in) say what to do next.
+          // Incomplete fields (no Source, unfinished ChatGPT sign-in) say what to do next.
           say(error instanceof Error ? error.message : message(error), "danger");
           return;
         }
@@ -7065,6 +6977,7 @@ export async function renderAgentDetail(
         if (
           !context.isCurrent() ||
           pending ||
+          enrollmentPending ||
           saveUnavailable ||
           form.inert ||
           directCredentialsSaveState !== "idle" ||
@@ -7107,19 +7020,20 @@ export async function renderAgentDetail(
             return;
           }
           if (!savedAuthentication) {
+            const previousModelSourceId =
+              current.harnessAuth?.method === "credential_source"
+                ? current.harnessAuth.sourceId
+                : undefined;
+            const selectedModelSourceId =
+              harnessAuth?.method === "credential_source" ? harnessAuth.sourceId : undefined;
             const credentialSources = (current.credentialSources ?? []).filter(
               (source) =>
                 source.environment !== undefined ||
-                current.harnessAuth?.method !== "credential_source" ||
-                (harnessAuth?.method === "credential_source" &&
-                  current.harnessAuth.sourceId === harnessAuth.sourceId) ||
-                source.sourceId !== current.harnessAuth.sourceId,
+                (source.sourceId !== previousModelSourceId &&
+                  source.sourceId !== selectedModelSourceId),
             );
-            if (
-              harnessAuth?.method === "credential_source" &&
-              !credentialSources.some((source) => source.sourceId === harnessAuth.sourceId)
-            ) {
-              credentialSources.push({ sourceId: harnessAuth.sourceId });
+            if (selectedModelSourceId !== undefined) {
+              credentialSources.push({ sourceId: selectedModelSourceId });
             }
             mutationStarted = true;
             const updated = agentForPage(
@@ -7142,11 +7056,12 @@ export async function renderAgentDetail(
             savedAgent = updated;
             details = null;
           }
-          const credential = harnessCredentialGrantTarget(
-            harnessAuth,
-            context.namespaceId,
-            agent.executionMode,
-          );
+          const grantManagedCredential =
+            grantDelivery === "proxy" &&
+            ((savedAuthentication !== null && grantProblem !== null) || auth.managedGrantRequested);
+          const credential = grantManagedCredential
+            ? harnessCredentialGrantTarget(harnessAuth, context.namespaceId, agent.executionMode)
+            : null;
           if (credential && context.installationAdmin === false) {
             // Granting writes IAM policy, which needs Installation administration. The session
             // already knows this member lacks it, so it sends no grant that would be refused, and
@@ -7157,20 +7072,14 @@ export async function renderAgentDetail(
               context.drafts.forget("authentication");
               await refreshDraftInPlace({
                 agent: savedAgent,
-                saved: `Authentication source saved. ${credentialCheckedAtDeploy(
-                  credential.kind === "credential_source" ? "credential source" : "Secret",
-                )}`,
+                saved: `Authentication source saved. ${credentialCheckedAtDeploy()}`,
                 focus: "Save authentication source",
               });
             }
             return;
           }
           if (credential) {
-            say(
-              credential.kind === "credential_source"
-                ? "Authentication saved. Checking credential source access…"
-                : "Authentication saved. Checking Secret access…",
-            );
+            say("Authentication saved. Checking Credential Source access…");
             grantRequested = true;
             await ensureCredentialOperateBinding(context, current, credential);
           }
@@ -7222,23 +7131,15 @@ export async function renderAgentDetail(
             }
           } else {
             const fields = responseFields(error);
-            // A refused write names the chosen Secret when a fresh answer says the caller may not
-            // operate it (finding 2453).
-            const chosen = auth.changedSecret;
             const sourceId =
               harnessAuth?.method === "credential_source" ? harnessAuth.sourceId : undefined;
             const currentId =
               baseline.harnessAuth?.method === "credential_source"
                 ? baseline.harnessAuth.sourceId
                 : undefined;
-            const namedSource =
+            const named =
               (sourceId ? credentialSourceOperateDenial(error, sourceId) : undefined) ??
               (currentId ? credentialSourceOperateDenial(error, currentId, true) : undefined);
-            const named =
-              namedSource ??
-              (mutationStarted && requestFailure(error).status === 403 && chosen
-                ? await refusedSecretBinding([chosen])
-                : undefined);
             if (!context.isCurrent()) {
               return;
             }
@@ -7536,7 +7437,7 @@ export async function renderAgentDetail(
             } else {
               directCredentialsSavedNotice =
                 directEntries.length > 0 && context.installationAdmin === false
-                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy("credential source")}`
+                  ? `Direct API credentials saved. ${credentialCheckedAtDeploy()}`
                   : "Direct API credentials saved.";
             }
             await refreshDraftInPlace({
@@ -7697,7 +7598,7 @@ export async function renderAgentDetail(
         ],
         [
           "Harness authentication",
-          renderHarnessAuthSummary(context, draft ? agent.harnessAuth : snapshot.harnessAuth),
+          harnessAuthDescription(draft ? agent.harnessAuth : snapshot.harnessAuth),
         ],
         [
           "Direct API credentials",

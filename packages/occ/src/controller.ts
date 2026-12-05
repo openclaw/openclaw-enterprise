@@ -240,6 +240,10 @@ export class OpenClawController {
     return this.composition.validateBackendConfiguration();
   }
 
+  modelDeliveryForAgent() {
+    return this.composition.installationCapabilityQueries.modelDeliveryForAgent();
+  }
+
   async getInstallation(principalId: string): Promise<Readonly<Installation>> {
     return this.composition.installationCapabilityQueries.getInstallation(principalId);
   }
@@ -1447,13 +1451,10 @@ export class OpenClawController {
   }
 
   /**
-   * The Secret each binding name of a Configuration binds now, from its record alone. Each save
-   * of the Configuration authorizes Secret operate on every Secret it submits, or on every bound
-   * Secret when it submits no bindings, so the caller-permissions answer checks these. Requires
-   * Configuration read. Unlike getConfiguration it skips the provisioning guard, so it also
-   * answers before provisioning has written the Configuration. That is safe: saves are refused
-   * while the Agent is provisioning, so the answer enables no save, and the guard's 409 would
-   * fail the whole caller-permissions answer.
+   * Permission advice uses these bindings to check whether the caller can
+   * operate each saved Credential Source. Require Configuration read, but allow
+   * the lookup during provisioning so the permissions response stays available.
+   * The provisioning guard still blocks saves.
    */
   async getConfigurationSecretBindingSources(
     principalId: string,

@@ -31,7 +31,7 @@ const kubeconfigSchema = Type.Object({
   }),
 });
 type StartupEnvironment = {
-  environment: { OCC_CONFIG_PATH: string };
+  environment: { OCC_CONFIG_PATH: string; OCC_INSTALLATION_SECRET_NAMESPACE: string };
   platformNamespace: string;
   account: string;
   tenantRole: string;
@@ -142,6 +142,27 @@ export async function createKubernetesStartupEnvironment(context: TestContext) {
     `--serviceaccount=${platformNamespace}:${account}`,
   );
 
+  // OCC stores the fixture Sources in the Installation namespace. Tenant access
+  // stays scoped to the Namespace bindings created below.
+  await kubectl(
+    "create",
+    "role",
+    "source-storage",
+    "--namespace",
+    platformNamespace,
+    "--resource=secrets",
+    "--verb=get,create,update,delete",
+  );
+  await kubectl(
+    "create",
+    "rolebinding",
+    "source-storage",
+    "--namespace",
+    platformNamespace,
+    "--role=source-storage",
+    `--serviceaccount=${platformNamespace}:${account}`,
+  );
+
   const token = (
     await kubectl("create", "token", account, "--namespace", platformNamespace)
   ).trim();
@@ -185,8 +206,10 @@ export async function createKubernetesStartupEnvironment(context: TestContext) {
   const { runtime: _runtime, ...compute } = installation.drivers.compute.configuration;
   const configuration = {
     ...installation,
+    occ: { ...installation.occ, development: true },
     drivers: {
       ...installation.drivers,
+      token_service: { id: "occ", configuration: {} },
       compute: {
         ...installation.drivers.compute,
         configuration: {
@@ -218,7 +241,10 @@ export async function createKubernetesStartupEnvironment(context: TestContext) {
     mode: 0o600,
   });
 
-  const environment = { OCC_CONFIG_PATH: configurationPath };
+  const environment = {
+    OCC_CONFIG_PATH: configurationPath,
+    OCC_INSTALLATION_SECRET_NAMESPACE: platformNamespace,
+  };
   const startup = { environment, platformNamespace, account, tenantRole };
   kubernetesStartupEnvironments.set(context, startup);
   return startup;

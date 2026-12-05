@@ -20,8 +20,6 @@ the key directly. Create the draft and inspect its **Credentials** tab. Updating
 requires a managed redeploy; this story does not deploy the Agent. **Embedded Preset with a
 saved Credential Source** shows the same notice when a Preset fixes the Source.
 
-For a password Preset, another provider, or an Installation without Source delivery for the
-selected execution mode, use the visible **Model credential Secret** picker where supported.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 

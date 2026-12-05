@@ -22,9 +22,8 @@ keys. Other providers and ChatGPT account authentication keep their existing pat
 
 Omitting the object uses OpenAI's default endpoint and native API defaults.
 Custom OpenAI URLs in Agent Configuration must match the resolved revision provider.
-Source-backed OpenAI credentials
-authorize the default `https://api.openai.com/v1` endpoint unless explicitly
-authorized for the configured custom endpoint.
+Review the destination before deploying. Direct development delivery gives
+the Harness a usable key. A managed Proxy also enforces its admitted request rules.
 
 Before relying on a custom Responses endpoint for Codex, [verify a real conversation and tool call](../../../guides/operate/model-verification.md#qualify-a-custom-codex-provider). A successful startup probe does not establish tool compatibility.
 
@@ -39,8 +38,7 @@ Compute translates the native default OpenAI URL in model metadata to the select
 endpoint. It checks every embedded model row and every row rendered for dedicated
 native OpenClaw. A different custom URL or API adapter is rejected. Dedicated
 native OpenClaw still requires complete model metadata and a Credential Source
-for custom endpoints; direct Secret-backed keys remain restricted to OpenAI's
-default endpoint.
+for custom endpoints.
 
 New deployments save requested overrides in `harness.overrides` and resolved
 settings in `harness.configuration`. Compute fingerprints the saved provider.
@@ -71,10 +69,10 @@ together; omitted `supportsStandaloneWebSearch` means `false`. Omitted or empty
 overrides inherit the current default. `null`, unknown fields, invalid values,
 unsupported Harnesses, and Codex with Completions are refused.
 
-Explicit provider overrides require source-backed OpenAI API-key authentication.
-Direct Secret authentication uses Installation defaults. ChatGPT authentication
-and unrelated providers do not accept this override. Existing topology limits
-still apply: the bundled OpenShell source path requires a dedicated Harness.
+Only a Dedicated Harness with a managed OpenAI API-key Source can override
+the provider. OCC checks that the binding allows the requested destination.
+For Embedded and Dedicated startup delivery, set the endpoint in the Installation.
+ChatGPT account credentials use their fixed destination.
 
 An ordinary deployment without overrides uses current defaults. Console and CLI
 submit overrides directly to admission; retaining previous requested overrides
@@ -85,16 +83,14 @@ receipt recovery must include the same values. See [Agent revisions](../../../gu
 
 ## Credential destination authorization
 
-An `openai` Credential Source supplies an `api_key` Secret reference.
-Its immutable `config.authorized_base_url` permits one destination. Registration
-can authorize a destination different from the Installation default. Deployment,
-attachment, and protected dispatch require it to match the resolved revision provider. Omitting that field authorizes only
-the default OpenAI endpoint. Registering a custom authorization still requires
-the existing create-source and operate-Secret permissions.
+Select the credential in the Agent's [Harness binding](../../agents.md#harness-authentication).
+For a managed Proxy, the admitted policy must allow injection at the resolved
+destination. A network permission alone cannot authorize injection.
 
-Attachment, protected dispatch, and refresh reject destination mismatches.
-Changing the Installation endpoint cannot expand an existing source's grant.
-See [Credential Sources](../../credential-sources.md) for operations and permissions.
+On a direct development path, use a static key that the provider accepts at
+the selected destination. Agent code can read the key. Changing the endpoint
+or deleting the binding cannot revoke a copy. Revoke it at the provider if
+access must end immediately.
 
 ## Validation and recovery
 

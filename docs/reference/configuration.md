@@ -33,9 +33,9 @@ or Agent configuration.
 
 ## Installation startup configuration
 
-Set `OCC_CONFIG_PATH` to the absolute path of a trusted YAML file. Production
-requires this setting; development can omit it to retain its existing local
-defaults. When provided, both API and worker processes must read the same file.
+Set `OCC_CONFIG_PATH` to the absolute path of trusted YAML.
+Production requires it. Both processes must read the same file,
+including [`occ.development`](settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
 The [production Kubernetes deployment guide](../guides/deploy/production-installation.md#configure-the-installation)
 owns the complete bundled-Driver Installation example, including immutable
 images, workload isolation, and projected ServiceAccount credentials. The

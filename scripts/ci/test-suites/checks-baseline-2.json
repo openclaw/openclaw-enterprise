@@ -277,7 +277,7 @@
         "first-Agent admits dedicated Codex Control UI with OpenShell development state",
         "first-Agent validates launcher-owned HTTPS endpoints before external calls",
         "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
-        "first-Agent runs psql through the k3d PostgreSQL StatefulSet",
+        "plain Codex first-Agent enrolls a Source only after a complete lookup",
         "first-Agent refuses missing or mismatched confirmed Installation state"
       ]
     },

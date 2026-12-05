@@ -31,7 +31,7 @@ import {
   login,
   nativeValues,
   newPage,
-  secretPostRequests,
+  pathRequests,
   settledView,
   statusTone,
   waitForEnabled,
@@ -53,7 +53,7 @@ const NOT_READY = new RegExp(RegExp.escape(CONSOLE_NAMESPACE_NOT_READY));
 const NOT_READY_PREFIX =
   /This Namespace is not ready yet\. Check its status on the Namespaces page/;
 const DRAFTS =
-  "Until then, Agents can be saved as drafts that need no new Secret or sign-in, but none can be deployed.";
+  "Until then, Agents can be saved as drafts that need no new Credential Source or sign-in, but none can be deployed.";
 const INVITATION = "Create an Agent in this Namespace using an editable Configuration template.";
 const DRAFT_INVITATION =
   "You can save an Agent draft here now. It can be deployed once this Namespace is ready.";
@@ -191,18 +191,17 @@ test("Create Agent names a provisioning Namespace's status before any start", as
     create,
     (await page.locator("#create-agent-capability-status").textContent())?.trim(),
   );
-  // An Embedded OpenClaw draft still saves (#2867).
+  // Embedded still saves a draft, but enrolling its model Source requires a ready Namespace.
   await view.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await view.getByLabel("Model credential", { exact: true }).selectOption("new");
   await view
     .getByText(
-      "Embedded Agents are saved as drafts. Deploy them from the Agent page after creation.",
+      "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.",
       { exact: true },
     )
     .waitFor();
-  // The status line follows the harness at once; Create Agent also waits for the form's
-  // repository discovery, which can still be loading.
-  await waitForEnabled(create);
-  assert.equal(await create.getAttribute("aria-describedby"), null);
+  assert.equal(await create.isDisabled(), true);
+  assert.equal(await create.getAttribute("aria-describedby"), "create-agent-capability-status");
 });
 
 test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth Preset", async (t) => {
@@ -262,7 +261,10 @@ test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth P
   const { data } = body;
   assert.ok(data !== null && typeof data === "object" && "harnessAuth" in data);
   assert.deepEqual(data.harnessAuth, { method: "runtime" });
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
 });
 
 test("a Namespace that takes no new Agent disables Create Agent with its reason", async (t) => {

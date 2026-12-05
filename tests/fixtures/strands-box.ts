@@ -12,25 +12,31 @@ import type { OpenClawConfigurationDocument } from "../../packages/contracts/src
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
 
-export async function preparedHarness(): Promise<Context> {
-  return (await preparedHarnessFixture()).context;
+export async function preparedHarness(
+  delivery: "direct" | "interceptor" = "interceptor",
+): Promise<Context> {
+  return (await preparedHarnessFixture(undefined, undefined, delivery)).context;
 }
 
 /** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
 export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
   configureWith?: StrandsBoxSandboxDriver,
+  delivery: "direct" | "interceptor" = "interceptor",
 ) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
-    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
+    revisionOverrides: {
+      ...(configuration !== undefined && { configuration }),
+      harnessAuth: { ...apiKeyAuth, startup: { delivery, loginMode: "api_key" } },
+    },
   });
   if (configuration !== undefined && configureWith !== undefined) {
     // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.

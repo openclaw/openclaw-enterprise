@@ -174,7 +174,7 @@ block creation. Creation and deployment recheck Namespace repository policy: dep
 saved selections it no longer approves with `409 RESOURCE_CONFLICT`. See [repository discovery](../reference/console/repository-access.md#discover-and-select-repositories).
 
 For the API sequence, complete [Namespace and dedicated Codex preparation](deploy/production-agents.md#configure-the-agent-runtime)
-to prepare the Configuration and Namespace-owned model Secret `HARNESS_SECRET_ID`.
+to prepare the Configuration and a ready model Source `MODEL_SOURCE_ID` in the Agent Namespace.
 Capture `CONFIGURATION_ID` and retain the production guide's
 operator environment, including `OCC_URL`, protected `OCC_SERVICE_KEY_FILE`,
 `NAMESPACE_ID` and Kubernetes context. The registry must authorize the actual
@@ -182,21 +182,15 @@ platform Namespace ID. The example uses its `application` reference:
 
 ```bash
 export OCC_NAMESPACE="$NAMESPACE_ID"
-export CONFIGURATION_ID HARNESS_SECRET_ID NAMESPACE_ID
+export CONFIGURATION_ID MODEL_SOURCE_ID NAMESPACE_ID
 python3 - <<'PYTHON'
 import json, os
 body = {
     "name": "repository-agent",
     "configurationId": os.environ["CONFIGURATION_ID"],
     "executionMode": "dedicated",
-    "harnessAuth": {
-        "method": "api_key",
-        "source": {
-            "kind": "secret",
-            "namespaceId": os.environ["NAMESPACE_ID"],
-            "id": os.environ["HARNESS_SECRET_ID"],
-        },
-    },
+    "harnessAuth": {"method": "credential_source", "sourceId": os.environ["MODEL_SOURCE_ID"]},
+    "credentialSources": [{"sourceId": os.environ["MODEL_SOURCE_ID"]}],
     "repositoryAccess": {"defaultProfile": "git-write", "repositories": [{"repositoryRef": "application"}]},
 }
 with open("agent.json", "w") as output:
@@ -211,11 +205,11 @@ Select `git-write` with one exact ref in the registry. Add `git-and-draft-pr`
 and an approved base only when the task needs draft creation.
 Add approved references for more repositories. API
 creation uses `POST /namespaces/$NAMESPACE_ID/agents`; the CLI returns the
-unwrapped Agent. Bindings confer no model access: before deploying, complete the
-production guide's exact Agent-principal Secret grant and initial transport
-credential provisioning. If you lack Installation administration permission,
-ask an administrator to grant the Agent's service principal `operate` on the
-exact model Secret.
+unwrapped Agent. Repository access gives no model permissions. Before deployment,
+[check the Agent's Source grant](deploy/production-agents.md#grant-the-agent-access-to-its-model-source)
+and [prepare transport credentials](deploy/production-agents.md#prepare-transport-credentials-and-deploy).
+If the Harness can read the repository broker session token, the Installation also
+needs [development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
 
 ```bash
 REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --output json)"

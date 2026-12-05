@@ -88,6 +88,7 @@ import {
   validateBackendDefinitions,
   type BundledPresetVersion,
   type ControllerOptions,
+  type DedicatedModelDelivery,
   type InstallationIAMConfiguration,
   type NativeWorkerSupport,
   type OpenClawController,
@@ -170,7 +171,7 @@ export interface InstallationStartupConfiguration {
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   /** RFC-0026 configured Roles, Groups, and Group bindings; see the configuration reference. */
   readonly iam?: InstallationIAMConfiguration;
-  readonly occ: { readonly cluster: string };
+  readonly occ: { readonly cluster: string; readonly development?: boolean };
   readonly logging: LoggingConfiguration;
   readonly presets?: { readonly includeDefaults: boolean; readonly files?: readonly string[] };
   readonly observability?: { readonly url: string };
@@ -218,6 +219,19 @@ export function installationDriverConfigurations(
   });
 }
 
+export function dedicatedModelDelivery(
+  sandbox: SandboxDriver | undefined,
+): DedicatedModelDelivery | undefined {
+  // A policy-only Sandbox leaves Kubernetes Compute in charge of the Harness.
+  if (sandbox?.provisionHarness === undefined) {
+    return "direct";
+  }
+  if (sandbox instanceof StrandsBoxSandboxDriver) {
+    return sandbox.modelDelivery;
+  }
+  return sandbox instanceof OpenShellSandboxDriver ? "proxy" : undefined;
+}
+
 /**
  * Controller options supplied by the Installation and its selected Repository registry. API
  * compositions spread them unchanged, so a startup setting cannot be dropped before OCC.
@@ -227,6 +241,8 @@ export function installationControllerOptions(
   repositoryRegistry?: GitHubRepositoryRegistry,
 ): Pick<
   ControllerOptions,
+  | "development"
+  | "dedicatedModelDelivery"
   | "driverConfigurations"
   | "sandboxNetworkPolicyCeiling"
   | "repositoryNetworkPolicyCeiling"
@@ -249,6 +265,8 @@ export function installationControllerOptions(
       ? (["openai", "codex-pat"] as const)
       : undefined;
   return {
+    development: installation?.occ.development === true,
+    dedicatedModelDelivery,
     modelCredentialSourcePresets,
     modelCredentialPreset: resolveModelCredentialPreset,
     repositoryCredentialAdmission: (input) =>
@@ -942,8 +960,12 @@ async function composeInstallationConfiguration(
   const { includeDefaults, bundledPresetVersions, defaultPresets, shadowedDefaultPresets } =
     await loadInstallationPresets(configuration, configurationPath);
   const occ = object(configuration.occ, "occ");
-  closed(occ, ["cluster"], "occ");
+  closed(occ, ["cluster", "development"], "occ");
   const cluster = nonempty(occ.cluster, "occ.cluster");
+  const development = occ.development;
+  if (development !== undefined && typeof development !== "boolean") {
+    throw new Error("occ.development must be a boolean.");
+  }
   const sandboxNetworkPolicyCeiling = configuration.sandboxNetworkPolicyCeiling;
   if (sandboxNetworkPolicyCeiling !== undefined) {
     validateSandboxNetworkGrants(sandboxNetworkPolicyCeiling, "/sandboxNetworkPolicyCeiling");
@@ -1427,7 +1449,7 @@ async function composeInstallationConfiguration(
     }
   }
   const installation = Object.freeze({
-    occ: Object.freeze({ cluster }),
+    occ: Object.freeze({ cluster, ...(development === undefined ? {} : { development }) }),
     ...(sandboxNetworkPolicyCeiling === undefined ? {} : { sandboxNetworkPolicyCeiling }),
     ...(repositoryNetworkPolicyCeiling === undefined ? {} : { repositoryNetworkPolicyCeiling }),
     ...(iamSettings === undefined ? {} : { iam: iamSettings }),

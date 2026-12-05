@@ -2154,26 +2154,30 @@ export async function createCodexAgent(
       domains: { [reader.peer.address]: "allow" },
     };
   }
-  const [secret, configuration, role] = await Promise.all([
-    stack.api("POST", `${base}/secrets`, {
+  const [source, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/credential-sources`, {
       name: `smoke-codex-${randomUUID()}`,
-      value: modelCredential,
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: modelCredential,
     }),
     stack.api("POST", `${base}/configurations`, {
       kind: "agent",
       values,
     }),
     stack.api("POST", `${base}/iam/roles`, {
-      name: `Smoke ${label} Secret operate`,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: `Smoke ${label} Source operate`,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     }),
   ]);
   const configurationId = wireField(configuration, "id") as string;
+  const sourceId = wireField(source, "id") as string;
   const created = await stack.api("POST", `${base}/agents`, {
     name: `smoke-${label}`,
     configurationId,
     executionMode: "dedicated",
-    harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
   });
   const agentId = wireField(created, "id") as string;
   await Promise.all([
@@ -2181,8 +2185,8 @@ export async function createCodexAgent(
       subjectKind: "identity",
       subjectId: wireField(created, "servicePrincipalId"),
       roleId: wireField(role, "id"),
-      resourceKind: "secret",
-      resourceId: wireField(secret, "id"),
+      resourceKind: "credential_source",
+      resourceId: sourceId,
     }),
     stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
       if (!wireField(credentials, "transportConfigured")) {

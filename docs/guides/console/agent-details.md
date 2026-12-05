@@ -256,11 +256,7 @@ version. See [Stop and resume](../../reference/agents/deployment.md#stop-and-res
 
 **Delete Agent**, in the same card, opens a confirmation dialog. **Cancel** closes it without changes.
 **Permanently delete Agent** irreversibly removes the Agent, version history,
-and workspace data; Namespace Configurations and Secrets remain. The dialog
-gives the commands that delete the Agent's Configuration and, if it has one, its
-model credential Secret: both are kept even when Create Agent made them.
-Secrets can also be inspected and deleted from the [Secrets page](secrets.md)
-once their references are cleared; Configuration cleanup uses the CLI. Exact Agent
+and workspace data. The Namespace Configuration and Credential Sources remain. The dialog gives separate cleanup commands for the Configuration and selected model Credential Source. Delete them only after confirming that no other resource uses them. Sources can also be managed in [Credentials](secrets.md). Exact Agent
 `delete` permission is required. After deletion starts, cleanup status replaces the tabs.
 The page checks it every few seconds. If that check cannot find the Agent, the Console
 returns to Agents and says cleanup is unconfirmed.

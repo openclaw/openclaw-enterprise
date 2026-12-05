@@ -1,14 +1,6 @@
 # Create and deploy Agents in the console
 
-Create Agents and supported Dedicated runtimes with the
-[platform console](../console.md). Kubernetes needs a
-[ready Namespace and Secret storage](../../guides/deploy/production-agents.md#prepare-each-namespace)
-to deploy; while it provisions, drafts needing no new Secret or sign-in still save, unless it
-[adopts](../namespaces.md#lifecycle) an existing namespace. Creating tokens requires Secret creation permission. Provisioning grants accepted
-Secret access. For a draft, an Installation administrator's console grants Agent key access; a
-member's console opens the draft, and the member's deploy
-[grants that access](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment). After deployment, [verify the same
-Agent and version](../../guides/deploy/production-agents.md#verify-production-workloads).
+Create Agents and supported Dedicated runtimes with the [platform console](../console.md). Model and Channel credentials are reusable Credential Sources. Enrollment requires Source `create`; binding requires exact Source `operate`. Deployment admission delegates exact Agent access with supported native IAM. Existing managed Proxy profiles retain their explicit Agent grant workflow. Kubernetes also needs a [ready Namespace](../../guides/deploy/production-agents.md#prepare-each-namespace). After deployment, [verify the same Agent and version](../../guides/deploy/production-agents.md#verify-production-workloads).
 
 ## Create an Agent
 
@@ -27,7 +19,7 @@ Experimental Dedicated OpenClaw requires [native worker support](../harness-exec
 and full-facet Sandbox provisioning. The pinned runtime enables it. Compute
 initializes private workspace files before Sandbox handoff; the Harness verifies
 their completion marker. [Sandbox limits](../../flows/openshell-sandbox-provisioning.md#3-validate-and-serialize-the-sandbox)
-block direct Secret-backed model and environment projection. An Installation that
+block unsupported direct model and environment projection. An Installation that
 lists only Embedded OpenClaw selects no Sandbox Driver, so Create Agent names that
 as the reason Dedicated OpenClaw is disabled.
 
@@ -39,7 +31,7 @@ as the reason Dedicated OpenClaw is disabled.
    Review defaults and choose the model credential.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI defaults to Dedicated **Codex** and also offers **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw starts Embedded. If the Installation supports direct model Source delivery, Embedded can create or reuse a ready static Credential Source.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
-   Use **Model credential** to select a Source, **Add new credential…** for an API key or PAT, or **Sign in with OAuth** for Codex login. Dedicated Sources match the preset or built-in Codex consent. Embedded accepts static Sources, including static Template Sources, not renewable Sources. Sources must be ready and in this Namespace. Discovery requires Source `read`; saving requires exact Source `operate`. Enrollment saves a draft for later deployment. Changing provider or method clears the selection. Other configurations use the Namespace Secret picker.
+   Use **Model credential** to select a Source, **Add new credential…** for an API key or PAT, or **Sign in with OAuth** for Codex login. The Installation-selected Dedicated delivery profile determines compatibility: managed Proxy uses model presets or supported Codex sign-in; the older interceptor accepts a plain API key Source; direct Codex accepts a static API key or imported `codex-pat` Source when development deployments are enabled. Embedded accepts static Sources, including static Template Sources, when development deployments are enabled. It does not accept renewable Sources or PATs. Sources must be ready and in this Namespace. Discovery requires Source `read`; saving requires exact Source `operate`. Enrollment saves a draft for later deployment. Changing provider or method clears incompatible selections.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 4. Check Installation, credential, and runtime model support. Primary and
    fallback models must share a supported provider and Harness. Model changes keep
@@ -64,7 +56,7 @@ as the reason Dedicated OpenClaw is disabled.
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
 8. Select **Create Agent** to submit Configuration Source bindings, Agent inputs, any direct
-   Harness Secret reference, repositories, and workspace files for supported Dedicated provisioning.
+   model Credential Source reference, repositories, and workspace files for supported Dedicated provisioning.
    A field to correct selects its tab.
    Create opens the first revision's **Deployment** tab for progress and recovery as soon as
    it can read the deployment. If Create sees job success first, it opens **Configuration**.
@@ -76,7 +68,7 @@ as the reason Dedicated OpenClaw is disabled.
    [workspace editor](../console.md#edit-workspace-files). Pending inputs have no
    update API; see [workspace recovery](../../guides/topics/workspace-files.md#set-files-when-creating-an-agent).
 
-Navigation retains drafts and Preset variables and clears passwords.
+Navigation retains drafts and noncredential Preset variables. Typed credential values are not retained.
 **Cancel** and **Start over** confirm discarding edits. Saved resources
 remain. Sign-out discards drafts. Reload asks first. See below
 for rejected or uncertain writes.
@@ -102,16 +94,11 @@ and the [policy contract](../agent-plugins.md); browsing proves no runtime permi
 OCC stores a new [Credential Source](../credential-sources.md) through the selected
 TokenService. You need `create` to enroll it and `operate` to bind it. Reads return metadata only.
 
-A Dedicated Preset can supply the model Source for guided provisioning, including
-through a Preset variable. Selecting a Source under **Model credential** or adding
+Dedicated setup can use a Source selected under **Model credential** or supplied by a Preset,
+including through a Preset variable, for guided provisioning. Selecting a Plugin account or adding
 a [direct API credential](../../guides/console/channels-and-credentials.md#direct-api-credentials)
 saves a draft for separate deployment. See also
 [Gateway bindings](../../guides/console/channels-and-credentials.md#gateway-configuration-credential-bindings).
-
-For Secret-backed authentication, each Secret menu disables a readable Secret if the caller
-lacks Secret `operate`. A new Secret has no `operate` grant, so a Preset's **Create new Secret**
-is disabled when that access is denied. Credential values stay out of Configuration JSON,
-Agent responses, and browser storage.
 
 For a method-only Preset, choose the credential in the form. A bound API key
 fixes the provider, even in JSON edits. A bound `codex_pat` requires Codex.
@@ -142,15 +129,12 @@ and invalid responses. Errors include request IDs, never upstream response bodie
 Listing rejection does not prove model execution is denied; manual entry remains
 available.
 
-Managed keys require a Secret Driver and compatible Compute. Kubernetes supports
-both providers; Docker development
-has no managed Secret storage or model-key delivery. Saving a key does not prove
-provider acceptance or runtime readiness. See
+Model Sources require a selected TokenService and a compatible delivery profile. Direct model delivery additionally requires operator-enabled development deployments. Saving a Source does not prove provider acceptance or runtime readiness. See
 [harness authentication](../agents.md#harness-authentication).
 
 Successful draft saves retain IDs and freeze inputs, including authentication.
 Correct names or permissions, then retry failed resources.
-If a legacy model Secret grant fails after Agent creation,
+If an explicit managed model Source grant fails after Agent creation,
 select **Retry credential access** or ask an administrator to check its grants.
 The same action is safe if the Console saved the Agent but could not confirm its service
 principal. It checks the saved Agent before granting access, without creating another Agent.
@@ -166,13 +150,11 @@ start in that form. Without the session reference it cannot poll or cancel the
 attempt. Follow [interrupted sign-in recovery](../../guides/deploy/credential-lifecycle.md#recover-an-interrupted-codex-sign-in).
 
 **Retry provisioning request** targets the accepted job, or resends the same
-request ID and Secret references if admission was unconfirmed. An invalid Agent
+request ID and Source references if admission was unconfirmed. An invalid Agent
 or version ID, or a changed or missing known version, leaves **Outcome unknown**
 without a recovery link. If retry is refused during recovery, **Create Agent**
 resends the original request. A refused retry of a confirmed failure names the
-reason when available; **Create Agent** then starts a new request. Saved
-Secrets are reused, never deleted automatically. After a lost Secret save, check
-existing Namespace Secrets before starting again.
+reason when available; **Create Agent** then starts a new request. Saved Credential Sources are reused and are not deleted automatically.
 If Source creation is uncertain, open **Credentials** and refresh Credential Sources. If absent, ask the owner to inspect custody before retrying.
 The Console clears the entered key and does not repeat the write automatically. If a later
 Agent save fails after Source creation succeeds, retry in the same form to reuse that Source.
@@ -196,16 +178,6 @@ starting again.
 
 Repository discovery, default and custom access levels, policy checks, and save
 recovery are in [Choose repository access in the console](repository-access.md).
-
-If a password Preset's model Secret name already exists, the form offers
-**Choose existing Secret** or **Use another Secret name** under **Model provider**.
-The notice names the attempted collision. Name edits and new attempts clear old
-feedback, preserving an edited alternate. Credential changes clear
-recovery; switching back does not restore it. Select a readable Secret deliberately,
-or enter a valid **New Secret name** and select **Create Agent** again. Other draft fields stay unchanged. Selecting an existing
-Secret clears the entered key and uses metadata only; it does not read or replace
-the stored value. An Agent-name conflict still requires a different Agent name.
-An uncertain Secret write does not enable this recovery or another create attempt.
 
 ## Use repositories and Slack on the same Agent
 
