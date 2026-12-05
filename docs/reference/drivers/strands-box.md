@@ -77,9 +77,9 @@ You can validate the configuration and save a draft without a model key.
 Deployment requires a dedicated Codex Agent with a Harness authentication
 binding. The draft has no running workspace.
 
-**With the default receiver and API-key authentication, Codex and its tools
-can read the key.**
-For an isolation test, use an invented key that your controlled
+**The default receiver lets Codex and its tools read the model credential.**
+Enable [development mode](../settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
+only in a test Installation. Use an invented key that your controlled
 [Responses endpoint](kubernetes-compute/model-provider.md) accepts. Leave
 Credential Proxy and repository credentials unconfigured.
 
@@ -102,6 +102,8 @@ Credential Proxy and repository credentials unconfigured.
    This example disables projection of the Agent identity token.
 
 ```yaml
+occ:
+  development: true
 drivers:
   compute:
     configuration:
@@ -131,10 +133,13 @@ drivers:
               ports: [443]
 ```
 
-4. Store the invented key in a Secret. In the Agent's Harness authentication
-   binding, set `method` to `api_key` and `source` to the Secret reference.
-5. Deploy the Agent. Verify that the model answers and that you can read and
-   write a workspace file.
+4. In the Agent's Namespace, save the test key as a static Credential Source
+   without a Connection Template. Once it is ready, set `harnessAuth.method`
+   to `credential_source` and use its ID in
+   [both model binding fields](../agents.md#harness-authentication).
+5. Deploy the Agent. The deployer and Agent both need
+   [permission to operate that Source](../credential-sources/managed-static.md#deploy-an-agent-with-the-source).
+   Verify that the model answers and that you can read and write a workspace file.
 
 #### Check network isolation
 
@@ -213,7 +218,10 @@ drivers:
               ports: [443]
 ```
 
-Keep `agentGrants` omitted for a dedicated key; add the [saved pair](#use-a-managed-openai-source) for a managed Source.
+For a dedicated key, bind a ready static Source without a model preset or
+Connection Template. The deployer and Agent need permission to operate it.
+Omit `agentGrants`. For managed delivery, add the
+[saved Agent and Source pair](#use-a-managed-openai-source).
 
 [Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and retain the original until rollout and API/Worker startup checks pass.
 
