@@ -29,6 +29,7 @@ import {
   unboundReferenceRefusal,
   unsubstitutedReferenceRefusal,
   unsupportedChannelRefusal,
+  channelProxyEnvironmentRefusal,
 } from "../helpers/refusal-text.mjs";
 import {
   bindHarnessKey,
@@ -361,6 +362,10 @@ export async function verifyInlineConfigurationRefusals(state: InlineProvisionin
   delete configurationDriver.validateValues;
   await assertNoAgentsInNamespace(fixture, namespace.id);
   for (const [values, message] of [
+    [
+      { ...model, env: { vars: { OPENCLAW_PROXY_ACTIVE: "1" } } },
+      channelProxyEnvironmentRefusal("env.vars.OPENCLAW_PROXY_ACTIVE"),
+    ],
     [
       { ...model, channels: { discord: { enabled: true } } },
       unsupportedChannelRefusal("channels.discord"),

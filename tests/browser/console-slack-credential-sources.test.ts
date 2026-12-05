@@ -14,7 +14,7 @@ import {
   login,
   newPage,
   revokeAdministratorGrant,
-  setSlackSelection,
+  setDirectorySelection,
 } from "./console-agents-browser-helpers.ts";
 import {
   enterManualModel,
@@ -580,13 +580,14 @@ test("Create an Agent with Slack Credential Sources and approvers", async (t) =>
     await openCreateTab(page, "channels");
     const unbound = page.getByText("No Credential Source bound", { exact: true });
     await unbound.first().waitFor();
-    assert.equal(await unbound.count(), 2);
+    // Neither Slack token nor the Teams app password is bound yet.
+    assert.equal(await unbound.count(), 3);
     await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
     let drawer = page.getByRole("dialog", { name: "Configure Slack", exact: true });
     await drawer.getByLabel("Direct-message policy").selectOption("disabled");
     await drawer.getByLabel("Slack app token", { exact: true }).selectOption(app.source.id);
     await drawer.getByLabel("Slack bot token", { exact: true }).selectOption(first.source.id);
-    await setSlackSelection(
+    await setDirectorySelection(
       drawer.getByRole("combobox", { name: "Channels", exact: true }),
       "C12345678",
     );

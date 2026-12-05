@@ -669,13 +669,13 @@ export async function routeModelProvider(
     journey = "PROBE_PUBLIC_READ_JOURNEY",
     cleanup = [],
     credentialLabels,
-    slackStandIn = false,
+    channelStandIn = false,
     modelCustody,
   }: {
     journey?: string;
     cleanup?: (() => Promise<unknown>)[];
     credentialLabels?: { salt: string; hashes: Record<string, string> };
-    slackStandIn?: boolean;
+    channelStandIn?: boolean;
     modelCustody?: ModelResourceCustody;
   } = {},
 ) {
@@ -725,7 +725,7 @@ export async function routeModelProvider(
     `PROBE_ENDPOINT_ECHO_PATTERN=${noncePattern}`,
     "--env",
     `${journey}=1`,
-    ...(slackStandIn ? ["--env", "PROBE_SLACK_STANDIN=1"] : []),
+    ...(channelStandIn ? ["--env", "PROBE_CHANNEL_STANDIN=1"] : []),
     // The stand-in can identify each caller without receiving its credential.
     ...(credentialLabels === undefined
       ? []
@@ -764,7 +764,9 @@ export async function routeModelProvider(
     modelAddress,
     platformNamespace: stack.state.platformNamespace,
     serverFile: "oce-first-agent-smoke.server",
-    additionalHosts: slackStandIn ? ["slack.com", "wss-primary.slack.com"] : [],
+    additionalHosts: channelStandIn
+      ? ["slack.com", "wss-primary.slack.com", "login.microsoftonline.com"]
+      : [],
   });
 }
 

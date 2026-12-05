@@ -10,11 +10,21 @@ import type {
   OpenClawConfigurationDocument,
 } from "@openclaw-enterprise/contracts";
 
+import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
+import {
+  teamsDirectoryProvider,
+  teamsDirectoryContext,
+  teamsLink,
+  teamsMemberId,
+  teamsNativeId,
+} from "../helpers/teams-directory.ts";
+
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   accessBindingPostRequests,
   apiRequests,
+  CHANNEL_SECRETS_SAVED_DEPLOY,
   createSlackSourceConsoleFixture,
   detailUrl,
   expectNoText,
@@ -29,8 +39,8 @@ import {
   pathRequests,
   revealNativeConfiguration,
   revokeAdministratorGrant,
-  setSlackSelection,
-  slackSelectionValue,
+  setDirectorySelection,
+  directorySelectionValue,
   statusTone,
   waitForEnabled,
   waitForInputValue,
@@ -54,6 +64,21 @@ function assertAgent(value: unknown): asserts value is DraftAgent & Record<strin
 
 // Every test opens its own context in one Chromium per file.
 const browser = fileBrowser();
+
+// An Entra user object ID, the sender ID native Teams allowlists hold.
+const teamsUser = (digit: string) =>
+  `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+// A Graph site ID: host name, site collection ID and site ID.
+const sharePointSiteId =
+  "example.sharepoint.com,55555555-5555-4555-8555-555555555555,66666666-6666-4666-8666-666666666666";
+
+// The Teams app password bound to a new static Credential Source, as Configuration save requires.
+async function teamsPasswordBinding(
+  enroll: Awaited<ReturnType<typeof createSlackSourceConsoleFixture>>["enroll"],
+): Promise<SecretBindings> {
+  const { source } = await enroll("Teams app password", "teams");
+  return { MSTEAMS_APP_PASSWORD: { source: source.ref, delivery: { type: "env" } } };
+}
 
 // A dedicated Codex Agent whose socket-mode Slack channel reads both tokens from env bindings.
 // `slack` adds Slack settings; other options go to createAgent over executionMode "dedicated".
@@ -198,6 +223,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
             appId: "00000000-0000-4000-8000-000000000000",
             tenantId: "11111111-1111-4111-8111-111111111111",
             appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+            authType: "secret",
             requireMention: true,
           },
         },
@@ -226,19 +252,19 @@ describe("Agent channels", { concurrency: 3 }, () => {
       exact: true,
     });
     const allowEveryone = page.getByLabel("Who can use the agent in these channels?");
-    assert.equal(await slackSelectionValue(allowedUsers), "UOLD123");
+    assert.equal(await directorySelectionValue(allowedUsers), "UOLD123");
     await waitForEnabled(allowedUsers);
     assert.equal(await allowEveryone.inputValue(), "selected");
-    await setSlackSelection(channelIds, "COLD123, CNEW123");
-    await setSlackSelection(allowedUsers, "UNEW123");
+    await setDirectorySelection(channelIds, "COLD123, CNEW123");
+    await setDirectorySelection(allowedUsers, "UNEW123");
     assert.equal(await allowEveryone.inputValue(), "selected");
-    await setSlackSelection(allowedUsers, "");
+    await setDirectorySelection(allowedUsers, "");
     assert.equal(await allowEveryone.isEnabled(), true);
     await allowEveryone.selectOption("everyone");
     assert.equal(await allowedUsers.isVisible(), false);
     await allowEveryone.selectOption("selected");
     assert.equal(await allowedUsers.isEnabled(), true);
-    await setSlackSelection(allowedUsers, "UNEW123");
+    await setDirectorySelection(allowedUsers, "UNEW123");
     assert.equal(await allowEveryone.inputValue(), "selected");
     assert.equal(
       await dialog.getByRole("link", { name: "Open Agent Credentials (opens in new tab)" }).count(),
@@ -252,15 +278,15 @@ describe("Agent channels", { concurrency: 3 }, () => {
       .scrollIntoViewIfNeeded();
     await dialog.screenshot({ path: join(artifacts, "agent-channel-drawer.png") });
 
-    assert.equal(await slackSelectionValue(channelIds), "COLD123, CNEW123");
-    assert.equal(await slackSelectionValue(allowedUsers), "UNEW123");
+    assert.equal(await directorySelectionValue(channelIds), "COLD123, CNEW123");
+    assert.equal(await directorySelectionValue(allowedUsers), "UNEW123");
 
     await page.getByRole("button", { name: "Save configuration" }).click();
     await page.getByText(/Configuration .*generation 2/).waitFor();
     for (const value of [external.secret, slackAppMaterial, slackBotMaterial]) {
       await expectNoText(page, value);
     }
-    assert.equal(await page.getByRole("button", { name: /Microsoft Teams/ }).count(), 0);
+    await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).waitFor();
 
     const configuration: unknown = await fixture.request(
       "GET",
@@ -678,7 +704,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
     const dialog = page.getByRole("dialog", { name: "Edit Slack" });
     assert.equal(await dialog.getByRole("link", { name: /Secret metadata/ }).count(), 0);
     const channelIds = dialog.getByRole("combobox", { name: "Channels", exact: true });
-    await setSlackSelection(channelIds, "CDISCARD123");
+    await setDirectorySelection(channelIds, "CDISCARD123");
     await dialog.getByLabel("Slack app token", { exact: true }).selectOption(slackAppSource.id);
 
     // Panel clicks and drags ending outside keep edits; a backdrop click discards them.
@@ -691,18 +717,18 @@ describe("Agent channels", { concurrency: 3 }, () => {
     await page.mouse.move(bounds.x / 2, bounds.y + 8);
     await page.mouse.up();
     assert.equal(await dialog.isVisible(), true);
-    assert.equal(await slackSelectionValue(channelIds), "CDISCARD123");
+    assert.equal(await directorySelectionValue(channelIds), "CDISCARD123");
     await page.mouse.click(bounds.x / 2, bounds.y + 8);
     await dialog.waitFor({ state: "hidden" });
     assert.deepEqual(nonAuthWriteRequests(requests), []);
     await page.getByRole("button", { name: "Edit Slack" }).click();
-    assert.equal(await slackSelectionValue(channelIds), "CUNBOUND123");
+    assert.equal(await directorySelectionValue(channelIds), "CUNBOUND123");
     assert.equal(await dialog.getByLabel("Slack app token", { exact: true }).inputValue(), "");
 
-    await setSlackSelection(channelIds, "CUNBOUND123, CBOUND456");
+    await setDirectorySelection(channelIds, "CUNBOUND123, CBOUND456");
     await dialog.getByLabel("Slack app token", { exact: true }).selectOption(slackAppSource.id);
     await dialog.getByLabel("Slack bot token", { exact: true }).selectOption(slackBotSource.id);
-    assert.equal(await slackSelectionValue(channelIds), "CUNBOUND123, CBOUND456");
+    assert.equal(await directorySelectionValue(channelIds), "CUNBOUND123, CBOUND456");
     assert.equal(
       await dialog.getByRole("link", { name: "Open Agent Credentials (opens in new tab)" }).count(),
       0,
@@ -714,7 +740,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
     await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
     await page.goForward();
     await dialog.waitFor();
-    assert.equal(await slackSelectionValue(channelIds), "CUNBOUND123, CBOUND456");
+    assert.equal(await directorySelectionValue(channelIds), "CUNBOUND123, CBOUND456");
     assert.equal(
       await dialog.getByLabel("Slack app token", { exact: true }).inputValue(),
       slackAppSource.id,
@@ -1006,9 +1032,17 @@ describe("Agent channels", { concurrency: 3 }, () => {
       await page.evaluate(() => {
         window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
       });
-      const bottom = await readAnchor();
+      let bottom = await readAnchor();
       assert.ok(bottom.maxScroll > 0);
       assert.equal(bottom.scroll, bottom.maxScroll, "the reader starts at the bottom");
+      if (bottom.top <= 0) {
+        // On a phone the Slack and Teams cards below the tab are taller than the viewport, so the
+        // reader scrolls back until the tab shows near the top.
+        await tab.evaluate((control) => {
+          window.scrollBy({ top: control.getBoundingClientRect().top - 16, behavior: "instant" });
+        });
+        bottom = await readAnchor();
+      }
       assert.ok(bottom.top > 0 && bottom.top < viewport.height, "Channels tab starts in view");
 
       // Use the settled scroll range. A shorter page can make the old screen position unreachable.
@@ -1187,7 +1221,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
     await openDraft(page, fixture, agent, "Slack Everyone Agent");
     await page.getByRole("button", { name: "Edit Slack" }).click();
     let dialog = page.getByRole("dialog", { name: "Edit Slack" });
-    await setSlackSelection(
+    await setDirectorySelection(
       dialog.getByRole("combobox", { name: "Channels", exact: true }),
       "CEVERY123, CSECOND123",
     );
@@ -1332,4 +1366,573 @@ describe("Agent channels", { concurrency: 3 }, () => {
     await page.getByLabel("Slack app token", { exact: true }).selectOption(otherAppSource.id);
     await refusal.waitFor({ state: "hidden" });
   });
+});
+
+for (const [name, access] of [
+  [
+    "explicit sender-only access without a Team map",
+    { groupPolicy: "allowlist", groupAllowFrom: [teamsMemberId], teams: {} },
+  ],
+  ["inherited sender-only access without a Team map", { allowFrom: [teamsMemberId] }],
+  // Channels inherit `*` while personal messages stay disabled. Saving the editor's personal
+  // list would drop `*` and change who reaches the channels or the bot.
+  [
+    "a wildcard personal list without Open personal messages",
+    {
+      dmPolicy: "disabled",
+      allowFrom: ["*"],
+      groupPolicy: "allowlist",
+      teams: { [teamsNativeId]: { channels: { [teamsNativeId]: { requireMention: true } } } },
+    },
+  ],
+] as const) {
+  test(`Teams editor preserves native ${name}`, async (t) => {
+    const { fixture, namespace } = await createSlackSourceConsoleFixture(
+      t,
+      "Native Teams sender access",
+      {
+        channelDrivers: createChannelProviders(),
+      },
+    );
+    const teams = {
+      enabled: true,
+      appId: teamsDirectoryContext.appId,
+      tenantId: teamsDirectoryContext.tenantId,
+      appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+      authType: "secret",
+      dmPolicy: "allowlist",
+      ...access,
+    };
+    const agent = await fixture.createAgent(
+      namespace.id,
+      "Native Teams Agent",
+      nativeValues("native-teams-senders", { harnessId: "codex", channels: { msteams: teams } }),
+      { executionMode: "dedicated" },
+    );
+    const { page } = await newPage(t, fixture);
+    const requests = apiRequests(page, fixture.origin);
+    await openDraft(page, fixture, agent, "Native Teams Agent");
+
+    // The limited editor cannot represent these native policies, so it must not offer a
+    // save that would change who reaches the channels or the bot.
+    const edit = page.getByRole("button", { name: "Edit Microsoft Teams", exact: true });
+    await edit.waitFor();
+    assert.equal(await edit.isDisabled(), true);
+    await revealNativeConfiguration(page, "Microsoft Teams native configuration");
+    assert.deepEqual(JSON.parse((await page.locator(".channel-native pre").textContent())!), teams);
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
+    const saved = await fixture.request(
+      "GET",
+      `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+    );
+    assert.equal(saved.data.generation, 1);
+    assert.deepEqual(saved.data.values.channels.msteams, teams);
+  });
+}
+
+test("Teams editor shows channel access inherited from personal access and keeps it inherited on unrelated edits", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Teams inherited channel access",
+    {
+      channelDrivers: createChannelProviders(),
+    },
+  );
+  const team = "19:team@thread.tacv2";
+  const channelId = "19:general@thread.tacv2";
+  // No groupAllowFrom: native Teams admits the allowFrom senders in these channels too.
+  const teams = {
+    enabled: true,
+    appId: teamsDirectoryContext.appId,
+    tenantId: teamsDirectoryContext.tenantId,
+    appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
+    dmPolicy: "allowlist",
+    allowFrom: [teamsUser("1")],
+    groupPolicy: "allowlist",
+    requireMention: true,
+    teams: { [team]: { channels: { [channelId]: { requireMention: true } } } },
+  };
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Inherited Teams Agent",
+    nativeValues("teams-inherited", { harnessId: "codex", channels: { msteams: teams } }),
+    { executionMode: "dedicated", secretBindings: await teamsPasswordBinding(enroll) },
+  );
+  const path = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const { page } = await newPage(t, fixture);
+  await openDraft(page, fixture, agent, "Inherited Teams Agent");
+  // A same-document history entry, so Back and Forward can retain and restore the drawer draft.
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("tab", { name: "Channels", exact: true }).click();
+  const openEditor = async () => {
+    await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Microsoft Teams", exact: true });
+    await dialog.waitFor();
+    return dialog;
+  };
+  const save = async (dialog: Awaited<ReturnType<typeof openEditor>>) => {
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        response.url().endsWith(`/configurations/${agent.configurationId}`),
+    );
+    await dialog.getByRole("button", { name: "Save configuration", exact: true }).click();
+    assert.equal((await saved).status(), 200);
+    return (await fixture.request("GET", path)).data.values.channels.msteams;
+  };
+
+  const channelPeople = (dialog: Awaited<ReturnType<typeof openEditor>>) =>
+    dialog.getByLabel("Allowed people in these channels", { exact: true });
+  const personalPeople = (dialog: Awaited<ReturnType<typeof openEditor>>) =>
+    dialog.getByLabel("Allowed people in personal messages", { exact: true });
+  const accessHint = (dialog: Awaited<ReturnType<typeof openEditor>>, text: string) =>
+    dialog.locator("#msteams-channel-access-hint").filter({ hasText: text });
+  const inherited = "Uses the personal-message list.";
+
+  // The editor shows who can actually post in the channels, not an empty list.
+  let dialog = await openEditor();
+  assert.equal(await dialog.locator("#msteams-group-users").inputValue(), teamsUser("1"));
+  assert.equal(await dialog.locator("#msteams-channel-access").inputValue(), "selected");
+  await accessHint(dialog, inherited).waitFor();
+  // Editing the personal list changes the inherited channel list with it.
+  await setDirectorySelection(personalPeople(dialog), [teamsUser("1"), teamsUser("2")].join(", "));
+  assert.equal(
+    await dialog.locator("#msteams-group-users").inputValue(),
+    [teamsUser("1"), teamsUser("2")].join(", "),
+  );
+  // An unrelated edit saves without writing a separate channel list.
+  await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
+  // Leaving and returning restores the draft by replaying each field; that replay is not a
+  // channel access change.
+  await page.goBack();
+  await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
+  await page.goForward();
+  await dialog.waitFor();
+  assert.equal(
+    await dialog.getByLabel("SharePoint site ID", { exact: true }).inputValue(),
+    sharePointSiteId,
+  );
+  await accessHint(dialog, inherited).waitFor();
+  let saved = await save(dialog);
+  assert.equal(saved.sharePointSiteId, sharePointSiteId);
+  assert.deepEqual(saved.allowFrom, [teamsUser("1"), teamsUser("2")]);
+  assert.equal(Object.hasOwn(saved, "groupAllowFrom"), false);
+
+  // Opening personal messages to everyone does not open the inherited channels too: channel
+  // access keeps its people and becomes a separate setting.
+  dialog = await openEditor();
+  await dialog.locator("#msteams-dm-policy").selectOption("open");
+  await accessHint(dialog, "Channel access is now set separately").waitFor();
+  assert.equal(await dialog.locator("#msteams-channel-access").inputValue(), "selected");
+  assert.equal(
+    await dialog.locator("#msteams-group-users").inputValue(),
+    [teamsUser("1"), teamsUser("2")].join(", "),
+  );
+  saved = await save(dialog);
+  assert.deepEqual(saved.allowFrom, ["*"]);
+  assert.deepEqual(saved.groupAllowFrom, [teamsUser("1"), teamsUser("2")]);
+  // Back to the previous native state for the explicit-change case below.
+  const reset = await fixture.request("PATCH", path, {
+    body: {
+      values: {
+        ...(await fixture.request("GET", path)).data.values,
+        channels: {
+          msteams: { ...teams, allowFrom: [teamsUser("1"), teamsUser("2")], sharePointSiteId },
+        },
+      },
+    },
+  });
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  assert.equal(Object.hasOwn(reset.data.values.channels.msteams, "groupAllowFrom"), false);
+  await page.reload();
+  await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).waitFor();
+
+  // Changing the channel people sets channel access separately from then on.
+  dialog = await openEditor();
+  await setDirectorySelection(channelPeople(dialog), teamsUser("2"));
+  assert.equal(await accessHint(dialog, inherited).count(), 0);
+  await setDirectorySelection(personalPeople(dialog), teamsUser("1"));
+  saved = await save(dialog);
+  assert.deepEqual(saved.groupAllowFrom, [teamsUser("2")]);
+  assert.deepEqual(saved.allowFrom, [teamsUser("1")]);
+});
+
+test("Teams editor persists separate personal and channel access with an app password Credential Source binding", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Teams channels",
+    {
+      channelDrivers: createChannelProviders(),
+    },
+  );
+  const { source: password, secret: passwordValue } = await enroll("Teams app password", "teams");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Teams Agent",
+    nativeValues("teams", { harnessId: "codex" }),
+    { executionMode: "dedicated" },
+  );
+  const { page } = await newPage(t, fixture);
+  await openDraft(page, fixture, agent, "Teams Agent");
+  await page.getByRole("button", { name: "Configure Microsoft Teams" }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure Microsoft Teams" });
+  await dialog.getByLabel("App ID", { exact: true }).fill(teamsDirectoryContext.appId);
+  await dialog.getByLabel("Tenant ID", { exact: true }).fill(teamsDirectoryContext.tenantId);
+  await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(`  ${sharePointSiteId}  `);
+  await dialog.getByLabel("Teams app password", { exact: true }).selectOption(password.id);
+  await dialog.getByLabel("Team ID or link", { exact: true }).fill(teamsNativeId);
+  await setDirectorySelection(dialog.getByLabel("Channels", { exact: true }), teamsNativeId);
+  await dialog.locator("#msteams-channel-access").selectOption("everyone");
+  await dialog.locator("#msteams-dm-policy").selectOption("allowlist");
+  await setDirectorySelection(
+    dialog.getByLabel("Allowed people in personal messages", { exact: true }),
+    teamsMemberId,
+  );
+  await dialog.getByRole("button", { name: "Save configuration" }).click();
+  await page.getByText(/Configuration .*generation 2/).waitFor();
+  const saved = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.values.channels.msteams.sharePointSiteId, sharePointSiteId);
+  // The Driver refuses Teams without this setting, so the editor writes it for a new bot.
+  assert.equal(saved.data.values.channels.msteams.authType, "secret");
+  assert.equal(saved.data.values.channels.msteams.dmPolicy, "allowlist");
+  assert.deepEqual(saved.data.values.channels.msteams.allowFrom, [teamsMemberId]);
+  assert.equal(saved.data.values.channels.msteams.groupPolicy, "allowlist");
+  assert.deepEqual(saved.data.values.channels.msteams.groupAllowFrom, ["*"]);
+  assert.deepEqual(saved.data.values.channels.msteams.teams, {
+    [teamsNativeId]: { channels: { [teamsNativeId]: { requireMention: true } } },
+  });
+  assert.deepEqual(saved.data.secretBindings.MSTEAMS_APP_PASSWORD, {
+    source: password.ref,
+    delivery: { type: "env" },
+  });
+  assert.equal(saved.data.values.plugins.entries.msteams.enabled, true);
+  // The Source value stays in TokenService; the page shows only its metadata.
+  await expectNoText(page, passwordValue);
+  // Disabling channel conversations and clearing file storage must retain
+  // the independent personal allowlist across editor saves.
+  await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).click();
+  let edit = page.getByRole("dialog", { name: "Edit Microsoft Teams", exact: true });
+  assert.equal(
+    await edit.getByLabel("SharePoint site ID", { exact: true }).inputValue(),
+    sharePointSiteId,
+  );
+  await edit.getByLabel("Enable channel conversations", { exact: true }).uncheck();
+  await edit.getByRole("button", { name: "Save configuration", exact: true }).click();
+  await edit.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).click();
+  edit = page.getByRole("dialog", { name: "Edit Microsoft Teams", exact: true });
+  assert.equal(
+    await edit.getByLabel("SharePoint site ID", { exact: true }).inputValue(),
+    sharePointSiteId,
+  );
+  await edit.getByLabel("SharePoint site ID", { exact: true }).fill("");
+  assert.equal(
+    await edit.getByLabel("Enable channel conversations", { exact: true }).isChecked(),
+    false,
+  );
+  await edit.getByRole("button", { name: "Save configuration", exact: true }).click();
+  await edit.waitFor({ state: "hidden" });
+  const personalOnly = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  assert.equal(Object.hasOwn(personalOnly.data.values.channels.msteams, "sharePointSiteId"), false);
+  assert.equal(personalOnly.data.values.channels.msteams.groupPolicy, "disabled");
+  assert.equal(personalOnly.data.values.channels.msteams.dmPolicy, "allowlist");
+  assert.deepEqual(
+    personalOnly.data.values.channels.msteams.allowFrom,
+    saved.data.values.channels.msteams.allowFrom,
+  );
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  const credentialsPassword = page.getByLabel("Teams app password", { exact: true });
+  await credentialsPassword.waitFor();
+  assert.equal(await credentialsPassword.isDisabled(), false);
+  await page.getByRole("button", { name: "Deploy new version" }).waitFor();
+
+  // An imported Teams draft can need its first binding, not only a replacement.
+  const path = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const beforeUnbind = await fixture.request("GET", path);
+  assert.equal(
+    (
+      await fixture.request("PATCH", path, {
+        body: {
+          values: beforeUnbind.data.values,
+          secretBindings: {},
+          expectedGeneration: beforeUnbind.data.generation,
+        },
+      })
+    ).status,
+    200,
+  );
+  await page.reload();
+  await page.getByLabel("Teams app password", { exact: true }).waitFor();
+  await page.getByLabel("Teams app password", { exact: true }).selectOption(password.id);
+  await page.getByRole("button", { name: "Save channel credentials", exact: true }).click();
+  await page.getByText(CHANNEL_SECRETS_SAVED_DEPLOY).waitFor();
+  const rebound = await fixture.request("GET", path);
+  assert.deepEqual(rebound.data.secretBindings.MSTEAMS_APP_PASSWORD, {
+    source: password.ref,
+    delivery: { type: "env" },
+  });
+});
+
+// Real Console/Fastify/OCC/Drivers and HTTP Microsoft protocol fixture: not live RSC proof. The
+// shared directory field's search, paging and keyboard mechanics are covered by the Slack cases.
+test("Teams directory selects names, saves native IDs and preserves manual entry after consent denial", async (t) => {
+  const provider = await teamsDirectoryProvider(t);
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Teams directory UI",
+    { channelDrivers: createChannelProviders(undefined, { request: provider.request }) },
+  );
+  // Engineering is beyond the Graph pages one lookup reads, so reaching it needs the lookup's
+  // cursor, which the Teams Driver binds to the same app, tenant and Team.
+  const channelPages = [
+    ["general", "General"],
+    ["design", "Design"],
+    ["marketing", "Marketing"],
+    ["engineering", "Engineering"],
+  ];
+  for (const [index, [id, name]] of channelPages.entries()) {
+    provider.routes.set(`${provider.path}/channels${index ? `?page-${index}` : ""}`, {
+      body: {
+        value: [{ id: `19:${id}@thread.tacv2`, displayName: name!, membershipType: "standard" }],
+        ...(index + 1 < channelPages.length
+          ? {
+              "@odata.nextLink": `https://graph.microsoft.com${provider.path}/channels?$skiptoken=page-${index + 1}`,
+            }
+          : {}),
+      },
+    });
+  }
+  const { source: password, secret: passwordValue } = await enroll("Teams password", "teams");
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Teams directory Agent",
+    nativeValues("teams-directory", { harnessId: "codex" }),
+    { executionMode: "dedicated" },
+  );
+  const { page } = await newPage(t, fixture);
+  const lookups: Record<string, unknown>[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/channel-directory/lookup")) {
+      lookups.push(request.postDataJSON());
+    }
+  });
+  await openDraft(page, fixture, agent, "Teams directory Agent");
+  await page.getByRole("button", { name: "Configure Microsoft Teams" }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure Microsoft Teams" });
+  await dialog.getByLabel("App ID", { exact: true }).fill(teamsDirectoryContext.appId);
+  await dialog.getByLabel("Tenant ID", { exact: true }).fill(teamsDirectoryContext.tenantId);
+  await dialog.getByLabel("Teams app password", { exact: true }).selectOption(password.id);
+  // A group UUID must be resolved to the bot's native Team ID before saving.
+  await dialog.getByLabel("Team ID or link", { exact: true }).fill(teamsDirectoryContext.teamId);
+  const channels = dialog.getByLabel("Channels", { exact: true });
+  const channelIds = dialog.locator("#msteams-channel-ids");
+  await channels.fill("general");
+  await dialog.getByRole("option", { name: /General/ }).click();
+  assert.equal(await channelIds.inputValue(), "19:general@thread.tacv2");
+  // Pointer selection keeps focus in the search box, so no browser closes the panel first.
+  assert.equal(await hasFocus(channels), true);
+  await channels.fill("engineering");
+  await dialog.getByRole("button", { name: "Next page", exact: true }).click();
+  await dialog.getByRole("option", { name: /Engineering/ }).click();
+  const selectedChannels = "19:general@thread.tacv2, 19:engineering@thread.tacv2";
+  assert.equal(await channelIds.inputValue(), selectedChannels);
+  await dialog.getByLabel("Allowed people in these channels", { exact: true }).fill("alex");
+  await dialog.getByRole("option", { name: /Alex Chen/ }).click();
+  assert.equal(await dialog.locator("#msteams-group-users").inputValue(), teamsMemberId);
+  await dialog.locator("#msteams-dm-policy").selectOption("allowlist");
+  await dialog.getByLabel("Allowed people in personal messages", { exact: true }).fill("alex");
+  await dialog.getByRole("option", { name: /Alex Chen/ }).click();
+  assert.equal(await dialog.locator("#msteams-dm-users").inputValue(), teamsMemberId);
+  // Every lookup names the Team by its group UUID, with the app and tenant it searches as.
+  assert.ok(lookups.length > 0);
+  for (const body of lookups) {
+    assert.equal(body.provider, "msteams");
+    assert.deepEqual(body.context, teamsDirectoryContext);
+  }
+  await dialog.getByRole("button", { name: "Save configuration" }).click();
+  await dialog.waitFor({ state: "hidden" }).catch(async (error) => {
+    throw new Error(`${error.message} ${await dialog.getByRole("alert").allTextContents()}`);
+  });
+  const path = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const saved = await fixture.request("GET", path);
+  assert.deepEqual(saved.data.values.channels.msteams.teams, {
+    "19:general@thread.tacv2": {
+      channels: {
+        "19:general@thread.tacv2": { requireMention: true },
+        "19:engineering@thread.tacv2": { requireMention: true },
+      },
+    },
+  });
+  assert.deepEqual(saved.data.values.channels.msteams.groupAllowFrom, [teamsMemberId]);
+  assert.deepEqual(saved.data.values.channels.msteams.allowFrom, [teamsMemberId]);
+  assert.doesNotMatch(
+    JSON.stringify(saved.body),
+    /opaque-membership-id|synthetic-graph-access-token/,
+  );
+  assert.equal(JSON.stringify(saved.body).includes(passwordValue), false);
+
+  // Reopening with the Team link resolves every saved native ID to its name.
+  await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).click();
+  const reopened = page.getByRole("dialog", { name: "Edit Microsoft Teams", exact: true });
+  await reopened.getByLabel("Team ID or link", { exact: true }).fill(teamsLink);
+  for (const [id, name] of [
+    ["msteams-channel-ids", "General"],
+    ["msteams-group-users", "Alex Chen"],
+    ["msteams-dm-users", "Alex Chen"],
+  ]) {
+    await reopened
+      .locator(`#${id}`)
+      .locator("..")
+      .locator(".channel-directory-chip")
+      .getByText(name!, { exact: true })
+      .first()
+      .waitFor();
+  }
+  // A delayed answer for the previous Team must not label people after the Team changes.
+  let release!: () => void;
+  let started!: () => void;
+  let completed!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const received = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const finished = new Promise<void>((resolve) => {
+    completed = resolve;
+  });
+  provider.routes.set(`${provider.path}/members`, {
+    body: {
+      value: [{ id: "old-membership", userId: teamsMemberId, displayName: "Former Team person" }],
+    },
+    wait,
+    started,
+    completed,
+  });
+  await reopened.getByLabel("Allowed people in these channels", { exact: true }).fill("former");
+  await received;
+  await reopened.getByLabel("Team ID or link", { exact: true }).fill("19:another@thread.tacv2");
+  release();
+  await finished;
+  await assert.rejects(
+    reopened.getByText("Former Team person").waitFor({ state: "visible", timeout: 300 }),
+    /Timeout/,
+  );
+  assert.equal(await reopened.locator("#msteams-group-users").inputValue(), teamsMemberId);
+  await reopened.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // Consent loss cannot erase IDs or force tenant-wide directory permission.
+  provider.routes.set(`${provider.path}/members`, {
+    status: 403,
+    body: { error: { code: "Forbidden" } },
+  });
+  await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "Edit Microsoft Teams", exact: true });
+  await edit.getByLabel("Team ID or link", { exact: true }).fill(teamsLink);
+  await edit.getByLabel("Allowed people in these channels", { exact: true }).fill("alex");
+  await edit
+    .getByText(/Directory consent is missing/)
+    .first()
+    .waitFor();
+  assert.equal(await edit.locator("#msteams-group-users").inputValue(), teamsMemberId);
+  await setDirectorySelection(
+    edit.getByLabel("Allowed people in personal messages", { exact: true }),
+    "29:manual-external-person",
+  );
+  await edit.getByRole("button", { name: "Save configuration" }).click();
+  await edit.waitFor({ state: "hidden" });
+  const manual = await fixture.request("GET", path);
+  assert.deepEqual(manual.data.values.channels.msteams.allowFrom, ["29:manual-external-person"]);
+});
+
+// Reloading a conflict must not restore channel or sender access another editor revoked.
+test("Teams conflict recovery preserves concurrent channel and sender revocations", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Teams concurrent access",
+    {
+      channelDrivers: createChannelProviders(),
+    },
+  );
+  const team = "19:team@thread.tacv2";
+  const channel = (name: string) => `19:${name}@thread.tacv2`;
+  const teams = {
+    enabled: true,
+    appId: teamsDirectoryContext.appId,
+    tenantId: teamsDirectoryContext.tenantId,
+    appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
+    dmPolicy: "allowlist",
+    allowFrom: [teamsUser("1"), teamsUser("2")],
+    groupPolicy: "allowlist",
+    groupAllowFrom: [teamsUser("1"), teamsUser("2")],
+    requireMention: true,
+    teams: {
+      [team]: {
+        channels: {
+          [channel("keep")]: { requireMention: true },
+          [channel("revoke")]: { requireMention: true },
+        },
+      },
+    },
+  };
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Concurrent Teams Agent",
+    nativeValues("teams-conflict", { harnessId: "codex", channels: { msteams: teams } }),
+    { executionMode: "dedicated", secretBindings: await teamsPasswordBinding(enroll) },
+  );
+  const { page } = await newPage(t, fixture);
+  await openDraft(page, fixture, agent, "Concurrent Teams Agent");
+  await page.getByRole("button", { name: "Edit Microsoft Teams", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Microsoft Teams", exact: true });
+  await setDirectorySelection(
+    dialog.getByLabel("Channels", { exact: true }),
+    [channel("keep"), channel("revoke"), channel("add")].join(", "),
+  );
+  for (const label of ["Allowed people in these channels", "Allowed people in personal messages"]) {
+    await setDirectorySelection(
+      dialog.getByLabel(label, { exact: true }),
+      [teamsUser("1"), teamsUser("2"), teamsUser("3")].join(", "),
+    );
+  }
+  await dialog.getByLabel("SharePoint site ID", { exact: true }).fill(sharePointSiteId);
+  const path = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const current = (await fixture.request("GET", path)).data;
+  const elsewhere = structuredClone(current.values);
+  elsewhere.channels.msteams.allowFrom = [teamsUser("1")];
+  elsewhere.channels.msteams.groupAllowFrom = [teamsUser("1")];
+  delete elsewhere.channels.msteams.teams[team].channels[channel("revoke")];
+  assert.equal(
+    (
+      await fixture.request("PATCH", path, {
+        body: { values: elsewhere, expectedGeneration: current.generation },
+      })
+    ).status,
+    200,
+  );
+  await dialog.getByRole("button", { name: "Save configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Reload draft", exact: true }).click();
+  await dialog
+    .getByRole("status")
+    .filter({ hasText: "Your edits are applied over the reloaded settings:" })
+    .waitFor();
+  await dialog.getByRole("button", { name: "Save configuration", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "Channels saved." }).waitFor();
+  const saved = (await fixture.request("GET", path)).data.values.channels.msteams;
+  assert.deepEqual(Object.keys(saved.teams[team].channels).sort(), [
+    channel("add"),
+    channel("keep"),
+  ]);
+  assert.deepEqual(saved.groupAllowFrom, [teamsUser("1"), teamsUser("3")]);
+  assert.deepEqual(saved.allowFrom, [teamsUser("1"), teamsUser("3")]);
+  assert.equal(saved.sharePointSiteId, sharePointSiteId);
 });

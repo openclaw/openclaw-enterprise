@@ -52,6 +52,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     namespaceStatus?: string;
     sessionUser?: unknown;
     extraSecrets?: readonly { id: string; name: string }[];
+    teamsBindings?: boolean;
     slackBindings?: boolean | "app" | readonly string[];
     auth?: null | string;
     namespaceDeleteOutcome?: string;
@@ -182,10 +183,14 @@ const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
 const lookupSiblingNamespaceId = "ns_00000000-0000-4000-8000-000000000003";
 const candidateRevisionId = "rev_00000000-0000-4000-8000-000000000007";
 const secretRef = (id: string): SecretReference => ({ kind: "secret", namespaceId, id });
-const slackSources: Record<string, { id: string; name: string }> = {
+const channelSources: Record<string, { id: string; name: string }> = {
   SLACK_APP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000041", name: "Slack app token" },
   SLACK_BOT_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000042", name: "Slack bot token" },
   SLACK_BACKUP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000043", name: "Slack backup token" },
+  MSTEAMS_APP_PASSWORD: {
+    id: "cs_00000000-0000-4000-8000-000000000044",
+    name: "Teams app password",
+  },
 };
 const sourceRef = (id: string) => ({ kind: "credential_source" as const, namespaceId, id });
 const auth: HarnessAuthBinding = { method: "api_key", source: secretRef("sec_demo_model") };
@@ -229,13 +234,14 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const credentialSources = new Map<string, StoredCredentialSource>(
     (scenario.initialCredentialSources ?? []).map((source) => [source.id, source]),
   );
-  // Slack and Create Agent previews use simulated public Credential Source metadata.
-  const sourceBackedSlack =
+  // Channel and Create Agent previews use simulated public Credential Source metadata.
+  const sourceBackedChannels =
     scenario.group === "Pages/Create Agent" ||
     scenario.group === "Flows" ||
-    Boolean(scenario.slack);
-  if (sourceBackedSlack) {
-    for (const { id, name } of Object.values(slackSources)) {
+    Boolean(scenario.slack) ||
+    Boolean(scenario.teams);
+  if (sourceBackedChannels) {
+    for (const { id, name } of Object.values(channelSources)) {
       credentialSources.set(id, {
         id,
         namespaceId,
@@ -338,6 +344,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     config.generation = 2;
     config.values.agents.defaults.model = "codex/gpt-5.1";
   }
+  if (scenario.teams && scenario.teamsBindings !== false) {
+    config.secretBindings.MSTEAMS_APP_PASSWORD = {
+      source: sourceRef(channelSources.MSTEAMS_APP_PASSWORD!.id),
+      delivery: { type: "env" },
+    };
+  }
   if (scenario.slack && scenario.slackBindings !== false) {
     const keys =
       typeof scenario.slackBindings === "object"
@@ -346,7 +358,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           ? ["SLACK_APP_TOKEN"]
           : ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"];
     for (const key of keys) {
-      const source = slackSources[key];
+      const source = channelSources[key];
       if (!source) {
         throw new Error(`Unsupported simulated Slack binding ${key}`);
       }

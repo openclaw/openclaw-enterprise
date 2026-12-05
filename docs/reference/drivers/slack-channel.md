@@ -35,8 +35,8 @@ Use Socket Mode for inbound Slack messages through this setup.
 The bot token must start with `xoxb-`. The Driver calls
 [`auth.test`](https://docs.slack.dev/reference/methods/auth.test/) and requires a
 bot ID. An explicit Enterprise Grid installation must return an enterprise ID.
-Other installations must return a workspace ID. Validation shares an
-eight-second request budget across accounts. It sends no message.
+Other installations must return a workspace ID. Each request has its own
+eight-second timeout. Validation sends no message.
 
 After a token change, a new lookup uses the current Source. Submit a new
 deployment to repeat admission checks. Compute removes the Agent's network
@@ -126,6 +126,8 @@ mode, the Driver also checks the implicit default account.
 - The Console waits 300 ms after typing. Enter searches immediately. Each
   display page shows up to five matches. **Next** and **Previous** reuse fetched
   matches before the Console requests another Slack page.
+- A user or channel whose Slack name contains control characters or is longer
+  than 200 characters is shown with its ID as its name.
 - Entering an exact ID can help when browsing fails. The
   [credential checks](channel.md#credential-checks) and [shared limits](channel.md#limits) still apply.
 
