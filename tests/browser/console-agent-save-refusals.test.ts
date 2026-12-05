@@ -77,7 +77,11 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
     await fixture.bootstrap();
   }
   const namespace = prepared?.namespace ?? (await fixture.createNamespace(name, { ready: true }));
-  const harness = await fixture.createSecret(namespace.id, `${name} model key`, "hidden-model-key");
+  const harness = await fixture.createStaticSource(
+    namespace.id,
+    `${name} model credential`,
+    "synthetic-model-key",
+  );
   const app = prepared ? (await prepared.enroll(`${name} app token`, "xapp")).source : undefined;
   const bot = prepared ? (await prepared.enroll(`${name} bot token`, "xoxb")).source : undefined;
   const agent = await fixture.createAgent(
@@ -100,7 +104,8 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
     }),
     {
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: harness.ref },
+      harnessAuth: { method: "credential_source", sourceId: harness.id },
+      credentialSources: [{ sourceId: harness.id }],
       secretBindings:
         app && bot
           ? {
@@ -115,7 +120,6 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
     grantMember(fixture, READER, [
       ["read", "credential_source"],
       ["operate", "credential_source"],
-      ["operate", "secret"],
     ]);
   }
   const { page } = await newPage(t, fixture, { browser });
@@ -254,7 +258,7 @@ const agentSaves = (repositorySave?: string) => [
   // Without a save the plugin selections show as a read-only summary with no editor or Save
   // (finding 2455).
   { tab: "plugins", absentSave: "Save plugin selections" },
-  // The Channel Secrets card below saves the Configuration, not the Agent.
+  // The Channel credentials card below saves the Configuration, not the Agent.
   {
     tab: "credentials",
     save: "Save authentication source",
@@ -308,9 +312,9 @@ test("a member without Agent update sees the Agent-side saves and fields disable
 });
 
 // Each Agent update also checks operate on every source the Agent binds:
-// here the Harness authentication Secret. A member with Agent update
-// but no Secret operate was offered these saves, and each answered 403 (finding 2441).
-test("an Agent editor without operate on the bound Secrets sees the Agent-side saves disabled", async (t) => {
+// here the Harness authentication Source. A member with Agent update but no exact Source
+// operate must not be offered saves that the API will refuse (finding 2441).
+test("an Agent editor without operate on the bound Source sees the Agent-side saves disabled", async (t) => {
   const member = await readOnlyMember(t, "Agent Sources Off");
   grantMember(member.fixture, READER, [["update", "agent"]]);
   // As on Plugins, repository access reads as a summary with the note: no save could keep an
@@ -343,7 +347,7 @@ test("an Agent editor whose Configuration read was revoked is told to ask for it
   const { fixture, namespace, agent, member, page } = await readOnlyMember(t, "Read Revoked");
   grantMember(fixture, READER, [
     ["update", "agent"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ]);
   const answer = await holdRequests(
     t,
@@ -495,12 +499,12 @@ test("a granted Agent update enables the Agent-side save on the next draft refre
   grantMember(fixture, READER, [["update", "agent"]]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await note.waitFor({ state: "detached" });
-  // Each Agent update also checks operate on the Secrets the Agent and its Configuration bind,
+  // Each Agent update also checks operate on the Sources the Agent and its Configuration bind,
   // which this member lacks: the reread names that grant instead (finding 2441).
   const sourcesNote = page.getByRole("status").filter({ hasText: AGENT_SOURCES_DENIED });
   await sourcesNote.waitFor();
   assert.equal(await save.isDisabled(), true);
-  grantMember(fixture, READER, [["operate", "secret"]]);
+  grantMember(fixture, READER, [["operate", "credential_source"]]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await sourcesNote.waitFor({ state: "detached" });
   await page
@@ -518,7 +522,7 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
   grantMember(fixture, READER, [
     ["update", "agent"],
     ["deploy", "agent"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ]);
   await login(
     page,
@@ -599,7 +603,7 @@ for (const c of readRefusals) {
     const fixture = await createConsoleAppFixture(t);
     await fixture.bootstrap();
     const namespace = await fixture.createNamespace(`Read ${c.tab}`, { ready: true });
-    const secret = await fixture.createSecret(
+    const source = await fixture.createStaticSource(
       namespace.id,
       "Protected harness association",
       "synthetic-value",
@@ -611,7 +615,8 @@ for (const c of readRefusals) {
       nativeValues(marker),
       {
         executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
       },
     );
     const { page } = await newPage(t, fixture, { browser });
@@ -645,11 +650,11 @@ for (const c of readRefusals) {
     // A truthful receipt survives, but the denied preflight must retire all protected editors.
     const absent = async () => {
       const html = await page.content();
-      for (const value of [secret.id, secret.name, marker, "edited after a revoke"]) {
+      for (const value of [source.id, source.name, marker, "edited after a revoke"]) {
         assert.equal(html.includes(value), false, value);
       }
       assert.equal(await page.getByLabel("Configuration JSON", { exact: true }).count(), 0);
-      assert.equal(await page.getByLabel("API key Secret", { exact: true }).count(), 0);
+      assert.equal(await page.getByLabel("Model credential", { exact: true }).count(), 0);
       if (c.tab === "credentials") {
         assert.equal(html.includes(agent.name), false);
         assert.equal(await page.getByRole("button", { name: "Deploy", exact: true }).count(), 0);
@@ -705,7 +710,7 @@ for (const c of readRefusals) {
       assert.ok(value.includes(marker));
       assert.equal(value.includes("edited after a revoke"), false);
     } else {
-      await page.getByLabel("API key Secret", { exact: true }).waitFor();
+      await page.getByLabel("Model credential", { exact: true }).waitFor();
     }
   });
 }

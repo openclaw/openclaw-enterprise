@@ -22,14 +22,13 @@ import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-proto
 import { loadedProxyInstallation } from "../helpers/loaded-proxy-installation.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
-import type { Locator, Page, Response } from "playwright";
+import type { Locator, Response } from "playwright";
 import type { SandboxPolicyViewWire } from "../../packages/contracts/src/api/sandbox-policy.ts";
 import type {
   Agent,
   AgentRevision,
   Configuration,
   Namespace,
-  SecretMetadata,
   Permission,
   RepositoryAccess,
   RepositoryOptionListResponse,
@@ -59,9 +58,6 @@ import {
   apiRequests,
   createSlackSourceConsoleFixture,
   detailUrl,
-  expectNoText,
-  grantMember,
-  grantSecretOperate,
   hasFocus,
   holdRequests,
   login,
@@ -95,7 +91,6 @@ import {
   callerDenied,
   CHANNEL_SECRETS_CONFIGURATION_CHANGED,
   DEPENDENCY_UNAVAILABLE,
-  deployUnreadableSecrets,
   GENERIC_DENIAL,
   NAMESPACE_NOT_READY,
   READ_UNAVAILABLE,
@@ -107,7 +102,7 @@ import {
   MODEL_CREDENTIAL_REJECTED_RECORDED,
   NO_SANDBOX_DRIVER_NETWORK_POLICY,
 } from "../helpers/refusal-text.mjs";
-import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 // Legacy resource fields enter the suite as unknown; the checks below narrow them.
@@ -123,8 +118,8 @@ type PolicyConsoleFixture = Omit<
 
 type RepositoryConsoleFixture = Omit<
   Awaited<ReturnType<typeof createConsoleRepositoryLaunchFixture>>,
-  "namespace" | "modelSecret"
-> & { namespace: unknown; modelSecret: unknown };
+  "namespace" | "modelSource"
+> & { namespace: unknown; modelSource: unknown };
 
 // Legacy fixtures return untyped JSON. Check only the fields these scenarios consume.
 function record(value: unknown): Record<string, unknown> {
@@ -193,16 +188,12 @@ function agentFields(value: unknown): Pick<
   };
 }
 
-function secretFields(value: unknown): SecretMetadata {
+function sourceFields(value: unknown): { id: string } {
   const data = record(value);
   const ref = record(data.ref);
-  assert.equal(ref.kind, "secret");
-  return {
-    id: text(data.id),
-    name: text(data.name),
-    namespaceId: text(data.namespaceId),
-    ref: { kind: "secret", id: text(ref.id), namespaceId: text(ref.namespaceId) },
-  };
+  assert.equal(ref.kind, "credential_source");
+  assert.equal(ref.id, data.id);
+  return { id: text(data.id) };
 }
 
 for (const width of [1440, 390]) {
@@ -1256,7 +1247,7 @@ const firstRepositoryDeploymentWarning =
   /Deploying without a repository policy can require a new Agent to add per-repository access later\./;
 
 test("Create Agent keeps the Runtime details focus ring above the deployment warning", async (t) => {
-  // Service Accounts use a Secret in this installation. With no repository selected,
+  // Service Accounts use a stored Source in this installation. With no repository selected,
   // Create Agent offers deployment and the warning wraps in a short window.
   const { fixture, namespaceId, tooling } = await repositoryPolicyConsole(t, {
     modelCredentialSourcePresets: ["openai"],
@@ -1544,8 +1535,6 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   // An ordinary editor can choose from the assignment without managing Clients.
   const member = await fixture.createNamespaceMember("repository-editor", namespaceId, [
     ...MEMBER_WRITE,
-    ["operate", "credential_source"],
-    ["read", "credential_source"],
   ]);
   const { page: memberPage } = await newPage(t, fixture);
   const draft = String(detailUrl(fixture, namespaceId, agent.id, "draft", "repositories"));
@@ -1879,9 +1868,6 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const { fixture, namespaceId } = await repositoryPolicyConsole(t);
   const member = await fixture.createNamespaceMember("source-member", namespaceId, [
     ...MEMBER_WRITE,
-    ["create", "credential_source"],
-    ["read", "credential_source"],
-    ["operate", "credential_source"],
     ["read", "sandbox_policy"],
   ]);
   const { page } = await newPage(t, fixture);
@@ -1909,7 +1895,7 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const capabilities = record(data.capabilities);
   assert.equal(capabilities.agentProvisioning, undefined);
   assert.deepEqual(capabilities.modelCredentialSourcePresets, ["openai", "codex-pat"]);
-  // The same credential field offers enrollment even when Namespace Secrets are unavailable.
+  // The same credential field offers Source enrollment to the Namespace-scoped member.
   const credential = page.getByLabel("Model credential", { exact: true });
   assert.equal(await credential.isVisible(), true);
   await credential.selectOption("new");
@@ -1996,7 +1982,7 @@ test("Create Agent retains per-repository choices and requires a GitHub App Clie
   const originalMode = await mode.elementHandle();
   await page.getByRole("link", { name: "← Agents" }).click();
   await page.waitForURL(/\/console\/agents(\?|$)/);
-  await fixture.createSecret(namespaceId, "additional-model", "synthetic-additional-model");
+  await fixture.createStaticSource(namespaceId, "additional-model", "synthetic-additional-model");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await openCreateTab(page, "repositories");
   await mode.waitFor();
@@ -2760,7 +2746,7 @@ for (const [field, change] of [
 ] satisfies [string, object][]) {
   test(`Agent deployment requires a reload after ${field} changes`, async (t) => {
     // SSH Compute runs only embedded Agents, and Agent save refuses a change to dedicated, so
-    // the execution mode case runs on Kubernetes Compute with a Secret-backed key.
+    // the execution mode case runs on Kubernetes Compute with a Source-backed key.
     const kubernetes = field === "execution mode";
     const { fixture, namespace: rawNamespace }: NamespaceFixture = kubernetes
       ? await (async () => {
@@ -2832,11 +2818,11 @@ async function deployableRepositoryAgent(t: TestContext, name: string) {
   const {
     fixture,
     namespace: rawNamespace,
-    modelSecret: rawModelSecret,
+    modelSource: rawModelSource,
     grantModelAccess,
   }: RepositoryConsoleFixture = await createConsoleRepositoryLaunchFixture(t);
   const namespace = resource(rawNamespace);
-  const modelSecret = secretFields(rawModelSecret);
+  const modelSource = sourceFields(rawModelSource);
   const configuration = configurationFields(
     await fixture.createConfiguration(namespace.id, createHarnessConfiguration("codex", "gpt-5.1")),
   );
@@ -2845,7 +2831,8 @@ async function deployableRepositoryAgent(t: TestContext, name: string) {
       name,
       configurationId: configuration.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -2953,181 +2940,87 @@ for (const tab of ["configuration", "repositories"]) {
   });
 }
 
-// Deploying authorizes Secret operate on every Secret the draft binds. An operator who may deploy
-// the Agent but not operate its model Secret (the iam.md operator without Secret operate) is told
-// so beside a disabled Deploy, naming the Secret and who grants it, instead of clicking into a
-// refusal. When the answer is unknown, Deploy stays enabled and the API's plain 403 is explained
-// with the same named sentence. With the grant, the same operator deploys (finding 2546).
-test("Deploy names the bound Secrets an operator may not operate", async (t) => {
+// A caller may read a model Source but not operate it. Admission checks the exact bound Source
+// even though the Agent permission summary cannot name an individual denied Harness Source.
+test("Deploy refuses a readable model Source without exact operate and retries after the grant", async (t) => {
   const { fixture, namespace, agent, path } = await deployableRepositoryAgent(
     t,
-    "Operator Secret Agent",
+    "Operator Source Agent",
   );
-  const modelSecret = resource(record(agent.harnessAuth).source);
-  const operator = await fixture.createNamespaceMember("operator", namespace.id, [
+  const sourceId = text(record(agent.harnessAuth).sourceId);
+  const operator = await fixture.createNamespaceMember("source-operator", namespace.id, [
     ...AGENT_READ,
-    ["read_logs", "agent"],
     ["deploy", "agent"],
     ["operate", "agent"],
-    ["read", "secret"],
+    ["read", "credential_source"],
   ]);
-  const reason =
-    "Deploying needs Secret operate on Demo model credential, which your access does not include. Ask an Installation administrator to grant it.";
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    operator.credentials,
+  );
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
+  const refused = responseTo(page, "POST", `${fixture.origin}${path}/deploy`);
+  await deploy.click();
+  const denial = await refused;
+  assert.equal(denial.status(), 403);
+  const message = callerDenied("CredentialSource operate", `CredentialSource ${sourceId}`);
+  assert.equal(record(record(await denial.json()).error).message, message);
+  await page.getByText(message, { exact: true }).waitFor();
+  assert.equal(items((await fixture.request("GET", `${path}/revisions`)).data).length, 0);
 
-  // Known answer: Deploy is disabled up front and nothing is sent.
-  {
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
-    await page.getByText(reason, { exact: true }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    assert.equal(await deploy.isDisabled(), true);
-    assert.deepEqual(pathRequests(requests, "POST", `${path}/deploy`), []);
-  }
-
-  // An unavailable permission summary leaves the decision to actual deployment admission.
-  // Its 403 refreshes the summary and names the missing grant without creating a revision.
-  {
-    const { page } = await newPage(t, fixture);
-    let failed = false;
-    await page.route(`${fixture.origin}${path}/permissions/secrets`, async (route) => {
-      if (failed) {
-        await route.continue();
-        return;
-      }
-      failed = true;
-      await route.abort();
-    });
-    const requests = apiRequests(page, fixture.origin);
-    const refused = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}${path}/deploy` &&
-        response.request().method() === "POST",
-    );
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await waitForEnabled(deploy);
-    await deploy.click();
-    const response = await refused;
-    assert.equal(response.status(), 403);
-    assert.equal(pathRequests(requests, "POST", `${path}/deploy`).length, 1);
-    assert.equal(
-      record(record(await response.json()).error).message,
-      callerDenied("Secret operate", `Secret ${modelSecret.id}`),
-    );
-    const alert = page.getByRole("alert").filter({ hasText: reason });
-    await alert.waitFor();
-    assert.equal(await alert.textContent(), reason);
-    assert.equal(await page.getByText(reason).count(), 1);
-
-    // Keyboard users can return to Deploy and get the same refusal as its description.
-    assert.equal(await deploy.isDisabled(), true);
-    const alertId = await alert.getAttribute("id");
-    assert.ok(alertId);
-    assert.equal(await deploy.getAttribute("aria-describedby"), alertId);
-    assert.equal(await deploy.evaluate((button) => button.tabIndex), 0);
-    await deploy.focus();
-    assert.equal(await hasFocus(deploy), true);
-    assert.equal(await focusedDescription(page), reason);
-
-    // A grant takes effect when the same open draft rechecks its permissions on refocus.
-    await settlePageRequests(page);
-    grantSecretOperate(fixture, namespace.id, operator.principal, [modelSecret.id]);
-    const rechecked = responseTo(page, "GET", `${fixture.origin}${path}/permissions/secrets`);
-    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-    const summary = await rechecked;
-    assert.equal(summary.status(), 200, "Secret permissions GET status");
-    assert.deepEqual(record(await summary.json()).data, {
-      operateDenied: [],
-      unreadableOperateDenied: 0,
-    });
-    await expectNoText(page, reason, async () => {
-      await waitForEnabled(deploy);
-      await settlePageRequests(page);
-    });
-    assert.equal(pathRequests(requests, "POST", `${path}/deploy`).length, 1);
-  }
-
-  // With Secret operate on the model Secret, the gate never holds less than the API allows: the
-  // same operator deploys.
-  {
-    const { page } = await newPage(t, fixture);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await expectNoText(page, reason, () => waitForEnabled(deploy));
-    const admitted = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}${path}/deploy` &&
-        response.request().method() === "POST",
-    );
-    await deploy.click();
-    assert.equal((await admitted).status(), 202);
-    await page.waitForURL(/revision=rev_/);
-  }
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  await waitForEnabled(deploy);
+  const admitted = responseTo(page, "POST", `${fixture.origin}${path}/deploy`);
+  await deploy.click();
+  assert.equal((await admitted).status(), 202);
 });
 
-// Finding D756. A bound Secret the operator may not read is not in the Secret operate answer's
-// list, which names only Secrets she may read. Deploying still needs Secret operate on it, so the
-// answer counts the bound Secrets she may neither read nor operate, and Deploy is disabled beside
-// a reason that names no Secret, instead of "Ready to deploy." and a 403 on click. Operate alone
-// is enough to deploy: with it and still no read, the same operator deploys. An Installation
-// administrator may operate every Secret, so the gate never holds for one.
-test("Deploy says a bound Secret the operator may neither read nor operate needs a grant", async (t) => {
+// Discovery read is separate from using a known saved Source. Exact operate alone is enough to
+// redeploy the existing binding; denying read must not create a new use requirement.
+test("Deploy uses a known model Source with operate and no discovery read", async (t) => {
   const { fixture, namespace, agent, path } = await deployableRepositoryAgent(
     t,
-    "Unlisted Secret Agent",
+    "Unlisted Source Agent",
   );
-  const operator = await fixture.createNamespaceMember("unlisted-operator", namespace.id, [
+  const sourceId = text(record(agent.harnessAuth).sourceId);
+  const operator = await fixture.createNamespaceMember("unlisted-source-operator", namespace.id, [
     ...AGENT_READ,
     ["deploy", "agent"],
     ["operate", "agent"],
   ]);
-  const reason = deployUnreadableSecrets(1);
-  const url = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
-  const deployed = async (page: Page) => {
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    await expectNoText(page, reason, () => waitForEnabled(deploy));
-    const admitted = page.waitForResponse(
-      (response) =>
-        response.url() === `${fixture.origin}${path}/deploy` &&
-        response.request().method() === "POST",
-    );
-    await deploy.click();
-    assert.equal((await admitted).status(), 202);
-    await page.waitForURL(/revision=rev_/);
-  };
-
-  {
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Unlisted Secret Agent" }).waitFor();
-    await page.getByText(reason, { exact: true }).waitFor();
-    const deploy = page.getByRole("button", { name: "Deploy new version" });
-    assert.equal(await deploy.isDisabled(), true);
-    assert.equal(await page.getByText("Ready to deploy.").count(), 0);
-    assert.equal(await page.getByText("Demo model credential").count(), 0);
-    assert.deepEqual(pathRequests(requests, "POST", `${path}/deploy`), []);
-  }
-
-  {
-    const { page } = await newPage(t, fixture);
-    await login(page, fixture, url);
-    await page.getByRole("heading", { name: "Unlisted Secret Agent" }).waitFor();
-    await deployed(page);
-  }
-
-  grantMember(fixture, "unlisted-operator", [["operate", "secret"]]);
-  {
-    const { page } = await newPage(t, fixture);
-    await login(page, fixture, url, operator.credentials);
-    await page.getByRole("heading", { name: "Unlisted Secret Agent" }).waitFor();
-    await deployed(page);
-  }
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: sourceId },
+  });
+  const session = await fixture.signIn(operator.credentials);
+  const inventory = await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`, {
+    session,
+  });
+  assert.equal(inventory.status, 200);
+  assert.deepEqual(inventory.data, []);
+  const { page } = await newPage(t, fixture);
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+    operator.credentials,
+  );
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  await waitForEnabled(deploy);
+  const admitted = responseTo(page, "POST", `${fixture.origin}${path}/deploy`);
+  await deploy.click();
+  assert.equal((await admitted).status(), 202);
 });
 
 test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) => {
@@ -3135,11 +3028,11 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
   const {
     fixture,
     namespace: rawNamespace,
-    modelSecret: rawModelSecret,
+    modelSource: rawModelSource,
     grantModelAccess,
   }: RepositoryConsoleFixture = await createConsoleRepositoryLaunchFixture(t);
   const namespace = resource(rawNamespace);
-  const modelSecret = secretFields(rawModelSecret);
+  const modelSource = sourceFields(rawModelSource);
   // A loopback listener cannot serve the Gateway Service's Pod-IP traffic, so deployment
   // refuses it. The Configuration itself saves, as it does for an operator.
   const values = createHarnessConfiguration("codex", "gpt-5.1");
@@ -3152,7 +3045,8 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
       name: "Typed deploy refusals",
       configurationId: configuration.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -3181,11 +3075,17 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
     return text(record(body.error).message);
   }
 
-  // The caller may operate the model Secret, but the Agent's own service principal may not.
-  // The API names the grant the Agent lacks and who gives it, never the principal; the console
-  // shows the same sentence (finding 2592).
+  // This fixture IAM exposes committed policy rather than admission-managed delegation. The first
+  // deployment names the exact Source use missing from the Agent principal.
   const denied = await refusal(403);
-  assert.equal(denied, agentPrincipalDenied(`Agent ${agent.id}`, `Secret ${modelSecret.id}`));
+  assert.equal(
+    denied,
+    agentPrincipalDenied(
+      `Agent ${agent.id}`,
+      `CredentialSource ${modelSource.id}`,
+      "CredentialSource operate",
+    ),
+  );
   await page.getByText(denied, { exact: true }).waitFor();
   await waitForEnabled(deploy);
 
@@ -3215,7 +3115,7 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
   await deploy.click();
   await page
     .getByText(
-      "Deployment denied. Check Agent deploy permission and access to selected Secrets. First deployment also needs Agent read and operate permissions to create connection credentials. Ask an Installation administrator to check these grants.",
+      "Deployment denied. Check Agent deploy permission and access to selected Credential Sources. First deployment also needs Agent read and operate permissions to create connection credentials. Ask an Installation administrator to check these grants.",
       { exact: true },
     )
     .waitFor();
@@ -3262,11 +3162,11 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
   const {
     fixture,
     namespace: rawNamespace,
-    modelSecret: rawModelSecret,
+    modelSource: rawModelSource,
     grantModelAccess,
   }: RepositoryConsoleFixture = await createConsoleRepositoryLaunchFixture(t);
   const namespace = resource(rawNamespace);
-  const modelSecret = secretFields(rawModelSecret);
+  const modelSource = sourceFields(rawModelSource);
   const configuration = configurationFields(
     await fixture.createConfiguration(namespace.id, createHarnessConfiguration("codex", "gpt-5.1")),
   );
@@ -3275,7 +3175,8 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
       name: "Credential race authentication",
       configurationId: configuration.id,
       executionMode: "dedicated",
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
+      credentialSources: [{ sourceId: modelSource.id }],
     },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -3650,6 +3551,11 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     t,
     "Rejected credential",
   );
+  const replacement = await fixture.createStaticSource(
+    namespace.id,
+    "Replacement model key",
+    "synthetic-replacement",
+  );
   const { revision: rawRevision }: { revision: unknown } = await fixture.seedActiveAgentRevision(
     namespace.id,
     agent.id,
@@ -3692,7 +3598,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     ),
     new RegExp(`revision=${revision.id}&tab=logs`),
   );
-  // The draft still uses the same source, but the Secret value can change in place.
+  // The draft still uses the rejected Source; replacement remains a separate operator action.
   // Keep the credentials step open without blocking deployment (UX spec 3.7).
   await page
     .getByText(
@@ -3713,18 +3619,8 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
     "Model authentication failed during a previous deployment",
   );
 
-  // Creating a Secret from the picker stages it without reopening the listbox over Save.
-  const apiKeySecret = page.getByLabel("API key Secret", { exact: true });
-  await apiKeySecret.fill("no matching create target");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create harness authentication Secret" });
-  await dialog.getByLabel("Name", { exact: true }).fill("Replacement model key");
-  await dialog.getByLabel("Value", { exact: true }).fill("replacement-model-key");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.waitFor({ state: "detached" });
-  await page.getByText("Secret binding staged. Save changes to apply it.").waitFor();
-  assert.equal(await page.locator("#harness-auth-secret-listbox").isHidden(), true);
-  assert.equal(await apiKeySecret.getAttribute("aria-expanded"), "false");
+  // Choosing a different saved Source stages the new binding and blocks deployment until saved.
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
   await page
     .getByText("Save or reload the authentication source in Credentials before deploying.", {
       exact: true,
@@ -3776,24 +3672,37 @@ test("a reload asks first while an Agent editor holds unsaved work", async (t) =
   assert.deepEqual(dialogs, ["beforeunload"]);
 });
 
-// A refocus recheck reads the caller's permission answer again, so the controls that follow it
-// pick up a Secret operate grant: Disable Slack on the Channels tab did. The Deploy note above
-// kept naming the Secret until header Refresh, so the page gave two answers about the same
-// Secrets (finding 2977). The permission reread now refreshes the Secret operate answer too.
-test("a refocus after a Secret operate grant updates the Deploy note", async (t) => {
-  const { fixture, namespace, agent, path } = await deployableRepositoryAgent(
+// Configuration permissions identify denied binding names, so a focus recheck can update the
+// exact Source advice without inventing a Harness-specific permission endpoint.
+test("a refocus after an exact Configuration Source operate grant updates the Deploy note", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
-    "Regranted Secret Agent",
+    "Regranted Source",
   );
-  const operator = await fixture.createNamespaceMember("regranted-operator", namespace.id, [
+  const bound = (await enroll("Configuration token")).source;
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Regranted Source Agent",
+    nativeValues("source"),
+    {
+      secretBindings: { EXTERNAL_API_TOKEN: { source: bound.ref, delivery: { type: "env" } } },
+    },
+  );
+  const auth = record(agent.harnessAuth);
+  assert.equal(auth.method, "credential_source");
+  const operator = await fixture.createNamespaceMember("regranted-source-operator", namespace.id, [
     ...AGENT_READ,
-    ["read_logs", "agent"],
     ["deploy", "agent"],
     ["operate", "agent"],
-    ["read", "secret"],
   ]);
-  const reason =
-    "Deploying needs Secret operate on Demo model credential, which your access does not include. Ask an Installation administrator to grant it.";
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `model-source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: text(auth.sourceId) },
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const reason = `Deploying needs Credential Source operate on ${bound.id}, which your access does not include. Ask an Installation administrator to grant it.`;
   const { page } = await newPage(t, fixture);
   await login(
     page,
@@ -3801,24 +3710,18 @@ test("a refocus after a Secret operate grant updates the Deploy note", async (t)
     detailUrl(fixture, namespace.id, agent.id, "draft", "channels"),
     operator.credentials,
   );
-  await page.getByRole("heading", { name: "Regranted Secret Agent" }).waitFor();
   const note = page.getByText(reason, { exact: true });
   await note.waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   assert.equal(await deploy.isDisabled(), true);
   await settlePageRequests(page);
   const refocus = async () => {
-    const answered = responseTo(page, "GET", `${fixture.origin}${path}/permissions/secrets`);
+    const answered = responseTo(page, "GET", `${fixture.origin}${path}/permissions`);
     await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-    assert.equal((await answered).status(), 200, "Secret permissions GET status");
+    assert.equal((await answered).status(), 200);
     await settlePageRequests(page);
   };
-
-  // Without a grant, the recheck keeps the note and Deploy stays refused, also while it reads the
-  // Secret operate answer again: the last answer stands until the fresh one lands. The recheck
-  // cleared it first, so each refocus enabled Deploy and said "Ready to deploy." until the
-  // answer came back (finding 2987).
-  const recheck = await holdRequests(t, page, `${fixture.origin}${path}/permissions/secrets`, {
+  const recheck = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
     once: true,
     method: "GET",
   });
@@ -3828,14 +3731,13 @@ test("a refocus after a Secret operate grant updates the Deploy note", async (t)
   assert.equal(await deploy.isDisabled(), true);
   recheck.release();
   await rechecked;
-  await note.waitFor();
-  assert.equal(await deploy.isDisabled(), true);
-
-  grantSecretOperate(fixture, namespace.id, operator.principal, [
-    text(record(record(agent.harnessAuth).source).id),
-  ]);
+  grantRole(fixture.policy, operator.principal.id, {
+    id: `configuration-source-operate-${crypto.randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: bound.id },
+  });
   await refocus();
-  // Without Refresh, the note drops the Secret the operator may now operate, and Deploy follows.
   await note.waitFor({ state: "detached" });
   await waitForEnabled(deploy);
 });

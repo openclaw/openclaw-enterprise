@@ -1259,7 +1259,6 @@ test("Agent provisioning validates a Configuration Source and a separate Harness
     provisionPath,
     provision,
     requestBody,
-    foreignNamespaceId,
     invalidPlans,
     linearPluginId,
     diffsPluginId,

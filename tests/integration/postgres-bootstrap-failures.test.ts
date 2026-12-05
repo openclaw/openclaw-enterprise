@@ -15,11 +15,7 @@ import {
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import type { createFastifyApp } from "../../apps/controller/src/index.ts";
-import {
-  ConfigurationValues,
-  JsonValue,
-  SecretReference,
-} from "../../packages/contracts/src/api/common.ts";
+import { ConfigurationValues, JsonValue } from "../../packages/contracts/src/api/common.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { composePostgresDevelopment } from "../helpers/password-hasher.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
@@ -35,12 +31,10 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
   admittedLoggingLevel,
-  type ComputeDriver,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
-import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import {
   bootstrapInstallationInProcess,
   developmentBootstrapEnvironment,
@@ -415,18 +409,6 @@ async function markNamespaceReady(namespaceId: string) {
   });
 }
 
-function passiveComputeDriver(): ComputeDriver {
-  const harnessAuthDriver = createTestKubernetesComputeDriver(
-    "compute-bootstrap-failure-passive-auth",
-  );
-
-  return createReadyComputeDriver("compute-bootstrap-failure-passive", {
-    implementation: "bootstrap-failure-passive",
-    validateHarnessAuth: harnessAuthDriver.validateHarnessAuth.bind(harnessAuthDriver),
-    async preflight() {},
-  });
-}
-
 async function passiveDrivers(): Promise<InstallationRuntimeDrivers> {
   const configured = await loadInstallationConfiguration({
     mode: "production",
@@ -440,7 +422,7 @@ async function passiveDrivers(): Promise<InstallationRuntimeDrivers> {
   const { installation } = configured;
   return {
     installation,
-    computeDriver: passiveComputeDriver(),
+    computeDriver: createDevelopmentComputeDriver(),
     configurationDriver: createTestConfigurationDriver(),
     secretDriver: createTestSecretDriver({ id: installation.drivers.secret.id }),
     createIAMDriver(state) {
@@ -641,19 +623,7 @@ test(
       { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
     );
     const configurationId = stringField(configuration, "id");
-    const secret = await request(
-      reloaded,
-      "POST",
-      `/namespaces/${namespaceId}/secrets`,
-      apiKey,
-      201,
-      {
-        name: "bootstrap-logging-model-key",
-        value: "synthetic-bootstrap-logging-model-key",
-      },
-    );
-    const secretId = stringField(secret, "id");
-    assert.ok(Check(SecretReference, secret.ref));
+    // Verify the configured log level at admission. This bootstrap fixture runs no model.
     const agent = await request(
       reloaded,
       "POST",
@@ -663,26 +633,11 @@ test(
       {
         name: "Logging Agent",
         configurationId,
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "runtime" },
         gatewayManagedMode: false,
       },
     );
     const agentId = stringField(agent, "id");
-    await withPool(failureDatabaseUrl, async (pool: Pool) => {
-      const roleId = `role-${randomUUID()}`;
-      await pool.query(
-        `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
-         VALUES ($1, $2, 'Bootstrap logging model delivery', $3::jsonb)`,
-        [roleId, namespaceId, JSON.stringify([{ action: "operate", resourceKind: "secret" }])],
-      );
-      await pool.query(
-        `INSERT INTO occ.iam_access_bindings
-          (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
-         SELECT $1, namespace_id, service_principal_id, $4, 'secret', $5
-         FROM occ.agents WHERE namespace_id = $2 AND id = $3`,
-        [`binding-${randomUUID()}`, namespaceId, agentId, roleId, secretId],
-      );
-    });
     const revision = await request(
       reloaded,
       "POST",

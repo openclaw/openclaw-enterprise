@@ -24,11 +24,12 @@ OpenClaw cannot enable external Slack channels; the Standard OpenClaw preset
 must leave channels disabled.
 
 Use `codex` for dedicated Codex Agents with the bundled Codex PluginDriver.
-Hosted plugin discovery and runtime authentication accept a `codex_pat` token
-(a same-Namespace Secret or a PAT entered during Agent creation) or a Codex OAuth
-Source from ChatGPT sign-in. Sign-in requires a selected TokenService Driver
-that supports device authorization; the rendered profile selects only the Plugin
-Driver. Rendering supplies neither the credential nor a ready catalog.
+For hosted Plugin discovery, enroll a supported account Source in the Agent
+Namespace. For direct Codex startup, bind a static API key or Codex PAT Source.
+Agent-readable keys require [development mode](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+For managed OAuth, use a compatible Sandbox and Credential Proxy. See
+[Harness authentication](../../reference/agents.md#harness-authentication).
+The renderer does not enroll credentials or verify the catalog.
 
 Both profiles enable:
 

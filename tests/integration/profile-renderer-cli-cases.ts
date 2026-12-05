@@ -124,7 +124,10 @@ export function registerCliCases(): void {
     assert.doesNotMatch(codex.installation, /service_account: chatgpt-service-accounts/);
     assert.equal(propertyAt(loadYaml(codex.values), "channelEgress", "enabled"), true);
     assert.match(codex.preflight.prerequisites.join("\n"), /EnvoyPatchPolicy/);
-    assert.match(codex.preflight.warnings.join("\n"), /existing codex_pat token/);
+    assert.match(
+      codex.preflight.warnings.join("\n"),
+      /existing Codex PAT as a static Credential Source/,
+    );
   });
 
   // Tenant runtimes may burst to four cores; 100m requests keep the scheduling

@@ -22,7 +22,6 @@ import { requireLogRecord } from "../helpers/json-lines.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import {
   referenceFormRefusal,
-  SERVICE_ACCOUNT_CROSS_NAMESPACE,
   unboundReferenceRefusal,
   unsubstitutedReferenceRefusal,
   unsupportedChannelRefusal,
@@ -62,7 +61,6 @@ interface InlineProvisioningState {
   provision: (body: unknown) => Promise<Reply>;
   requestBody: (overrides?: ProvisioningOverrides) => ProvisioningBody;
   invalidPlans: readonly InvalidPlan[];
-  foreignNamespaceId: string;
   linearPluginId: string;
   diffsPluginId: string;
   pluginPolicy: () => Record<string, unknown>;
@@ -410,7 +408,6 @@ export async function verifyInlineProvisioningRecovery(
     provisionPath,
     requestBody,
     invalidPlans,
-    foreignNamespaceId,
     linearPluginId,
     diffsPluginId,
     pluginPolicy,
@@ -565,48 +562,6 @@ export async function verifyInlineProvisioningRecovery(
     namespace.id,
     "in-memory admission must stop before creating an Agent",
   );
-
-  // A managed ServiceAccount PAT source is admitted only for the exact account in the route
-  // Namespace that the caller may read. Every refusal comes before the durable-state step,
-  // which an accepted plan reaches (503 here).
-  assert(fixture.platformState, "Bootstrap must create the platform state.");
-  const account = await fixture.platformState.transact((unit) =>
-    unit.serviceAccounts.createServiceAccount({
-      id: `sa_${randomUUID()}`,
-      namespaceId: namespace.id,
-      name: `provisioning-account-${randomUUID().slice(0, 8)}`,
-    }),
-  );
-  const managedSource = { kind: "service_account", namespaceId: namespace.id, id: account.id };
-  const provisionWithAccount = (source: typeof managedSource) =>
-    provision(
-      requestBody({
-        harnessAuth: { method: "codex_pat", source },
-      }),
-    );
-  fixture.state.restrictions.push({
-    id: "deny-provisioning-account-read",
-    namespaceId: namespace.id,
-    resourceKind: "service_account",
-    resourceId: account.id,
-    action: "read",
-    effect: "deny",
-  });
-  const unreadableAccount = await provisionWithAccount(managedSource);
-  fixture.state.restrictions.pop();
-  assertApiError(unreadableAccount, 403, "FORBIDDEN");
-  // Another Namespace is a rule about the request, named before any lookup (finding 2536); a
-  // missing account in the route Namespace stays a 404.
-  const foreignAccount = await provisionWithAccount({
-    ...managedSource,
-    namespaceId: foreignNamespaceId,
-  });
-  assertApiError(foreignAccount, 400, "INVALID_REQUEST", "another Namespace");
-  assert.equal(foreignAccount.body.error.message, SERVICE_ACCOUNT_CROSS_NAMESPACE);
-  const missingAccount = await provisionWithAccount({ ...managedSource, id: `sa_${randomUUID()}` });
-  assertApiError(missingAccount, 404, "NOT_FOUND", "a missing account");
-  assertNeedsDurableStorage(await provisionWithAccount(managedSource));
-
   const rawBody = JSON.stringify(
     requestBody({
       configuration: { values: { payload: "x".repeat(448 * 1024) } },

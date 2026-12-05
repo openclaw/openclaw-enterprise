@@ -48,7 +48,9 @@ const agentCreateExample = `  cat > agent.json <<'JSON'
 JSON
   occ agent create --file agent.json
 
-  Add harnessAuth to select model authentication. See
+  This creates a draft. To use a model Source, set harnessAuth to
+  {"method":"credential_source","sourceId":"<source-id>"} and include
+  {"sourceId":"<source-id>"} in credentialSources. See
   https://docs-enterprise.openclaw.org/reference/agents/`
 
 const credentialSourceCreateExample = `  (

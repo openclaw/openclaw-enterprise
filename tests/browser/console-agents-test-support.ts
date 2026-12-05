@@ -22,6 +22,18 @@ import { isRecord, nativeValues, pathRequests } from "./console-agents-browser-h
 import type { GitHubRepositoryRegistration } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
+
+export function createModelConsoleAppFixture(
+  t: TestContext,
+  options: Record<string, unknown> = {},
+) {
+  return createConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    modelSources: true,
+    ...(options.sandboxDriver === undefined && { dedicatedModelDelivery: () => "direct" }),
+    ...options,
+  });
+}
 type OriginFixture = Pick<Fixture, "origin">;
 type Requests = Parameters<typeof pathRequests>[0];
 
@@ -152,19 +164,17 @@ export async function routeInstallationWithoutProvisioning(
   capabilities?: Record<string, unknown>,
 ) {
   await page.route(`${fixture.origin}/installation`, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: {
-          id: "ins_00000000-0000-4000-8000-000000000001",
-          name: "Console test installation",
-          createdAt: new Date().toISOString(),
-          ...(capabilities === undefined ? {} : { capabilities }),
-        },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000000001" },
-      }),
-    });
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body: unknown = await response.json();
+    assert.ok(isRecord(body) && isRecord(body.data));
+    const actual = isRecord(body.data.capabilities) ? body.data.capabilities : {};
+    const { agentProvisioning: _agentProvisioning, ...withoutProvisioning } = actual;
+    body.data.capabilities = capabilities ?? withoutProvisioning;
+    await route.fulfill({ response, json: body });
   });
 }
 

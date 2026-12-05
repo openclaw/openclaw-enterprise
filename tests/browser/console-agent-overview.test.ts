@@ -1824,13 +1824,13 @@ test("Recovery offers no Credentials link for operator-managed harness credentia
 });
 
 // Open Credentials leads to the authentication source editor, an Agent update. Each Agent update
-// also checks operate on the Harness authentication Secret, so an Agent editor without it found
+// also checks operate on the Harness authentication Source, so an Agent editor without it found
 // every Credentials editor disabled (finding 2441). Recovery offers the link only when the
 // permission answer allows the update and its source grants.
 test("Recovery offers Open Credentials only when an Agent update would pass its source checks", async (t) => {
   const { fixture, namespace } = await readyNamespace(t, "Credentials recovery", runtimeLogs());
   const agent = await fixture.createAgent(namespace.id, "Credentials Recovery", nativeValues("v1"));
-  assert.equal(record(agent.harnessAuth).method, "api_key");
+  assert.equal(record(agent.harnessAuth).method, "credential_source");
   const failed = await fixture.deployAgent(namespace.id, agent.id);
   const member = await fixture.createNamespaceMember("credentials-recovery", namespace.id, [
     ...AGENT_READ,
@@ -1859,10 +1859,10 @@ test("Recovery offers Open Credentials only when an Agent update would pass its 
   await waitForIdleFetches(page);
   assert.equal(await recovery.getByRole("link", { name: "Open Credentials" }).count(), 0);
 
-  // With operate on the Harness authentication Secret the same member gets the link.
+  // With operate on the Harness authentication Source the same member gets the link.
   const role = fixture.policy.roles.find((role) => role.id === "role-credentials-recovery");
   assert.ok(role);
-  role.permissions.push({ action: "operate", resourceKind: "secret" });
+  role.permissions.push({ action: "operate", resourceKind: "credential_source" });
   await page.reload();
   await recovery.getByRole("link", { name: "Open Credentials", exact: true }).waitFor();
 });
@@ -1891,7 +1891,7 @@ function watchAgentPermissions(
 
 // Recovery opens the Configuration draft. Saving it needs Configuration
 // update and Source operate on each Source the Configuration binds, not an Agent update or the
-// Harness authentication Secret it checks, so recovery follows the Configuration's own answer
+// Harness authentication Source it checks, so recovery follows the Configuration's own answer
 // (finding 2450). Its label says "Open draft" only when that editor is read-only.
 test("Recovery offers Open Configuration draft when the caller may edit the Configuration", async (t) => {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
@@ -1905,7 +1905,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
     "Configuration Recovery",
     nativeValues("v1"),
   );
-  assert.equal(record(agent.harnessAuth).method, "api_key");
+  assert.equal(record(agent.harnessAuth).method, "credential_source");
   const failed = await fixture.deployAgent(namespace.id, agent.id);
   // The failed version predates the Source-bound draft. This fixture's selected IAM Driver does
   // not delegate Source access to Agent principals; recovery concerns the current draft's reader.
@@ -1925,7 +1925,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   );
   assert.equal(changed.status, 200);
   // Configuration read and update, and operate on the one Source the Configuration binds, so a
-  // Configuration save would pass; an Agent update would fail on the Harness API key Secret.
+  // Configuration save would pass; an Agent update would fail on the Harness Credential Source.
   const member = await fixture.createNamespaceMember("configuration-recovery", namespace.id, [
     ...AGENT_READ,
     ["read_logs", "agent"],
@@ -2024,7 +2024,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   // Configuration reads it too, and without deploy recovery offers nothing there.
   role.permissions = [
     ...without("update", "configuration"),
-    { action: "operate", resourceKind: "secret" },
+    { action: "operate", resourceKind: "credential_source" },
   ];
   fixture.policy.bindings.push(sourceBinding);
   answer = await shown();
@@ -2525,13 +2525,21 @@ test("Recovery stops offering a failed version's Logs once this page saw log tex
 test("A replaced current version still says who can check the logs once Logs is denied", async (t) => {
   const logs = runtimeLogs();
   const { fixture, namespace } = await readyNamespace(t, "Replaced denied", logs);
-  const model = await fixture.createSecret(namespace.id, "Replaced model key", "hidden-model");
+  const model = await fixture.createStaticSource(
+    namespace.id,
+    "Replaced model credential",
+    "synthetic-model",
+  );
   // Dedicated deploys stop the previous version's workload before the new one starts.
   const agent = await fixture.createAgent(
     namespace.id,
     "Replaced denied",
     nativeValues("v1", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: { method: "api_key", source: model.ref } },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: model.id },
+      credentialSources: [{ sourceId: model.id }],
+    },
   );
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const revision = await fixture.deployAgent(namespace.id, agent.id);
@@ -5687,7 +5695,11 @@ for (const viewport of [
     );
     assert.deepEqual(steps, [
       ["done", "Done: ", `Saved · Configuration ${agent.configurationId} · generation 1`],
-      ["done", "Done: ", "Saved · API key · Secret configured"],
+      [
+        "done",
+        "Done: ",
+        `Saved · Credential Source · ${agent.harnessAuth?.method === "credential_source" ? agent.harnessAuth.sourceId : ""}`,
+      ],
       ["pending", "Not done: ", "Use the Installation default at deployment."],
     ]);
 

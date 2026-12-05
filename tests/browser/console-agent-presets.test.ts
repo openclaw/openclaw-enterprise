@@ -87,7 +87,6 @@ import {
   nonAuthWriteRequests,
   pathRequests,
   revokeMemberGrant,
-  secretPostRequests,
   settlePageRequests,
   waitForEnabled,
   waitForInputValue,
@@ -1783,7 +1782,10 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
     }
   }
   assert.doesNotMatch(JSON.stringify(imageRequests), /at-browser-plugin|account-plugin-test/);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
   assert.equal(
@@ -2676,15 +2678,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   );
   // Another create takes the name after the preflight, so the Configuration is saved first.
   await page.getByLabel("Agent name", { exact: true }).fill("Racing Agent");
-  await raceAgentName(
-    page,
-    {
-      origin: fixture.origin,
-      createAgent: (_namespaceId: string, name: string) => createDuplicate(name),
-    },
-    namespace.id,
-    "Racing Agent",
-  );
+  await raceAgentName(page, fixture, namespace.id, "Racing Agent");
   const conflict = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/namespaces/${namespace.id}/agents`) &&
@@ -2909,7 +2903,6 @@ test("standard Codex Preset selects API key enrollment in Create and persists on
     method: "api_key",
   });
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   assert.equal(
     JSON.stringify(requests.filter((request) => request.path !== sourcePath)).includes(key),
     false,
@@ -3372,7 +3365,6 @@ test("Preset launch reuses a model Credential Source in the Agent draft", async 
 
   assert.deepEqual(created.harnessAuth, harnessAuth);
   assert.deepEqual(created.credentialSources, [{ sourceId: source.id }]);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   assert.equal(pathRequests(requests, "POST", sources).length, 0);
   assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
   const saved = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${created.id}`);
@@ -3555,7 +3547,6 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
     sourceId: replacement.id,
   });
   assert.deepEqual(saved.data.credentialSources, [{ sourceId: replacement.id }]);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   assert.equal(pathRequests(requests, "POST", `${root}/iam/access-bindings`).length, 0);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
   assert.equal(
@@ -3752,7 +3743,6 @@ for (const collection of ["credential-sources", "configurations"] as const) {
     );
     assert.equal(agentPostRequests(requests, namespace.id).length, 0);
     assert.equal(accessBindingPostRequests(requests, namespace.id).length, 0);
-    assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   });
 }
 
@@ -3784,7 +3774,6 @@ test("Create locks an uncertain Source enrollment instead of submitting it twice
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
 });
 
 test("SWE Preset selects PAT enrollment in the normal Create form", async (t) => {
@@ -3853,7 +3842,10 @@ test("SWE Preset selects PAT enrollment in the normal Create form", async (t) =>
     createAgentThroughForm(page, fixture, namespace.id),
   ]);
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    1,
+  );
   const agentWrites = agentPostRequests(requests, namespace.id);
   assert.equal(agentWrites.length, 1);
   const body = agentWrites[0]?.body;
@@ -3971,7 +3963,6 @@ test("Create Agent reuses its PAT Source and resumes plugin prefetch after an Ag
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     1,
   );
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   assert.deepEqual(created.harnessAuth, { method: "credential_source", sourceId: modelSource.id });
   assert.deepEqual(created.credentialSources, [{ sourceId: modelSource.id }]);
   assert.equal(agentPostRequests(requests, namespace.id).length, 2);

@@ -725,7 +725,16 @@ export async function createConsoleAppFixture(t, options = {}) {
 
   async function bootstrap(name = "Console test Installation") {
     const result = await request("POST", "/installation/bootstrap", { body: { name } });
-    return fixtureResponse(result, 201, InstallationResponse, "bootstrap Installation").data;
+    const installation = fixtureResponse(
+      result,
+      201,
+      InstallationResponse,
+      "bootstrap Installation",
+    ).data;
+    if (options.modelSources && secretDriver) {
+      await ensureTokenService();
+    }
+    return installation;
   }
 
   const {
@@ -849,6 +858,17 @@ export async function createConsoleAppFixture(t, options = {}) {
 
   /** @type {ReturnType<typeof installDeviceTokenService> | undefined} */
   let tokenService;
+  async function ensureTokenService() {
+    assert.ok(controller && secretDriver);
+    tokenService ??= installDeviceTokenService(
+      controller,
+      platformState,
+      secretDriver,
+      "console-tokens",
+    );
+    await tokenService;
+  }
+
   const { deployAgent, activateRevision, seedActiveAgentRevision } = createConsoleFixtureRevisions(
     request,
     fixtureResponse,
@@ -865,14 +885,7 @@ export async function createConsoleAppFixture(t, options = {}) {
    * @param {"openai" | "codex-pat"} [providerPreset]
    */
   async function createStaticSource(namespaceId, name, value, providerPreset) {
-    assert.ok(controller && secretDriver);
-    tokenService ??= installDeviceTokenService(
-      controller,
-      platformState,
-      secretDriver,
-      "console-tokens",
-    );
-    await tokenService;
+    await ensureTokenService();
     const response = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
       body: {
         name,

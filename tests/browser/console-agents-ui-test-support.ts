@@ -7,16 +7,6 @@ import { settledFetches, waitForIdleFetches } from "./console-fetch-accounting.t
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
-export async function openCreateSecretDialog(
-  scope: Page | Locator,
-  label: string,
-  options: { query?: string } = {},
-) {
-  const field = scope.getByLabel(label, { exact: true });
-  await field.fill(options.query ?? "Create a new Secret");
-  await scope.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-}
-
 // Stage a write-only value for the regular Create Agent Source enrollment flow. The Source is
 // not created until Create submits its preflight and enrollment requests.
 export async function enterModelCredential(page: Page, value: string) {

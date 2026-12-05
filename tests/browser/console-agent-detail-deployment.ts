@@ -839,7 +839,7 @@ test("Configuration save names the field that holds an inline model credential w
   await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
   assert.equal((await rejected).status(), 400);
   const feedback = page.getByText(
-    "Configuration field /models/providers/openai/apiKey holds a credential value inline, where a reference is required. Store the key as a Secret and select it as the Agent's model credential instead.",
+    "Configuration field /models/providers/openai/apiKey holds a credential value inline, where a reference is required. Save the key as a Credential Source and select it for the Agent's model.",
   );
   await feedback.waitFor();
   // Only the editor holds the key; the explanation never repeats it.
@@ -3285,7 +3285,7 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
   );
 });
 
-test("Agent draft browses the curated catalog without a saved Secret", async (t) => {
+test("Agent draft browses the curated catalog without a saved credential", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const driver = new CodexPluginDriver({ catalogSource: "openai-curated" });
@@ -3360,12 +3360,12 @@ test("Dedicated OpenClaw credentials and plugins do not offer Codex-only control
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "credentials");
   await login(page, fixture, url);
-  await page.getByLabel("API key Secret", { exact: true }).waitFor();
+  await page.getByLabel("Model credential", { exact: true }).waitFor();
   assert.equal(
     await page.getByLabel("Authentication source").locator('option[value="codex_pat"]').count(),
     0,
   );
-  await waitForEnabled(page.getByLabel("API key Secret", { exact: true }));
+  await waitForEnabled(page.getByLabel("Model credential", { exact: true }));
 
   // A credentialless Codex catalog does not make an OpenClaw harness compatible with its plugins.
   const capabilities = page.waitForResponse(

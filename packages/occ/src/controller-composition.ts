@@ -75,7 +75,6 @@ import type {
   PresetDraftDefinition,
   BackendDefinition,
   ResourceKind,
-  SandboxDriver,
   SecretBindings,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";

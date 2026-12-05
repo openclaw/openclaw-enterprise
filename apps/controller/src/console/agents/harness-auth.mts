@@ -346,6 +346,7 @@ export function createHarnessAuthFields(
     method.value = draft.method;
   }
   let disabled = false;
+  let disabledReason: HTMLElement | null = null;
   const section = element("fieldset", { className: "harness-auth-fields" });
   const canEnroll = () => {
     const openClawModeOffered =
@@ -499,7 +500,7 @@ export function createHarnessAuthFields(
           ).purpose
         : initialPurpose;
     sourcePicker.setActive(picksSource && (directApiKey || directPat || sourceCompatible), purpose);
-    sourcePicker.setDisabled(disabled || placementUnavailable);
+    sourcePicker.setDisabled(disabled || placementUnavailable, disabled ? disabledReason : null);
     sourcePicker.refreshEnrollment();
     accountField.hidden = method.value !== "service_account";
     if (usesOAuth) {
@@ -528,11 +529,13 @@ export function createHarnessAuthFields(
     // A disabled method with a shown reason remains keyboard-reachable.
     setDisabled(value: boolean, reason: HTMLElement | null = null) {
       disabled = value;
+      disabledReason = value ? reason : null;
       setUnavailable(method, value, reason);
       sourcePicker.setDisabled(
         value ||
           placementUnavailable ||
           !["api_key", "codex_pat", "credential_source"].includes(method.value),
+        disabledReason,
       );
       sourcePicker.refreshEnrollment();
       oauthLogin.setDisabled(value || delivery !== "proxy");

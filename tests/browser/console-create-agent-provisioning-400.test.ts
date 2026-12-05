@@ -255,7 +255,9 @@ async function modelSourceFixture(
     computeDriver.ensureNamespace = drivers.computeDriver.ensureNamespace;
   }
   const placements = new Map<string, string>();
-  computeDriver.resolveSandboxNamespace = async (namespace) => {
+  const resolveSandboxNamespace: NonNullable<typeof computeDriver.resolveSandboxNamespace> = async (
+    namespace,
+  ) => {
     let name = placements.get(namespace.id);
     if (name === undefined) {
       name = core.addNamespace(namespace.id);
@@ -263,8 +265,9 @@ async function modelSourceFixture(
     }
     return { ...namespace, name };
   };
+  computeDriver.resolveSandboxNamespace = resolveSandboxNamespace;
   computeDriver.resolveSandboxNamespaceContext = async (namespace, signal) => ({
-    namespace: await computeDriver.resolveSandboxNamespace(namespace),
+    namespace: await resolveSandboxNamespace(namespace),
     kubernetes: openShellNamespaceObjects(),
     signal,
   });

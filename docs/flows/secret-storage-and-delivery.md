@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-04
-last_updated_session: authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f
+updated: 2026-12-05
+last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -13,9 +13,9 @@ variable. OCC records the Source ID. At deployment the Worker reads the value
 from the selected TokenService. Compute gives only that revision's Gateway
 a copy. In embedded OpenClaw, the Harness and its tools share that Gateway.
 
-Some direct [Harness authentication](native-service-account-credential-delivery.md)
-paths still use a Namespace Secret. Steps 1 and 2 describe that separate store.
-Step 3 starts the Gateway flow.
+[Harness authentication](native-service-account-credential-delivery.md)
+also uses Credential Sources. Steps 1 and 2 describe the independent
+Namespace Secret API. Step 3 starts the Gateway flow.
 
 ## Entry Points
 
@@ -229,29 +229,23 @@ project namespace Secrets, so controller compromise remains outside workload iso
 `packages/occ/src/secret-operations.ts:updateSecret`
 
 [updateSecret](../../packages/occ/src/secret-operations.ts) serializes writes.
-Kubernetes checks ownership and the resource version. Updating a value keeps
-the same reference and leaves bindings, revisions and running Pods unchanged.
+Kubernetes checks ownership and the resource version. A Namespace Secret
+update preserves its metadata and has no effect on a Source.
 
-For coordinated channel replacement, stop the Agent before updating credentials
-individually. If an update fails, repair it before deploying. For Gateway bindings
-and embedded model Sources, update the Source and redeploy each consumer. A Pod
-restart within a running revision reuses the staged copy.
+For a direct model or Gateway binding, update the Source and redeploy each
+consumer. Restarting a Pod reuses its revision's copy. When rotating related
+Channel credentials, stop the Agent before changing them. If one update fails,
+repair it before deploying. Verify the new credentials before routine revocation.
+Removing `operate` blocks new admission. It cannot erase a copy already delivered.
 
-If the model uses a Namespace Secret, update it and deploy each consuming Agent.
-`KubernetesComputeDriver.deliverHarnessAuth` stages the current value for the new
-revision before the Harness starts. After activation, verify a model request before
-revoking the old key at its issuer. Pod restarts reuse the existing projection.
-Revoking `operate` blocks new OCC admission. Existing Pods retain their credential.
-
-[deleteSecret](../../packages/occ/src/secret-operations.ts) refuses Secrets referenced by
-Agent drafts, selected revisions, or pending work. The `409` response and
-`readSecret` show up to 50 references, ordered by kind and ID. OCC names references the
-caller can read and counts the rest.
+[deleteSecret](../../packages/occ/src/secret-operations.ts) refuses a Namespace
+Secret with an outstanding stored reference. Its consumer list does not
+describe Credential Source bindings.
 
 The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID and
 current resource version. OCC removes the PostgreSQL record after the Driver confirms
 absence. If a finalizer delays deletion, OCC returns `503` and keeps the record.
-The Driver refuses updates and new projections while deletion is pending. Retry after the finalizer clears. OCC also retains the record if ownership changes.
+The Driver refuses to use or update an object while deletion is pending. Retry after the finalizer clears. OCC also retains the record if ownership changes.
 
 Replacing the Gateway leaves the original Source with its owner. To revoke its use immediately,
 stop the workloads or revoke the credential at its issuer.
@@ -261,7 +255,7 @@ stop the workloads or revoke the credential at its issuer.
 - Read public Secret metadata without requesting or dumping values. Inspect safe
   ownership/UID metadata separately as an authorized operator; do not print
   `Secret.data`, complete process environments, or credential-bearing requests.
-- A stored Secret with no ready gateway is valid. Update success does not imply
+- Registering or updating a Source does not confirm
   delivery. Compare Agent revision/Pod identities and use noncredential sentinel values
   for restart assertions.
 - On local failure, resolve any reported lock before rerunning with the same
@@ -293,6 +287,7 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-05 05:42: Separate standalone Secret storage from model and Gateway delivery. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 22:23: Check revisions after key replacement. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-12-04 20:15: Clarify Source access checks and use the standard flow diagram format. (authoring-run/36e000e5-1966-495f-a3be-15cba105f312 - d9aaaeb458a49fe50e54e15e8fd75aed34300c8f)
 - 2026-12-04 20:15: Distinguish the Embedded Source from the direct Dedicated Secret during recovery. (authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b - 7a146e82a0fc6acd8e4d2602f0b78de52558654a)

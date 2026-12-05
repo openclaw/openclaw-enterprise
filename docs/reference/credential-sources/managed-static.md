@@ -99,7 +99,14 @@ revoke access,
 
 Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
 
-`secret` is write-only and accepts one nonempty credential. Its field name does not grant destination authority. A static Source authorizes a model destination through either `config.provider_preset` or an associated Static Template; without either, the Source cannot authorize a model destination. The response contains sanitized Source metadata. OCC does not store a Namespace Secret reference or return the credential.
+Supply one nonempty credential in `secret`. OCC returns Source metadata and
+creates no Namespace Secret. For managed Credential Proxy delivery, a provider
+preset or an approved Static Template defines the model requests. The value
+alone authorizes no destination.
+
+[Direct startup](../harness-execution.md#harness-authentication) can use a plain
+static Source. It requires development mode because Agent tools can read the
+key. Check the model endpoint before deployment.
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 

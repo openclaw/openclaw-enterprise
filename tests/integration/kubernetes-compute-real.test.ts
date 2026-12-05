@@ -102,7 +102,7 @@ type ResourceByKind = {
 };
 type ResourcesByKind = { pods: Pod; deployments: Deployment };
 type AgentWithCredentials = AgentResponse["data"] & {
-  modelRef: SecretResponse["data"]["ref"] | CredentialSourceResponse["data"]["ref"];
+  modelRef: CredentialSourceResponse["data"]["ref"];
   modelDigest: string;
   gatewaySource?: CredentialSourceResponse["data"];
   gatewaySourceValue?: string;
@@ -734,17 +734,11 @@ test(
       const agentRuntime = executionMode === "embedded" ? "openclaw" : "codex";
       const name = `${label} fixture model key`;
       const value = `fixture-only-${randomUUID()}`;
-      const credential =
-        executionMode === "embedded"
-          ? await request<CredentialSourceResponse>(
-              "POST",
-              `/namespaces/${namespaceId}/credential-sources`,
-              { name, type: "static", secret: value },
-            )
-          : await request<SecretResponse>("POST", `/namespaces/${namespaceId}/secrets`, {
-              name,
-              value,
-            });
+      const credential = await request<CredentialSourceResponse>(
+        "POST",
+        `/namespaces/${namespaceId}/credential-sources`,
+        { name, type: "static", secret: value },
+      );
       assert.equal(credential.status, 201, JSON.stringify(credential.error));
       assert.ok(credential.data);
       const modelRef = credential.data.ref;
@@ -820,7 +814,7 @@ test(
               workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
             }),
         executionMode,
-        ...topologyModelBindings(modelRef),
+        ...topologyModelBindings(modelRef.id),
       });
       assert.equal(created.status, 201, JSON.stringify(created.error));
       assert.ok(created.data);

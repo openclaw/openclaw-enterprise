@@ -707,7 +707,6 @@ cases.revisionTest(
       runtime,
       transport,
       namespaceId,
-      namespace,
       placeholder,
       stagedWrites,
       enroll,
@@ -847,7 +846,6 @@ cases.revisionTest(
       runtime,
       transport,
       namespaceId,
-      namespace,
       placeholder,
       stagedWrites,
       enroll,
@@ -905,7 +903,7 @@ async function gatewaySourceCandidate(
   fixture: RevisionFixture,
   scenario: Awaited<ReturnType<typeof gatewaySourceWorkerFixture>>,
 ) {
-  const { controller, core, namespaceId, namespace, transport } = scenario;
+  const { controller, core, namespaceId } = scenario;
   const source = await scenario.enroll();
   const custodyKey = [...core.secrets.keys()].find((key) => !scenario.beforeEnrollment.has(key));
   assert.ok(custodyKey);
@@ -1119,7 +1117,6 @@ test(
     const {
       compute,
       controller,
-      core,
       transport,
       configurationDriver,
       configuration,
@@ -3421,7 +3418,7 @@ cases.revisionTest(
   "Deploy rechecks the saved proxy Source grant and withdrawal needs no Stop without channels",
   async (fixture, context) => {
     const scenario = await gatewaySourceWorkerFixture(fixture, context, { channelRuntime: true });
-    const { compute, controller, core, transport, namespace, namespaceId, enroll } = scenario;
+    const { compute, controller, transport, namespace, namespaceId, enroll } = scenario;
     const egress = Reflect.get(compute, "channelEgress") as KubernetesChannelEgress;
     context.mock.method(egress, "available", async () => true);
     // The Installation accepts this endpoint. With no enabled channels, Compute never stages it.

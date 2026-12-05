@@ -31,7 +31,7 @@ import {
   login,
   nativeValues,
   newPage,
-  secretPostRequests,
+  pathRequests,
   settledView,
   statusTone,
   waitForEnabled,
@@ -262,7 +262,10 @@ test("a provisioning Namespace saves an Agent draft from a seeded runtime-auth P
   const { data } = body;
   assert.ok(data !== null && typeof data === "object" && "harnessAuth" in data);
   assert.deepEqual(data.harnessAuth, { method: "runtime" });
-  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
 });
 
 test("a Namespace that takes no new Agent disables Create Agent with its reason", async (t) => {

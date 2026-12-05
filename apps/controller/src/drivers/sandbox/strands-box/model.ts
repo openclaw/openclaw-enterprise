@@ -634,7 +634,9 @@ export function stockModelDelivery(
   if (launcher === undefined) {
     if (
       revision.executionAdmission.mode === "standalone" ||
-      revision.credentialDeployment !== undefined
+      revision.credentialDeployment !== undefined ||
+      revision.harnessAuth.method !== "credential_source" ||
+      revision.harnessAuth.startup?.delivery !== "direct"
     ) {
       refuse();
     }
