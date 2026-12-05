@@ -77,6 +77,10 @@ import {
   secretMetadata,
 } from "./secret-picker.mjs";
 import { createNetworkProxyFields, type NetworkProxyDraft } from "./network-proxy.mjs";
+import {
+  changeConfigurationBinding,
+  createConfigurationCredentialBindings,
+} from "./configuration-credentials.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
@@ -228,7 +232,6 @@ export interface CreateAgentDraft {
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
   directCredentialSources?: DirectCredentialSourceRowDraft[];
-  stagedChannelSecrets: SecretMetadata[];
   savedSecret: SecretMetadata | undefined;
   savedCredentialSource: RegisteredCredential | undefined;
   savedConfiguration: SavedConfiguration | undefined;
@@ -293,7 +296,7 @@ function agentSaveAccessReason(
     return "You need Secret operate on the selected model Secret.";
   }
   if (matches("Secret", "operate")) {
-    // Stored Configuration bindings can require Secret operate without naming a Secret.
+    // A direct Harness Secret denial can omit its identifier.
     return "You need Secret operate on a Secret this request uses.";
   }
   if (source?.kind === "service_account" && matches("ServiceAccount", "read", source.id)) {
@@ -1051,7 +1054,7 @@ function renderAgentForm(
   })();
   if (invalidField) {
     throw new Error(
-      `Rendered Preset contains invalid Agent fields or Secret bindings: ${invalidField}. Check the variables you entered, or ask a Preset editor to fix the template.`,
+      `Rendered Preset contains invalid Agent fields or credential bindings: ${invalidField}. Check the variables you entered, or ask a Preset editor to fix the template.`,
     );
   }
   const auth = responseFields(agent.harnessAuth);
@@ -2409,13 +2412,6 @@ function renderAgentForm(
       : null;
   let pending = false;
   let channelEnrollmentPending = false;
-  context.holdWhileWriting({
-    writing: () => channelEnrollmentPending,
-    // The open Channel editor already reports that credential creation is in progress.
-    held: () => undefined,
-  });
-  // Create's own request. `pending` also covers the recovery controls' requests, which must not
-  // mark Create busy (finding 1961).
   let createPending = false;
   let outcomeUnknown = false;
   let rejectedAgentAttempt:
@@ -2425,7 +2421,6 @@ function renderAgentForm(
   let savedSecret = draft.savedSecret;
   let savedConfiguration = draft.savedConfiguration;
   let savedAgent: SavedAgent | undefined;
-  let stagedChannelSecrets = draft.stagedChannelSecrets ?? [];
   const feedback = element("p", { className: "error", role: "alert" });
   const savedStatus = element("p", { className: "hint", role: "status" });
   // Create's refusals show in the danger status block (UX plan C1). The line above keeps its
@@ -2735,6 +2730,26 @@ function renderAgentForm(
     )).section,
   );
   const pluginsPanel = element("div", {}, pluginFields.section);
+  const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
+    bindings: () => configurationSecretBindings,
+    excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
+    disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
+    onChange(key, binding) {
+      configurationSecretBindings = changeConfigurationBinding(
+        configurationSecretBindings,
+        key,
+        binding,
+      );
+      edited = true;
+      configurationError.clear();
+    },
+    onStateChange: () => updateControls(),
+  });
+  context.holdWhileWriting({
+    writing: () => channelEnrollmentPending || gatewayCredentialBindings.pending(),
+    // The open credential editor already reports that creation is in progress.
+    held: () => undefined,
+  });
   const configurationPanel = element(
     "div",
     {},
@@ -2744,6 +2759,7 @@ function renderAgentForm(
       "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
       configurationError.node,
     ),
+    gatewayCredentialBindings.section,
     reset,
   );
   const workspacePanel = element("div", {}, workspaceSection);
@@ -2899,7 +2915,6 @@ function renderAgentForm(
     pendingModelSelections,
     configurationSecretBindings,
     stagedNativeSlackBindings,
-    stagedChannelSecrets,
     modelCredentialSource,
     modelCredentialSecret,
     oauthLogin: oauthLogin.capture(),
@@ -3019,34 +3034,6 @@ function renderAgentForm(
       );
     });
   }
-  async function grantConfigurationSecretAccess(
-    agent: Pick<Agent, "servicePrincipalId">,
-    secrets: SecretMetadata[],
-    configuration: SavedConfiguration,
-  ) {
-    const bindings = Object.values(configuration.secretBindings ?? {});
-    const seen = new Set();
-    for (const secret of secrets) {
-      if (
-        secret.namespaceId !== namespaceId ||
-        seen.has(secret.id) ||
-        !bindings.some(
-          (binding) =>
-            binding?.source?.kind === "secret" &&
-            binding.source.namespaceId === namespaceId &&
-            binding.source.id === secret.id &&
-            binding.delivery?.type === "env",
-        )
-      ) {
-        continue;
-      }
-      seen.add(secret.id);
-      if (!context.isCurrent()) {
-        throw new Error("This view has changed. Reopen Agent creation before binding Secrets.");
-      }
-      await ensureCredentialOperateBinding(context, agent, secret);
-    }
-  }
   function renderChannelEditor() {
     const values = parseObject(configuration);
     if (values === undefined) {
@@ -3125,8 +3112,6 @@ function renderAgentForm(
         creating: true,
         isCurrent: context.isCurrent,
         onExpired: context.onExpired,
-        secretsCreateAllowed: context.secretsCreateAllowed,
-        secretsOperateDenied,
       },
       copy: {
         editableDescription:
@@ -3155,7 +3140,6 @@ function renderAgentForm(
         setModelFieldValue(configuration, JSON.stringify(updatedValues, null, 2));
         if (options.secretBindings !== undefined) {
           updateConfigurationBindings(options.secretBindings);
-          stagedChannelSecrets = [...stagedChannelSecrets, ...(options.changedSecrets ?? [])];
         }
         configurationError.clear();
       },
@@ -3182,7 +3166,7 @@ function renderAgentForm(
     const excludeKeys = slack.support(values).supported
       ? SLACK_SECRET_BINDINGS.map(({ key }) => key)
       : [];
-    const bindingKeys = slackCredentialBindingKeys(values, configurationSecretBindings).filter(
+    const bindingKeys = slackCredentialBindingKeys(values).filter(
       (key) => !excludeKeys.includes(key),
     );
     const bindingFieldsKey = JSON.stringify([bindingKeys, Boolean(savedConfiguration)]);
@@ -3209,13 +3193,9 @@ function renderAgentForm(
                 configurationSecretBindings[key] ?? null,
               );
             }
-            const next = { ...configurationSecretBindings };
-            if (binding) {
-              next[key] = binding;
-            } else {
-              delete next[key];
-            }
-            updateConfigurationBindings(next);
+            updateConfigurationBindings(
+              changeConfigurationBinding(configurationSecretBindings, key, binding),
+            );
             configurationError.clear();
             updateControls();
           },
@@ -3472,6 +3452,7 @@ function renderAgentForm(
       }
       node.disabled = planLocked;
     }
+    gatewayCredentialBindings.refresh();
     // Unsaved Agent fields remain editable after a known rejection; reuse the saved Configuration.
     for (const node of [
       configuration,
@@ -3877,6 +3858,7 @@ function renderAgentForm(
           !repositories.isSettled() ||
           repositories.blocksCreate())) ||
       pending ||
+      !gatewayCredentialBindings.valid() ||
       outcomeUnknown ||
       !capabilitiesSettled() ||
       permissionsReading ||
@@ -4479,6 +4461,7 @@ function renderAgentForm(
     if (
       modelCredentialPicker.pendingStatus() ||
       pending ||
+      !gatewayCredentialBindings.valid() ||
       outcomeUnknown ||
       provisioningAttempt ||
       credentialGrantRefused ||
@@ -4937,12 +4920,7 @@ function renderAgentForm(
       const directSourceGrants: CredentialReference[] = (credentialSources ?? [])
         .filter((entry) => entry.environment !== undefined)
         .map((entry) => ({ kind: "credential_source", namespaceId, id: entry.sourceId }));
-      const needsCredentialAccess =
-        modelGrant ||
-        directSourceGrants.length > 0 ||
-        Object.values(savedConfiguration.secretBindings ?? {}).some(
-          (binding) => binding?.source?.kind === "secret",
-        );
+      const needsCredentialAccess = modelGrant || directSourceGrants.length > 0;
       // A member's deploy writes these grants (RFC-0026), so only an administrator grants here.
       if (needsCredentialAccess && context.installationAdmin !== false) {
         // IAM binds a credential to a principal, not to an Agent ID. Confirm the principal on
@@ -4977,7 +4955,6 @@ function renderAgentForm(
         for (const directGrant of directSourceGrants) {
           await ensureCredentialOperateBinding(context, grantAgent, directGrant);
         }
-        await grantConfigurationSecretAccess(grantAgent, stagedChannelSecrets, savedConfiguration);
       }
       if (context.isCurrent()) {
         context.navigate(`agents/${savedAgent.id}?revision=draft`);

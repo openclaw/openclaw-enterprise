@@ -60,7 +60,6 @@ import {
   type TokenServiceDriver,
   type GitHubAppInstallationCredentialSource,
   type StaticKeyTemplateValues,
-  type SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { validExecutionMode } from "./agent-provisioning.ts";
@@ -114,7 +113,6 @@ import {
   type createConfigurationOperations,
 } from "./configuration-operations.ts";
 import { credentialSourceRef, isManagedTokenServiceSource } from "./credential-source-metadata.ts";
-import { secretOperation } from "./secret-operations.ts";
 import type {
   createDeploymentChannelChecks,
   PreparedDeploymentChannels,
@@ -264,7 +262,6 @@ export interface DeploymentAdmissionDependencies {
     AgentCredentialAccess,
     "grantDeployedAgentSources" | "admitCredentialSources"
   >;
-  readonly secretDriver: () => SecretDriver;
   readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly validateComputeConfiguration: (values: Readonly<OpenClawConfigurationDocument>) => void;
   readonly timestamp: () => string;
@@ -1026,47 +1023,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     metadataBindings: Configuration["secretBindings"],
   ) {
     const secretBindings = storedSecretBindings(metadataBindings);
-    const bound = await dependencies.configuration.authorizeBindings(
+    const gatewayTokenServiceInstanceId = await dependencies.configuration.authorizeBindings(
       state,
       principalId,
       agent.namespaceId,
       secretBindings,
     );
-    if (bound.gatewayTokenServiceInstanceId !== undefined) {
-      dependencies.requireGatewaySourceDelivery(bound.gatewayTokenServiceInstanceId, compute);
-    }
-    const sources = bound.secrets;
-    const secretDriver = sources.length === 0 ? undefined : dependencies.secretDriver();
-    for (const secret of sources) {
-      await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", {
-        kind: "secret",
-        id: secret.id,
-        namespaceId: agent.namespaceId,
-      });
-      const resolved = await secretOperation(() => secretDriver!.resolve(secret));
-      if (
-        Object.keys(secret.backendRef).some(
-          (key) =>
-            resolved[key as keyof typeof resolved] !==
-            secret.backendRef[key as keyof typeof secret.backendRef],
-        )
-      ) {
-        throw new DependencyUnavailableError("The Secret backend identity changed.");
-      }
+    if (gatewayTokenServiceInstanceId !== undefined) {
+      dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
     }
     const gatewaySources = new Map(
-      Object.values(secretBindings)
-        .map(({ source }) => source)
-        .filter((source) => source.kind === "credential_source")
-        .map((source) => [source.id, source] as const),
+      Object.values(secretBindings).map(({ source }) => [source.id, source] as const),
     );
     for (const source of gatewaySources.values()) {
       await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", source);
     }
     return {
       secretBindings,
-      secretDriver,
-      gatewayTokenServiceInstanceId: bound.gatewayTokenServiceInstanceId,
+      gatewayTokenServiceInstanceId,
     };
   }
 
@@ -1633,14 +1607,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         modelTemplate,
       );
       const credentialSources = admittedSources.snapshots;
-      const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =
-        await admitConfigurationSecrets(
-          state,
-          principalId,
-          lockedAgent,
-          compute,
-          metadata.secretBindings,
-        );
+      const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(
+        state,
+        principalId,
+        lockedAgent,
+        compute,
+        metadata.secretBindings,
+      );
       const admittedConfiguration = agentRuntimeConfiguration(
         configuration.values,
         revisionHarness,
@@ -1994,7 +1967,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         },
         ...(sandbox === undefined ? {} : { sandboxDriverId: sandbox.id }),
         ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
-        ...(secretDriver === undefined ? {} : { secretDriverId: secretDriver.id }),
         ...(Object.keys(secretBindings).length === 0 ? {} : { secretBindings }),
         ...(gatewayTokenServiceInstanceId === undefined ? {} : { gatewayTokenServiceInstanceId }),
         ...(pluginState === undefined ? {} : { plugins: pluginState }),

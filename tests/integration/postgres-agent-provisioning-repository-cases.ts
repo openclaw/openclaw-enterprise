@@ -87,7 +87,7 @@ function provisioningRepositoryPolicy(
   );
 }
 
-// A fresh Namespace with its provisioning Secrets, and a fixture that exercises real repository
+// A fresh Namespace with its Harness key, and a fixture that exercises real repository
 // policy for `project` (approved for `profiles`; with `installationAccess`, also installation-wide
 // access) and Kubernetes topology admission (`topologyId`, with the Sandbox Driver in `options`,
 // if any) without contacting either external system.
@@ -169,7 +169,7 @@ async function workerFailure(
 
 export function registerRepositoryCases() {
   test(
-    "provisioning worker creates Configuration and Agent from existing Secrets, then hands off one revision",
+    "provisioning worker creates the Configuration and Agent, then hands off one revision",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const { namespace, repoDriver, computeDriver, secretDriver, fixture, secrets } =

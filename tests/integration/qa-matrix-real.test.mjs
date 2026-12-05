@@ -568,10 +568,10 @@ test(
                     "console-secrets",
                     async (agent, step) => {
                       await step(
-                        "console Secret lifecycle, Agent references and Namespace deletion blockers",
+                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
-                          await browser.verifySecrets(agent);
+                          await browser.verifyCredentialSource(agent);
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
                       );

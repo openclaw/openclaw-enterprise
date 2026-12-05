@@ -83,7 +83,7 @@ Check Namespace Agent `create` or hosted Credential Source `operate`. Submission
 Model Secrets use the shared [Secret picker](agent-editing.md#4-render-draft-revision-or-channels).
 On first opening, `renderCreateAgent` reads `GET /namespaces/:namespaceId/permissions/secrets`,
 which reports readable Secrets denied `operate` to callers with Namespace read and Agent
-`create`. Agent and Configuration creation refuse them. Fields and **Use existing Secret**
+`create`. Agent creation refuses denied direct Harness Secrets. Fields and **Use existing Secret**
 disable them with reasons; **Use Preset** refuses them. Permission rereads, refused creates,
 and inline Secret creation refresh the answer. A failed read retains the last answer, or
 marks none if no answer exists.
@@ -193,14 +193,11 @@ Source enrollment and OAuth remain available.
 `secretBindings`, plugins, and planned `harnessAuth` (method only before enrollment; omitted
 for ChatGPT sign-in). OCC authorizes Agent create, rejects cross-Namespace bindings, and
 checks Configuration size, content, Driver admission, plugins, topology, and name conflicts
-(`409`). Unbound channels return `400`. Validation writes nothing; actual writes check Secret
-existence and `operate`. A timeout retains entries; retry **Create Agent**.
+(`409`). Unbound channels return `400`. Validation writes nothing; saves check credential
+existence and exact `operate`. A timeout retains entries; retry **Create Agent**.
 `list.mts:channelBindingRefusal` shows channel refusals only under Configuration JSON.
 
-Slack requires ready static app and bot Sources. `createSlackCredentialBindingFields`
-derives additional native names from unsaved Configuration and stages bindings before
-validation. Console submits values and canonical bindings together. Directory/approver
-discovery uses the bot `sourceId`; saves and lookups check exact Source `operate`.
+Slack derives native credential names through `createSlackCredentialBindingFields`; directory lookup uses the bot `sourceId`. The Configuration editor stages non-Slack static Gateway Source bindings by explicit environment name. Console submits canonical `secretBindings` with values; admission checks exact Source `operate` and delivery support.
 
 Console posts `{kind: "agent", values, secretBindings}` to `.../configurations`,
 confirms the response, then submits its ID, repository intent, plugins,
@@ -232,11 +229,10 @@ principal against Agent POST on creation, and uses the fresh principal on retry.
 model Secret or Source, it creates or reuses an exact `operate` AccessBinding. Deployment
 checks effective access; a deny Restriction can still block use.
 
-`create.mts:grantConfigurationSecretAccess` grants only staged channel Secrets matching
-final same-Namespace `env` bindings. [Transactional native IAM can grant at deployment](../namespace-iam-policy.md#6-default-users-owners-and-deploy-time-grants)
-if the caller has `operate`. Failure retains the Agent. **Retry credential access**
-repeats verification when offered. With unreadable capabilities, a `403` hides retry
-and directs deployment from the Agent page.
+Configuration bindings use Sources only. Configuration save checks exact Source `operate`;
+the Console does not grant Configuration credential access. [Transactional native IAM delegates at deployment](../namespace-iam-policy.md#6-default-users-owners-and-deploy-time-grants)
+when the caller can operate the Source. A failed direct Harness grant retains the Agent;
+**Retry credential access** repeats verification when offered.
 
 After a refused Installation read, **Your access** shows whether Agent `create`
 is allowed, refused, or unchecked. When allowed,
@@ -286,6 +282,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-04 16:47: Trace Configuration Source selection and preserve guided Preset provisioning. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 16:47: Explain Embedded model Source selection and keep guided Preset eligibility. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)
 - 2026-12-03 12:46: Trace catalog refusal and reload. (authoring-run/acadd204-2bb5-4e95-b510-6a14e3d7fbac - 0f7b19331790b5e487fb1b1917283b555a5603f1)

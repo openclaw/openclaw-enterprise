@@ -19,11 +19,6 @@ Compute rejects a resolved value above 65,536 bytes or a combined staged value s
 
 A replacement Pod for a running revision reuses that revision's staged Secret. A new managed revision reads the current Source into a separate Secret. An unlaunched retry replaces values and versions together. Compute checks current authorization immediately before each Gateway launch operation.
 
-For Configuration bindings that still use a Namespace Secret, placement depends on the Gateway:
-
-- A Dedicated Gateway references the original Secret in its Namespace.
-- An Embedded Gateway runs in the Harness namespace. Compute copies the bound value into the revision Secret there.
-
 On stop, retirement, or abandonment, Compute waits for the revision's Gateway Pods to stop, then deletes its staged Secret. Failed deletion can leave a copy until cleanup succeeds. Cleanup does not delete owner material or another revision's Secret. Withdrawal cannot erase an existing process environment; see [Source withdrawal](../../credential-sources/withdrawal.md).
 
 ## OpenShell operator access

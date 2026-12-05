@@ -63,8 +63,8 @@ as the reason Dedicated OpenClaw is disabled.
 7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
-8. Select **Create Agent** to submit Configuration, Secret references,
-   Agent inputs, repositories, and workspace files for supported Dedicated provisioning.
+8. Select **Create Agent** to submit Configuration Source bindings, Agent inputs, any direct
+   Harness Secret reference, repositories, and workspace files for supported Dedicated provisioning.
    A field to correct selects its tab.
    Create opens the first revision's **Deployment** tab for progress and recovery as soon as
    it can read the deployment. If Create sees job success first, it opens **Configuration**.
@@ -105,7 +105,8 @@ TokenService. You need `create` to enroll it and `operate` to bind it. Reads ret
 A Dedicated Preset can supply the model Source for guided provisioning, including
 through a Preset variable. Selecting a Source under **Model credential** or adding
 a [direct API credential](../../guides/console/channels-and-credentials.md#direct-api-credentials)
-saves a draft for separate deployment.
+saves a draft for separate deployment. See also
+[Gateway bindings](../../guides/console/channels-and-credentials.md#gateway-configuration-credential-bindings).
 
 For Secret-backed authentication, each Secret menu disables a readable Secret if the caller
 lacks Secret `operate`. A new Secret has no `operate` grant, so a Preset's **Create new Secret**
