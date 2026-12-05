@@ -148,6 +148,22 @@ function validateLaneEvidence(
         );
       } else {
         const cases: readonly unknown[] = tests;
+        // Only a skipped file-named case can carry this display label. It cannot pass.
+        if (
+          observed.status === "passed" &&
+          cases.some((row) => isRecord(row) && row.nameWasAbsolutePath === true)
+        ) {
+          issues.push(
+            issue(
+              "invalid-test-evidence",
+              `lane ${laneName} reported a passing file with a skip or TODO`,
+              {
+                lane: laneName,
+                file: expectedFile.path,
+              },
+            ),
+          );
+        }
         validateExpectedTests(expectedFile.path, expectedFile.expectedTests, cases, issues);
       }
       if (

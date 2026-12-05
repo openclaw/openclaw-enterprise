@@ -13,15 +13,21 @@ import {
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { readAggregateReceipt } from "./ci-runner-aggregate-evidence.ts";
 
 interface RunnerSummary {
   scope: string;
+  status: string;
   testName?: string;
   counts: { passed: number; failed: number; skipped: number; todo: number; total: number };
   files: {
     path: string;
     nodeExitCode: number | null;
-    tests: { name: string; status: string }[];
+    tests: {
+      name: string;
+      status: string;
+      error?: { location?: { file: string; line: number; column: number } };
+    }[];
     cleanup: { status: string };
   }[];
   issues: {
@@ -112,8 +118,7 @@ test("focused runs retain case enforcement and cleanup but cannot complete a ful
     assert.equal(await readFile(join(root, `state/${lane}.jsonl`), "utf8"), `${selectedPath}\n`);
     // Even a one-file lane cannot turn explicitly focused proof into full qualification.
     const aggregated = runRunnerSync(aggregateArgs(root, lane));
-    assert.equal(aggregated.status, 1, aggregated.stderr);
-    const evidence: Pick<RunnerSummary, "issues"> = JSON.parse(aggregated.stdout);
+    const evidence = readAggregateReceipt(aggregated, 1);
     assert.ok(evidence.issues.some(({ code }) => code === "focused-lane-evidence"));
     if (lane === "baseline") {
       assert.ok(evidence.issues.some(({ code }) => code === "missing-lane-evidence"));
@@ -122,42 +127,43 @@ test("focused runs retain case enforcement and cleanup but cannot complete a ful
   // The literal name must reach the actual Node child. The other required
   // case must not execute, but the result remains focused evidence.
   const testName = "required case";
-  const singleManifest = (name: string) =>
-    writeRunnerManifest(root, {
+  const checkSelectedName = async (name: string, resultName: string) => {
+    await writeRunnerManifest(root, {
       lanes: {
         single: {
           files: [{ path: selectedPath, expectedTests: [name, "unselected required case"] }],
         },
       },
     });
-  await singleManifest(testName);
-  await writeFile(
-    join(root, selectedPath),
-    [
-      'import test from "node:test";',
-      'test("required case", () => {});',
-      'test("unselected required case", () => { throw new Error("unselected case executed"); });',
-    ].join("\n"),
-  );
+    await writeFile(
+      join(root, selectedPath),
+      `import test from "node:test";
+      test(${JSON.stringify(name)}, () => {});
+      test("unselected required case", () => { throw new Error("unselected case executed"); });\n`,
+    );
+    // A leading switch-like name needs the equals form; the throwing sibling
+    // proves that exactly the selected literal reaches the child.
+    const selector = name.startsWith("--") ? [`--test-name=${name}`] : ["--test-name", name];
+    const { result, summary: evidence } = await runCaseLane(root, "single", resultName, [
+      ...fileSelector,
+      ...selector,
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(evidence.scope, "focused");
+    assert.equal(evidence.testName, name);
+    assert.deepEqual(evidence.counts, { passed: 1, failed: 0, skipped: 0, todo: 0, total: 1 });
+    assert.deepEqual(
+      evidence.files[0]?.tests.map(({ name }) => name),
+      [name],
+    );
+    assert.equal(evidence.files[0]?.cleanup.status, "passed");
+  };
+
   // This aggregate control needs the canonical single-lane filename again.
   await unlink(join(root, "results/single.json"));
-  const { result: filtered, summary: focused } = await runCaseLane(root, "single", "single", [
-    ...fileSelector,
-    "--test-name",
-    testName,
-  ]);
-  assert.equal(filtered.status, 0, filtered.stderr);
-  assert.equal(focused.scope, "focused");
-  assert.equal(focused.testName, testName);
-  assert.deepEqual(focused.counts, { passed: 1, failed: 0, skipped: 0, todo: 0, total: 1 });
-  assert.deepEqual(
-    focused.files[0]?.tests.map(({ name }) => name),
-    [testName],
-  );
-  assert.equal(focused.files[0]?.cleanup.status, "passed");
+  await checkSelectedName(testName, "single");
   const filteredAggregate = runRunnerSync(aggregateArgs(root, "single"));
-  assert.equal(filteredAggregate.status, 1, filteredAggregate.stderr);
-  const filteredEvidence: Pick<RunnerSummary, "issues"> = JSON.parse(filteredAggregate.stdout);
+  const filteredEvidence = readAggregateReceipt(filteredAggregate, 1);
   assert.ok(filteredEvidence.issues.some(({ code }) => code === "focused-lane-evidence"));
 
   // Node can also match trimmed ancestry. Reject every extra or differently
@@ -253,31 +259,7 @@ test("focused runs retain case enforcement and cleanup but cannot complete a ful
   // the manifest and reported name must both match exactly.
   const literalNames = ["--dry-run=preserves state", "literal [case].* /i", "é".repeat(128)];
   for (const [index, name] of literalNames.entries()) {
-    await singleManifest(name);
-    await writeFile(
-      join(root, selectedPath),
-      `import test from "node:test";
-      test(${JSON.stringify(name)}, () => {});
-      test("unselected required case", () => { throw new Error("unselected case executed"); });\n`,
-    );
-    // A leading switch-like name needs the equals form; the throwing sibling
-    // proves that exactly the selected literal reaches the child.
-    const selector = name.startsWith("--") ? [`--test-name=${name}`] : ["--test-name", name];
-    const { result, summary: evidence } = await runCaseLane(
-      root,
-      "single",
-      `literal-name-${index}`,
-      [...fileSelector, ...selector],
-    );
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(evidence.scope, "focused");
-    assert.equal(evidence.testName, name);
-    assert.deepEqual(evidence.counts, { passed: 1, failed: 0, skipped: 0, todo: 0, total: 1 });
-    assert.deepEqual(
-      evidence.files[0]?.tests.map(({ name }) => name),
-      [name],
-    );
-    assert.equal(evidence.files[0]?.cleanup.status, "passed");
+    await checkSelectedName(name, `literal-name-${index}`);
   }
 
   // Restore the file-only lanes for their unchanged missing-case contract.
@@ -393,6 +375,7 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
       'import test, { describe } from "node:test";',
       'test("ordinary pass", () => assert.equal(1, 1));',
       'test("expected but skipped", { skip: "not allowed for expected" }, () => {});',
+      'test("expected but skipped", () => {});',
       'test("unexpected skipped case", { skip: "missing prerequisite" }, () => {});',
       'test("todo case", { todo: "missing prerequisite" }, () => {});',
       // A skipped suite reports no test event for the cases it never registered.
@@ -426,17 +409,21 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
     [
       ["ordinary pass", "passed"],
       ["expected but skipped", "skipped"],
+      ["expected but skipped", "passed"],
       ["unexpected skipped case", "skipped"],
       ["todo case", "todo"],
     ],
   );
-  const suiteSkip = summary.issues.find((entry) => entry.name === "skipped suite");
-  assert.ok(suiteSkip?.source);
-  assert.equal(suiteSkip.file, path);
-  assert.equal(suiteSkip.source.file, suiteSkip.file);
-  assert.ok(Number.isSafeInteger(suiteSkip.source.line) && suiteSkip.source.line > 0);
-  assert.ok(Number.isSafeInteger(suiteSkip.source.column) && suiteSkip.source.column > 0);
-  assert.equal(suiteSkip.source.nesting, 0);
+  function assertSuiteSource(issue: RunnerSummary["issues"][number] | undefined) {
+    assert.ok(issue?.source);
+    assert.equal(issue.file, path);
+    const { file, line, column, nesting } = issue.source;
+    assert.equal(file, path);
+    assert.ok(Number.isSafeInteger(line) && line > 0);
+    assert.ok(Number.isSafeInteger(column) && column > 0);
+    assert.equal(nesting, 0);
+  }
+  assertSuiteSource(summary.issues.find((entry) => entry.name === "skipped suite"));
   // Every issue is named in the job log, which keeps every attempt.
   for (const line of [
     `run-tests: issue missing-expected-test ${path}: expected test did not run: missing named case`,
@@ -447,6 +434,103 @@ test("run fails missing expected tests, skipped expected tests, skips, todos, an
     `run-tests: issue unexpected-skip ${path}: selected suite did not run its tests: skipped suite`,
   ]) {
     assert.ok(selected.stderr.split("\n").includes(line), line);
+  }
+
+  // Match Node's file argument even if the temporary directory is a symlink.
+  const pass = { path, expectedTests: [path] };
+  for (const [kind, declaration] of [
+    [
+      "suite",
+      `describe(name, { skip: "missing [suite].*" }, () => {
+        test("hidden case", () => { throw new Error("skipped suite child ran"); });
+      });`,
+    ],
+    ["skip", 'test(name, { skip: "missing [case].*" }, () => {});'],
+    ["todo", 'test(name, { todo: "pending [case].*" });'],
+    ["throwing-todo", 'test(name, { todo: true }, () => { throw new Error("pending"); });'],
+    ["relative-skip", `test.skip(${JSON.stringify(path)}, () => {});`],
+  ] as const) {
+    const fixture = await createRunnerFixture(t);
+    await writeCleanupFixture(fixture);
+    await writeRunnerManifest(fixture, { lanes: { [lane]: { files: [pass] } } });
+    const source = `import test, { describe } from "node:test";
+      const name = ${JSON.stringify(join(fixture, path))};
+      test(${JSON.stringify(path)}, () => {});
+      ${declaration}\n`;
+    await writeFile(join(fixture, path), source);
+    const { result, summary: evidence } = await runCaseLane(fixture, lane, kind);
+    assert.equal(result.status, 1, result.stderr);
+    let logText = result.stderr;
+    if (kind === "throwing-todo") {
+      // A thrown error has a separate diagnostics artifact. Only its locator is absolute.
+      const diagnostic = join(fixture, "state", `${lane}.jsonl.diagnostics.json`);
+      const locator = `are in ${diagnostic} (artifact diagnostics-`;
+      assert.ok(logText.includes(locator));
+      await access(diagnostic);
+      const location = evidence.files[0]?.tests[1]?.error?.location;
+      assert.equal(location?.file, path);
+      assert.ok(location.line > 0 && location.column > 0);
+      logText = logText.replace(locator, "");
+    }
+    assert.ok(!logText.includes(fixture), `${kind}: issue log exposed the fixture root`);
+    assert.equal(evidence.scope, "full");
+    assert.equal(evidence.status, "failed");
+    const files = evidence.files.map((file) => [file.path, file.nodeExitCode, file.cleanup.status]);
+    assert.deepEqual(files, [[path, 0, "passed"]]);
+
+    assert.ok(evidence.files[0] && !Object.hasOwn(evidence.files[0], "fileFailure"));
+    const pending = kind === "todo" || kind === "throwing-todo";
+    const disposition = pending ? "todo" : "skipped";
+    const expectedIssues = [["unexpected-skip", path, path, disposition]];
+    if (kind === "relative-skip") {
+      expectedIssues.unshift(["expected-test-not-passed", path, path, "skipped"]);
+    }
+    assert.deepEqual(
+      evidence.issues.map(({ code, file, name, status }) => [code, file, name, status]),
+      expectedIssues,
+    );
+    const rows = [[path, "passed"]];
+    if (kind === "suite") {
+      assertSuiteSource(evidence.issues[0]);
+    } else {
+      const skip = evidence.issues.find(({ code }) => code === "unexpected-skip");
+      assert.equal(skip?.source, undefined);
+      rows.push([path, disposition]);
+    }
+    const tests = evidence.files[0]?.tests;
+    assert.ok(tests);
+    const cases = tests.map(({ name, status }) => [name, status]);
+    assert.deepEqual(cases, rows);
+    assert.ok(!JSON.stringify(tests).includes(fixture), `${kind}: tests exposed the fixture root`);
+    const skipped = Number(kind === "skip" || kind === "relative-skip");
+    const todo = Number(pending);
+    assert.deepEqual(evidence.counts, { passed: 1, failed: 0, skipped, todo, total: rows.length });
+    const issueLog = `run-tests: issue unexpected-skip ${path}: `;
+    const log = result.stderr.split("\n").find((line) => line.startsWith(issueLog));
+    assert.ok(log?.endsWith(`: ${path}`), `missing ${kind} issue for ${path}`);
+
+    if (kind !== "suite") {
+      // Force aggregate to revalidate the recorded cases, even with contradictory success.
+      for (const status of ["failed", "passed"]) {
+        await writeJson(join(fixture, "results", `${lane}.json`), {
+          ...evidence,
+          status: "passed",
+          exitCode: 0,
+          files: evidence.files.map((file) => ({ ...file, status })),
+        });
+        const aggregate = readAggregateReceipt(runRunnerSync(aggregateArgs(fixture, lane)), 1);
+        const expected = status === "failed" ? ["lane-file-failed"] : [];
+        if (kind === "relative-skip") {
+          expected.push("expected-test-not-passed");
+        } else if (status === "passed") {
+          expected.push("invalid-test-evidence");
+        }
+        assert.deepEqual(
+          aggregate.issues.map(({ code }) => code),
+          expected,
+        );
+      }
+    }
   }
 
   // Filesystem traversal follows the symlink before '..'; lexical normalization
