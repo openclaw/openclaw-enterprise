@@ -3,6 +3,7 @@ package occdev
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,13 +42,20 @@ func TestDevelopmentGatewayProbeLabelsCarryComputeNetworkProfile(t *testing.T) {
 
 func TestDevelopmentNetworkPolicyRequiresProbeCompletion(t *testing.T) {
 	const echoReceipt = `for receipt do :; done; printf '%s\n' "$receipt"`
-	const failFirst = `
-if test ! -e "$OCC_TEST_PROBE_FAILURE"; then
-  : > "$OCC_TEST_PROBE_FAILURE"
-  printf '%s\n' synthetic-raw-output
+	failDenyProbe := func(failOn int) string {
+		return fmt.Sprintf(`
+count=0
+if test -f "$OCC_TEST_DENY_PROBE_COUNT"; then
+  read -r count < "$OCC_TEST_DENY_PROBE_COUNT"
+fi
+count=$((count + 1))
+echo "$count" > "$OCC_TEST_DENY_PROBE_COUNT"
+if test "$count" -eq %d; then
+  echo synthetic-raw-output
   exit 1
 fi
-` + echoReceipt
+`, failOn) + echoReceipt
+	}
 
 	for _, scenario := range []struct {
 		name        string
@@ -60,10 +68,10 @@ fi
 		wantExecs   int
 	}{
 		{
-			name:      "three complete rounds after a failed check",
-			wrongPeer: failFirst,
-			timeout:   4 * time.Second,
-			wantExecs: 14,
+			name:      "one complete round then a failed check and three fresh rounds",
+			wrongPeer: failDenyProbe(2),
+			timeout:   4500 * time.Millisecond,
+			wantExecs: 4 + 2 + 3*4,
 		},
 		{
 			name:        "zero exit without remote completion",
@@ -75,8 +83,17 @@ fi
 			wantExecs:   8,
 		},
 		{
+			name:        "zero exit with a mismatched receipt",
+			wrongPeer:   "echo synthetic-raw-output",
+			timeout:     3500 * time.Millisecond,
+			wantCause:   context.DeadlineExceeded,
+			wantStage:   "network-verification",
+			wantMessage: "missing or invalid completion receipt for the deny probe in Pod occ-netcheck-other-",
+			wantExecs:   8,
+		},
+		{
 			name:        "failed check followed by one complete round and deadline",
-			wrongPeer:   failFirst,
+			wrongPeer:   failDenyProbe(1),
 			timeout:     1500 * time.Millisecond,
 			wantCause:   context.DeadlineExceeded,
 			wantStage:   "network-verification",
@@ -103,7 +120,7 @@ fi
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			state := kubernetesOnlyOpenShellState(t)
-			t.Setenv("OCC_TEST_PROBE_FAILURE", filepath.Join(t.TempDir(), "failed"))
+			t.Setenv("OCC_TEST_DENY_PROBE_COUNT", filepath.Join(t.TempDir(), "deny-count"))
 			// Keep the startup verifier, poll cadence, and cleanup. Control only
 			// kubectl's results and the time between checks.
 			commands := fakeProfileCommands(t, map[string]string{"kubectl": `
