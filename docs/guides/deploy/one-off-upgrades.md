@@ -158,10 +158,11 @@ scripts/upgrade-channel-egress prepare \
   --out-dir "$ATTEMPT_DIRECTORY/candidate"
 ```
 
-This command changes no cluster resources. It updates channel fields,
-converts equivalent flat Gateway settings,
-asserts that normalized unrelated settings are unchanged, and preserves the
-original files. Review `$ATTEMPT_DIRECTORY/candidate/values.yaml` and
+This command preserves the original files and changes no cluster resources.
+It updates the channel fields, converts equivalent flat Gateway settings,
+and omits `images.gateway` and `images.agent` from candidate Helm values.
+It preserves the Installation images and checks the other protected settings.
+Review `$ATTEMPT_DIRECTORY/candidate/values.yaml` and
 `$ATTEMPT_DIRECTORY/candidate/installation.yaml` in a private editor.
 For an immutable Installation Secret,
 prepare an owned replacement using the
