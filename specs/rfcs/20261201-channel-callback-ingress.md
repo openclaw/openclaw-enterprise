@@ -145,9 +145,14 @@ claims its configured base path and every path under it, and authenticates with
 the hook token. Compute therefore refuses a Configuration with enabled native
 hooks whose base path is a declared callback path or a parent of it.
 
-The Driver's settings apply at each deployment. With Gateway managed mode off,
-a native administrator can edit the Gateway's writable configuration after
-deployment, as for Slack access settings. This RFC does not prevent that edit.
+A later edit must not change that ownership. Compute therefore deploys a
+provider with a declared callback only when
+[Gateway managed mode](../../docs/reference/agents/gateway-managed-mode.md) is
+on. In that mode the Gateway's configuration writer refuses edits, so the
+deployed settings stay as the Driver and Compute checked them. Deployment
+admission refuses the revision when managed mode is off. Managed mode does not
+protect the configuration file against a direct write under the Gateway's
+identity.
 
 The planned [access design](../../docs/design/access.md) lets the Ingress
 Gateway forward only requests that the OpenClaw Access Gateway admitted. That
@@ -183,7 +188,8 @@ No changes.
   Existing Drivers need no change.
 - **Kubernetes Compute required behavior:** for every installed Channel Driver
   that declares a callback, publish and remove the route, deploy the returned
-  configuration, and refuse an overlapping native hook path.
+  configuration, and refuse an overlapping native hook path and a revision
+  with Gateway managed mode off.
 - **Kubernetes Compute configuration:** no changes in this RFC. The `channels`
   hostname comes from the Gateway routing domains RFC.
 
@@ -207,7 +213,8 @@ adds no listener, Helm values, or Compute setting.
   Teams-only, and combined Agents on a real cluster.
 - **AC-4 — Configuration:** The deployed revision has the Driver's callback
   settings. A Configuration that the Driver refuses, or one with an overlapping
-  native hook path, is refused at save and at deployment. Verify through the
+  native hook path, is refused at save and at deployment. A revision with
+  Gateway managed mode off is refused at deployment. Verify through the
   Configuration API and Kubernetes Compute integration tests.
 - **AC-5 — Lifecycle:** Disabling the provider, stopping, or deleting the Agent
   removes the route. Verify with the real Compute worker on a cluster.
