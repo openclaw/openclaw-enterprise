@@ -661,8 +661,8 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
   }
 
-  // Describe only the saved binding. Catalog requests authorize the caller and
-  // Agent before reading custody.
+  // Codex plugin use depends on the saved login even when browsing the curated
+  // catalog needs no credential. Discovery authorizes its own credential reads.
   function savedHostedCredential(source: StoredCredentialSource | undefined) {
     if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
       return undefined;
@@ -693,9 +693,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       async ({ state, agent, driver, harness }) => {
         const binding = harnessAuthBinding(agent.harnessAuth);
         const hostedCredential =
-          harness.id === "codex" &&
-          driver.discoveryCredential !== "none" &&
-          binding?.method === "credential_source"
+          harness.id === "codex" && binding?.method === "credential_source"
             ? savedHostedCredential(
                 await state.credentialSources.findCredentialSource(namespaceId, binding.sourceId),
               )

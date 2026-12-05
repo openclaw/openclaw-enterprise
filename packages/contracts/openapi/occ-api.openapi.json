@@ -34892,7 +34892,7 @@
                           "type": "boolean"
                         },
                         "modelDelivery": {
-                          "description": "Current placement hints for an Agent editor. Each Source operation and deployment still requires authorization.",
+                          "description": "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
                           "properties": {
                             "dedicatedModelDelivery": {
                               "anyOf": [

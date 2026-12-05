@@ -1453,6 +1453,23 @@ test("import refuses non-array destination inventories before adopting a populat
   const destination = await created(fixture, "/namespaces", { name: "existing-destination" });
   await markReady(fixture, destination.id);
   const base = `/namespaces/${destination.id}`;
+  const legacy = await created(fixture, `${base}/secrets`, { name: "existing", value: "x" });
+  await assert.rejects(
+    importTenants(
+      fixture.api,
+      bundle,
+      { "team-a": { "model-key": "synthetic-value" } },
+      {
+        state: { ids: {}, deployed: [] },
+        save: () => assert.fail("must refuse before adopting the destination"),
+        deploy: false,
+        names: { "team-a": string(destination.name) },
+      },
+    ),
+    /still has Namespace Secrets/u,
+  );
+  await fixture.api.expect("DELETE", `${base}/secrets/${legacy.id}`, undefined, [204]);
+
   const configuration = await created(fixture, `${base}/configurations`, {
     kind: "agent",
     values: { model: "destination-model" },

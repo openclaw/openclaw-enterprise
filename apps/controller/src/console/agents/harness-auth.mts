@@ -119,6 +119,9 @@ export function modelCredentialPolicy(
 export const CODEX_SOURCE_DESTINATION_HINT =
   "An OpenAI Source requires the OpenAI Responses destination. The Console cannot check Codex's effective destination before saving; deployment checks it. If the Installation default differs, set Harness destination to an override with Provider base URL https://api.openai.com/v1 and Provider protocol Responses.";
 
+export const STARTUP_MODEL_DESTINATION_HINT =
+  "Startup model credentials use the Installation-configured provider destination. Model provider overrides are unavailable.";
+
 export const EMBEDDED_SOURCE_HINT =
   "Embedded OpenClaw is a testing mode. The Gateway and its tools can read and use the model key directly. Updating the Credential Source requires a managed redeploy.";
 
@@ -277,6 +280,7 @@ export function createHarnessAuthFields(
   const providerId = modelSourceProvider(options.configuration, harnessId, options.executionMode);
   const embedded = harnessId === "openclaw" && options.executionMode === "embedded";
   const delivery = options.capabilities?.dedicatedModelDelivery;
+  const startupDelivery = delivery === "direct" || delivery === "interceptor";
   const placementUnavailable =
     (delivery === "direct" && options.capabilities?.development !== true) ||
     (embedded &&
@@ -425,13 +429,14 @@ export function createHarnessAuthFields(
   });
   oauthLogin.setOffered(deviceLoginOffered(options.capabilities));
   const currentSourceHint = element("p", { className: "hint" });
-  const codexSourceHint = element(
-    "p",
-    { className: "hint" },
-    providerId === "codex"
-      ? `${CODEX_SOURCE_DESTINATION_HINT} Codex PAT and built-in ChatGPT OAuth Sources have fixed destinations. When the Console can read the Source, it selects Use Installation default and disables model provider overrides. Deployment checks compatibility.`
-      : CODEX_SOURCE_DESTINATION_HINT,
-  );
+  let codexDestinationHint = CODEX_SOURCE_DESTINATION_HINT;
+  if (startupDelivery) {
+    codexDestinationHint = STARTUP_MODEL_DESTINATION_HINT;
+  } else if (providerId === "codex") {
+    codexDestinationHint +=
+      " Codex PAT and built-in ChatGPT OAuth Sources have fixed destinations. When the Console can read the Source, it selects Use Installation default and disables model provider overrides. Deployment checks compatibility.";
+  }
+  const codexSourceHint = element("p", { className: "hint" }, codexDestinationHint);
   const accountField = element(
     "p",
     { className: "hint" },
@@ -483,12 +488,19 @@ export function createHarnessAuthFields(
         ? "Select a ready static Credential Source. Saving checks exact Source operate permission; deployment checks the configured placement and delivery requirements."
         : "Select a saved Credential Source, or create one in Credentials if you have access. Saving checks exact Source operate permission; deployment checks delivery.";
     } else if (binding?.method === "credential_source") {
-      currentSourceHint.textContent = sourceCompatible
-        ? "The Agent's current credential source is preserved until you select and save another authentication source. If this Agent has an active revision, complete Stop before deploying the replacement."
-        : "The Agent's current credential source is preserved. Source replacement is unavailable for the configured model provider or destination.";
+      if (!sourceCompatible) {
+        currentSourceHint.textContent =
+          "The Agent's current credential source is preserved. Source replacement is unavailable for the configured model provider or destination.";
+      } else {
+        const replacement = startupDelivery
+          ? "Deploy a new version to apply the replacement."
+          : "If this Agent has an active revision, complete Stop before deploying the replacement.";
+        currentSourceHint.textContent = `The Agent's current credential source is preserved until you select and save another authentication source. ${replacement}`;
+      }
     } else {
-      currentSourceHint.textContent =
-        "If this Agent has an active revision, complete Stop before deploying this managed Source.";
+      currentSourceHint.textContent = startupDelivery
+        ? "Save this Credential Source and deploy a new version to apply it."
+        : "If this Agent has an active revision, complete Stop before deploying this managed Source.";
     }
     codexSourceHint.hidden = method.value !== "credential_source" || harnessId !== "codex";
     const purpose =

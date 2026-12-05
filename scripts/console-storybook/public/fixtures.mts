@@ -1074,13 +1074,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             sandboxPolicyRead: allowed,
             readLogs: allowed,
           };
-          const editor =
+          const mayInspectDelivery =
             typeof summary === "object" &&
             summary !== null &&
-            "update" in summary &&
-            summary.update === true;
+            (("update" in summary && summary.update === true) ||
+              ("deploy" in summary && summary.deploy === true));
           const modelDelivery =
-            editor &&
+            mayInspectDelivery &&
             (capabilities?.dedicatedModelDelivery || capabilities?.openclaw?.embeddedModelSources)
               ? {
                   ...(capabilities.development ? { development: true } : {}),

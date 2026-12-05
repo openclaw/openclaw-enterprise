@@ -187,7 +187,7 @@ export function createInstallationCapabilityQueries(
 
   // An editor needs the same placement decision as Create, without permission to
   // read the Installation or access to unrelated Driver settings.
-  function modelDeliveryForEditor() {
+  function modelDeliveryForAgent() {
     try {
       const { delivery } = readModelCapabilities(dependencies.nativeWorkers, dependencies);
       return delivery.dedicatedModelDelivery || delivery.openclaw.embeddedModelSources
@@ -202,5 +202,5 @@ export function createInstallationCapabilityQueries(
     }
   }
 
-  return { getInstallation, getNamespaceAgentCapabilities, modelDeliveryForEditor };
+  return { getInstallation, getNamespaceAgentCapabilities, modelDeliveryForAgent };
 }

@@ -240,8 +240,8 @@ export class OpenClawController {
     return this.composition.validateBackendConfiguration();
   }
 
-  modelDeliveryForEditor() {
-    return this.composition.installationCapabilityQueries.modelDeliveryForEditor();
+  modelDeliveryForAgent() {
+    return this.composition.installationCapabilityQueries.modelDeliveryForAgent();
   }
 
   async getInstallation(principalId: string): Promise<Readonly<Installation>> {
