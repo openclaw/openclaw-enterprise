@@ -44,8 +44,8 @@ continue to manage their own runtime credentials.
 
 ## Why keep NODE_ENV separate?
 
-Suppose you use Local Setup to test Codex on Kubernetes. You want Codex to
-read a test key. You still need OCC to start as a Kubernetes service.
+Suppose you use Local Setup to test Embedded OpenClaw. You want the Harness
+to read a test key. You still need OCC to start as a Kubernetes service.
 
 - **`NODE_ENV=production`** tells the API and Worker how to start. The OCC Helm
   chart sets this for both Pods, even in [Local Setup](../../docs/guides/quickstart.md).
@@ -72,11 +72,20 @@ That requirement applies in both modes.
 
 ## What changes for operators?
 
-**New installations.** Local Setup writes `true` when it generates a test
-Installation. Tell the operator that tools can read keys. Both
-[custom Helm profiles](../../docs/guides/deploy/installation-profiles.md#choose-a-profile)
-use affected deployments. Their renderer defaults to off. If the operator
-opts in, write the setting before computing the Helm checksum.
+OCC checks which workload receives the model credential and how it gets
+there. A Preset or renderer profile cannot override the Installation setting.
+
+- **Local Setup** writes `occ.development: true` for a new test Installation.
+  Tell the operator that Agent tools can read the key.
+- **Custom installations** default to off. To opt in, set the value before
+  the renderer computes the Helm checksum. For production, use a supported
+  Credential Proxy that keeps the model key out of the Agent's tools.
+
+Both current renderer examples need opt-in for their intended workloads.
+`openclaw` targets Embedded OpenClaw. `codex` targets plain Kubernetes
+Dedicated Codex. We plan to retire both named profiles separately and keep
+the shared renderer. The same rule applies to workloads selected through
+custom inputs or Presets.
 
 ### Upgrade an existing installation
 
@@ -91,7 +100,7 @@ for the **same upgrade** that installs the new controller.
 - Check each revision the upgrade keeps running and each saved draft it
   will deploy. Use the candidate setting. Omission means off.
 - If a placement is blocked or cannot be checked, refuse the upgrade before
-  stopping any Agent. Name the affected Agents and profiles. Resolve missing
+  stopping any Agent. Name the affected Agents and workloads. Resolve missing
   information, move to a supported proxy, stop those Agents or opt in.
 - Switch to the candidate settings only after the old API and Workers stop.
   Keep the original settings with the old image for recovery.
@@ -125,7 +134,7 @@ Callers cannot override it.
   Before prompting, reading a key or writing a credential, First Agent checks
   its selected placement. If it is blocked or unknown, stop and explain why.
 - **Deployment admission.** Check the actual placement again, including
-  guided provisioning. On refusal, name the profile, risk and setting.
+  guided provisioning. On refusal, name the workload, risk and setting.
   Create no revision or deploy work.
 - **Worker.** Check the saved placement against the current Installation
   before stopping a predecessor or fetching a model key. Cover queued
@@ -172,8 +181,9 @@ A preview label alone imposes no restriction.
 ## Acceptance Criteria
 
 - **AC1.** On Helm, try each listed deployment with an authorized user.
-  Verify refusal by default. Opt in, complete a model request and check
-  where the key is available. Revoke exact Source use and verify refusal
+  Verify refusal by default, including when a Preset selects the same
+  workload. Opt in, complete a model request and check where the key is
+  available. Revoke exact Source use and verify refusal
   even with development mode on.
 - **AC2.** Complete First Agent on a new local cluster with Helm's production
   checks intact. With direct delivery disabled, verify no key prompt,
