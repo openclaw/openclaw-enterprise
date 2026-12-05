@@ -984,10 +984,12 @@ async function repositoryPolicyConsole(
     appId = "123",
     issuer,
     live = false,
+    stateOwnedIAM = live,
     modelCredentialSourcePresets,
   }: {
     appId?: string;
     live?: boolean;
+    stateOwnedIAM?: boolean;
     issuer?: ConstructorParameters<typeof OCCTokenServiceDriver>[7];
     modelCredentialSourcePresets?: ReturnType<
       typeof installationControllerOptions
@@ -1118,7 +1120,7 @@ async function repositoryPolicyConsole(
       },
     ],
     agentProvisioning: true,
-    stateOwnedIAM: live,
+    stateOwnedIAM,
     recordOperations: live,
     provisionedPeople: [],
     configurationDriver: createTestConfigurationDriver({
@@ -1865,7 +1867,7 @@ test("Create Agent saves a Source-backed draft when eligible GitHub repositories
 });
 
 test("a Namespace member enrolls a TokenService model credential before saving a deployable draft", async (t) => {
-  const { fixture, namespaceId } = await repositoryPolicyConsole(t);
+  const { fixture, namespaceId } = await repositoryPolicyConsole(t, { stateOwnedIAM: true });
   const member = await fixture.createNamespaceMember("source-member", namespaceId, [
     ...MEMBER_WRITE,
     ["read", "sandbox_policy"],
@@ -1918,17 +1920,6 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   const agent = agentFields(record(await draft.json()).data);
   await page.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
-  // The fixture's IAM facade leaves the exact Agent grant to an administrator.
-  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
-  async function deployDraft() {
-    await waitForEnabled(deploy);
-    const response = responseTo(page, "POST", `${fixture.origin}${agents}/${agent.id}/deploy`);
-    await deploy.click();
-    return response;
-  }
-  const checkpoint = await deployDraft();
-  assert.equal(checkpoint.status(), 403, await checkpoint.text());
-
   assert.equal(enrollments.length, 1);
   const [enrolled] = enrollments;
   assert.ok(enrolled);
@@ -1939,14 +1930,6 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.equal(source.type, "static");
   assert.equal(record(source.config).provider_preset, "openai");
   assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId });
-  assert.equal(
-    record(record(await checkpoint.json()).error).message,
-    agentPrincipalDenied(
-      `Agent ${agent.id}`,
-      `CredentialSource ${sourceId}`,
-      "CredentialSource operate",
-    ),
-  );
   const [validation] = pathRequests(requests, "POST", `${agents}/validate`);
   const [registration] = pathRequests(requests, "POST", sources);
   assert.ok(validation && registration);
@@ -1954,25 +1937,33 @@ test("a Namespace member enrolls a TokenService model credential before saving a
   assert.ok(requests.indexOf(validation) < requests.indexOf(registration));
   assert.equal(pathRequests(requests, "POST", `${agents}/provision`).length, 0);
 
-  const role = await fixture.request("POST", `${namespace}/iam/roles`, {
-    body: {
-      name: "Test Agent model credential access",
-      permissions: [{ action: "operate", resourceKind: "credential_source" }],
-    },
-  });
-  assert.equal(role.status, 201, JSON.stringify(role.body));
-  const grant = await fixture.request("POST", `${namespace}/iam/access-bindings`, {
-    body: {
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: resource(role.data).id,
-      resourceKind: "credential_source",
-      resourceId: sourceId,
-    },
-  });
-  assert.equal(grant.status, 201, JSON.stringify(grant.body));
-  const admitted = await deployDraft();
-  assert.equal(admitted.status(), 202, await admitted.text());
+  const bindingsPath = `${namespace}/iam/access-bindings`;
+  const exactGrant = (binding: unknown) => {
+    const granted = record(binding);
+    return (
+      granted.subjectId === agent.servicePrincipalId &&
+      granted.resourceKind === "credential_source" &&
+      granted.resourceId === sourceId
+    );
+  };
+  const before = await fixture.request("GET", bindingsPath);
+  assert.equal(before.status, 200);
+  assert.ok(Array.isArray(before.data));
+  assert.equal(before.data.some(exactGrant), false);
+
+  // Deployment admission, rather than the Console or another browser IAM mutation,
+  // delegates the caller's exact Source authority to the Agent principal.
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  await waitForEnabled(deploy);
+  const admitted = responseTo(page, "POST", `${fixture.origin}${agents}/${agent.id}/deploy`);
+  await deploy.click();
+  const result = await admitted;
+  assert.equal(result.status(), 202, await result.text());
+  const after = await fixture.request("GET", bindingsPath);
+  assert.equal(after.status, 200);
+  assert.ok(Array.isArray(after.data));
+  assert.equal(after.data.some(exactGrant), true);
+  assert.equal(pathRequests(requests, "POST", bindingsPath).length, 0);
 });
 
 test("Create Agent retains per-repository choices and requires a GitHub App Client before save", async (t) => {

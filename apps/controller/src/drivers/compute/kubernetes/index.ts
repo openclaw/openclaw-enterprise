@@ -1322,6 +1322,23 @@ function retainedBoxDeployment(
     },
   };
 }
+
+// Only managed delivery checks a requested destination against the Source policy.
+// Startup copies use the provider selected by the Installation.
+function allowsModelProviderOverride(
+  harness: RevisionHarnessDescriptor,
+  auth: HarnessAuthSnapshot,
+) {
+  return (
+    harness.mode === "dedicated" &&
+    auth.method === "credential_source" &&
+    auth.startup === undefined &&
+    (auth.tokenServiceInstanceId === undefined
+      ? auth.loginMode === "api_key"
+      : auth.sourceType === "static")
+  );
+}
+
 function stagedCodexStaticAuth(
   harness: RevisionHarnessDescriptor,
   auth: HarnessAuthSnapshot,
@@ -16390,10 +16407,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const applicable = !fixedPat && this.usesModelProvider(harness, auth, configuration);
     if (
       overrides.modelProvider !== undefined &&
-      (!applicable || auth.method !== "credential_source" || harness.mode !== "dedicated")
+      (!applicable || !allowsModelProviderOverride(harness, auth))
     ) {
       throw new ConfigurationHarnessError(
-        "An explicit modelProvider override requires source-backed OpenAI API-key authentication.",
+        "An explicit modelProvider override requires a Dedicated Harness with a managed OpenAI API-key Source. Direct model delivery uses the Installation provider.",
       );
     }
     if (!applicable) {
@@ -16466,9 +16483,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           provider !== undefined &&
           provider.protocol !== "openai-responses") ||
         (requested.modelProvider !== undefined &&
-          (revision.harnessAuth.method !== "credential_source" ||
-            (revision.harnessAuth.tokenServiceInstanceId === undefined &&
-              revision.harnessAuth.loginMode !== "api_key") ||
+          (!allowsModelProviderOverride(revision.harness, revision.harnessAuth) ||
             !isDeepStrictEqual(requested.modelProvider, provider)))
       ) {
         throw new Error("Inconsistent saved Harness settings");

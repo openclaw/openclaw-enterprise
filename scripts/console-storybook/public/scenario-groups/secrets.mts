@@ -197,7 +197,10 @@ export function secretsScenarios({ click }: { click(text: string): { click: stri
       group: "Pages/Credentials/Secrets",
       name: "Replace value",
       path: "/console/secrets",
-      actions: [click("Standalone key (simulated)"), click("Replace value")],
+      actions: [
+        click("Standalone key (simulated)"),
+        { selector: ".secret-dialog .dialog-actions button:nth-child(2)", click: true },
+      ],
       description: "Replacement preserves the Secret ID. Existing values are never loaded.",
       steps: [
         "At short desktop and phone heights, use Tab and Shift+Tab through Show value, Value, Close and Replace value. Check that each focused control and its outline are fully visible.",
@@ -210,7 +213,7 @@ export function secretsScenarios({ click }: { click(text: string): { click: stri
       rules: [{ suffix: "/secrets/sec_demo_key", method: "PATCH", status: 403, code: "FORBIDDEN" }],
       actions: [
         click("Standalone key (simulated)"),
-        click("Replace value"),
+        { selector: ".secret-dialog .dialog-actions button:nth-child(2)", click: true },
         { selector: "#secret-value", value: "synthetic-story-value" },
         { selector: 'dialog button[type="submit"]', click: true },
       ],

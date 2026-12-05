@@ -6,8 +6,9 @@ import {
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
+import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import {
@@ -37,7 +38,7 @@ export async function createProxyModelFixture(
   });
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
-  const fixture = await createConsoleAppFixture(t, {
+  const { fixture, namespace, installation } = await createReadyConsoleNamespace(t, label, {
     ...installationControllerOptions(runtime.installation),
     ...appOptions,
     backends: runtime.installation.backend,
@@ -49,12 +50,9 @@ export async function createProxyModelFixture(
       return store;
     },
   });
-  const installation = await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(label, { ready: true });
   const placed = core.addNamespace(namespace.id);
   Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
   assert.ok(state);
-  assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(runtime.computeDriver);
   fixture.controller.selectDriver("compute", runtime.computeDriver.id);
   if (installTokenService) {

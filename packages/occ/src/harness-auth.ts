@@ -1,3 +1,4 @@
+import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { isManagedTokenServiceSource } from "./credential-source-metadata.ts";
 import {
@@ -19,7 +20,7 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 interface HarnessAuthDependencies {
   readonly authority: Pick<ControllerAuthority, "authorize" | "authorizeAgentPrincipal">;
   readonly authorizeBoundCredentialSources: AgentCredentialAccess["authorizeBoundCredentialSources"];
-  readonly dedicatedModelDelivery: () => "direct" | "interceptor" | "proxy" | undefined;
+  readonly dedicatedModelDelivery: () => DedicatedModelDelivery | undefined;
   readonly hasCredentialProxyDelivery: () => boolean;
   readonly selectedCredentialDeliveryOwner: () => InstalledDriver;
   readonly ownedTokenServiceDriver: (instanceId: string) => unknown;

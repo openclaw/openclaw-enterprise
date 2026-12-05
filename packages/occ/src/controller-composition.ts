@@ -788,7 +788,15 @@ export function createControllerComposition(
     computeImplementation: () => selectedCompute().implementation,
     sandboxImplementation: () => drivers.selection("sandbox")?.implementation,
   });
+  function dedicatedModelDelivery() {
+    const sandbox = sandboxPolicyOperations.sandboxDriver();
+    return (
+      options.dedicatedModelDelivery?.(sandbox) ??
+      (sandbox?.provisionHarness ? undefined : "direct")
+    );
+  }
   const pluginDiscovery = createPluginDiscovery({
+    dedicatedModelDelivery,
     transactions,
     authority,
     qualifyPluginCredentialSource: agentCredentialAccess.qualifyPluginCredentialSource,
@@ -906,13 +914,7 @@ export function createControllerComposition(
     clock: resourceValues.now,
   });
   const harnessAuthOperations = createHarnessAuthOperations({
-    dedicatedModelDelivery: () => {
-      const sandbox = sandboxPolicyOperations.sandboxDriver();
-      return (
-        options.dedicatedModelDelivery?.(sandbox) ??
-        (sandbox?.provisionHarness ? undefined : "direct")
-      );
-    },
+    dedicatedModelDelivery,
     authority,
     authorizeBoundCredentialSources: agentCredentialAccess.authorizeBoundCredentialSources,
     hasCredentialProxyDelivery: () => drivers.hasSelection("credential_proxy"),

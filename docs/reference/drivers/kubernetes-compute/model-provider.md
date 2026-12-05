@@ -69,9 +69,10 @@ together; omitted `supportsStandaloneWebSearch` means `false`. Omitted or empty
 overrides inherit the current default. `null`, unknown fields, invalid values,
 unsupported Harnesses, and Codex with Completions are refused.
 
-Explicit provider overrides require Dedicated execution with a supported
-OpenAI API-key Source. ChatGPT account credentials and unrelated providers
-do not accept this override.
+Only a Dedicated Harness with a managed OpenAI API-key Source can override
+the provider. OCC checks that the binding allows the requested destination.
+For Embedded and Dedicated startup delivery, set the endpoint in the Installation.
+ChatGPT account credentials use their fixed destination.
 
 An ordinary deployment without overrides uses current defaults. Console and CLI
 submit overrides directly to admission; retaining previous requested overrides
