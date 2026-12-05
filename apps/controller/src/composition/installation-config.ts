@@ -6,6 +6,7 @@ import {
   isBundledChannelDriverId,
   type BundledChannelDriverId,
 } from "../drivers/channel/index.ts";
+import { effectiveComputeSelection, requirePublicOriginIsolation } from "./gateway-routing.ts";
 import { sandboxNamespaceLifecycleBinding } from "./namespace-lifecycle.ts";
 import {
   CHART_RUNTIME_AUDIT_CA_PATH,
@@ -37,11 +38,7 @@ import {
 } from "../drivers/sandbox/openshell/driver.ts";
 import type { OpenShellSandboxDriverOptions } from "../drivers/sandbox/openshell/driver.ts";
 import type { CredentialProxyDriver } from "@openclaw-enterprise/contracts";
-import {
-  ChartListenerMismatchError,
-  InstallationFieldError,
-  requireChartGatewayRouting,
-} from "./installation-fields.ts";
+import { ChartListenerMismatchError, InstallationFieldError } from "./installation-fields.ts";
 import {
   requireConfiguration,
   serializeStartupConfiguration,
@@ -925,17 +922,21 @@ async function composeInstallationConfiguration(
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
-  if (configuration === undefined) {
-    return undefined;
-  }
   if (
-    options.mode === "development" &&
-    configuration.occ === undefined &&
-    configuration.drivers === undefined &&
-    configuration.backend === undefined &&
-    configuration.presets === undefined &&
-    configuration.repositoryNetworkPolicyCeiling === undefined
+    configuration === undefined ||
+    (options.mode === "development" &&
+      configuration.occ === undefined &&
+      configuration.drivers === undefined &&
+      configuration.backend === undefined &&
+      configuration.presets === undefined &&
+      configuration.repositoryNetworkPolicyCeiling === undefined)
   ) {
+    if (environment.OCC_CHART_GATEWAY_ROUTING !== undefined) {
+      throw new ChartListenerMismatchError(
+        "OCC_CHART_GATEWAY_ROUTING requires an Installation with a Compute Driver selection.",
+        "drivers.compute",
+      );
+    }
     return undefined;
   }
   const { includeDefaults, bundledPresetVersions, defaultPresets, shadowedDefaultPresets } =
@@ -1268,13 +1269,17 @@ async function composeInstallationConfiguration(
     ? { implementation: "occ/ssh", module: SshComputeDriver }
     : { implementation: "occ/kubernetes", module: KubernetesComputeDriver };
   const compute = selected(
-    computeSelection,
+    effectiveComputeSelection(
+      computeSelection,
+      kubernetesCompute,
+      environment.OCC_CHART_GATEWAY_ROUTING,
+    ),
     "compute",
     computePackage?.implementation ?? bundledCompute.implementation,
     computePackage?.module ?? bundledCompute.module,
   );
   if (kubernetesCompute) {
-    requireChartGatewayRouting(
+    requirePublicOriginIsolation(
       (compute.configuration as unknown as KubernetesComputeDriverOptions).gatewayRouting,
       environment,
     );
