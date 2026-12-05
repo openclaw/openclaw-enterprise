@@ -77,19 +77,30 @@ export type ProviderIdentity = {
   readonly profileVersion?: string;
 };
 
+type ProviderRefresh = (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
+
+type StaticProviderEnrollment = {
+  readonly source: Omit<StaticCredentialSource, "createdAt">;
+  readonly credential: string;
+};
+
+type GitHubAppProviderEnrollment = {
+  readonly source: GitHubAppInstallationCredentialSource;
+  readonly deployment: boolean;
+  readonly refreshFor: ProviderRefresh;
+};
+
+type OAuthProviderEnrollment = {
+  readonly source: OAuthCredentialSource;
+  readonly credential: string;
+  readonly expiresAt: string;
+  readonly refreshFor: ProviderRefresh;
+};
+
 export type ProviderEnrollment =
-  | { readonly source: Omit<StaticCredentialSource, "createdAt">; readonly credential: string }
-  | {
-      readonly source: GitHubAppInstallationCredentialSource;
-      readonly deployment: boolean;
-      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
-    }
-  | {
-      readonly source: OAuthCredentialSource;
-      readonly credential: string;
-      readonly expiresAt: string;
-      readonly refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>;
-    };
+  StaticProviderEnrollment | GitHubAppProviderEnrollment | OAuthProviderEnrollment;
+
+type ProviderReadPurpose = "resolve" | "delivery" | "withdrawal";
 
 interface SourceWorkspace {
   readonly namespace: Readonly<Namespace>;
@@ -166,7 +177,7 @@ export class OpenShellProviderStore {
       credentialStore.implementation_name !== "openshell/openshell-driver-db-credstore"
     ) {
       throw new DependencyUnavailableError(
-        "The OpenShell TokenService preview requires the Gateway's local credential store.",
+        "OpenShell TokenService requires the Gateway's local credential store.",
       );
     }
     // The Gateway persists this undeletable Workspace in the same database as local Providers.
@@ -505,7 +516,7 @@ export class OpenShellProviderStore {
   async configureRenewal(
     saved: StoredProvider,
     expiresAt: string | undefined,
-    refreshFor: (workspace: string) => Promise<OpenShellProviderRefreshConfig>,
+    refreshFor: ProviderRefresh,
     signal: AbortSignal,
   ) {
     const { client, provider, profile, key } = await this.renewableProvider(saved, signal);
@@ -566,7 +577,7 @@ export class OpenShellProviderStore {
   async readProvider(
     saved: StoredProvider,
     signal: AbortSignal,
-    purpose: "resolve" | "delivery" | "withdrawal",
+    purpose: ProviderReadPurpose,
   ): Promise<OpenShellNativeProvider> {
     if (purpose === "withdrawal") {
       return (await this.verifiedProvider(saved, signal, "withdrawal")).provider;

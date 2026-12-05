@@ -8,8 +8,11 @@ withdrawal.
 
 To request withdrawal from the Agent's selected version, send
 `POST /namespaces/:namespaceId/agents/:agentId/credential-sources/:credentialSourceId/withdraw`.
-The caller needs `agent:operate`, and the selected version must have been
-saved with that Source as Harness authentication, an explicit Source, a Gateway binding, or a selected Plugin credential. A Plugin selection requires no separate Agent attachment. A supported request returns `202` with the withdrawal in state `pending`. OCC records the withdrawal before the Worker acts.
+The caller needs `agent:operate`. The selected version must use the Source
+for Harness authentication, an explicit Source attachment, a Gateway binding,
+an upstream channel proxy or a selected Plugin. A Plugin selection needs no
+separate Agent attachment. OCC records the withdrawal before the Worker acts
+and returns `202` with state `pending`.
 Depending on the Driver, a credential already installed in the Sandbox can
 still authorize a new operation.
 A saved version with the source that is not yet selected gets its own
@@ -21,6 +24,12 @@ same withdrawal and makes the caller its `requestedBy`. It queues another
 attempt only if none is queued or running; a queued attempt runs at once.
 
 For a Source bound to Gateway startup, withdrawal blocks another managed start of that revision, but cannot erase the running Gateway's environment or confirm revocation while its staged Secret may remain. The status stays `pending` with `CREDENTIAL_WITHDRAWAL_REQUIRES_RUNTIME_RETIREMENT`. Stop or retire the revision to remove its staged copy. If the Source is also used through Credential Proxy, the Worker withdraws that use separately and still waits for Gateway retirement before confirming the whole withdrawal. Once Stop clears the selected version, the status endpoint returns `404`; the revision's revocation record and audit event remain.
+
+For an [upstream channel proxy](../agents/network-proxy.md), withdrawal blocks
+new delivery. If the revision enables a channel, withdrawal stays pending
+until Stop or retirement drains the route and clears Envoy's copy. If the
+revision enables no channels and uses the Source only for the proxy, the
+Worker can confirm withdrawal without stopping the Agent.
 
 For [Strands Box](../drivers/strands-box.md#rotation-and-retirement-limits),
 withdrawing an optional GitHub App or direct API Source leaves the model
@@ -49,6 +58,20 @@ OCC automatically retires deployment-created GitHub Sources after the last
 reference clears. Manually enrolled Sources remain until you delete them.
 OpenShell renews independently while the Provider exists. Issued tokens can
 remain valid at GitHub until expiry.
+
+For [Console-managed Git](../repository-credentials/access-levels.md#console-managed-access),
+a narrower approval blocks new use when OCC saves it. OCC learns of GitHub
+changes only when it checks access, for example during discovery, deployment
+or Worker preparation. If a list omits an approved repository, OCC checks it
+directly because entries can move between pages. An inconclusive lookup blocks
+that request and preserves existing grants. OpenShell renews independently.
+
+On a saved reduction or confirmed loss, OCC records withdrawal for affected
+queued and running revisions. The Worker removes their access even if the
+editor who discovered the change lacks Agent `operate`. Other authorized
+Agents can keep sharing the Source. You need not withdraw each Source manually.
+Reapproval requires a new deployment for withdrawn revisions. Access can
+continue until removal succeeds. For urgent containment, revoke access at GitHub.
 
 With OCC custody of a shared GitHub App Source, a withdrawn Agent or one whose access has
 narrowed can block delivery of renewed tokens to everyone while its Sandbox

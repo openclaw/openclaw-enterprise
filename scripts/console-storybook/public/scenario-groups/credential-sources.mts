@@ -7,7 +7,6 @@ const replacementId = "cs_00000000-0000-4000-8000-000000000021";
 const codexPatId = "cs_00000000-0000-4000-8000-000000000023";
 type StaticSource = Extract<CredentialSourceResponse["data"], { type: "static" }>;
 type OAuthSource = Extract<CredentialSourceResponse["data"], { type: "oauth2-refresh-token" }>;
-type ProxySource = Extract<CredentialSourceResponse["data"], { ownerCapability: string }>;
 const source = (id: string, name: string): StaticSource => ({
   id,
   namespaceId,
@@ -24,6 +23,10 @@ export const previewModelSources = [
   source(sourceId, "Research model"),
   source(replacementId, "Replacement model"),
 ] as const;
+export const previewChannelProxyCredential: StaticSource = {
+  ...source("cs_00000000-0000-4000-8000-000000000029", "Channel proxy credential (simulated)"),
+  config: {},
+};
 const templateSourceId = "cs_00000000-0000-4000-8000-000000000022";
 const previewTemplateSource: StaticSource = {
   ...source(templateSourceId, "Reporting credential"),
@@ -78,25 +81,6 @@ const registeringGitHubSource = {
     permissions: { metadata: "read", contents: "read" },
   },
 } satisfies CredentialSourceResponse["data"];
-const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
-const previewProxySource: ProxySource = {
-  id: proxySourceId,
-  namespaceId,
-  name: "Repository metadata",
-  type: "credential-free-repository-metadata",
-  ownerCapability: "credential_proxy",
-  config: {
-    origin: "https://api.github.com",
-    repository_id: "12345",
-    repository: "example/widgets",
-    agent_id: "agt_00000000-0000-4000-8000-000000000001",
-    authority: "execution",
-  },
-  secrets: {},
-  egress: { adoption: "credential_free", retention: "none" },
-  state: "registering",
-  ref: { kind: "credential_source", namespaceId, id: proxySourceId },
-};
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
@@ -118,7 +102,6 @@ const previewInventory = [
       },
     },
   } satisfies OAuthSource,
-  previewProxySource,
 ];
 const previewCodexPatSource: StaticSource = {
   ...source(codexPatId, "Codex PAT"),
@@ -426,6 +409,21 @@ export const credentialSourceScenarios = {
       "Select an existing ready model Source. Create Agent saves its exact ID on the draft without enrolling another Source.",
     steps: [
       "Select Refresh Source list and confirm Research model stays selected before creating the Agent.",
+    ],
+  },
+  createWithPresetCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Preset with a model Credential Source",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0]],
+    presetAgent: { harnessAuth: { method: "credential_source", sourceId } },
+    description:
+      "Use a Preset that already names a ready static Source for a dedicated Codex Agent.",
+    steps: [
+      "Choose Research assistant, enter an Agent name, and select Use Preset.",
+      "Check that Preset authentication displays the Credential Source ID without asking for a value.",
+      "Select Create Agent. The simulated provisioning request uses the same model Source ID.",
     ],
   },
   createExistingSourceUnsupportedDestination: {

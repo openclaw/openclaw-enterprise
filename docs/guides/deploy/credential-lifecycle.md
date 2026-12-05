@@ -91,7 +91,7 @@ or the [OpenShell prerequisites](../../reference/credential-sources/managed-stat
 The [live rotation check](https://github.com/openclaw/openclaw-enterprise/pull/7224)
 covered Codex OAuth and Git tokens. Live API-key replacement in a running
 Harness remains unverified. For OpenShell custody, see the
-[development preview](../../reference/credential-sources/openshell.md).
+[verification limits](../../reference/credential-sources/openshell.md#verification-limits).
 
 ### Replace a Secret-backed model key
 
@@ -138,9 +138,10 @@ reply](../integrations/slack.md#connect-and-verify). Neither a directory lookup
 nor a model turn proves the reply. Verify other affected workflows. Where
 overlap is possible, verify replacement use before routine revocation.
 
-After rotating a [proxy Secret](../../reference/agents/network-proxy.md#agent-operations)
-in `networkProxy.credentialSecretId`, deploy a new revision only for an Agent
-intended to run and verify its proxied channel. Transport tokens are separate.
+After rotating an [upstream proxy Source](../../reference/agents/network-proxy.md#agent-operations),
+deploy a new revision for each Agent that should run. Verify its proxied channel.
+
+Transport tokens are separate.
 Initial provisioning preserves an existing bundle. Coordinate endpoints and
 clients, then verify a fresh allowed connection and rejection of the old token.
 Rotation is not automatic.
@@ -193,8 +194,10 @@ the managed Source. The original Secret remains available to its other bindings.
 
 ## Use a personal Codex login
 
-Codex OAuth login is experimental. Use dedicated Codex with OCC TokenService,
-the OpenShell Sandbox, and native Credential Proxy. [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
+Codex OAuth login is experimental. This procedure uses dedicated Codex with
+OCC TokenService, the OpenShell Sandbox and native Credential Proxy. See
+[Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)
+or the [OpenShell custody requirements](../../reference/credential-sources/openshell.md#oauth-accounts).
 
 Complete [Installation setup](deploy-first-agent.md#prepare-the-installation), then
 follow the [personally owned Codex login procedure](deploy-first-agent.md#use-a-personally-owned-codex-login)

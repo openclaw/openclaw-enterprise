@@ -6,7 +6,6 @@ import {
 } from "../helpers/kubernetes-openshell-network-policy.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
-import { openShellRepositoryAccess } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
 import {
   admitRepositoryNetworkPolicy,
   ConfigurationValidationError as SharedConfigurationValidationError,
@@ -16,7 +15,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { inspect } from "node:util";
 import test from "node:test";
 import { inflateRawSync } from "node:zlib";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
@@ -193,6 +191,7 @@ import {
   checkPeerAndNodeSelectors,
   checkPodFacingGatewayListeners,
   checkRenderedGatewaySettingsAdmission,
+  checkPublicRoutingDomains,
   checkSandboxPreviewRouting,
   checkSandboxRoutingDomainLimits,
   checkTrustedProxyIdentities,
@@ -984,7 +983,7 @@ async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat 
   const proxy = {
     id: sandbox.id,
     implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       return {};
     },
@@ -1170,7 +1169,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       const proxy = {
         id: sandbox.id,
         implementation: sandbox.implementation,
-        capability: "credential_proxy_delivery",
+        capability: "credential_proxy",
         async deployProxy() {
           return {};
         },
@@ -1469,6 +1468,51 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
           ?.value,
         frozen.workspace.url,
       );
+      // No worker holds this delivery: a controller-only upgrade may retain the revision.
+      const disposition = (revision, signal = AbortSignal.timeout(2_000)) =>
+        fixture.driver.repositoryWorkerRestartDisposition(revision, signal);
+      assert.equal(await disposition(fixture.revision), "not-applicable");
+      assert.equal(await disposition(fixture.revision, AbortSignal.abort()), "unknown");
+      const { driver, bindings } = fixture.revision.repositoryCredentials;
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          repositoryCredentials: { driver, bindings, deadlineWallMs: 1 },
+        }),
+        "unknown",
+        "a session-backed revision has no OpenShell owner here",
+      );
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            driver: { ...registration.ref, configurationId: "b".repeat(64) },
+          },
+        }),
+        "unknown",
+        "another credential delivery registration is not this owner",
+      );
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            proxyDriverId: "other",
+          },
+        }),
+        "unknown",
+        "another Credential Proxy is not this owner",
+      );
+      const implementation = Object.getOwnPropertyDescriptor(sandbox, "implementation");
+      Object.defineProperty(sandbox, "implementation", { value: "strands-box" });
+      assert.equal(await disposition(fixture.revision), "unknown", "only OpenShell is assessed");
+      Object.defineProperty(sandbox, "implementation", implementation);
+      const [key, namespace] = [...fixture.objects].find(([, value]) => value.kind === "Namespace");
+      fixture.objects.delete(key);
+      assert.equal(await disposition(fixture.revision), "unknown", "the Namespace must be owned");
+      fixture.objects.set(key, namespace);
+      assert.equal(await disposition(fixture.revision), "not-applicable");
     });
   }
 });
@@ -1817,6 +1861,7 @@ test("replacing an embedded Gateway revokes the predecessor runtime audit grant 
   save(gatewayService);
   const activeRoute = driver.gatewayRoute(oldRevision, gatewayOwnership, execution, gatewayService);
   activeRoute.metadata.uid = "route-uid";
+  activeRoute.metadata.resourceVersion = "1";
   save(activeRoute);
 
   driver.apiClients = Promise.resolve(clients);
@@ -1969,7 +2014,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
   const proxy = {
     id: sandbox.id,
     implementation: sandbox.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       return {};
     },
@@ -2124,7 +2169,7 @@ test("staged Compute prepares mixed model and HTTP Plugin credential projections
     withdrawn,
   );
   assert.deepEqual(
-    await driver.withdrawCredentialSource(revision, pluginSource, signal, { recheck: true }),
+    await driver.withdrawCredentialSource(revision, pluginSource, signal),
     withdrawn,
   );
   const removal = {
@@ -2264,7 +2309,7 @@ test("staged Compute prepares an idle target, activates the Harness, and publish
   const proxyDriver = {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -2669,7 +2714,7 @@ function stagedReconfigurationDrivers() {
   const proxyDriver = {
     id: sandboxDriver.id,
     implementation: sandboxDriver.implementation,
-    capability: "credential_proxy_delivery",
+    capability: "credential_proxy",
     async deployProxy() {
       events.push("deploy-proxy");
       return {};
@@ -4213,174 +4258,9 @@ test("activation waits for the Gateway to report the node preparation handed it"
 test("an unacknowledged workspace node binding costs at most one bounded wait across activations", () =>
   checkBoundedAcknowledgementAcrossActivations(dedicatedFirstDeployFixture));
 
-// The worker issues a version's first prepared Git token once the version is active, and
-// OpenShell resets every Sandbox connection when it installs it, the workspace node's
-// included (finding 2141). Activation names that wait, then the node's reconnection, so the
-// deployment does not report success a moment before the node drops.
-test("activation waits for the first repository Git credential install and the node's reconnection", async () => {
-  const clock = { now: 1_000_000 };
-  const provisions = [];
-  const sandboxDriver = {
-    ...nativeSandboxIdentity(),
-    async workspaceNodePeerLabels({ revision: target }) {
-      return provisions.some(({ revision: { id } }) => id === target.id)
-        ? supervisorPeerLabels(target.id)
-        : undefined;
-    },
-    repositoryAccess: openShellRepositoryAccess(
-      {
-        route: (id) => openShellGit.route(id),
-        materialInstalledAt: (id) => openShellGit.materialInstalledAt(id),
-      },
-      () => undefined,
-    ),
-    async provisionHarness(context) {
-      provisions.push(context);
-      return nativeHarnessResource(context);
-    },
-  };
-  const git = { route: { state: "pending", reason: "awaiting_material" }, installedAt: undefined };
-  const reads = { route: 0, installedAt: 0 };
-  const openShellGit = {
-    route(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.route++;
-      return git.route;
-    },
-    materialInstalledAt(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.installedAt++;
-      const value = git.installedAt;
-      if (git.moveOnRead) {
-        // A renewal lands while this pass reads the node.
-        git.moveOnRead = false;
-        git.installedAt = clock.now;
-      } else if (git.closeOnRead) {
-        // The route closes while this pass reads the node (a failed read, lost material).
-        git.closeOnRead = false;
-        git.installedAt = undefined;
-      }
-      return value;
-    },
-  };
-  const configuration = createHarnessConfiguration("codex", "gpt-5");
-  const { state, driver, revision, namespace, gatewayName, prepare, markReady, read } =
-    dedicatedFirstDeployFixture({
-      clock,
-      sandboxDriver,
-      openShellGit,
-      revision: {
-        sandboxDriverId: sandboxDriver.id,
-        configuration: {
-          ...configuration,
-          agents: {
-            ...configuration.agents,
-            defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
-          },
-        },
-        repositoryCredentials: {
-          driver: { id: "repository", implementation: "github" },
-          bindings: [
-            {
-              repositoryRef: "project",
-              profile: "git-write",
-              backendId: "github-primary",
-              grant: { providerInstanceId: "github", repositoryId: "42", grantId: "write-project" },
-            },
-          ],
-          deadlineWallMs: Date.now() + 600_000,
-        },
-      },
-    });
-  assert.equal((await prepare()).ready, false);
-  // The protected revision keeps its explicit GitHub skill selection through the Gateway.
-  const gatewayPod = read("Deployment", gatewayName).spec.template.spec;
-  const configVolume = gatewayPod.volumes.find(({ name }) => name === "openclaw-configuration");
-  const gatewayConfig = JSON.parse(
-    read("ConfigMap", configVolume.configMap.name).data["openclaw.json"],
-  );
-  assert.deepEqual(gatewayConfig.skills.load.extraDirs, [
-    "/usr/local/lib/oce/skills/github-repository-rest",
-  ]);
-  assert.deepEqual(gatewayConfig.agents.defaults.skills, ["github-repository-rest", "slack"]);
-  markReady(gatewayName);
-  assert.equal((await prepare()).ready, false);
-  assert.equal(provisions.length, 1);
-  state.providerPod = readyNativeHarnessPod(namespace, provisions[0].requirements.labels);
-  assert.equal((await prepare()).pendingReason, "WORKSPACE_NODE_PENDING");
-  state.connected = true;
-  // A verified route still waiting for its first material is ready to activate (finding 2139).
-  const observation = await prepare();
-  assert.equal(observation.ready, true, inspect(observation));
-  assert.ok(reads.route > 0, "readiness consulted the route");
-  driver.now = () => clock.now;
-  const pending = (code, message) =>
-    assert.rejects(driver.activateRevision(revision, authContext(revision)), (error) => {
-      assert.ok(error instanceof ActivationPendingError);
-      assert.equal(error.code, code);
-      assert.match(error.message, message);
-      return true;
-    });
-  // Active, but the worker has not installed the token yet. The install is checked before
-  // the node is read: a node that is down meanwhile does not change the named wait.
-  state.connected = false;
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  assert.equal(reads.installedAt, 1);
-  state.connected = true;
-  // The route verified the install this instant: the Gateway may still show the connection
-  // the Sandbox is closing, so the node is not read inside the settle margin.
-  git.route = { state: "installed" };
-  git.installedAt = clock.now;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  clock.now += 1_999;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  assert.equal(reads.installedAt, 3);
-  // The margin passed and the node is still reconnecting: the node read holds the pass.
-  clock.now += 1;
-  state.connected = false;
-  await pending("WORKSPACE_NODE_PENDING", /is not ready/);
-  assert.equal(reads.installedAt, 4, "the install is read once before the node");
-  // The node is back, but a new install lands while it is read: that read may predate the
-  // new reset, so the pass waits again.
-  state.connected = true;
-  git.moveOnRead = true;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /installed .* while its node was read/);
-  assert.equal(reads.installedAt, 6, "the install is read again after the node");
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  // The route closes while the node is read (a failed read, lost material): the install is
-  // no longer verified, which is that wait, not a reconnection.
-  clock.now += 2_000;
-  git.closeOnRead = true;
-  await pending("REPOSITORY_GIT_MATERIAL_PENDING", /was not verified after its node was read/);
-  assert.equal(reads.installedAt, 9);
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  // Verified again, settled and reconnected after the newest install: the version activates.
-  git.installedAt = clock.now - 2_000;
-  await driver.activateRevision(revision, authContext(revision));
-  assert.equal(reads.installedAt, 12);
-  // A later pass (maintenance) with the same install does not wait again.
-  clock.now += 3_600_000;
-  await driver.activateRevision(revision, authContext(revision));
-});
-
-// The wait is for repository-bound versions only: the route is never consulted otherwise.
-test("activation of a version without repository credentials never consults the Git route", async () => {
-  const openShellGit = {
-    route() {
-      assert.fail("the route is consulted only for repository-bound versions");
-    },
-    materialInstalledAt() {
-      assert.fail("the install time is read only for repository-bound versions");
-    },
-  };
+test("Kubernetes Compute confirms repository-free Worker restart disposition only for owned revisions", async () => {
   const { state, driver, revision, objects, prepare, markWorkloadsReady } =
-    dedicatedFirstDeployFixture({ openShellGit });
+    dedicatedFirstDeployFixture();
   assert.equal(revision.repositoryCredentials, undefined);
   assert.equal((await prepare()).ready, false);
   markWorkloadsReady();
@@ -4801,6 +4681,11 @@ test(
 );
 
 test("two-cluster Compute rejects invalid harness routing settings", checkHarnessRoutingSettings);
+
+test(
+  "public Gateway domains reserve preview hosts and reject ambiguous routes",
+  checkPublicRoutingDomains,
+);
 
 test(
   "sandbox routing caps the domain length and requires two labels",
@@ -6528,6 +6413,7 @@ async function exerciseEmbeddedReplacement(scenario) {
     gatewayService,
   );
   activeRoute.metadata.uid = "route-uid";
+  activeRoute.metadata.resourceVersion = "1";
   save(activeRoute);
   const predecessor = structuredClone(objects.get(gatewayDeploymentKey));
 
@@ -8058,6 +7944,7 @@ for (const stopped of [false, true]) {
     if (!stopped) {
       const gateway = driver.manifest("apps/v1", "Deployment", gatewayName, ownership, target);
       gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = revision.id;
+      gateway.metadata.resourceVersion = "1";
       save(gateway);
     }
     const policies = [
@@ -8215,6 +8102,324 @@ test(
   "activation trims unwritten Agent policies only in its Gateway namespace",
   checkActivationPolicyNamespace,
 );
+
+test("a service-key exception requires the exact stored route and cannot survive a foreign replacement", async () => {
+  const { driver, revision, namespace, objects, state, context, clients } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    {
+      gatewayRouting: {
+        ...gatewayRouting,
+        public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+      },
+    },
+  );
+  const name = `gateway-${digest(revision.agentId)}-sandbox`;
+  const get = (kind) => objects.get(`${kind}:${namespace}:${name}`);
+  const activate = () => driver.activateRevision(revision, context);
+  state.ready = true;
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+
+  // The API server can store a different rule than Compute submitted. A
+  // preview that points at the administrative port must never get an exemption.
+  const create = clients.objects.create;
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "HTTPRoute" && body.metadata.name === name) {
+      get("HTTPRoute").spec.rules[0].backendRefs[0].port = 8080;
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /does not match its service-key exception/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.equal(get("NetworkPolicy"), undefined);
+
+  // An ambiguous response and a concurrent creator can both leave the
+  // correct grant. Verify and retain it rather than undoing another pass.
+  for (const statusCode of [503, 409]) {
+    const policyKey = `SecurityPolicy:${namespace}:${name}`;
+    objects.delete(policyKey);
+    clients.objects.create = async (body) => {
+      const created = await create(body);
+      if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+        get("SecurityPolicy").metadata.uid = `winning-policy-${statusCode}`;
+        throw Object.assign(new Error("policy creation interrupted"), { statusCode });
+      }
+      return created;
+    };
+    await activate();
+    assert.equal(get("SecurityPolicy").metadata.uid, `winning-policy-${statusCode}`);
+  }
+  objects.delete(`SecurityPolicy:${namespace}:${name}`);
+
+  // A route replaced under the same name during policy creation cannot
+  // inherit the exception. Kubernetes may also default the backend weight.
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+      get("HTTPRoute").metadata.uid = "changed-during-publication";
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /target changed during publication/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  clients.objects.create = create;
+  await activate();
+  const route = get("HTTPRoute");
+  assert.equal(get("SecurityPolicy").metadata.ownerReferences[0].uid, route.metadata.uid);
+  route.spec.rules[0].backendRefs[0].weight = 1;
+  await driver.prepareRevision(revision, context);
+  assert.ok(get("SecurityPolicy"), "the API server's default weight preserves a valid exception");
+
+  // A stale, name-based policy cannot follow a replacement owned by another
+  // Agent. Revoke our grant, reject reconciliation and leave that route intact.
+  route.metadata.uid = "replacement-uid";
+  route.metadata.labels["openclaw.dev/agent"] = "foreign-agent";
+  route.metadata.annotations["openclaw.dev/agent-id"] = "foreign-agent";
+  await assert.rejects(activate(), /Refusing unowned Kubernetes HTTPRoute/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.equal(get("HTTPRoute").metadata.uid, "replacement-uid");
+});
+
+test("preview publication follows activation and withdrawal survives a partial stop", async () => {
+  const routing = {
+    ...gatewayRouting,
+    public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+  };
+  const { driver, revision, namespace, objects, state, context, clients } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    { gatewayRouting: routing },
+  );
+  const name = `gateway-${digest(revision.agentId)}`;
+  const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+  const preview = (kind) => get(kind, "-sandbox");
+  state.ready = true;
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+  assert.equal(preview("HTTPRoute"), undefined, "a prepared revision is not yet serving");
+  await driver.activateRevision(revision, context);
+
+  // Re-preparing a serving revision keeps its working preview. An installation
+  // upgraded from the old listener must withdraw that obsolete attachment,
+  // even when the revision and Service UID have not changed.
+  const serving = structuredClone(preview("HTTPRoute"));
+  await driver.prepareRevision(revision, context);
+  assert.deepEqual(preview("HTTPRoute"), serving);
+  preview("HTTPRoute").spec.parentRefs[0].sectionName = "sandbox";
+  await driver.prepareRevision(revision, context);
+  for (const kind of ["HTTPRoute", "SecurityPolicy", "NetworkPolicy"]) {
+    assert.equal(preview(kind), undefined, kind);
+  }
+  await driver.activateRevision(revision, context);
+  const active = preview("HTTPRoute");
+  assert.ok(active);
+  assert.equal(active.spec.parentRefs[0].sectionName, "public");
+  assert.equal(
+    preview("NetworkPolicy").spec.podSelector.matchLabels["openclaw.dev/revision"],
+    revision.id,
+  );
+  assert.ok(preview("SecurityPolicy"));
+
+  // A candidate with an origin for another Agent fails during preparation.
+  // The serving Deployment and all its public and private routes remain intact.
+  const candidate = admitRevisionHarness(driver, {
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+    configuration: {
+      ...revision.configuration,
+      mcp: { apps: { sandboxOrigin: `https://agent-${"0".repeat(32)}.previews.example.test` } },
+    },
+  });
+  const operator = get("HTTPRoute");
+  const service = get("Service");
+  await assert.rejects(driver.prepareRevision(candidate, context), /Compute-owned sandbox route/);
+  assert.deepEqual(preview("HTTPRoute"), active);
+  assert.deepEqual(get("HTTPRoute"), operator);
+  assert.deepEqual(get("Service"), service);
+
+  // Simulate a finalizer retaining the route after DELETE, then a retry once
+  // Kubernetes has removed it. The policy and ingress grant must outlive it.
+  const remove = clients.objects.delete;
+  clients.objects.delete = async (...args) => {
+    const [object] = args;
+    if (object.kind === "HTTPRoute" && object.metadata.name === active.metadata.name) {
+      assert.deepEqual(args[6].preconditions, {
+        uid: active.metadata.uid,
+        resourceVersion: active.metadata.resourceVersion,
+      });
+      return;
+    }
+    return remove(...args);
+  };
+  await assert.rejects(driver.stopRevision(revision), /still being withdrawn/);
+  assert.ok(preview("SecurityPolicy"));
+  assert.ok(preview("NetworkPolicy"));
+  assert.ok(get("Service"));
+  objects.delete(`HTTPRoute:${namespace}:${name}-sandbox`);
+  // Garbage collection can win the race after Compute reads the policy.
+  // Confirm absence and finish this stop without consuming another retry.
+  clients.objects.delete = async (...args) => {
+    const [object] = args;
+    if (object.kind === "SecurityPolicy" && object.metadata.name === active.metadata.name) {
+      objects.delete(`SecurityPolicy:${namespace}:${name}-sandbox`);
+      throw Object.assign(new Error("policy already collected"), { statusCode: 404 });
+    }
+    return remove(...args);
+  };
+  await driver.stopRevision(revision);
+  assert.equal(preview("SecurityPolicy"), undefined);
+  assert.equal(preview("NetworkPolicy"), undefined);
+  assert.equal(get("Service"), undefined);
+});
+
+for (const cleanup of ["stopRevision", "retireRevision"]) {
+  test(`${cleanup} removes the shared Gateway after an Embedded candidate only prepares`, async () => {
+    const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(true);
+    const name = `gateway-${digest(revision.agentId)}`;
+    const get = (kind) => objects.get(`${kind}:${namespace}:${name}`);
+    state.ready = true;
+    await driver.prepareRevision(revision, context);
+    await driver.activateRevision(revision, context);
+    const serving = structuredClone(get("HTTPRoute"));
+    assert.ok(serving);
+    const candidate = admitRevisionHarness(driver, {
+      ...revision,
+      id: "revision-routed-2",
+      revision: revision.revision + 1,
+    });
+    await driver.prepareRevision(candidate, context);
+    assert.deepEqual(get("HTTPRoute"), serving);
+    await driver[cleanup](revision);
+    await driver[cleanup](candidate);
+    for (const kind of ["Deployment", "Service", "HTTPRoute"]) {
+      assert.equal(get(kind), undefined, kind);
+    }
+  });
+}
+
+for (const interrupted of ["Service", "HTTPRoute"]) {
+  test(`an interrupted Embedded cutover at the ${interrupted} closes Dedicated enrollment and permits cleanup`, async () => {
+    const { driver, revision, namespace, objects, state, context, clients } =
+      workspaceSetupFixture(false);
+    const name = `gateway-${digest(revision.agentId)}`;
+    const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+    state.ready = true;
+    await driver.prepareRevision(revision, context);
+    await driver.activateRevision(revision, context);
+    const embedded = workspaceSetupFixture(true);
+    const candidate = admitRevisionHarness(driver, {
+      ...embedded.revision,
+      id: "revision-routed-2",
+      revision: revision.revision + 1,
+    });
+    await driver.prepareRevision(candidate, embedded.context);
+    assert.ok(get("SecurityPolicy", "-node"));
+    const patch = clients.objects.patch;
+    const update = clients.core.patchNamespacedService;
+    const interrupt = () => {
+      throw new Error("cutover interrupted");
+    };
+    if (interrupted === "Service") {
+      clients.core.patchNamespacedService = (request) =>
+        request.name === name ? interrupt() : update(request);
+    } else {
+      clients.objects.patch = (body) =>
+        body.kind === "HTTPRoute" && body.metadata.name === name ? interrupt() : patch(body);
+    }
+    await assert.rejects(
+      driver.activateRevision(candidate, embedded.context),
+      /cutover interrupted/,
+    );
+    assert.equal(
+      get("Deployment").metadata.annotations["openclaw.dev/agent-revision-id"],
+      candidate.id,
+    );
+    assert.equal(get("HTTPRoute", "-node"), undefined);
+    assert.equal(get("SecurityPolicy", "-node"), undefined);
+    assert.equal(get("HTTPRoute"), undefined);
+    // Exercise both sides of the Service handoff. Neither cleanup may
+    // depend on the other revision getting another turn.
+    const order = interrupted === "Service" ? [revision, candidate] : [candidate, revision];
+    for (const stopped of order) {
+      await driver.stopRevision(stopped);
+    }
+    assert.equal(get("Service"), undefined);
+    assert.equal(get("Deployment"), undefined);
+  });
+}
+
+test("removing previews preserves the serving revision until cutover and fences stale stops", async () => {
+  const before = workspaceSetupFixture(false, true, undefined, {
+    gatewayRouting: {
+      ...gatewayRouting,
+      public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+    },
+  });
+  const { revision, namespace, objects, context } = before;
+  const name = `gateway-${digest(revision.agentId)}`;
+  const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+  before.state.ready = true;
+  assert.equal((await before.driver.prepareRevision(revision, context)).ready, true);
+  await before.driver.activateRevision(revision, context);
+  const preview = get("HTTPRoute", "-sandbox");
+  const service = get("Service");
+  assert.ok(preview);
+  assert.ok(service.spec.ports.some(({ name }) => name === "sandbox"));
+
+  // Restart the controller against the same cluster without the preview domain.
+  // Preparation must leave the serving predecessor's routes and Service alone.
+  const after = workspaceSetupFixture(false);
+  after.driver.apiClients = before.driver.apiClients;
+  after.state.ready = true;
+  const successor = admitRevisionHarness(after.driver, {
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+  });
+  const operator = get("HTTPRoute");
+  await after.driver.prepareRevision(successor, context);
+  assert.deepEqual(get("HTTPRoute", "-sandbox"), preview);
+  assert.deepEqual(get("HTTPRoute"), operator);
+  assert.deepEqual(get("Service"), service);
+  // Server-side apply can retain a port that another manager also owns.
+  // Keep the preview withdrawn and refuse cutover until the conflict is resolved.
+  const applyService = before.clients.core.patchNamespacedService;
+  before.clients.core.patchNamespacedService = async (request) => {
+    if (request.name !== name) {
+      return applyService(request);
+    }
+    const body = structuredClone(request.body);
+    body.spec.ports.push(service.spec.ports.find((port) => port.name === "sandbox"));
+    return applyService({ ...request, body });
+  };
+  await assert.rejects(after.driver.activateRevision(successor, context), /Gateway Service ports/);
+  assert.equal(get("HTTPRoute", "-sandbox"), undefined);
+  before.clients.core.patchNamespacedService = applyService;
+  await after.driver.activateRevision(successor, context);
+  for (const kind of ["HTTPRoute", "SecurityPolicy", "NetworkPolicy"]) {
+    assert.equal(get(kind, "-sandbox"), undefined, kind);
+  }
+  const current = get("Service");
+  assert.equal(current.metadata.uid, service.metadata.uid);
+  assert.equal(
+    current.spec.ports.some(({ name }) => name === "sandbox"),
+    false,
+  );
+  assert.equal(
+    get("HTTPRoute").metadata.annotations["openclaw.dev/agent-revision-id"],
+    successor.id,
+  );
+
+  // The successor's Deployment can disappear before a delayed stop of the
+  // predecessor retries. Its shared Service still belongs to the successor.
+  objects.delete(`Deployment:${namespace}:${name}`);
+  await after.driver.stopRevision(revision);
+  assert.deepEqual(get("Service"), current);
+  assert.ok(get("HTTPRoute"));
+});
 
 test(
   "retirement preserves active storage and node routing and deletes exact owned UIDs",
@@ -8610,7 +8815,7 @@ test("every allow policy requires an explicit approved network profile", () => {
 });
 
 test(
-  "the sandbox preview ingress grant requires the profile once the serving Gateway carries it",
+  "the sandbox preview ingress grant selects only the serving revision and ordinary profile",
   checkSandboxPreviewIngressProfile,
 );
 

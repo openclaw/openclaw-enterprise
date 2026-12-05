@@ -267,12 +267,6 @@ if [ -z "$container_engine" ] && [ "$requested_container_engine" != docker ] && 
         fail "prerequisite" "Podman API socket does not exist at $podman_socket; start podman.socket before running dev-up" podman info
       fi
     fi
-    require_command yq
-    yq_version="$(yq --version 2>/dev/null || true)"
-    case "$yq_version" in
-      *"version v4."*) ;;
-      *) fail "prerequisite" "Podman development requires yq v4" yq --version ;;
-    esac
     container_engine="podman"
     container_engine_label="Podman"
     engine_command=(podman)
@@ -511,8 +505,8 @@ else
   if ! compose config >"$compose_yaml" 2>"$temporary_directory/compose-config.err"; then
     fail "configuration" "Podman Compose config failed" "${compose_diagnostic[@]}" config --quiet
   fi
-  if ! yq -o=json '.' <"$compose_yaml" >"$compose_config" 2>"$temporary_directory/compose-convert.err"; then
-    fail "configuration" "could not convert the resolved Podman Compose configuration to JSON" yq --version
+  if ! "$occ_cli" dev yaml-to-json <"$compose_yaml" >"$compose_config" 2>"$temporary_directory/compose-convert.err"; then
+    fail "configuration" "could not convert the resolved Podman Compose configuration to JSON" "${compose_diagnostic[@]}" config
   fi
 fi
 
@@ -653,7 +647,7 @@ PY
     fi
     runtime_build_args+=(--tag "$DEFAULT_RUNTIME_IMAGE" .)
     # Matches internal/occdev's note for the Kubernetes profiles.
-    echo "dev-up: Building the runtime image. With no build cache, this compiles Node.js from source first: 15-60 minutes or longer, depending on CPUs and memory; later builds reuse the cache." >&2
+    echo "dev-up: Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache." >&2
     if ! engine "${runtime_build_args[@]}"; then
       fail "runtime image" "could not build $DEFAULT_RUNTIME_IMAGE" "${engine_command[@]}" "${runtime_build_args[@]}"
     fi
@@ -728,6 +722,10 @@ bootstrap_mount_args=(--directory "$credential_directory")
 if [ "$browser_proxy_active" -eq 1 ]; then
   bootstrap_mount_args+=(--browser-tls)
 fi
+# Preparation can create containers that reference these files. Retain them
+# even if the provider cannot confirm that its process group has stopped.
+retain_credentials=1
+printf 'Bootstrap input files: %s\n' "$credential_directory"
 if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare-bootstrap-mounts "${bootstrap_mount_args[@]}" -- "${compose_args[@]}"; then
   if [ "$browser_proxy_active" -eq 1 ]; then
     fail "configuration" "could not prepare private bootstrap or browser-proxy TLS mount copies"
@@ -735,9 +733,6 @@ if ! OCC_DEVELOPMENT_CONTAINER_ENGINE="$container_engine" "$occ_cli" dev prepare
   fail "configuration" "could not prepare private bootstrap mount copies"
 fi
 
-# Retain private source files outside the checkout once Compose startup begins.
-retain_credentials=1
-printf 'Bootstrap input files: %s\n' "$credential_directory"
 if [ "$container_engine" = "podman" ]; then
   if ! compose up --no-build -d; then
     fail "startup" "Podman Compose up failed" "${compose_diagnostic[@]}" "${compose_ps_diagnostic_args[@]}"

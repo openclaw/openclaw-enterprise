@@ -1,10 +1,13 @@
+type RefreshAttemptState = "open" | "claimed" | "sending" | "closed";
+type RefreshAttemptOutcome = "sent" | "lost" | "unclaimed" | "claimed" | "unconfirmed";
+
 /** The transport claims the grant after connecting and checks it again just before writing. */
 export function createRefreshAttempt(
   signal: AbortSignal,
   deadline: number,
   claimGrant: () => Promise<boolean>,
 ) {
-  let state: "open" | "claimed" | "sending" | "closed" = "open";
+  let state: RefreshAttemptState = "open";
   let claim: Promise<boolean> | undefined;
 
   function checkOpen() {
@@ -34,7 +37,7 @@ export function createRefreshAttempt(
       }
       state = "sending";
     },
-    async finish(): Promise<"sent" | "lost" | "unclaimed" | "claimed" | "unconfirmed"> {
+    async finish(): Promise<RefreshAttemptOutcome> {
       // A timeout can end the transport while the store is still writing the claim.
       // Prevent a late send before waiting to learn which value we can safely replace.
       const sent = state === "sending";

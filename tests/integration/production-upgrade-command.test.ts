@@ -149,6 +149,142 @@ function run(action: string, f: Fixture, extra: string[] = [], options: RunOptio
   );
 }
 
+test("upgrade plans accept only equivalent Gateway conversions across both protected files", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const values = join(f.rendered, "candidate-values.yaml");
+  const installation = join(f.rendered, "candidate-installation.yaml");
+  const peers = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+  const old = {
+    gatewayClassName: "eg",
+    apiKeySecretName: "private-key",
+    // Helm --set-string stores these as text but renders numeric ports.
+    envoyHttpsTargetPort: "10443",
+    tenantGatewayPort: "8080",
+    remoteNodeCidrs: ["192.0.2.0/28"],
+    sandbox: {
+      enabled: true,
+      domain: "preview.example.net",
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+    },
+  };
+  const routing = {
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: f.input.namespace,
+    envoyNamespace: "envoy-gateway-system",
+    endpointPort: 9443,
+    sandbox: { domain: "preview.example.net", publicPort: 7443 },
+  };
+  const network = { gatewayPort: 8080 };
+  const drivers = (configuration: object) => ({
+    compute: { id: "compute-kubernetes", configuration },
+  });
+  const proposed = {
+    gatewayClassName: "eg",
+    tenantGatewayPort: 8080,
+    private: {
+      apiKeySecretName: old.apiKeySecretName,
+      endpointPort: 9443,
+      remoteNodeCidrs: old.remoteNodeCidrs,
+    },
+    public: {
+      domains: [{ purpose: "sandbox", hostname: "*.preview.example.net" }],
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+      externalPort: 7443,
+    },
+  };
+  const save = (path: string, value: unknown) =>
+    writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  const originalValues = join(f.rendered, "values.yaml");
+  const originalInstallation = join(f.rendered, "installation.yaml");
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  await save(installation, { drivers: drivers({ network }) });
+  const plan = () =>
+    run("plan", f, ["--", "--candidate-values", values, "--candidate-installation", installation]);
+  await save(values, { gatewayRouting: proposed });
+  const accepted = plan();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /remove Compute Gateway routing/);
+  // A conversion cannot grant a second purpose, change a peer or silently move
+  // either client endpoint. Check this before the profile asks for approval.
+  for (const change of [
+    {
+      public: {
+        ...proposed.public,
+        domains: [
+          ...proposed.public.domains,
+          { purpose: "channels", hostname: "channels.example.net" },
+        ],
+      },
+    },
+    { public: { ...proposed.public, ingressPeers: [{ namespaceSelector: {} }] } },
+    { public: { ...proposed.public, externalPort: 443 } },
+    { public: { ...proposed.public, tlsSecretName: "other-tls" } },
+    { private: { ...proposed.private, endpointPort: 443 } },
+    { private: { ...proposed.private, listenerPort: 9443 } },
+    { private: { ...proposed.private, targetPort: 10443 } },
+    { tenantGatewayPort: 8081 },
+    { private: { ...proposed.private, remoteNodeCidrs: ["192.0.2.0/24"] } },
+  ]) {
+    await save(values, { gatewayRouting: { ...proposed, ...change } });
+    assert.match(plan().stderr, /protected setting/);
+  }
+  await save(values, { gatewayRouting: proposed });
+  await save(installation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  assert.match(
+    plan().stderr,
+    /delete the entire drivers.compute.configuration.gatewayRouting block/,
+  );
+  await save(installation, { drivers: drivers({ network, extra: true }) });
+  assert.match(plan().stderr, /Installation changes a protected setting/);
+  await save(installation, { drivers: drivers({ network }) });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, gatewayNamespace: "other" } }),
+  });
+  assert.match(plan().stderr, /old Gateway identity/);
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  for (const tenantGatewayPort of ["08080", "+8080", "8080 ", true]) {
+    await save(originalValues, { gatewayRouting: { ...old, tenantGatewayPort } });
+    assert.match(plan().stderr, /tenantGatewayPort must be a decimal TCP port/);
+  }
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, {
+    drivers: drivers({ network: { gatewayPort: "8080" }, gatewayRouting: routing }),
+  });
+  assert.match(plan().stderr, /tenant port disagree/);
+  // Even matching legacy overrides cannot be retained by the chart. The old
+  // listener was always 443, so Envoy listens on 10443 during the conversion.
+  await save(originalValues, { gatewayRouting: { ...old, envoyHttpsTargetPort: 11443 } });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, envoyHttpsTargetPort: 11443 } }),
+  });
+  assert.match(plan().stderr, /envoyHttpsTargetPort/);
+  await save(originalValues, { gatewayRouting: old });
+  assert.match(plan().stderr, /Compute envoyHttpsTargetPort/);
+  await save(originalValues, { gatewayRouting: { enabled: false } });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network }) });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+
+  // An independently selected Driver does not consume the private chart Gateway.
+  // Its own configuration must survive a chart-only move, and it cannot host previews.
+  const ssh = { drivers: { compute: { id: "compute-ssh", configuration: {} } } };
+  await save(originalInstallation, ssh);
+  await save(installation, ssh);
+  assert.match(plan().stderr, /requires bundled Kubernetes Compute/);
+  await save(originalValues, {
+    gatewayRouting: { gatewayClassName: "eg", apiKeySecretName: "key" },
+  });
+  await save(values, {
+    gatewayRouting: { gatewayClassName: "eg", private: { apiKeySecretName: "key" } },
+  });
+  assert.equal(plan().status, 0);
+});
+
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {
   const f = await fixture(t);
   const checkout = join(f.directory, "checkout");
@@ -170,6 +306,10 @@ test("operations hand off the selected profile and mode without changing the can
     "kubeconfig server CA": createHash("sha256").update(ca).digest("hex"),
   };
   await copyFile(command, adapter);
+  await copyFile(
+    join(repository, "scripts/upgrade-gateway-routing.py"),
+    join(scripts, "upgrade-gateway-routing.py"),
+  );
   const canonical = join(scripts, "upgrade-production-images");
   // This executable records the adapter's dependency contract; the next test invokes the real owner.
   await writeFile(
@@ -1949,14 +2089,13 @@ test("profile and native snapshot paths reject selected built-in authentication"
     const bin = join(f.directory, "bin");
     const invoked = join(f.directory, "cluster-tool-started");
     await mkdir(bin);
-    const kubectl = spawnSync("sh", ["-c", "command -v kubectl"], { encoding: "utf8" });
-    assert.equal(kubectl.status, 0, kubectl.stderr);
     // Keep kubectl's real offline decoder. Stop before any cluster operation
     // so even the raw-mode control cannot contact the API or refresh a token.
+    // A kubectl launcher may search PATH again. Exclude the fixture on that hop.
     const canary = 'printf "%s\n" "$0" > "$TEST_CLUSTER_MARKER"\nexit 74\n';
     await writeFile(
       join(bin, "kubectl"),
-      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  exec "$TEST_KUBECTL" "$@"\nfi\n' +
+      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  PATH="$ORIGINAL_TOOL_PATH" exec kubectl "$@"\nfi\n' +
         canary,
       { mode: 0o700 },
     );
@@ -1988,7 +2127,7 @@ test("profile and native snapshot paths reject selected built-in authentication"
           encoding: "utf8",
           env: {
             PATH: [bin, process.env.PATH].join(":"),
-            TEST_KUBECTL: kubectl.stdout.trim(),
+            ORIGINAL_TOOL_PATH: process.env.PATH,
             TEST_CLUSTER_MARKER: invoked,
             KUBERC: kuberc,
             OCC_UPGRADE_APPROVED_INPUTS: approval,

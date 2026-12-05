@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-03
-last_updated_session: authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c
+updated: 2026-12-04
+last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
 ---
 
 # Production image upgrade flow
@@ -9,7 +9,7 @@ last_updated_session: authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c
 ## Overview
 
 Upgrades OpenClaw Control Plane (OCC) and Agent runtimes.
-See [one-off channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing).
+See [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing) and [Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 
 ## Entry Points
 
@@ -104,12 +104,13 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or unwritable evidence yield `Cannot compare upgrade YAML`.
-For plan, new apply and preflight, `validate_candidate_inputs` rejects `slackProxy`
-and `api.channelDirectoryProxyUrl` in baseline or candidate values before dispatch.
-Installation projections allow curated Codex PluginDriver selection
-and one registration wrapper. Baseline excludes absent `agentNativeAdmin.sharedCookieDomain`. Immutable
-switches require string keys.
+and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
+before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
+checks both files for equivalent routing. The helper compares the resulting
+copies and preserves the original files for recovery.
+Other exceptions cover curated Codex plugins, registration wrapping and
+retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
 (explicit or published) on the local baseline. `check_stock_box_images` checks before
@@ -118,18 +119,17 @@ and prepared recovery continue.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
-`read_restart_inventory` requires complete authorized inventory without nonterminal deployments. Running revisions require saved Harness objects and an accepted
+`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
+Running revisions need saved Harness settings and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments block rehearsal.
+Standalone preflight records original-worker requirements. Unknown assessments from the incumbent API block rehearsal.
 Runtime upgrades record replacements and check draft images, sizes, baseline versions
 and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 
-`deploymentInventorySnapshot` reads work in one State snapshot and refuses
-missing or mismatched work. Credential withdrawal is separate.
-`findRevisionForBrowsing` returns `unknown` for unreadable snapshots and
-propagates database or identity errors. `readDeploymentInventory` gives Compute
-ten seconds outside State transactions, then checks fleet authorization and
-Driver selections for drift. Owner failures return `unknown`.
+`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
+reports unreadable snapshots as unknown and propagates database or identity errors.
+`readDeploymentInventory` gives Compute ten seconds outside transactions, then
+rechecks fleet authorization and Driver selections. Owner failures return unknown.
 
 `scripts/upgrade-evidence.py:validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
 and image digests. With reports, preview and preflight warn unless the sole history
@@ -167,11 +167,13 @@ and CA Secret identities.
 `--check` and `--check-for-installation` call
 `scripts/migration-history.mjs:migrateWithHistory`.
 [0095/0097 preflight](production-startup.md) refuses cutover and OAuth blockers
-before shutdown. Cleanup advice needs a failed Job whose sole migration event
-confirms refusal. Apply rechecks.
+before shutdown. For every supported schema with legacy Proxy delivery, both
+commands run the migration's settlement check in a read-only transaction.
+The migration checks again before removing the old Sources. Cleanup advice
+requires a failed Job whose sole migration event confirms refusal.
 
-The API Job tests themes. Both Jobs load startup and Installation configuration
-without database access and check token readability, not contents.
+The API Job tests themes. Both Jobs check candidate startup with Helm routing
+and token readability without database access.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
@@ -357,8 +359,7 @@ requires no Agents or Secrets.
   `native-command-failures.tsv`, migration journals and dispatch results.
 - Compare `before-workloads.json` and `after-workloads.json` for controller-only
   rollouts. Check broker-affected repository versions separately.
-- Command fixtures prove control flow. End-to-end proof requires credentialed
-  production Kubernetes and distinct images.
+- End-to-end proof requires credentials, production Kubernetes and distinct images.
 
 ## Related docs
 
@@ -376,11 +377,20 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
+- 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
+
+- 2026-12-03 16:46: Check routing equivalence before stopping writers. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
+
 - 2026-12-03 14:51: Guard separate stock Box images during fresh runtime upgrades. (authoring-run/525951e0-ced6-419e-93cd-2fb4b372ba2c - 58eee5100453fd08fa8879f56a15c659f60a80d4)
 
 - 2026-12-03 09:15: Reject retired channel settings before ordinary upgrades. (authoring-run/7f6ba612-c0ab-4507-98c4-57820bf6dea1 - 637ad46e5547832515bdcfee75655fc424e86009)
 
+- 2026-12-03 08:52: Clarify preflight coverage. (authoring-run/982cbec3-ada0-4eff-9c95-c230145dbe23 - 9917ec71b02a19a57a15a3bf6b236c0c8691ae55)
+
 - 2026-12-03 08:24: History warnings. (authoring-run/9e1e91bb-bf69-4023-8722-a0f7b740ba0b - 5774ef656fc3eccc4e6da0278a9902f96c4ed930)
+
+- 2026-12-03 02:45: Trace the legacy Proxy preflight check. (authoring-run/98a1b7bc-9d2f-4e8c-a0af-c90a13b64bd3 - c88c588767c57447709b835ca51f75927566df81)
 
 - 2026-12-02 05:58: Recheck migration completion. (authoring-run/55e8d4e6-9798-4719-8baf-d4cee6b0a212 - 90feaddeb2acf9cd3b3bcc0e17865550ddc39d9d)
 
@@ -418,27 +428,5 @@ requires no Agents or Secrets.
 - 2026-11-20 09:47: Trace immutable Installation refusals and the Certificate admission timeout. (authoring-run/d0f76046-8ddd-44e6-a67f-29c2288c9e33 - 9092839d0c3b9598e85300451f425ac6d3084fe5)
 
 - 2026-11-20 03:27: Check writer identity across the one-off Agent Stop phase. (authoring-run/835f8811-dc27-47d1-b27d-5d20413085f7 - 0e158e5f10ed1e65be1f6d64ff0f62cffb6f3283)
-
-- 2026-11-19 20:21: Require the worker stop receipt before migration and retry. (authoring-run/418defcd-00b7-4596-95cb-96610a0a2343 - 88f7c7a3b3f3430d89bcb82803c89c6dfbea2bbb)
-
-- 2026-11-19 16:56: Distinguish fenced migration handoff from other recovery. (authoring-run/cf9ae9aa-8bb0-4bc8-af2c-326adebf9112 - abd7da2dbd99369b523fe93ec052842c77e9cd2d)
-- 2026-11-19 15:27: Require an acknowledged worker stop before resume. (authoring-run/86724f58-75e9-4f02-a3a4-d285ef3a889b - 603a8d4ce1f3e47d9c8485d4dd0023c531bbd64b)
-
-- 2026-11-19 19:15: Trace the stopped writers check before Helm retry. (authoring-run/aed0a2bc-9691-4859-8bd6-1e7b3549c9b4 - d976da889bdeca6e9208821a5b4ea79a49033b0f)
-
-- 2026-11-19 17:18: Keep bootstrap handling in the chart. (authoring-run/803c9489-57ed-4e31-a5ea-568f16e22161 - d14128b4a0fc1f499b914107ec6ec14eccc39fdf)
-
-- 2026-11-19 17:08: Trace migration Secret checks from preflight through resume. (authoring-run/d22a53f0-d60f-46c9-9977-2d54227dd193 - a4e6e5e73e7f6f8699dddd6c3244af6fd71c2336)
-
-- 2026-11-19 10:54: Compose profile approval with separate database migration. (authoring-run/abedccc5-d961-4465-afd3-012cc1e5a5a5 - 6885839d6e3d8dd2f8293552d508ad4536cbf8a6)
-
-- 2026-11-18 14:34: Retire bootstrap outputs safely (PST). (authoring-run/fcffdcd5-85ba-4fd1-ad35-bfbbcd6953b6 - ce0bd74dcbb7bdf2fd97a6d87e9ea0f88cf0199d)
-
-- 2026-11-18 20:23: Apply and verify separate database Jobs. (authoring-run/859166ef-2ed3-42e1-b8fd-88441bb8746f - 084874338baf51ad05d0b1a2b438e8bcd0120c1b)
-
-- 2026-11-19 17:03: Reconcile the upgrade trace and bind admission to the selected credential method. (authoring-run/1b66f15a-ca57-49d3-97bd-6ce1593f55a2 - c833b919f687c17dcb5b2e1e5037b55ed4321ac0)
-
-- 2026-11-19 12:44: Compare status markers. (authoring-run/b54d6eb9-13cb-4072-96e2-2e285cde2402 - a02224a7e22516f958546a249ddcbfa9bfcd6012)
-- 2026-11-19 12:31: Trace standalone preflight status. (authoring-run/95ab0282-a9eb-46db-9c6b-bd4cce4ee6ea - a02224a7e22516f958546a249ddcbfa9bfcd6012)
 
 [History](coordinated-production-upgrade/history.md)

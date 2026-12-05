@@ -2333,7 +2333,27 @@ export function createPluginFields({
         }
         loadOrWaitForCatalog();
       } else {
+        // The first catalog page can insert setup guidance above the focused draft control.
+        // Keep its place only if the keyboard reader still had it in view when the reply arrived.
+        const focused =
+          savedAgent && !dialog.open && setupReminder.hidden && value.setup
+            ? section.parentElement?.querySelector(":focus-visible")
+            : null;
+        const before = focused?.getBoundingClientRect();
         render(transition === "refusal", previousCatalog);
+        if (
+          focused &&
+          before &&
+          before.top >= 0 &&
+          before.bottom <= window.innerHeight &&
+          !setupReminder.hidden &&
+          focused === document.activeElement
+        ) {
+          const moved = focused.getBoundingClientRect().top - before.top;
+          if (moved) {
+            window.scrollBy({ top: moved, behavior: "instant" });
+          }
+        }
       }
     },
   };

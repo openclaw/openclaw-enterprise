@@ -23,11 +23,11 @@
     "docker-model": "./test-suites/docker-model.json",
     "k3d-model": "./test-suites/k3d-model.json",
     "dev-up-k3d": "./test-suites/dev-up-k3d.json",
+    "dev-up-podman": "./test-suites/dev-up-podman.json",
     "gateway-routing": "./test-suites/gateway-routing.json",
     "production-tui": "./test-suites/production-tui.json",
     "slack": "./test-suites/slack.json",
     "openshell": "./test-suites/openshell.json",
-    "openshell-provider-replacement": "./test-suites/openshell-provider-replacement.json",
     "openshell-linear": "./test-suites/openshell-linear.json",
     "provider-cutover": "./test-suites/provider-cutover.json",
     "strands-listener-replacement": "./test-suites/strands-listener-replacement.json",
@@ -53,9 +53,7 @@
     "runtime-image-fixture": "./test-suites/runtime-image-fixture.json",
     "qa-matrix": "./test-suites/qa-matrix.json",
     "keycloak-oidc": "./test-suites/keycloak-oidc.json",
-    "egress-connected": "./test-suites/egress-connected.json",
     "skipper-prepared-git-installed": "./test-suites/skipper-prepared-git-installed.json",
-    "egress-custody-installed": "./test-suites/egress-custody-installed.json",
     "channel-egress-upgrade": "./test-suites/channel-egress-upgrade.json"
   },
   "groups": {

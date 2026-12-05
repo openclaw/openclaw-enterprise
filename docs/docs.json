@@ -173,6 +173,10 @@
                     "label": "Workspace Files"
                   },
                   {
+                    "page": "guides/topics/repository-development",
+                    "label": "Repository Development"
+                  },
+                  {
                     "page": "guides/topics/agent-logs",
                     "label": "Runtime Logs"
                   },
@@ -312,7 +316,7 @@
                   },
                   {
                     "page": "reference/credential-sources/openshell",
-                    "label": "OpenShell Custody Preview"
+                    "label": "OpenShell Custody"
                   },
                   {
                     "page": "guides/credential-proxy",
@@ -820,6 +824,10 @@
                   {
                     "page": "guides/deploy/production-upgrade-credentials",
                     "label": "Credential Upgrade"
+                  },
+                  {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
                   },
                   {
                     "page": "guides/deploy/one-off-upgrades",

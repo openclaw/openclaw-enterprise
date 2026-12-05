@@ -55,15 +55,20 @@ type ApprovedGrant = Pick<
   "accessToken" | "refreshToken" | "expiresAt" | "grantedScopes"
 >;
 
-type OAuthMaterial = ApprovedGrant & {
+type StoredGrant = ApprovedGrant & {
   readonly version: string;
   readonly renewAt: string;
-} & (
-    | { readonly phase: "ready" }
-    | { readonly phase: "access_pending" }
-    | { readonly phase: ClientRetry }
-    | { readonly phase: "renewing" | "renewing_unavailable"; readonly renewalDeadline: string }
-  );
+};
+
+type ReadyGrant = StoredGrant & { readonly phase: "ready" };
+type PendingAccessGrant = StoredGrant & { readonly phase: "access_pending" };
+type ClientRetryGrant = StoredGrant & { readonly phase: ClientRetry };
+type RenewingGrant = StoredGrant & {
+  readonly phase: "renewing" | "renewing_unavailable";
+  readonly renewalDeadline: string;
+};
+
+type OAuthMaterial = ReadyGrant | PendingAccessGrant | ClientRetryGrant | RenewingGrant;
 
 interface FailedRefresh {
   readonly phase: "failed";
@@ -76,8 +81,10 @@ const RENEWAL_BUDGET_MS = 5 * 60_000;
 
 type StoredConnection = OAuthMaterial | FailedRefresh;
 
-type OAuthProjectionCheck =
-  { version: "current"; expiresAt: string } | { version: "changed" } | { conflict: string };
+type CurrentProjection = { version: "current"; expiresAt: string };
+type ChangedProjection = { version: "changed" };
+type ProjectionConflict = { conflict: string };
+type OAuthProjectionCheck = CurrentProjection | ChangedProjection | ProjectionConflict;
 
 function material(value: string): StoredConnection {
   let data: Record<string, unknown> | undefined;

@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  ANY_EXECUTABLE,
   injectionRequestMatch,
   pathCovered,
   type AdmittedRepositoryBinding,
   type AgentRevision,
-  type ConnectionTemplateVersion,
   type CredentialInjectionRule,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
@@ -26,6 +26,8 @@ import {
 import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
+  githubIssueCreationRequest,
+  githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
@@ -35,39 +37,18 @@ import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellCredentialPathsOverlap,
-  openShellHostedPluginMethodLimits,
+  openShellCredentialMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
-import { isGitHubAppSourceScopeCurrent } from "../drivers/token-service/github-app-source.ts";
-
-function templateAllowsRouteMethod(
-  template: ConnectionTemplateVersion,
-  route: { readonly host: string; readonly port: number; readonly path: string },
-  method: "HEAD",
-): boolean {
-  const routeHost = route.host.toLowerCase();
-  if (template.mode === "static") {
-    return template.destinations.some(
-      ({ host, port, path, method: allowed }) =>
-        host.toLowerCase() === routeHost &&
-        port === route.port &&
-        pathCovered(route.path, path) &&
-        allowed === method,
-    );
-  }
-  return template.destinations.some(
-    ({ host, port, path, methods }) =>
-      host.toLowerCase() === routeHost &&
-      port === route.port &&
-      pathCovered(route.path, path) &&
-      (methods === undefined || methods.includes(method)),
-  );
-}
+import {
+  isGitHubAppSourceScopeCurrent,
+  qualifyGitHubAppSourceScopeWithCeiling,
+} from "../connections/github-app-enrollment.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
 export const supportsOpenShellCredentialDeployment: NonNullable<
   ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy, templates }): boolean => {
+> = ({ sandbox, proxy, policy }): boolean => {
   if (
     !(sandbox instanceof OpenShellSandboxDriver) ||
     !(proxy instanceof OpenShellCredentialProxyDriver) ||
@@ -87,40 +68,24 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
       sandbox.admitNetworkPolicy([], 1).defaults,
       proxy.nativeSourceOwner,
     );
-    // OpenShell also accepts HEAD for a GET rule unless deny_rules explicitly blocks HEAD.
-    // Direct credential_source GET-only routes emit explicit HEAD deny_rules via
-    // openShellHostedPluginMethodLimits; check any remaining GET route against the Source's Template.
+    // OCC already intersected the requests with each Source Template. In OpenShell
+    // a denial wins across endpoints, so a narrower HEAD grant could be ineffective.
+    // Refuse that conflict on admission. Withdrawal must still compile saved policies.
     for (const route of credentialRoutes) {
+      const { deny_rules } = openShellCredentialMethodLimits(route);
       if (
-        (route.binding.consumer.kind !== "plugin" &&
-          route.binding.consumer.kind !== "credential_source") ||
-        route.protocol !== "rest" ||
-        !route.rules.some(({ allow }) => allow.method === "GET")
+        deny_rules &&
+        credentialRoutes.some(
+          (grant) =>
+            grant.protocol === "rest" &&
+            grant.binding.bindingRef === route.binding.bindingRef &&
+            grant.binary === route.binary &&
+            grant.host.toLowerCase() === route.host.toLowerCase() &&
+            grant.port === route.port &&
+            grant.rules.some(({ allow }) => allow.method === "HEAD") &&
+            deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
+        )
       ) {
-        continue;
-      }
-      const { deny_rules } = openShellHostedPluginMethodLimits(route);
-      if (deny_rules) {
-        // A deny wins across matching endpoints, even when a narrower route grants HEAD.
-        // Only fresh admissions must reject this. Withdrawal still compiles saved policies.
-        if (
-          credentialRoutes.some(
-            (grant) =>
-              grant.protocol === "rest" &&
-              grant.binding.bindingRef === route.binding.bindingRef &&
-              grant.binary === route.binary &&
-              grant.host.toLowerCase() === route.host.toLowerCase() &&
-              grant.port === route.port &&
-              grant.rules.some(({ allow }) => allow.method === "HEAD") &&
-              deny_rules.some((deny) => pathCovered(grant.path, deny.path)),
-          )
-        ) {
-          return false;
-        }
-        continue;
-      }
-      const template = templates?.get(route.binding.sourceRef.id);
-      if (!template || !templateAllowsRouteMethod(template, route, "HEAD")) {
         return false;
       }
     }
@@ -244,26 +209,43 @@ export function prepareOpenShellRepositorySource(
           (rule) => rule.repository === repository.repository && rule.createPullRequests,
         ),
     );
+    if (publish && selected.permissions.pull_requests !== "write") {
+      // Do not request PR Write for the entire token when only a subset permits it.
+      return undefined;
+    }
+    const issues = selected.createIssues && requested.every(({ access }) => access === "write");
     const permissions = {
+      ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
+      ...(issues && { issues: "write" }),
       metadata: "read",
       contents: write ? "write" : "read",
       ...(write && selected.permissions.workflows === "write" && { workflows: "write" }),
       ...(publish && { pull_requests: "write" }),
     };
     return {
-      appId: registry.appId,
-      installationId: registry.githubInstallationId,
-      permissions,
+      scope: qualifyGitHubAppSourceScopeWithCeiling(
+        {
+          appId: registry.appId,
+          installationId: registry.githubInstallationId,
+          repositories: selected.repositories,
+          permissions,
+        },
+        ceiling,
+      ),
       resolveGrants(source) {
         if (!isDeepStrictEqual(source.scope.permissions, permissions)) {
           return undefined;
         }
-        const verified = selectedSourceRepositories(registry, {
-          namespaceId,
-          source,
-          bindings,
-          ceiling,
-        });
+        const verified = selectedSourceRepositories(
+          registry,
+          {
+            namespaceId,
+            source,
+            bindings,
+            ceiling,
+          },
+          selected,
+        );
         if (
           source.scope.repositories.length !== requested.length ||
           verified.length !== requested.length
@@ -278,7 +260,12 @@ export function prepareOpenShellRepositorySource(
           );
           return match ? [{ repository: match.repository.toLowerCase(), access }] : [];
         });
-        return grants.length === requested.length ? grants : undefined;
+        if (grants.length !== requested.length) {
+          return undefined;
+        }
+        return grants.sort((a, b) =>
+          a.repository < b.repository ? -1 : a.repository > b.repository ? 1 : 0,
+        );
       },
     };
   } catch {
@@ -286,13 +273,19 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
-/** Verify Source + grants against the Namespace registry and resolve PR-eligible repositories. */
+/** Verify Source + grants against the Namespace registry and resolve eligible GitHub requests. */
 export function resolveStagedRepositoryEligibility(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
     readonly grants: readonly RepositoryNetworkGrant[];
   },
-): { readonly pullRequestRepositories: readonly string[] } | undefined {
+):
+  | {
+      readonly pullRequestRepositories: readonly string[];
+      readonly issueRepositories: readonly string[];
+      readonly reads: readonly DeploymentRequestMatch[];
+    }
+  | undefined {
   if (!registry || !input.grants.length) {
     return undefined;
   }
@@ -313,9 +306,6 @@ export function resolveStagedRepositoryEligibility(
   ) {
     return undefined;
   }
-  if (source.scope.permissions.pull_requests !== "write") {
-    return { pullRequestRepositories: [] };
-  }
   // Registry policy can use a short name. The request must use GitHub's verified full name.
   const scopedRest = scope.scopedRest.flatMap((authority) => {
     const verified = selected.find((entry) => matchesConfiguredGitHubRepository(authority, entry));
@@ -327,10 +317,46 @@ export function resolveStagedRepositoryEligibility(
     source.scope.repositories,
     grants,
   );
-  const pullRequestRepositories = repositoryGitRestOperations(grants, authority).flatMap(
-    ({ repository, pull_requests }) => (pull_requests === "write" ? [repository] : []),
-  );
-  return { pullRequestRepositories };
+  const operations = repositoryGitRestOperations(grants, authority);
+  const pullRequestRepositories =
+    source.scope.permissions.pull_requests === "write"
+      ? operations.flatMap(({ repository, pull_requests }) =>
+          pull_requests === "write" ? [repository] : [],
+        )
+      : [];
+  const issues =
+    scope.createIssues &&
+    source.scope.permissions.issues === "write" &&
+    source.scope.repositories.every(({ repository }) =>
+      operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
+    );
+  const members = source.scope.repositories;
+  const readable = (resource: "issues" | "pull_requests") =>
+    (source.scope.permissions[resource] === "read" ||
+      source.scope.permissions[resource] === "write") &&
+    members.every(({ repository }) =>
+      operations.some(
+        (op) => op.repository === repository.toLowerCase() && op[resource] !== "none",
+      ),
+    );
+  const reads =
+    registry.repositoryReads &&
+    members.length === grants.length &&
+    readable("issues") &&
+    readable("pull_requests")
+      ? [
+          ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+          ...members
+            .map(({ repositoryId }) => repositoryId)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            .flatMap((repositoryId) => githubRepositoryReadRequests("repositories", repositoryId)),
+        ]
+      : [];
+  return {
+    reads,
+    pullRequestRepositories,
+    issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
+  };
 }
 
 /** Revalidate the Source and saved Agent grants against the currently selected Namespace registry. */
@@ -354,7 +380,14 @@ export function admitOpenShellRepositoryCredentials(
       githubPullRequestCreationRequest(repository),
     );
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [
+        ...gitRequests,
+        ...publication,
+        ...eligibility.issueRepositories.map((repository) =>
+          githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
+        ),
+        ...eligibility.reads,
+      ].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {

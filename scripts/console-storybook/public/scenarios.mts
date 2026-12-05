@@ -109,6 +109,7 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityUrl?: string;
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
+    hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
     emptyBackends?: boolean;
@@ -1522,6 +1523,68 @@ const authoredScenarios = {
   }),
   ...credentialsScenarios({ draft, reservedConfigurationWrite }),
   ...agentDetailScenarios.saveAccess,
+  limitedAgentOperator: {
+    group: "Pages/Agent detail",
+    name: "Operator without configuration or version access",
+    path: `${revision}&tab=policy`,
+    deployed: true,
+    hideAgentRevisions: true,
+    nativeAdmin: "available",
+    nativeAdminMode: "chat",
+    observabilityDenied: true,
+    workspaceFiles: { "AGENTS.md": "# Research assistant\nKeep a short record of source links." },
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    agentPermissionSummary: {
+      update: false,
+      deploy: false,
+      operate: true,
+      delete: false,
+      administer: false,
+      configurationRead: false,
+      configurationUpdate: false,
+      configurationSecretsOperate: false,
+      configurationSecretsOperateDeniedBindings: [],
+      agentSourcesOperate: false,
+      sandboxPolicyRead: false,
+      readLogs: false,
+    },
+    description:
+      "An operator can open chat and use the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
+    steps: [
+      "Check for the Operator access badge and the Open chat link.",
+      "Open IDENTITY.md and return to AGENTS.md. The live workspace stays available with no draft or version controls.",
+      "Open chat and confirm the simulated native page opens in a new tab.",
+    ],
+    gap: "Simulated permissions, workspace files, and chat route.",
+  } satisfies LocalScenario,
+  agentRuntimeStatusOnly: {
+    group: "Pages/Agent detail",
+    name: "Runtime status without log access",
+    path: `${revision}&tab=logs`,
+    deployed: true,
+    observabilityDenied: true,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    agentPermissionSummary: {
+      update: false,
+      deploy: false,
+      operate: true,
+      delete: false,
+      administer: false,
+      configurationRead: true,
+      configurationUpdate: false,
+      configurationSecretsOperate: false,
+      configurationSecretsOperateDeniedBindings: [],
+      agentSourcesOperate: false,
+      sandboxPolicyRead: false,
+      readLogs: false,
+    },
+    description: "An operator can see Pod status. The Runtime tab omits the log viewer.",
+    steps: [
+      "Check that Runtime is selected and the Pod status is visible.",
+      "Switch to Configuration and back to Runtime. Check that no log action appears.",
+    ],
+    gap: "Simulated Pod status and permissions.",
+  } satisfies LocalScenario,
   nativeOperatorChat: {
     group: "Components/Native admin",
     name: "Operator chat",
@@ -1552,8 +1615,7 @@ const authoredScenarios = {
       "An operator opens chat through the Agent’s restricted browser route. The card explains the shared conversations without promising administrative access. API responses are simulated.",
     steps: [
       "Open chat and confirm the simulated native page opens in another tab.",
-      "Return to the Agent, Tab to Refresh access, and press Enter. While Checking access… shows, Open chat is disabled and focus stays on Refresh access.",
-      "When the check finishes, confirm Open chat is a link again.",
+      "Return to the Agent and check its Operator access badge. Use page Refresh to check access again.",
     ],
   } satisfies LocalScenario,
   nativeAdmin: {
@@ -1705,17 +1767,23 @@ const authoredScenarios = {
     name: "Retry a failed read",
     path: `${revision}&tab=workspace`,
     deployed: true,
-    rules: [0, 2000].map((delayMs) => ({
+    rules: [
+      { delayMs: 0, requestId: "req_52f40667-1b5c-4149-ae67-a5c2bdad905c" },
+      { delayMs: 2000, requestId: "req_72f1f1f5-745e-4565-af7c-4cce11c881d1" },
+    ].map(({ delayMs, requestId }) => ({
       suffix: "/workspace/files/AGENTS.md",
       method: "GET",
       status: 503,
+      code: "DEPENDENCY_UNAVAILABLE",
       once: true,
       delayMs,
+      requestId,
     })),
     description:
-      "AGENTS.md fails to load. The first retry takes two seconds and fails again. The next succeeds.",
+      "AGENTS.md fails to load. Retry takes two seconds and fails with a different request ID. The next retry succeeds.",
     steps: [
-      "Tab to Retry and press Enter. Press Enter again while the read is pending. The button keeps focus and the file stays in place when the read fails.",
+      "Tab to Retry and press Enter. Press Enter again while the read is pending. Retry keeps focus and does not start another read.",
+      "While the reply is pending, scroll to the bottom. When the error returns, check that the full request ID is readable and the editor and actions stay in place.",
       "Press Enter once more. The file loads and focus moves to its tab, or to the Workspace file picker on a phone.",
     ],
   } satisfies LocalScenario,
