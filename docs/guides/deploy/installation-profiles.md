@@ -25,6 +25,11 @@ Source from ChatGPT sign-in. Sign-in requires a selected TokenService Driver
 that supports device authorization; the rendered profile selects only the Plugin
 Driver. Rendering supplies neither the credential nor a ready catalog.
 
+For a fresh EKS installation with `stock-box`, follow
+[Install OCE with Strands Box](strands-box-installation.md). It covers node
+preparation, the guarded tenant transition, Agent verification and recovery.
+The rest of this page covers `openclaw` and `codex`.
+
 Both profiles enable:
 
 - Native admin UI and private gateway routing.
