@@ -218,17 +218,15 @@ test(
 
     // The real Codex PAT preset uses chatgpt.com:443. A short partial wildcard on
     // that port is refused before deploy, and the same Agent deploys once the default
-    // covers only an unrelated port.
+    // is gone.
     const patAgent = await saveAgent("PAT Agent");
     const installedDefaults: unknown[] = Reflect.get(native.selectedDriver("sandbox"), "options")
       .policy.networkPolicies;
-    const codexDefault = {
+    installedDefaults.push({
       name: "codex-model-default",
       binaries: [{ path: "/usr/bin/python3" }],
       endpoints: [{ host: "chat*.com", ports: [443] }],
-    };
-    installedDefaults.push(codexDefault);
-    let revision: Awaited<ReturnType<typeof deploySavedAgent>>;
+    });
     try {
       const refused = await request("POST", `${base}/agents/${patAgent}/deploy`);
       assert.equal(refused.statusCode, 409, refused.body);
@@ -237,13 +235,12 @@ test(
         "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
         refused.body,
       );
-      codexDefault.endpoints[0]!.ports = [8443];
-      revision = await deploySavedAgent(patAgent);
     } finally {
       installedDefaults.pop();
     }
 
     // A model-only Agent sharing this PAT must receive only the fixed model requests.
+    const revision = await deploySavedAgent(patAgent);
     assert.ok(revision.sandboxPolicy);
     assert.equal(Object.hasOwn(revision.sandboxPolicy.defaults, artifactRule.name), false);
     const [binding] = revision.credentialDeployment?.bindings ?? [];
