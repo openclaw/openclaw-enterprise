@@ -532,6 +532,7 @@ test(
         requestAudit: true,
         controllerOptions: {
           ...installationControllerOptions(undefined),
+          development: true,
           iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
           recordOperations: true,
         },

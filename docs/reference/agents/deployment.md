@@ -62,9 +62,7 @@ Backend association. For the current `harnessAuth` source, an update checks only
 the caller's grant on the existing credential without reading its record.
 An update can omit, clear, or replace that binding after its owner becomes
 unavailable. Naming it again or deploying with it requires the correct owner.
-OCC checks the named Configuration's Secret bindings on every update. Updates
-and deploys return `503` until the Configuration binds Secrets stored through
-the selected Driver. Update the Configuration or select another one. See the
+OCC also checks the named Configuration's Source bindings. See the
 [Harness execution topology flow](../../flows/harness-execution-topology.md) for
 runtime selection, identity boundaries, and activation.
 
@@ -105,7 +103,7 @@ before any Agent revision, deployment also requires exact-Agent `read` and
 `operate` to create them. Missing credentials after any revision
 block deployment and require operator investigation. A `202` confirms a saved
 version and queued work, not readiness. Configuration or account credential-reference
-edits affect future deployments. Snapshots freeze Secret references, not their values.
+edits affect future deployments. Snapshots record Source IDs. Startup delivery uses the authorized value for that revision.
 
 The PostgreSQL worker prepares the Agent gateway and the
 workload for that version, sets `activeRevisionId`, activates its route, and retires its
@@ -136,7 +134,7 @@ without [native worker support](../harness-execution.md#native-worker-support),
 gets its capability error even when the Agent principal lacks a grant.
 When only the Agent principal's grant is missing, the `403` names the Agent's
 missing grant and asks an Installation administrator to give it. It names the
-Secret or credential source only when you sent its ID or can read both it and
+Credential Source only when you sent its ID or can read both it and
 the Agent. Its audit
 event records your request with reason code `AGENT_PRINCIPAL_NOT_AUTHORIZED`
 and names that principal, its grant and IAM evidence.

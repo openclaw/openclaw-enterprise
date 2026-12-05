@@ -671,9 +671,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         let hostedCredential: "codex_account" | "api_key" | undefined;
         const binding = harnessAuthBinding(agent.harnessAuth);
         if (harness.id === "codex" && driver.discoveryCredential !== "none") {
-          if (binding?.method === "api_key") {
-            hostedCredential = "api_key";
-          } else if (binding?.method === "credential_source") {
+          if (binding?.method === "credential_source") {
             const source = await state.credentialSources.findCredentialSource(
               namespaceId,
               binding.sourceId,

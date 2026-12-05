@@ -124,30 +124,26 @@ execution topology.
 state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
 OCC endpoint. Only OpenShell supports `--control-ui`. It requires `--harness codex`.
 `loadLocalInstallation` clears inherited Docker TLS settings. Compose uses the
-recorded engine socket to find the controller port and run psql. k3d uses the
-saved API port and runs psql through `kubectl`.
+recorded engine socket to find the controller port. k3d uses the saved API port.
 
-First Agent verifies the Installation ID, reads the service key (`data.key`),
-and creates Configuration and Agent through OCC. `OPENCLAW_FIRST_AGENT_MODEL`
-selects the model (default `openai/gpt-6-astra`). Reruns keep the model, Harness,
-and Sandbox Driver. OCC authorizes and audits the Agent service principal's
-exact `operate` grant. Reruns recheck the Role and reuse the binding.
+First Agent authenticates with the bootstrap service key and checks the Installation ID.
+It uses the OCC API to select or enroll a static Credential Source. It creates the
+Configuration and Agent and grants the Agent service principal `operate` on that
+Source. Set `OPENCLAW_FIRST_AGENT_MODEL` to choose the model on the first run.
+Reruns check the grant and keep the same model, Harness, and Sandbox Driver.
 
-- Embedded OpenClaw uses a static OpenAI Source. Each Gateway revision gets a copy.
-- Dedicated Codex with OpenShell uses a static OpenAI or Codex PAT Source.
-  TokenService notifies Credential Proxy on replacement.
-- Dedicated Codex without OpenShell uses a Namespace Secret. Only this path
-  reads Secret metadata from PostgreSQL and enrolls only on `[]`. If output is
-  missing or invalid, check Local Setup and retry the same name.
+- Embedded OpenClaw receives an OpenAI key in the Gateway.
+- Plain Kubernetes Codex receives the key in its Dedicated Harness Pod.
+- Codex with OpenShell uses Credential Proxy for an OpenAI key or Codex PAT.
 
-Only a missing record file starts a new record. First Agent leaves any
-unrecognized record intact and stops before credential enrollment.
+The first two paths require `occ.development: true`. Agent tools can copy the key.
+The helper checks the running Installation before asking for it.
 
-Without a saved ID, First Agent can recover by name. A malformed ID blocks
-lookup and `--replace-key`. Keep the record. Run `occ namespace list` in the same
-Installation. Check the name in the default Namespace with
-`occ --namespace <namespace-id> credential-source list` or, for Codex without
-OpenShell, `occ --namespace <namespace-id> secret list`.
+Only a missing record file starts a new record. First Agent leaves unrecognized
+records intact. Without a saved Source ID, it looks up the recorded name.
+An incomplete lookup or malformed ID blocks enrollment and replacement.
+Keep the record. Run `occ namespace list` and check the Source in the default
+Namespace with `occ --namespace <namespace-id> credential-source list`.
 
 `withRecord` uses a PID lock and atomically replaces the record at `0600`
 regardless of umask. Existing locks block record access and provisioning.
@@ -157,7 +153,7 @@ original error. Crashes can require [lock recovery](../guides/operate/local-setu
 The helper closes temporary output before renaming and removes it on failure,
 preserving the previous record.
 
-After `--replace-key` updates the Source or Secret, First Agent records the
+After `--replace-key` updates the Source, First Agent records the
 latest revision ID. That revision might still use the old key. Retries check
 for drift and reuse only a newer revision or deploy one. For stopped Agents
 the helper exits with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
@@ -174,8 +170,7 @@ Running, Ready Pod.
 stdin. Proof requires a refusal-free assistant reply matching the whole nonce
 after trimming whitespace, removing one final period, and removing one quote
 pair, backtick pair, or multiline fence. Custom answers stay verbatim.
-The key stays in the embedded OpenClaw Gateway container or dedicated Codex Pod
-or Sandbox. Kubernetes Compute owns experimental two-cluster placement.
+Kubernetes Compute owns experimental two-cluster placement.
 The helper ignores execution mode for placement.
 `scripts/first-agent.ts:main` distinguishes authentication failure from policy refusal
 before verification. See [deployment recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-deployment-fails).

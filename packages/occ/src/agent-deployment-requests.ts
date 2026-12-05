@@ -227,7 +227,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
         target.namespaceId,
         agent.id,
       );
-      return { metadata };
+      return { agent, metadata };
     });
     if (initial.receipt !== undefined) {
       return initial.receipt;
@@ -235,7 +235,10 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     let preparation: FirstDeploymentGuard["preparation"];
     try {
       preparation = {
-        prepared: await dependencies.channels.prepareDeploymentChannels(initial.metadata),
+        prepared: await dependencies.channels.prepareDeploymentChannels(
+          initial.agent,
+          initial.metadata,
+        ),
       };
     } catch (error) {
       // A concurrent matching admission wins over a fresh-only preparation failure.

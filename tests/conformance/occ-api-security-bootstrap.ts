@@ -29,7 +29,7 @@ export function registerBootstrapCases() {
     // No Sandbox Driver is selected: Embedded OpenClaw is the one mode admission accepts (#2670).
     assert.deepEqual(read.payload.data, {
       ...installation,
-      capabilities: { openclaw: { executionModes: ["embedded"] } },
+      capabilities: { development: true, openclaw: { executionModes: ["embedded"] } },
     });
 
     const again = await request(fixture.app, "/installation/bootstrap", {
@@ -196,7 +196,7 @@ export function registerBootstrapCases() {
     // No Sandbox Driver is selected: Embedded OpenClaw is the one mode admission accepts (#2670).
     assert.deepEqual(confirmed.payload.data, {
       ...installation,
-      capabilities: { openclaw: { executionModes: ["embedded"] } },
+      capabilities: { development: true, openclaw: { executionModes: ["embedded"] } },
     });
 
     const bootstrapEvents = fixture.auditSink.events.filter(
@@ -281,7 +281,7 @@ export function registerBootstrapCases() {
     // No Sandbox Driver is selected: Embedded OpenClaw is the one mode admission accepts (#2670).
     assert.deepEqual(unchanged.payload.data, {
       ...installation,
-      capabilities: { openclaw: { executionModes: ["embedded"] } },
+      capabilities: { development: true, openclaw: { executionModes: ["embedded"] } },
     });
     assert.deepEqual(fixture.controller?.installation, installation);
   });

@@ -1,7 +1,12 @@
 # Render installation profiles
 
-For a [custom production installation](production-installation.md), choose a
-profile and [render Helm values and Installation YAML](#render-files) from JSON.
+[Render Helm values and Installation YAML](#render-files) from JSON.
+Both examples let Agent tools read model keys. For testing, set
+`controlPlane.development` to `true` to enable
+[`occ.development`](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+For [production](production-installation.md), keep the default off and
+choose an isolated workload.
+
 For OpenShell, use [Kubernetes setup](kubernetes-setup.md) or
 [EKS setup](eks-openshell-setup.md) and its first-Agent session.
 

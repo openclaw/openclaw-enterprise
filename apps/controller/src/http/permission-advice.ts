@@ -1,5 +1,4 @@
 import {
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
   type Agent,
   type AgentCallerPermissionsResponse,
@@ -41,8 +40,6 @@ function agentBoundSourceGrants(
   const harnessAuth = agent.harnessAuth;
   if (harnessAuth?.method === "credential_source") {
     grants.push(["operate", { kind: "credential_source", namespaceId, id: harnessAuth.sourceId }]);
-  } else if (isSecretHarnessAuth(harnessAuth)) {
-    grants.push(["operate", { kind: "secret", namespaceId, id: harnessAuth.source.id }]);
   } else if (isServiceAccountHarnessAuth(harnessAuth)) {
     grants.push(["read", { kind: "service_account", namespaceId, id: harnessAuth.source.id }]);
   }
@@ -221,7 +218,9 @@ async function getAgentCallerPermissions({
     configurationRead &&
     !("configurationReadError" in agent) &&
     (await callerMayAll([...bindingGrants, ...agentBoundSourceGrants(namespaceId, agent)]));
+  const modelDelivery = update ? controller.modelDeliveryForEditor() : undefined;
   return {
+    ...(modelDelivery && { modelDelivery }),
     update,
     deploy,
     operate,
@@ -254,30 +253,15 @@ async function getAgentSecretPermissions({
     id: agent.configurationId,
     namespaceId,
   };
-  const agentRef: ResourceRef = { kind: "agent", id: agentId, namespaceId };
-  const [update, deploy, configurationRead, namespaceRead] = await Promise.all([
-    callerMay(actorId, "update", agentRef),
-    callerMay(actorId, "deploy", agentRef),
-    callerMay(actorId, "read", configuration),
-    callerMay(actorId, "read", { kind: "namespace", id: namespaceId, namespaceId }),
-  ]);
-  // Only an Agent editor can choose a new Harness Secret. A deployer can
-  // check the current one without discovering other Secrets or hidden IDs.
-  if (!namespaceRead || !configurationRead || (!update && !deploy)) {
+  if (
+    !(await callerMay(actorId, "update", { kind: "agent", id: agentId, namespaceId })) ||
+    !(await callerMay(actorId, "read", configuration)) ||
+    !(await callerMay(actorId, "read", { kind: "namespace", id: namespaceId, namespaceId }))
+  ) {
     return { operateDenied: [], unreadableOperateDenied: 0 };
   }
-  const bound = new Set<string>();
-  if (
-    !("configurationReadError" in agent) &&
-    isSecretHarnessAuth(agent.harnessAuth) &&
-    agent.harnessAuth.source.namespaceId === namespaceId
-  ) {
-    bound.add(agent.harnessAuth.source.id);
-  }
-  const { readable, unreadableCount: unreadableOperateDenied } =
-    await controller.secretsOperateDenied(actorId, namespaceId, bound);
-  const operateDenied = update ? readable : readable.filter((id) => bound.has(id));
-  return { operateDenied, unreadableOperateDenied };
+  const { readable } = await controller.secretsOperateDenied(actorId, namespaceId, new Set());
+  return { operateDenied: readable, unreadableOperateDenied: 0 };
 }
 
 // One request answers every probe from one policy snapshot, not one load per probe.

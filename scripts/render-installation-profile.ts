@@ -167,7 +167,7 @@ interface ComputeConfiguration {
   };
 }
 interface RenderedInstallation {
-  occ: { cluster: string };
+  occ: { cluster: string; development?: boolean };
   observability?: { url: string };
   backend: Backend[];
   presets: { includeDefaults: boolean; files?: unknown[] };
@@ -1344,6 +1344,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors) {
       "releaseName",
       "namespace",
       "clusterName",
+      "development",
       "controllerImage",
       "authBaseUrl",
       "adminEmail",
@@ -2093,6 +2094,9 @@ function buildRendered(
   const installation: RenderedInstallation = {
     occ: {
       cluster: clusterName,
+      ...(asBoolean(controlPlane, ["controlPlane", "development"], diagnostics)
+        ? { development: true }
+        : {}),
     },
     ...(observabilityUrl === undefined ? {} : { observability: { url: observabilityUrl } }),
     backend: [],

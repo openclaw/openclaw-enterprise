@@ -6,7 +6,6 @@ import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
   AgentRevisionListResponse,
-  SecretDetailResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { handedOff, required } from "./postgres-agent-provisioning-setup.ts";
@@ -14,22 +13,20 @@ import { handedOff, required } from "./postgres-agent-provisioning-setup.ts";
 import { provisioningProgress } from "../../packages/occ/src/agent-provisioning.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 import {
-  assertProvisionedSecretAccess,
+  assertProvisionedSourceAccess,
   claimProvisioningWork,
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   identifier,
   provisioningBody,
   provisioningError,
   provisioningRow,
   requestAcceptedProvisioning,
   requestId,
-  secretRef,
 } from "./postgres-agent-provisioning-setup.ts";
 
 export function registerAdmissionCases() {
@@ -39,8 +36,8 @@ export function registerAdmissionCases() {
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
 
       const nativeAdminRefused = await fixture.request(
         "POST",
@@ -119,18 +116,18 @@ export function registerAdmissionCases() {
       const resources = await fixture.pool.query<{
         agents: number;
         configurations: number;
-        secrets: number;
+        sources: number;
       }>(
         `SELECT
          (SELECT count(*)::integer FROM occ.agents WHERE namespace_id = $1) AS agents,
          (SELECT count(*)::integer FROM occ.configurations WHERE namespace_id = $1) AS configurations,
-         (SELECT count(*)::integer FROM occ.secrets WHERE namespace_id = $1) AS secrets`,
+         (SELECT count(*)::integer FROM occ.credential_sources WHERE namespace_id = $1) AS sources`,
         [namespace.id],
       );
       assert.deepEqual(resources.rows[0], {
         agents: 0,
         configurations: 0,
-        secrets: 1,
+        sources: 1,
       });
 
       const replay = await fixture.requestChecked(
@@ -226,8 +223,8 @@ export function registerAdmissionCases() {
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       const { workId } = admitted.data.provisioning;
       const statusPath = `/namespaces/${namespace.id}/agents/provision/${encodeURIComponent(workId)}`;
       const apiStatus = async () => {
@@ -291,7 +288,7 @@ export function registerAdmissionCases() {
 export function registerHandoffAdmissionCases() {
   for (const authMethod of ["api_key", "codex_pat"] as const) {
     test(
-      `${authMethod} provisioning grants existing Secret access and hands off one revision`,
+      `${authMethod} provisioning grants existing Source access and hands off one revision`,
       { ...requiresPostgres, timeout: 60_000 },
       async (context) => {
         let deploymentReady = false;
@@ -303,17 +300,12 @@ export function registerHandoffAdmissionCases() {
         });
         const fixture = await createFixture(context, { computeDriver });
         const namespace = await fixture.bootstrapNamespace();
-        const secrets = await createProvisioningSecrets(fixture, namespace.id);
-        const secretCreateCallCount = fixture.secretDriver.calls.filter(
-          ({ operation }) => operation === "create",
-        ).length;
-        const body = {
-          ...provisioningBody(namespace.id, secrets),
-          harnessAuth: { method: authMethod, source: secretRef(namespace.id, secrets.modelKey.id) },
-        };
-        // The Harness key must belong to the Agent Namespace.
+        const sourceId = await createModelSource(fixture, namespace.id, authMethod);
+        const body = provisioningBody(sourceId);
+        const foreignNamespace = await fixture.bootstrapNamespace();
+        const foreignSource = await createModelSource(fixture, foreignNamespace.id);
         const foreign = structuredClone(body);
-        foreign.harnessAuth.source.namespaceId = `ns_${randomUUID()}`;
+        foreign.harnessAuth.sourceId = foreignSource;
         const denied = await fixture.request(
           "POST",
           `/namespaces/${namespace.id}/agents/provision`,
@@ -321,11 +313,7 @@ export function registerHandoffAdmissionCases() {
             body: foreign,
           },
         );
-        assertApiError(denied, 400, "INVALID_REQUEST");
-        assert.equal(
-          provisioningError(denied).message,
-          "Secret references cannot cross Namespaces.",
-        );
+        assertApiError(denied, 404, "NOT_FOUND");
         const jobs = await fixture.pool.query<Record<string, unknown>>(
           "SELECT work_id FROM occ.agent_provisioning_work WHERE namespace_id = $1",
           [namespace.id],
@@ -340,21 +328,7 @@ export function registerHandoffAdmissionCases() {
           },
         );
         assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-        // Until the worker runs, the queued plan is a consumer of its Harness Secret, whichever
-        // Secret-backed method it uses.
-        const pending = await fixture.requestChecked(
-          SecretDetailResponse,
-          "GET",
-          `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`,
-        );
-        assert.equal(pending.status, 200, JSON.stringify(pending.body));
-        assert.deepEqual(pending.data.consumers.provisioningRequests, [
-          admitted.data.provisioning.workId,
-        ]);
-
         await fixture.startWorker();
-        // This suite proves the real API, worker and PostgreSQL lifecycle with its
-        // existing development Compute fixture, not Kubernetes or model execution.
         const handoff = await waitFor("initial deployment to remain pending", async () => {
           const observed = await fixture.requestChecked(
             AgentProvisioningStatusResponse,
@@ -389,17 +363,17 @@ export function registerHandoffAdmissionCases() {
         assert.match(status.agentId, identifier("agt"));
         assert.match(status.configurationId, identifier("cfg"));
         fixture.cancelProvisioningAtTeardown(namespace.id, status.agentId);
-        await assertProvisionedSecretAccess(fixture, namespace, status, secretCreateCallCount);
+        await assertProvisionedSourceAccess(fixture, namespace, status, sourceId);
         const revisions = await fixture.state.read((view) =>
           view.revisions.listRevisions(namespace.id, status.agentId),
         );
         assert.equal(revisions.length, 1);
         assert.equal(required(revisions[0]).id, status.revisionId);
         assert.equal(required(revisions[0]).configurationGeneration, 1);
-        assert.equal(required(revisions[0]).harnessAuth.method, authMethod);
         const savedAuth = required(revisions[0]).harnessAuth;
-        assert.ok("source" in savedAuth);
-        assert.deepEqual(savedAuth.source, body.harnessAuth.source);
+        assert.equal(savedAuth.method, "credential_source");
+        assert.equal(savedAuth.sourceId, body.harnessAuth.sourceId);
+        assert.deepEqual(savedAuth.startup, { delivery: "direct", loginMode: authMethod });
         assert.deepEqual(
           computeDriver.calls
             .filter(({ operation }) => operation === "provisionAgentRuntimeCredentials")
@@ -431,8 +405,8 @@ export function registerHandoffAdmissionCases() {
       });
       const fixture = await createFixture(context, { computeDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       await fixture.startWorker();
       let handoff: ReturnType<typeof handedOff>;
       try {
@@ -527,8 +501,8 @@ export function registerHandoffAdmissionCases() {
       });
       const fixture = await createFixture(context, { computeDriver });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       await fixture.startWorker();
       try {
         const handoff = await waitFor("the first deployment to be admitted", async () => {
@@ -633,11 +607,10 @@ export function registerHandoffAdmissionCases() {
     "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const secretDriver = createTestSecretDriver({ id: "secret-provisioning-cancel" });
-      const fixture = await createFixture(context, { secretDriver });
+      const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -647,29 +620,24 @@ export function registerHandoffAdmissionCases() {
         },
       );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-      assert.deepEqual(
-        secretDriver.calls.map(({ operation }) => operation),
-        ["create"],
-        "queued admission must not create or read additional Secret values",
-      );
       const resources = await fixture.pool.query<{
         agents: number;
         configurations: number;
         revisions: number;
-        secrets: number;
+        sources: number;
       }>(
         `SELECT
          (SELECT count(*)::integer FROM occ.agents WHERE namespace_id = $1) AS agents,
          (SELECT count(*)::integer FROM occ.configurations WHERE namespace_id = $1) AS configurations,
          (SELECT count(*)::integer FROM occ.agent_revisions WHERE namespace_id = $1) AS revisions,
-         (SELECT count(*)::integer FROM occ.secrets WHERE namespace_id = $1) AS secrets`,
+         (SELECT count(*)::integer FROM occ.credential_sources WHERE namespace_id = $1) AS sources`,
         [namespace.id],
       );
       assert.deepEqual(resources.rows[0], {
         agents: 0,
         configurations: 0,
         revisions: 0,
-        secrets: 1,
+        sources: 1,
       });
       const status = await fixture.requestChecked(
         AgentProvisioningStatusResponse,

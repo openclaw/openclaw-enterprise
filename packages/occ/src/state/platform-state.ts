@@ -134,9 +134,8 @@ import {
   normalizePluginDesiredState,
   normalizePluginApprovers,
   normalizeHarnessAuthBinding,
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
-  embeddedModelSourceAuth,
+  startupModelSourceAuth,
   harnessAuthBindingFromSnapshot,
   normalizeSecretBindings,
   validPluginRevisionState,
@@ -228,6 +227,18 @@ export function validHarnessAuthSnapshot(value: HarnessAuthSnapshot, namespaceId
       if (keys === "method,sourceId,sourceType,tokenServiceInstanceId") {
         return isNonEmptyString(value.tokenServiceInstanceId);
       }
+      if (keys === "method,sourceId,sourceType,startup,tokenServiceInstanceId") {
+        const startup = value.startup;
+        return (
+          value.sourceType === "static" &&
+          isNonEmptyString(value.tokenServiceInstanceId) &&
+          startup !== undefined &&
+          Object.keys(startup).length === 2 &&
+          (startup.delivery === "direct" || startup.delivery === "interceptor") &&
+          (startup.loginMode === "api_key" ||
+            (startup.delivery === "direct" && startup.loginMode === "codex_pat"))
+        );
+      }
       return (
         keys === "credentialGatewayId,loginMode,method,sourceId,sourceType" &&
         isNonEmptyString(value.credentialGatewayId) &&
@@ -236,15 +247,7 @@ export function validHarnessAuthSnapshot(value: HarnessAuthSnapshot, namespaceId
           value.loginMode === "chatgptAuthTokens")
       );
     }
-    const binding = normalizeHarnessAuthBinding({ method: value.method, source: value.source });
-    if (isSecretHarnessAuth(binding)) {
-      return (
-        Object.keys(value).length === 3 &&
-        binding.source.namespaceId === namespaceId &&
-        isSecretHarnessAuth(value) &&
-        isNonEmptyString(value.secretDriverId)
-      );
-    }
+    normalizeHarnessAuthBinding({ method: value.method, source: value.source });
     if (
       !isServiceAccountHarnessAuth(value) ||
       value.source.namespaceId !== namespaceId ||
@@ -292,18 +295,6 @@ export function harnessAuthMatches(
   );
 }
 
-function harnessSecretReference(
-  binding: HarnessAuthBinding | undefined | null,
-  namespaceId: string,
-  secretId: string,
-): boolean {
-  return (
-    isSecretHarnessAuth(binding) &&
-    binding.source.namespaceId === namespaceId &&
-    binding.source.id === secretId
-  );
-}
-
 function harnessCredentialSourceReference(
   binding: HarnessAuthBinding | HarnessAuthSnapshot | undefined | null,
   credentialSourceId: string,
@@ -319,7 +310,7 @@ function harnessAccountReference(
 }
 
 export async function assertHarnessAuthAvailable(
-  state: Pick<PlatformReadView, "secrets" | "serviceAccounts" | "credentialSources">,
+  state: Pick<PlatformReadView, "serviceAccounts" | "credentialSources">,
   namespaceId: string,
   value: HarnessAuthBinding | null,
 ): Promise<void> {
@@ -332,16 +323,7 @@ export async function assertHarnessAuthAvailable(
   if (binding === null || binding.method === "runtime") {
     return;
   }
-  if (isSecretHarnessAuth(binding)) {
-    if (
-      binding.source.namespaceId !== namespaceId ||
-      (await state.secrets.findSecret(namespaceId, binding.source.id)) === undefined
-    ) {
-      throw new ScopeViolationError(
-        "The Agent harness authentication references an unavailable Secret.",
-      );
-    }
-  } else if (binding.method === "credential_source") {
+  if (binding.method === "credential_source") {
     const source = await state.credentialSources.findCredentialSource(
       namespaceId,
       binding.sourceId,
@@ -363,7 +345,7 @@ export async function assertHarnessAuthAvailable(
 
 /** Validate new snapshots against rows held by the insertion transaction, never archive reads. */
 export async function assertRevisionAuthAvailable(
-  state: Pick<PlatformReadView, "secrets" | "serviceAccounts" | "credentialSources">,
+  state: Pick<PlatformReadView, "serviceAccounts" | "credentialSources">,
   revision: AgentRevision,
   loadSources: (ids: readonly string[]) => Promise<
     readonly {
@@ -459,7 +441,7 @@ export async function assertRevisionAuthAvailable(
   // Only proxied model requests use a pinned Connection Template route.
   if (
     revision.harnessAuth?.method !== "credential_source" ||
-    embeddedModelSourceAuth(revision.harness, revision.harnessAuth)
+    startupModelSourceAuth(revision.harness, revision.harnessAuth)
   ) {
     return;
   }
@@ -2832,35 +2814,6 @@ function repositories(
           add("credential_source", source.id);
         }
       }
-      for (const agent of snapshot.agents.values()) {
-        const activeRevision = (snapshot.revisions.get(agentKey(namespaceId, agent.id)) ?? []).find(
-          (revision) => revision.id === agent.activeRevisionId,
-        );
-        if (
-          agent.namespaceId === namespaceId &&
-          (harnessSecretReference(agent.harnessAuth, namespaceId, secretId) ||
-            harnessSecretReference(activeRevision?.harnessAuth, namespaceId, secretId))
-        ) {
-          add("agent", agent.id);
-        }
-      }
-      for (const operation of snapshot.operations) {
-        if (operation.kind !== "agent_revision" || operation.namespaceId !== namespaceId) {
-          continue;
-        }
-        const revision = Array.from(snapshot.revisions.values())
-          .flat()
-          .find(
-            (candidate) =>
-              candidate.namespaceId === namespaceId && candidate.id === operation.resourceId,
-          );
-        if (
-          revision !== undefined &&
-          harnessSecretReference(revision.harnessAuth, namespaceId, secretId)
-        ) {
-          add("agent", revision.agentId);
-        }
-      }
       // Kind, then ID, in code-unit order, as PostgreSQL's COLLATE "C" sorts them.
       const ordered = Array.from(found.keys())
         .sort()
@@ -4027,7 +3980,7 @@ function repositories(
         agent.configurationId,
       );
       await assertHarnessAuthAvailable(
-        { secrets, serviceAccounts, credentialSources },
+        { serviceAccounts, credentialSources },
         agent.namespaceId,
         agent.harnessAuth,
       );
@@ -4179,7 +4132,7 @@ function repositories(
       // Like PostgreSQL, only a supplied binding must be available; omission keeps the stored one.
       if (harnessAuth !== undefined) {
         await assertHarnessAuthAvailable(
-          { secrets, serviceAccounts, credentialSources },
+          { serviceAccounts, credentialSources },
           namespaceId,
           harnessAuth,
         );
@@ -4408,7 +4361,7 @@ function repositories(
         throw new ScopeViolationError("The AgentRevision belongs to an unavailable Agent.");
       }
       await assertRevisionAuthAvailable(
-        { secrets, serviceAccounts, credentialSources },
+        { serviceAccounts, credentialSources },
         revision,
         async (ids) => {
           const sources = await Promise.all(

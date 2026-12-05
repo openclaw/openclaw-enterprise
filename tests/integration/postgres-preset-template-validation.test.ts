@@ -374,11 +374,6 @@ test(
       );
       assert.deepEqual(await state.read((store) => store.presets.listPresets(namespaceId)), before);
     }
-    const passwordVariable = await http(api, "POST", collection, {
-      name: "Wrong variable type",
-      template: passwordTemplate(placeholder, { type: "password" }),
-    });
-    assertInvalid(passwordVariable, "password variables require");
     const referenceDefault = await http(api, "POST", collection, {
       name: "Reference default",
       template: passwordTemplate(placeholder, { type: "string", default: environmentReference }),

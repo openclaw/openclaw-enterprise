@@ -1,3 +1,4 @@
+import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -28,7 +29,7 @@ import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { composePostgresDevelopment } from "../helpers/password-hasher.ts";
-import type { createTestSecretDriver as runtimeSecretFixture } from "../helpers/secret-driver.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
 import type { createRuntimeComputeDriver as runtimeComputeFixture } from "./postgres-agent-provisioning-transport-fixture.ts";
@@ -40,6 +41,7 @@ interface FixtureDrivers {
   repoDriver?: InstallationRuntimeDrivers["repositoryPolicy"];
   pluginDriver?: NonNullable<InstallationRuntimeDrivers["pluginDrivers"]>[number] | undefined;
   sandboxDriver?: InstallationRuntimeDrivers["sandboxDriver"];
+  openShell?: InstallationRuntimeDrivers | undefined;
 }
 
 type WorkerEventListener = NonNullable<ControllerWorkerOptions["emit"]>;
@@ -50,7 +52,7 @@ type WorkerStatementHook = (
   processId: number,
 ) => void | Promise<void>;
 
-interface FixtureOptions extends Partial<FixtureDrivers> {
+interface FixtureOptions extends Partial<Omit<FixtureDrivers, "secretDriver">> {
   nativeAdmin?: boolean;
   nativeAdminDomain?: string;
   beforeWorkerStatement?: WorkerStatementHook;
@@ -91,7 +93,6 @@ interface FixtureDependencies {
   createProvisioningConfigurationDriver: (options: {
     id: string;
   }) => FixtureDrivers["configurationDriver"];
-  createTestSecretDriver: typeof runtimeSecretFixture;
   identifier: (prefix: string) => RegExp;
   claimProvisioningWork: (
     pool: pg.Pool,
@@ -157,11 +158,12 @@ function installationDrivers({
   repoDriver,
   pluginDriver,
   sandboxDriver,
+  openShell,
 }: FixtureDrivers): InstallationRuntimeDrivers {
   return {
     // The fixture injects Drivers directly and omits loader-only definitions and a logging level.
     installation: {
-      occ: { cluster: "postgres-agent-provisioning" },
+      occ: { cluster: "postgres-agent-provisioning", development: true },
       logging: {},
       backend: [
         ...(repoDriver === undefined
@@ -176,6 +178,7 @@ function installationDrivers({
             ]),
       ],
       drivers: {
+        token_service: { id: "occ", implementation: "occ/token-service", configuration: {} },
         iam: { id: "native-iam", implementation: "native", configuration: {} },
         compute: {
           id: computeDriver.id,
@@ -192,15 +195,17 @@ function installationDrivers({
           implementation: secretDriver.implementation,
           configuration: {},
         },
-        ...(sandboxDriver === undefined
-          ? {}
-          : {
-              sandbox: {
-                id: sandboxDriver.id,
-                implementation: sandboxDriver.implementation,
-                configuration: {},
-              },
-            }),
+        ...(openShell
+          ? { sandbox: openShell.installation.drivers.sandbox }
+          : sandboxDriver === undefined
+            ? {}
+            : {
+                sandbox: {
+                  id: sandboxDriver.id,
+                  implementation: sandboxDriver.implementation,
+                  configuration: {},
+                },
+              }),
       },
     } as unknown as InstallationRuntimeDrivers["installation"],
     computeDriver,
@@ -208,6 +213,17 @@ function installationDrivers({
     secretDriver,
     channelDrivers: [],
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
+    ...(openShell?.sandboxDriver && {
+      sandboxDriver: openShell.sandboxDriver,
+      credentialDeliveryRegistration: openShell.credentialDeliveryRegistration,
+      namespaceLifecycleBindings: [
+        sandboxNamespaceLifecycleBinding(
+          computeDriver,
+          openShell.sandboxDriver,
+          openShell.credentialDeliveryRegistration,
+        ),
+      ],
+    }),
     ...(repoDriver === undefined
       ? {}
       : {
@@ -251,14 +267,13 @@ function holdWorkerStatements(pool: pg.Pool, before: WorkerStatementHook) {
   });
 }
 
-export async function createProvisioningFixture<
-  Compute extends FixtureDrivers["computeDriver"],
-  Secret extends FixtureDrivers["secretDriver"],
->(
+// API and Worker restarts use the same Installation database and matching TokenService store.
+const secretDriver = createTestSecretDriver({ id: "secret-provisioning" });
+
+export async function createProvisioningFixture<Compute extends FixtureDrivers["computeDriver"]>(
   context: TestContext,
-  options: Omit<FixtureOptions, "computeDriver" | "secretDriver"> & {
+  options: Omit<FixtureOptions, "computeDriver"> & {
     computeDriver?: Compute;
-    secretDriver?: Secret;
   },
   {
     databaseUrl,
@@ -270,7 +285,6 @@ export async function createProvisioningFixture<
     signInToControllerApp,
     createRuntimeComputeDriver,
     createProvisioningConfigurationDriver,
-    createTestSecretDriver,
     identifier,
     claimProvisioningWork,
   }: FixtureDependencies,
@@ -279,12 +293,10 @@ export async function createProvisioningFixture<
   const state = new PostgresPlatformState(pool);
   await ensureProvisioningBootstrap(context, state);
   const credentials = { email: adminEmail, password: adminPassword };
-  const computeDriver = options.computeDriver ?? createRuntimeComputeDriver();
+  const computeDriver = options.computeDriver ?? createRuntimeComputeDriver(options.openShell);
   const configurationDriver =
     options.configurationDriver ??
     createProvisioningConfigurationDriver({ id: "configuration-provisioning" });
-  const secretDriver =
-    options.secretDriver ?? createTestSecretDriver({ id: "secret-provisioning" });
   let worker: ReturnType<typeof createControllerWorker> | undefined;
   let workerPool: pg.Pool | undefined;
   let workerCompletion: Promise<void> | undefined;
@@ -298,6 +310,7 @@ export async function createProvisioningFixture<
     repoDriver: options.repoDriver,
     pluginDriver: options.pluginDriver,
     sandboxDriver: options.sandboxDriver,
+    openShell: options.openShell,
   });
   const origin = options.nativeAdmin ? "https://console.oce.localhost:9443" : authBaseURL;
   let nativeAdminSettings: Pick<PostgresDevelopmentConfig, "nativeAdmin" | "gatewayApiKeyPath"> = {

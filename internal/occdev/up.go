@@ -65,6 +65,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if _, err := developmentSignIn(r.env); err != nil {
 		return err
 	}
+	fmt.Fprintln(r.opts.Out, "Warning: Local Setup enables occ.development. Agent tools can read and copy credentials such as model keys, webhook secrets and Git session tokens. Use test credentials only.")
 	if controlPlane == "kubernetes" {
 		return upK3d(ctx, opts, sandboxDriver, networkPolicies, ceiling)
 	}

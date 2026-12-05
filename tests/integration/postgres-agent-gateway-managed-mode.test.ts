@@ -15,7 +15,7 @@ test(
       label: "gateway-managed-mode",
       authSecret: "gateway-managed-mode-postgres-auth-secret-minimum-32",
     });
-    const { namespace, secretRef, agent, revision } = await deployAgent("Gateway managed mode");
+    const { namespace, agent, revision } = await deployAgent("Gateway managed mode");
     assert.equal(agent.gatewayManagedMode, true);
 
     const member = createAuthPrincipalSeed(
@@ -32,14 +32,12 @@ test(
         { action: "update", resourceKind: "agent" },
         { action: "deploy", resourceKind: "agent" },
         { action: "read", resourceKind: "configuration" },
-        { action: "operate", resourceKind: "secret" },
       ],
     });
     assert.equal(role.statusCode, 201, role.body);
     for (const [resourceKind, resourceId] of [
       ["agent", agent.id],
       ["configuration", agent.configurationId],
-      ["secret", secretRef.id],
     ]) {
       const binding = await inject("POST", `${iamPath}/access-bindings`, {
         subjectKind: "identity",

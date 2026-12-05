@@ -344,9 +344,17 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
       );
     }
   }
+  let harnessAuth: HarnessAuthBinding | null;
+  try {
+    harnessAuth = normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null);
+  } catch {
+    throw new ResourceStateConflictError(
+      "The accepted Harness authentication is no longer valid. Submit a new Agent provisioning request with a Credential Source.",
+    );
+  }
   return {
     configuration,
-    harnessAuth: normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null),
+    harnessAuth,
     executionMode,
     gatewayManagedMode: normalizeGatewayManagedMode(plan?.gatewayManagedMode, true),
     ...(networkProxy === undefined ? {} : { networkProxy }),

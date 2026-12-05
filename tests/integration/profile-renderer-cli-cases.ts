@@ -92,6 +92,7 @@ export function registerCliCases(): void {
     const openclaw = renderCli("openclaw", baseInput());
     assert.equal(openclaw.summary.ok, true);
     assert.equal(openclaw.preflight.profile, "openclaw");
+    assert.equal(propertyAt(loadYaml(openclaw.installation), "occ", "development"), undefined);
     assert.deepEqual(propertyAt(loadYaml(openclaw.installation), "drivers", "plugin"), [
       { id: "occ-plugin", configuration: {} },
     ]);
@@ -111,8 +112,11 @@ export function registerCliCases(): void {
       "openclaw-channel-egress",
     );
 
-    const codex = renderCli("codex", codexInput());
+    const input = codexInput();
+    input.controlPlane.development = true;
+    const codex = renderCli("codex", input);
     assert.equal(codex.summary.ok, true);
+    assert.equal(propertyAt(loadYaml(codex.installation), "occ", "development"), true);
     assert.equal(codex.preflight.profile, "codex");
     assert.deepEqual(propertyAt(loadYaml(codex.installation), "drivers", "plugin"), [
       { id: "codex-plugin", configuration: { catalogSource: "hosted" } },

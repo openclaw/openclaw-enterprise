@@ -73,6 +73,11 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
+[OCC checks](../../packages/occ/src/agent-credential-delivery.ts)
+[development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation) for Agent-readable credentials
+at admission and when resuming work. The Worker checks each launch or repair
+before fetching credentials or stopping a predecessor. Stop and cleanup remain available.
+
 `apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and records the audit event in the controller transaction.
 
 OCC requires Agent `create`, Configuration `create`, and Installation `administer` for the Namespace; status and retry require the same grants or return `403`. It validates Configuration, references, workspace inputs, execution mode, and authority. A taken Agent name returns `409`; reserved Secret destinations, cross-Namespace references, or missing/`runtime` Harness authentication return `400 INVALID_REQUEST` naming the rule. An absent Secret returns `404`. Before Compute planning, Secret bindings receive Agent save’s Harness authentication check and named `400`.

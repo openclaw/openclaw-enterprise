@@ -4,11 +4,9 @@ import test from "node:test";
 import type {
   Agent,
   AgentRevision,
-  HarnessAuthBinding,
   Namespace,
   Secret,
   SecretBindings,
-  SecretReference,
   StaticCredentialSource,
 } from "@openclaw-enterprise/contracts";
 import type { Pool } from "pg";
@@ -88,10 +86,6 @@ function secret(namespaceId: string, name = `model-key-${randomUUID()}`): Secret
   };
 }
 
-function harnessSecretRef(secret: Secret): SecretReference {
-  return { kind: "secret", namespaceId: secret.namespaceId, id: secret.id };
-}
-
 function bindingsFor(
   source: StaticCredentialSource,
   destinations: readonly string[],
@@ -163,12 +157,7 @@ async function insertSqlConfiguration(pool: Pool, namespaceId: string, bindings:
   );
 }
 
-function revisionFor(
-  agent: Agent,
-  configuration: ConfigurationInput,
-  storedSecret: Secret,
-  revisionNumber: number,
-) {
+function revisionFor(agent: Agent, configuration: ConfigurationInput, revisionNumber: number) {
   return {
     id: identifier("rev"),
     namespaceId: agent.namespaceId,
@@ -179,11 +168,7 @@ function revisionFor(
     configurationGeneration: configuration.generation,
     backendId: null,
     gatewayManagedMode: agent.gatewayManagedMode,
-    harnessAuth: {
-      method: "codex_pat",
-      source: { kind: "secret", namespaceId: agent.namespaceId, id: storedSecret.id },
-      secretDriverId: storedSecret.driverId,
-    },
+    harnessAuth: { method: "runtime" },
     configuration: { models: { providers: { codex: {} } } },
     harness: {
       id: "codex",
@@ -344,160 +329,12 @@ async function exerciseRepository(store: PlatformStateStore, pool?: Pool) {
     );
   }
 
-  // The direct Harness binding must still retain its Namespace Secret.
-  const revisionSecret = secret(namespace.id);
-  const activeSecret = secret(namespace.id);
-  const activeRevisionId = await store.transact(async (state) => {
-    await state.secrets.createSecret(revisionSecret);
-    await state.secrets.createSecret(activeSecret);
-    await state.agents.updateConfiguration(namespace.id, agent.id, configuration.id, undefined, {
-      method: "codex_pat",
-      source: harnessSecretRef(revisionSecret),
-    });
-    // The Agent's own Harness binding retains its Secret before any revision exists.
-    assert.equal(await state.secrets.hasReferences(namespace.id, revisionSecret.id), true);
-    const snapshot = revisionFor(agent, { ...configuration, generation: 3 }, revisionSecret, 1);
-    await assert.rejects(
-      state.revisions.createRevision({
-        ...snapshot,
-        harnessAuth: { ...snapshot.harnessAuth, method: "api_key" },
-      }),
-      { name: "ScopeViolationError" },
-    );
-    const revision = await state.revisions.createRevision(snapshot);
-    assert.equal(revision.harnessAuth.method, "codex_pat");
-    await state.agents.updateConfiguration(
-      namespace.id,
-      agent.id,
-      configuration.id,
-      undefined,
-      null,
-    );
-    assert.equal(await state.secrets.hasReferences(namespace.id, revisionSecret.id), false);
-    await state.operations.append({
-      kind: "agent_revision",
-      action: "reconcile",
-      namespaceId: namespace.id,
-      resourceId: revision.id,
-      actorId: "principal-secret-state",
-    });
-    assert.equal(await state.secrets.hasReferences(namespace.id, revisionSecret.id), true);
-
-    await state.agents.updateConfiguration(namespace.id, agent.id, configuration.id, undefined, {
-      method: "codex_pat",
-      source: harnessSecretRef(activeSecret),
-    });
-    const activeRevision = await state.revisions.createRevision(
-      revisionFor(agent, { ...configuration, generation: 3 }, activeSecret, 2),
-    );
-    await state.agents.compareAndSetActiveRevision(
-      namespace.id,
-      agent.id,
-      undefined,
-      activeRevision.id,
-    );
-    assert.equal(await state.secrets.hasReferences(namespace.id, activeSecret.id), true);
-    return activeRevision.id;
-  });
-
-  await assert.rejects(
-    store.transact((state) => state.secrets.deleteSecret(namespace.id, activeSecret.id)),
-    { name: "ScopeViolationError" },
-  );
-
-  await store.transact(async (state) => {
-    await state.agents.updateConfiguration(namespace.id, agent.id, configuration.id, undefined, {
-      method: "codex_pat",
-      source: harnessSecretRef(replacement),
-    });
-    const replacementRevision = await state.revisions.createRevision(
-      revisionFor(agent, { ...configuration, generation: 3 }, replacement, 3),
-    );
-    await state.agents.compareAndSetActiveRevision(
-      namespace.id,
-      agent.id,
-      activeRevisionId,
-      replacementRevision.id,
-    );
-    assert.equal(await state.secrets.hasReferences(namespace.id, activeSecret.id), false);
-    assert.equal(await state.secrets.deleteSecret(namespace.id, activeSecret.id), true);
-  });
-
-  await assert.rejects(
-    store.transact((state) => state.secrets.deleteSecret(namespace.id, revisionSecret.id)),
-    { name: "ScopeViolationError" },
-  );
-
-  return { namespace, agent, configuration, revisionSecret };
+  return { namespace, agent, configuration };
 }
-
 test("in-memory state persists Secret metadata and binding references without values", async () => {
   const { InMemoryPlatformState } = await import("../../packages/occ/src/state/platform-state.ts");
   await exerciseRepository(new InMemoryPlatformState());
 });
-
-test(
-  "PostgreSQL PAT Secret bindings enforce exact ownership and reject retired auth methods",
-  requiresPostgres,
-  async (context) => {
-    const [{ Pool }, { PostgresPlatformState }] = await Promise.all([
-      import("pg"),
-      import("../../packages/occ/src/state/postgres-state.ts"),
-    ]);
-    const pool = new Pool({ connectionString: databaseUrl });
-    context.after(() => pool.end());
-    const store = new PostgresPlatformState(pool);
-    await ensureInstallation(store);
-    const { namespace, configuration, agent } = resources();
-    const source = secret(namespace.id);
-    const foreign = resources();
-    const foreignSource = secret(foreign.namespace.id);
-    const auth = {
-      method: "codex_pat",
-      source: harnessSecretRef(source),
-    } satisfies HarnessAuthBinding;
-    await store.transact(async (state) => {
-      await state.namespaces.createNamespace(namespace);
-      await state.namespaces.createNamespace(foreign.namespace);
-      await state.configurations.createConfiguration(configuration);
-      await state.secrets.createSecret(source);
-      await state.secrets.createSecret(foreignSource);
-      await state.agents.createAgent({ ...agent, harnessAuth: auth });
-    });
-    const stored = await pool.query<Record<string, unknown>>(
-      "SELECT harness_auth, harness_auth_secret_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-      [namespace.id, agent.id],
-    );
-    assert.deepEqual(stored.rows[0], { harness_auth: auth, harness_auth_secret_id: source.id });
-
-    // Execute writes directly so application validation cannot conceal a missing
-    // JSON constraint or the composite Namespace/Secret foreign key.
-    const invalidBindings: readonly (readonly [binding: unknown, code: string])[] = [
-      [{ ...auth, source: { ...auth.source, id: identifier("sec") } }, "23503"],
-      [{ ...auth, source: { ...auth.source, id: foreignSource.id } }, "23503"],
-      [{ ...auth, source: harnessSecretRef(foreignSource) }, "23514"],
-      [{ ...auth, method: "oauth" }, "23514"],
-      [{ method: "chatgpt_service_account", serviceAccountId: identifier("sa") }, "23514"],
-      [{ ...auth, refreshToken: "must-not-be-stored-in-database" }, "23514"],
-    ];
-    for (const [binding, code] of invalidBindings) {
-      await assert.rejects(
-        pool.query("UPDATE occ.agents SET harness_auth = $1::jsonb WHERE id = $2", [
-          JSON.stringify(binding),
-          agent.id,
-        ]),
-        { code },
-      );
-    }
-    await assert.rejects(
-      pool.query("DELETE FROM occ.secrets WHERE namespace_id = $1 AND id = $2", [
-        namespace.id,
-        source.id,
-      ]),
-      { code: "23001", constraint: "agents_harness_auth_secret_owner" },
-    );
-  },
-);
 
 test(
   "PostgreSQL Source deletion waits for a published replacement to retire its predecessor",
@@ -512,12 +349,10 @@ test(
     const store = new PostgresPlatformState(pool);
     await ensureInstallation(store);
     const { namespace, configuration, agent: draft } = resources();
-    const harnessSecret = secret(namespace.id);
     const source = await gatewaySource(store, namespace.id, pool);
     const gatewayBindings = gatewayBindingFor(source);
     const { agent, first } = await store.transact(async (state) => {
       await state.namespaces.createNamespace(namespace);
-      await state.secrets.createSecret(harnessSecret);
       await state.credentialSources.createCredentialSource(source);
       await state.configurations.createConfiguration({
         ...configuration,
@@ -525,10 +360,10 @@ test(
       });
       const agent = await state.agents.createAgent({
         ...draft,
-        harnessAuth: { method: "codex_pat", source: harnessSecretRef(harnessSecret) },
+        harnessAuth: { method: "runtime" },
       });
       const first = await state.revisions.createRevision({
-        ...revisionFor(agent, configuration, harnessSecret, 1),
+        ...revisionFor(agent, configuration, 1),
         secretBindings: gatewayBindings,
         gatewayTokenServiceInstanceId: source.tokenServiceInstanceId,
       });
@@ -552,9 +387,7 @@ test(
         {},
       );
       assert.ok(updated);
-      const second = await state.revisions.createRevision(
-        revisionFor(agent, updated, harnessSecret, 2),
-      );
+      const second = await state.revisions.createRevision(revisionFor(agent, updated, 2));
       await state.operations.append({
         kind: "agent_revision",
         action: "reconcile",
@@ -577,9 +410,7 @@ test(
         agent.configurationId,
       );
       assert.ok(configuration);
-      const third = await state.revisions.createRevision(
-        revisionFor(agent, configuration, harnessSecret, 3),
-      );
+      const third = await state.revisions.createRevision(revisionFor(agent, configuration, 3));
       await state.operations.append({
         kind: "agent_revision",
         action: "reconcile",
@@ -621,31 +452,30 @@ test(
       { Pool },
       { PostgresPlatformState },
       { parseProvisioningPlan },
-      { agentDefaults, claimProvisioningWork },
+      { PostgresWorkQueue },
+      { createHarnessConfiguration },
     ] = await Promise.all([
       import("pg"),
       import("../../packages/occ/src/state/postgres-state.ts"),
       import("../../packages/occ/src/agent-provisioning.ts"),
-      import("./postgres-agent-provisioning-setup.ts"),
+      import("../../packages/occ/src/index.ts"),
+      import("../helpers/harness-configuration.ts"),
     ]);
     const pool = new Pool({ connectionString: databaseUrl });
     context.after(() => pool.end());
     const store = new PostgresPlatformState(pool);
     await ensureInstallation(store);
     const { namespace } = resources();
-    const harnessSecret = secret(namespace.id);
     const source = await gatewaySource(store, namespace.id, pool);
     const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
     const record = await store.transact(async (state) => {
       await state.namespaces.createNamespace(namespace);
-      await state.secrets.createSecret(harnessSecret);
       await state.credentialSources.createCredentialSource(source);
       assert.equal(
         await state.credentialSources.findBlockingReference(namespace.id, source.id),
         undefined,
       );
-      // No Agent or Configuration exists yet. The accepted plan alone selects this Source
-      // for the Gateway; Harness authentication uses a separate Namespace Secret.
+      // Only the Gateway binding in the queued plan references this Source.
       const created = await state.provisioning.create({
         workId,
         namespaceId: namespace.id,
@@ -657,10 +487,10 @@ test(
           executionMode: "dedicated",
           configuration: {
             kind: "agent",
-            values: { agents: { defaults: agentDefaults() } },
+            values: createHarnessConfiguration("codex", "gpt-4.1"),
             secretBindings: gatewayBindingFor(source),
           },
-          harnessAuth: { method: "api_key", source: harnessSecretRef(harnessSecret) },
+          harnessAuth: { method: "runtime" },
           drivers: {
             compute: "compute-test",
             configuration: "configuration-test",
@@ -678,7 +508,9 @@ test(
       ),
       { name: "ScopeViolationError" },
     );
-    const claim = await claimProvisioningWork(pool, workId);
+    const claim = await new PostgresWorkQueue(pool).claim();
+    assert.ok(claim);
+    assert.equal(claim.idempotencyKey, workId);
     await store.transact(async (state) => {
       const running = await state.provisioning.checkpoint(claim, {
         completedPhase: "admitted",
@@ -718,37 +550,7 @@ test(
     context.after(() => pool.end());
     const store = new PostgresPlatformState(pool);
 
-    const { namespace, agent, configuration, revisionSecret } = await exerciseRepository(
-      store,
-      pool,
-    );
-    const storedAuth = await pool.query<Record<string, unknown>>(
-      "SELECT harness_auth, harness_auth_secret_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
-      [namespace.id, agent.id],
-    );
-    const authRow = storedAuth.rows[0];
-    assert.ok(authRow, "the Agent must have a persisted Harness binding");
-    const auth = authRow.harness_auth;
-    assert.ok(auth && typeof auth === "object" && "source" in auth && "method" in auth);
-    assert.equal(auth.method, "codex_pat");
-    const source = auth.source;
-    assert.ok(source && typeof source === "object" && "id" in source);
-    assert.equal(typeof source.id, "string");
-    assert.equal(authRow.harness_auth_secret_id, source.id);
-    await assert.rejects(
-      pool.query(
-        "UPDATE occ.agents SET harness_auth = $3::jsonb WHERE namespace_id = $1 AND id = $2",
-        [
-          namespace.id,
-          agent.id,
-          JSON.stringify({
-            method: "codex_pat",
-            source: { kind: "secret", namespaceId: namespace.id, id: identifier("sec") },
-          }),
-        ],
-      ),
-      { code: "23503" },
-    );
+    const { namespace, agent, configuration } = await exerciseRepository(store, pool);
     const sqlSecret = secret(namespace.id, `sql-key-${randomUUID()}`);
 
     await store.transact((state) => state.secrets.createSecret(sqlSecret));
@@ -852,26 +654,6 @@ test(
       ),
       { code: "23514", constraint: "agent_revisions_admitted_snapshot" },
     );
-
-    await pool.query(
-      `UPDATE occ.controller_work AS work
-       SET state = 'succeeded',
-           completed_at = clock_timestamp(),
-           reason_code = 'REVISION_ACTIVATED',
-           updated_at = clock_timestamp()
-       FROM occ.agent_revisions AS revision
-       WHERE work.namespace_id = $1
-         AND work.revision_id = revision.id
-         AND revision.namespace_id = $1
-         AND revision.admitted_spec #>> '{harness_auth,source,namespaceId}' = $1
-         AND revision.admitted_spec #>> '{harness_auth,source,id}' = $2`,
-      [namespace.id, revisionSecret.id],
-    );
-    await store.transact(async (state) => {
-      assert.equal(await state.secrets.hasReferences(namespace.id, revisionSecret.id), false);
-      assert.equal(await state.secrets.deleteSecret(namespace.id, revisionSecret.id), true);
-    });
-
     const columns = await pool.query<Record<string, unknown>>(
       `SELECT column_name
      FROM information_schema.columns

@@ -1,6 +1,7 @@
 import { createConnectionTemplateFixture } from "./connection-template-fixture.mts";
 import { createNetworkPolicyFixture } from "./network-policy-fixture.mts";
 import { createPresetFixtures } from "./preset-fixture.mts";
+import { previewModelSources } from "./scenario-groups/credential-sources.mts";
 import type {
   AgentDeviceAuthorizationResponse,
   AgentPluginCredentialSlot,
@@ -227,7 +228,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const { configs } = configurationStore;
   const credentials: Parameters<typeof createAgentLifecycle>[1]["credentials"] = new Map();
   const credentialSources = new Map<string, StoredCredentialSource>(
-    (scenario.initialCredentialSources ?? []).map((source) => [source.id, source]),
+    (
+      scenario.initialCredentialSources ??
+      (scenario.group === "Pages/Create Agent" ? [previewModelSources[0]] : [])
+    ).map((source) => [source.id, source]),
   );
   // Slack and Create Agent previews use simulated public Credential Source metadata.
   const sourceBackedSlack =
@@ -434,7 +438,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     namespaceId,
     nextId,
   );
-  const presets = createPresetFixtures(scenario, namespaceId, auth);
+  const presets = createPresetFixtures(scenario, namespaceId);
   const networkPolicy = createNetworkPolicyFixture(scenario, {
     namespaceId,
     createdAt,

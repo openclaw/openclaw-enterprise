@@ -1,3 +1,4 @@
+import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
 import {
   createHarnessKey,
   createSlackValidationFixture,
@@ -330,7 +331,7 @@ async function readyNamespaceFixture(namespaceName, controllerOptions, bootstrap
 }
 
 async function firstDeploymentFixture({ ready = true, slackFetch } = {}) {
-  const { controller, namespace, agent, path, intent, secretDriver, channelDriver, providerCalls } =
+  const { controller, namespace, agent, path, intent, sourceReads, channelDriver, providerCalls } =
     await prepareFixture({ ready, slackFetch });
   const recover = (body = intent, options = {}) =>
     controller.request(
@@ -360,7 +361,7 @@ async function firstDeploymentFixture({ ready = true, slackFetch } = {}) {
     listRevisions,
     listRevisionMetadata,
     work,
-    secretDriver,
+    sourceReads,
     channelDrivers: [{ provider: "slack", driver: channelDriver }],
     providerCalls,
   };
@@ -685,6 +686,7 @@ test("Installation API exposes Agent provisioning capabilities without configure
   // without any Sandbox Driver, Embedded OpenClaw can (#2670). Bootstrap reports neither.
   assert.deepEqual(installation.data.capabilities, {
     ...bootstrapped.capabilities,
+    development: true,
     openclaw: { executionModes: ["embedded"] },
   });
 
@@ -699,20 +701,17 @@ registerCodexPluginPolicyCases(configuredController);
 
 registerPluginHarnessCase(configuredController);
 
-test("a saved Google package refuses an incompatible Agent mode, Harness or Compute", async () => {
-  const sandbox = {
-    id: "sandbox-native",
-    capability: "sandbox",
-    implementation: "test-native-sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async provisionHarness() {},
-    async cleanup() {},
-  };
+test("a saved Google package refuses an incompatible Agent mode, Harness or Compute", async (t) => {
+  const model = await modelAdmission(t);
   const kubernetes = createTestKubernetesComputeDriver("compute-google-placement", {
-    sandboxDriver: sandbox,
+    ...model.selection,
+    gatewayRuntime: true,
   });
-  const controller = await configuredController({ computeDriver: kubernetes });
+  kubernetes.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({
+    computeDriver: kubernetes,
+    modelOptions: model.options,
+  });
   await bootstrap(controller);
   const namespace = await createNamespace(controller, "google-package-placement");
   const configuration = await createConfiguration(
@@ -764,6 +763,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   await controller.fixture.platformState.transact((unit) =>
     unit.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
+  model.install(controller.fixture.controller);
   await bindHarnessKey(controller.fixture, namespace.id, saved);
   const changeHarness = async (harnessId) => {
     const changed = await controller.request(
@@ -809,13 +809,12 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   });
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   const unsupportedCompute = createReadyComputeDriver("compute-without-packages", {
+    resolveHarnessConfiguration: model.resolveHarnessConfiguration,
     validateHarnessAuth() {},
     async stopRevision() {},
   });
-  for (const replacement of [sandbox, unsupportedCompute]) {
-    controller.fixture.controller.registerDriver(replacement);
-    controller.fixture.controller.selectDriver(replacement.capability, replacement.id);
-  }
+  controller.fixture.controller.registerDriver(unsupportedCompute);
+  controller.fixture.controller.selectDriver("compute", unsupportedCompute.id);
   const unsupported = await controller.request("POST", `${path}/deploy`);
   assert.equal(unsupported.status, 400, JSON.stringify(unsupported.body));
   assert.equal(unsupported.body.error.message, "Google Workspace requires Kubernetes Compute.");
@@ -910,19 +909,16 @@ test("plugin preview checks PAX skill directory and file names against the Linux
 });
 
 test("a Namespace publisher admits an immutable plugin release only for Agents in that Namespace", async (t) => {
-  const sandbox = {
-    id: "sandbox-imported-skills",
-    capability: "sandbox",
-    implementation: "test-native-sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking", "filesystem", "process"],
-    async provisionHarness() {},
-    async cleanup() {},
-  };
+  const model = await modelAdmission(t);
   const compute = createTestKubernetesComputeDriver("compute-imported-skills", {
-    sandboxDriver: sandbox,
+    ...model.selection,
+    gatewayRuntime: true,
   });
-  const controller = await configuredController({ computeDriver: compute });
+  compute.getAgentRuntimeCredentialStatus = async () => ({ transportConfigured: true });
+  const controller = await configuredController({
+    computeDriver: compute,
+    modelOptions: model.options,
+  });
   await bootstrap(controller);
   const ns = await createNamespace(controller, "plugin-publisher");
   const other = await createNamespace(controller, "unrelated-plugin-namespace");
@@ -935,8 +931,7 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   }
   const driver = new OCCPluginDriver();
   controller.fixture.controller.installPluginDrivers([new CodexPluginDriver(), driver]);
-  controller.fixture.controller.registerDriver(sandbox);
-  controller.fixture.controller.selectDriver("sandbox", sandbox.id);
+  model.install(controller.fixture.controller);
   const nsPath = `/namespaces/${ns.id}`;
   const otherPath = `/namespaces/${other.id}`;
   const preview = (path, archiveBase64) =>
@@ -1202,11 +1197,13 @@ async function assertNoAgentsInNamespace(fixture, namespaceId, message) {
 const qualifiedGatewayDelivery = (compute, owner) =>
   compute.id === "compute-provisioning-api" && owner.implementation === "occ/token-service";
 
-test("Agent provisioning validates a Configuration Source and a separate Harness Secret", async () => {
+test("Agent provisioning validates a Configuration Source and a separate Harness Source", async (t) => {
+  const model = await modelAdmission(t);
   const computeDriver = createProvisioningCapableComputeDriver();
   const configurationDriver = createProvisioningCapableConfigurationDriver();
   const logLines = [];
   const controller = await configuredController({
+    modelOptions: model.options,
     computeDriver,
     configurationDriver,
     gatewayStartupSourceDelivery: qualifiedGatewayDelivery,
@@ -1237,7 +1234,7 @@ test("Agent provisioning validates a Configuration Source and a separate Harness
   await fixture.controller.handleNamespaceLifecycle(fixture.principal.id, namespace.id, "ready");
   const modelRef = await createHarnessKey(controller, namespace.id);
   const { source: tool } = await enrollStaticSource(
-    controller,
+    controller.fixture,
     namespace.id,
     "tool-api-key",
     `tool-key-${randomUUID()}`,
@@ -1250,7 +1247,7 @@ test("Agent provisioning validates a Configuration Source and a separate Harness
     );
 
   const foreignNamespaceId = `ns_${randomUUID()}`;
-  const invalidPlans = invalidInlinePlans(requestBody, modelRef, tool.ref, foreignNamespaceId);
+  const invalidPlans = invalidInlinePlans(requestBody, tool.ref, foreignNamespaceId);
   const state = {
     controller,
     fixture,
@@ -1357,7 +1354,8 @@ test("Agent provisioning validates a Configuration Source and a separate Harness
       );
     }
   }
-  await verifyInlineProvisioningRecovery(state);
+  computeDriver.resolveHarnessConfiguration = model.resolveHarnessConfiguration;
+  await verifyInlineProvisioningRecovery(state, model.install);
 });
 
 registerBootstrapAuthorizationEvidenceCase(createInjectedFixture);
@@ -1442,6 +1440,7 @@ test("two Namespaces become independently ready and deletion tombstones only its
     "configurationId",
     "configurationKind",
     "createdAt",
+    "credentialSources",
     "gatewayManagedMode",
     "harness",
     "harnessAuth",

@@ -104,11 +104,12 @@ JSON
 
 const agentUpdateExample = `  cat > agent.json <<'JSON'
   {"configurationId": "<configuration-id>",
-   "harnessAuth": {"method": "api_key",
-     "source": {"kind": "secret", "namespaceId": "<namespace-id>", "id": "<secret-id>"}}}
+   "harnessAuth": {"method": "credential_source", "sourceId": "<source-id>"},
+   "credentialSources": [{"sourceId": "<source-id>"}]}
 JSON
   occ agent update <agent-id> --file agent.json
 
+  Include other Source bindings you want to keep in credentialSources.
   Each update names configurationId or gatewayManagedMode (or both); send
   configurationId also when you change only harnessAuth: copy it from
   occ agent get <agent-id>. Changing gatewayManagedMode needs Installation

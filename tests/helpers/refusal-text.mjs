@@ -161,7 +161,7 @@ export const AGENT_UPDATE_DENIED = notIncluded(
   "Agent update on this Agent",
 );
 export const AGENT_SOURCES_DENIED =
-  "Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, which your access does not include. Ask an Installation administrator for that access.";
+  "Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, which your access does not include. Ask an Installation administrator for that access.";
 // Device login from Create Agent (Namespace-scoped) and from Agent detail (Agent-scoped): a start
 // requires credential source create. A poll checks the Agent scope and source operate;
 // cancellation checks only the Agent scope.
@@ -185,10 +185,10 @@ export const CODEX_PLACEMENT_REFUSAL = `${DEDICATED_PLACEMENT_REQUIREMENT} Codex
 // worker records it as the permanent failure reason.
 export const DEDICATED_STORAGE_ROUTING_REQUIRED =
   "Dedicated Harness storage requires gateway routing and node enrollment.";
-// Kubernetes Compute's harness rules: embedded OpenClaw takes a Secret or static Source, and
+// Kubernetes Compute's harness rules: embedded OpenClaw takes a static Source, and
 // Dedicated Codex takes its model credential only from the Harness authentication binding.
 export const EMBEDDED_API_KEY_REQUIRED =
-  "Agent setting harnessAuth.method must be api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
+  "Agent setting harnessAuth.method must be credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
 export const codexApiKeyRefusal = (setting) =>
   `Configuration setting ${setting} must be unset: Dedicated Codex receives model credentials from the Agent's Harness authentication binding.`;
 // Kubernetes Agent save and deploy admission refuse a plugin setting that turns off file-transfer

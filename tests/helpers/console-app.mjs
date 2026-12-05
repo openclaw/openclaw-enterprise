@@ -92,6 +92,7 @@ function computeDriver({
   discoverHarnessModels = async () => [],
   agentProvisioning = false,
   sandboxDriver,
+  credentialDeliveryRegistration,
   resolveSandboxNamespace = async (namespace) => ({
     ...namespace,
     name: kubernetesNamespaceName(namespace.id),
@@ -109,6 +110,7 @@ function computeDriver({
     privateStatus: true,
     repositoryCredentials,
     sandboxDriver,
+    credentialDeliveryRegistration,
     channelRuntime,
     channelDrivers,
     routed,
@@ -154,10 +156,10 @@ function computeDriver({
   });
 }
 
-// The default model credential Secret's name for createAgent. An Agent name may use all of the
+// The default model Credential Source name for createAgent. An Agent name may use all of the
 // Name rule's characters, so "Auth <Agent name>" is cut to that length (in code points); the cut
 // can land after a space, which a Name cannot end with.
-function authSecretName(agentName) {
+function authSourceName(agentName) {
   return Array.from(`Auth ${agentName}`).slice(0, NAME_MAX_CHARACTERS).join("").trimEnd();
 }
 
@@ -509,7 +511,9 @@ export async function createConsoleAppFixture(t, options = {}) {
         discoverHarnessModels: options.discoverHarnessModels,
         agentProvisioning: options.agentProvisioning,
         modelProvider: options.modelProvider,
-        sandboxDriver: options.sandboxDriver,
+        sandboxDriver:
+          options.credentialDeliveryRegistration?.require("sandbox") ?? options.sandboxDriver,
+        credentialDeliveryRegistration: options.credentialDeliveryRegistration,
         resolveSandboxNamespace: options.resolveSandboxNamespace,
         implementation: options.computeImplementation,
       }),
@@ -534,6 +538,7 @@ export async function createConsoleAppFixture(t, options = {}) {
     createController(installation) {
       /** @type {import("../../packages/occ/src/index.ts").ControllerOptions} */
       const controllerOptions = {
+        development: true,
         ...(options.oauthIssuer === undefined ? {} : { oauthIssuer: options.oauthIssuer }),
         state: platformState,
         authenticationStateEncryptionSecret: authSecret,
@@ -543,6 +548,9 @@ export async function createConsoleAppFixture(t, options = {}) {
             ? []
             : [sandboxNamespaceLifecycleBinding(appOptions.computeDriver, options.sandboxDriver)]),
         ...(authorizeWith === undefined ? {} : { authorize: authorizeWith(iamDriver) }),
+        ...(options.dedicatedModelDelivery && {
+          dedicatedModelDelivery: options.dedicatedModelDelivery,
+        }),
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
         ...(options.modelCredentialPreset === undefined
           ? {}
@@ -576,9 +584,10 @@ export async function createConsoleAppFixture(t, options = {}) {
         ...(options.credentialSourceDelivery === undefined
           ? {}
           : { credentialSourceDelivery: options.credentialSourceDelivery }),
-        ...(options.gatewayStartupSourceDelivery === undefined
-          ? {}
-          : { gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery }),
+        gatewayStartupSourceDelivery:
+          options.gatewayStartupSourceDelivery ??
+          ((compute, owner) =>
+            compute === appOptions.computeDriver && owner.implementation === "occ/token-service"),
       };
       controller =
         options.repositoryAdmission === undefined
@@ -721,7 +730,7 @@ export async function createConsoleAppFixture(t, options = {}) {
 
   const {
     createNamespace,
-    grantAgentSecretOperate,
+    grantAgentSourceOperate,
     addedAccessBindings,
     withIamOutage,
     createNamespaceMember,
@@ -787,24 +796,32 @@ export async function createConsoleAppFixture(t, options = {}) {
       NamespaceResponse,
       "read Agent Namespace",
     ).data;
-    const harnessAuth =
+    const defaultSource =
       options.harnessAuth === undefined && secretDriver && namespace.status === "ready"
-        ? {
-            method: "api_key",
-            source: (
-              await createSecret(namespaceId, authSecretName(name), `test-api-key-${randomUUID()}`)
-            ).ref,
-          }
-        : (options.harnessAuth ?? null);
+        ? await createStaticSource(
+            namespaceId,
+            authSourceName(name),
+            `test-api-key-${randomUUID()}`,
+            options.modelPreset,
+          )
+        : undefined;
+    const harnessAuth = defaultSource
+      ? { method: "credential_source", sourceId: defaultSource.id }
+      : (options.harnessAuth ?? null);
+    const credentialSources = [...(options.credentialSources ?? [])];
+    if (
+      harnessAuth?.method === "credential_source" &&
+      !credentialSources.some(({ sourceId }) => sourceId === harnessAuth.sourceId)
+    ) {
+      credentialSources.push({ sourceId: harnessAuth.sourceId });
+    }
     const agent = await request("POST", `/namespaces/${namespaceId}/agents`, {
       body: {
         name,
         configurationId: configuration.id,
         ...(options.backendId === undefined ? {} : { backendId: options.backendId }),
         harnessAuth,
-        ...(options.credentialSources === undefined
-          ? {}
-          : { credentialSources: options.credentialSources }),
+        credentialSources,
         ...(options.executionMode === undefined ? {} : { executionMode: options.executionMode }),
         ...(defaultAgentGatewayManagedMode === undefined
           ? {}
@@ -812,8 +829,8 @@ export async function createConsoleAppFixture(t, options = {}) {
       },
     });
     const created = fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
-    if (harnessAuth?.method === "api_key") {
-      await grantAgentSecretOperate(created, harnessAuth.source, { modelGrant: true });
+    if (defaultSource) {
+      await grantAgentSourceOperate(created, defaultSource.id, { modelGrant: true });
     }
     return created;
   }
@@ -845,8 +862,9 @@ export async function createConsoleAppFixture(t, options = {}) {
    * @param {string} namespaceId
    * @param {string} name
    * @param {string} value
+   * @param {"openai" | "codex-pat"} [providerPreset]
    */
-  async function createStaticSource(namespaceId, name, value) {
+  async function createStaticSource(namespaceId, name, value, providerPreset) {
     assert.ok(controller && secretDriver);
     tokenService ??= installDeviceTokenService(
       controller,
@@ -856,7 +874,12 @@ export async function createConsoleAppFixture(t, options = {}) {
     );
     await tokenService;
     const response = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
-      body: { name, type: "static", secret: value },
+      body: {
+        name,
+        type: "static",
+        secret: value,
+        ...(providerPreset && { config: { provider_preset: providerPreset } }),
+      },
     });
     return fixtureResponse(response, 201, CredentialSourceResponse, "create Credential Source")
       .data;
@@ -914,7 +937,7 @@ export async function createConsoleAppFixture(t, options = {}) {
     createConfiguration,
     updateConfiguration,
     createAgent,
-    grantAgentSecretOperate,
+    grantAgentSourceOperate,
     addedAccessBindings,
     updateAgent,
     deployAgent,

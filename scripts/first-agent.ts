@@ -14,11 +14,9 @@ import { deriveNativeAdminHost } from "../apps/controller/src/gateway/native-adm
 import {
   CREDENTIAL_SOURCE_ID_PATTERN,
   isName,
-  isSecretId,
   NAME_RULE,
 } from "../packages/contracts/src/api/plain-text.ts";
 import { createFirstAgentApi, type FirstAgentApi } from "./first-agent-api.ts";
-import { findFirstAgentSecret } from "./first-agent-database.ts";
 import { collectFirstAgentDiagnostics } from "./first-agent-diagnostics.ts";
 import {
   FirstAgentModelError,
@@ -27,7 +25,6 @@ import {
   firstAgentRevisionValuesMatch,
   reuseFirstAgentRecord,
   selectFirstAgentModel,
-  usesModelSource,
   verifyFirstAgentModel,
 } from "./first-agent-model.ts";
 import { configurePodmanComposeProvider } from "./lib/podman-compose-provider.ts";
@@ -55,15 +52,6 @@ function fields(value: unknown, firstProperty: string): Fields {
 function text(value: unknown): string {
   if (typeof value !== "string") {
     throw new TypeError("Expected a string.");
-  }
-  return value;
-}
-
-const invalidDatabaseInput = "Invalid local database input.";
-
-function databaseInput(value: unknown): string {
-  if (typeof value !== "string") {
-    throw new Error(invalidDatabaseInput);
   }
   return value;
 }
@@ -423,48 +411,6 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
   }
   loopbackOrigin(String(server), "https:");
 
-  const database = (sql: string, variables: Record<string, string>) => {
-    const args = Object.entries(variables).flatMap(([name, value]) => {
-      if (!/^[a-z_]+$/.test(name)) {
-        throw new Error(invalidDatabaseInput);
-      }
-      return ["--set", `${name}=${value}`];
-    });
-    const psql = [
-      "psql",
-      "-X",
-      "-q",
-      "-t",
-      "-A",
-      "--set",
-      "ON_ERROR_STOP=1",
-      ...args,
-      "--username",
-      "postgres",
-      "--dbname",
-      "openclaw_enterprise",
-    ];
-    if (state.deploymentMode === "k3d") {
-      // Local Setup runs PostgreSQL as a StatefulSet; let kubectl resolve its Pod
-      // (postgres-0 today) instead of naming a Pod that may be renamed.
-      return kubectl(
-        "-n",
-        String(state.platformNamespace),
-        "exec",
-        "-i",
-        "statefulset/postgres",
-        "-c",
-        "postgres",
-        "--",
-        ...psql,
-        { input: sql },
-      );
-    }
-    return run(containerEngine, [...composeBase, "exec", "-T", "postgres", ...psql], {
-      env: environment,
-      input: sql,
-    });
-  };
   return {
     directory,
     key: { data: { key: keyData.key } },
@@ -475,7 +421,6 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
       run(join(root, "bin", "occ"), ["dev", "check"], {
         env: { ...environment, OCC_DEVELOPMENT_STATE_DIRECTORY: directory },
       }),
-    database,
     sandboxDriver: state.sandboxDriver,
     nativeAdmin,
   };
@@ -718,19 +663,11 @@ function nativeConfiguration(
 }
 
 function expectedHarnessAuth(record: Fields) {
-  return usesModelSource(record.harness, record.sandboxDriver)
-    ? { method: "credential_source", sourceId: record.credentialSourceId }
-    : {
-        method: "api_key",
-        source: { kind: "secret", namespaceId: record.namespaceId, id: record.secretId },
-      };
+  return { method: "credential_source", sourceId: record.credentialSourceId };
 }
 
-/** The Agent lists every bound source; harnessAuth names the listed credential source. */
 function expectedCredentialSources(record: Fields) {
-  return usesModelSource(record.harness, record.sandboxDriver)
-    ? [{ sourceId: record.credentialSourceId }]
-    : undefined;
+  return [{ sourceId: record.credentialSourceId }];
 }
 
 function assertManagedAgent(agent: Fields, record: Fields) {
@@ -804,8 +741,14 @@ function assertManagedRevision(
   return firstAgentPriorPatPolicy(values, record, revision.id, priorRevisionId);
 }
 
+function isCredentialSourceId(id: unknown): id is string {
+  return typeof id === "string" && new RegExp(CREDENTIAL_SOURCE_ID_PATTERN, "u").test(id);
+}
+
 function assertManagedCredentialSource(source: Fields, record: Fields) {
   if (
+    !isCredentialSourceId(source.id) ||
+    (record.credentialSourceId !== undefined && source.id !== record.credentialSourceId) ||
     source.name !== record.credentialSourceName ||
     source.type !== "static" ||
     fields(source.config ?? {}, "provider_preset").provider_preset !==
@@ -821,8 +764,8 @@ async function ensureModelCredentialGrant(
   base: string,
   agent: Fields,
   source: Fields,
-  resourceKind: "secret" | "credential_source",
 ) {
+  const resourceKind = "credential_source";
   const permissions = [{ action: "operate", resourceKind }];
   const suffix = createHash("sha256")
     .update(text(agent.id))
@@ -830,8 +773,7 @@ async function ensureModelCredentialGrant(
     .update(text(source.id))
     .digest("hex")
     .slice(0, 16);
-  const label = resourceKind === "secret" ? "Secret" : "source";
-  const roleName = `Local first Agent ${label} ${suffix}`;
+  const roleName = `Local first Agent source ${suffix}`;
   const roles = await api("GET", `${base}/iam/roles`);
   let role = findFields(roles, "roles", "name", (candidate) => candidate.name === roleName);
   if (role === undefined) {
@@ -1058,6 +1000,14 @@ async function main(options: Options) {
   if (installation.id !== local.installationId) {
     throw new Error("The controller Installation does not match Local Setup's administrator key.");
   }
+  if (
+    local.sandboxDriver === "none" &&
+    fields(installation.capabilities ?? {}, "development").development !== true
+  ) {
+    throw new Error(
+      "This Agent can expose the model key to its tools. For testing, enable occ.development in the Installation and restart the API and Worker. Use test credentials only.",
+    );
+  }
   const namespaces = await api("GET", "/namespaces");
   const namespace = findFields(namespaces, "namespaces", "name", ({ name }) => name === "default");
   if (!namespace) {
@@ -1078,7 +1028,6 @@ async function main(options: Options) {
 
   await withRecord(local.directory, options.name, async (existing, save) => {
     const configuredModel = process.env.OPENCLAW_FIRST_AGENT_MODEL;
-    const usesSource = usesModelSource(options.harness, local.sandboxDriver);
     // Validate every saved record before the model check reads it.
     const reused =
       existing === undefined
@@ -1105,9 +1054,7 @@ async function main(options: Options) {
             harness: options.harness,
             sandboxDriver: local.sandboxDriver,
             controlUi: options.controlUi,
-            ...(usesSource
-              ? { credentialSourceName: `first-agent-openai-${randomUUID()}` }
-              : { secretName: `first-agent-${randomUUID()}` }),
+            credentialSourceName: `first-agent-openai-${randomUUID()}`,
           }
         : fields(reused, "authMethod");
     const authMethod = record.authMethod;
@@ -1126,18 +1073,13 @@ async function main(options: Options) {
     ) {
       throw new Error("Select only one model authentication method.");
     }
-    const savedId = usesSource ? record.credentialSourceId : record.secretId;
-    if (savedId !== undefined) {
-      const valid = usesSource
-        ? typeof savedId === "string" && new RegExp(CREDENTIAL_SOURCE_ID_PATTERN, "u").test(savedId)
-        : isSecretId(savedId);
-      if (!valid) {
-        const kind = usesSource ? "Credential Source" : "Secret";
-        const command = usesSource ? "credential-source" : "secret";
-        throw new Error(
-          `The local first-Agent record has an invalid saved ${kind} reference. Keep the record. Ask the Local Setup operator to find the default Namespace ID with occ namespace list, then check the recorded ${kind} name with occ --namespace <namespace-id> ${command} list. A new Agent name starts a separate run.`,
-        );
-      }
+    if (
+      record.credentialSourceId !== undefined &&
+      !isCredentialSourceId(record.credentialSourceId)
+    ) {
+      throw new Error(
+        "The local first-Agent record has an invalid saved Credential Source reference. Keep the record. Ask the Local Setup operator to find the default Namespace ID with occ namespace list, then check the recorded Credential Source name with occ --namespace <namespace-id> credential-source list. A new Agent name starts a separate run.",
+      );
     }
     // A repeat turn on an existing revision does not need the provisioning controller.
     if (!record.agentId || options.replaceKey) {
@@ -1243,86 +1185,55 @@ async function main(options: Options) {
       }
     }
 
-    const resourceKind = usesSource ? "credential_source" : "secret";
-    let enrolled = false;
-    let modelCredential: Fields;
+    // Only a complete lookup can establish that the previously saved name needs enrollment.
+    const listing = await api("GET", `${base}/credential-sources`);
+    if (!Array.isArray(listing)) {
+      throw new Error("The controller returned an incomplete Credential Source list.");
+    }
+    const sources = listing.map((entry: unknown) => {
+      const source = fields(entry ?? {}, "id");
+      if (!isCredentialSourceId(source.id) || typeof source.name !== "string" || !source.name) {
+        throw new Error("The controller returned an incomplete Credential Source list.");
+      }
+      return source;
+    });
+    const existingSource = sources.find((source) =>
+      record.credentialSourceId
+        ? source.id === record.credentialSourceId
+        : source.name === record.credentialSourceName,
+    );
+    if (!existingSource && record.credentialSourceId) {
+      throw new Error(
+        "The model Source was removed. Run first-Agent with a new Agent name and enroll the credential through TokenService.",
+      );
+    }
     let enteredCredential: string | undefined;
-    if (resourceKind === "credential_source") {
-      const sources = await api("GET", `${base}/credential-sources`);
-      const source = record.credentialSourceId
-        ? findFields(sources, "sources", "id", ({ id }) => id === record.credentialSourceId)
-        : findFields(
-            sources,
-            "sources",
-            "name",
-            ({ name }) => name === record.credentialSourceName,
-          );
-      if (source === undefined && record.credentialSourceId) {
-        throw new Error(
-          "The model Source was removed. Run first-Agent with a new Agent name and enroll the credential through TokenService.",
-        );
-      }
-      if (source === undefined) {
-        progress("Enrolling the model credential in TokenService...");
-        enteredCredential = await modelKey(authMethod);
-        modelCredential = await objectResponse(api, "name", "POST", `${base}/credential-sources`, {
-          name: record.credentialSourceName,
-          type: "static",
-          config: { provider_preset: authMethod === "codex_pat" ? "codex-pat" : "openai" },
-          secret: enteredCredential,
-        });
-        enrolled = true;
-      } else {
-        modelCredential = source;
-      }
-      assertManagedCredentialSource(modelCredential, record);
-      record.credentialSourceId = modelCredential.id;
-      await save(record);
-    } else {
-      if (!record.secretId) {
-        record.secretId = await findFirstAgentSecret(
-          local.database,
-          databaseInput(namespace.id),
-          databaseInput(record.secretName),
-        );
-        if (!record.secretId) {
-          progress("Saving the model credential in the local platform Secret...");
-          enteredCredential = await modelKey(authMethod);
-          const secret = await objectResponse(api, "id", "POST", `${base}/secrets`, {
-            name: record.secretName,
-            value: enteredCredential,
-          });
-          record.secretId = secret.id;
-          enrolled = true;
-        }
-        await save(record);
-      }
+    let modelCredential = existingSource;
+    if (!modelCredential) {
+      progress("Enrolling the model credential in TokenService...");
+      enteredCredential = await modelKey(authMethod);
+      modelCredential = await objectResponse(api, "name", "POST", `${base}/credential-sources`, {
+        name: record.credentialSourceName,
+        type: "static",
+        config: { provider_preset: authMethod === "codex_pat" ? "codex-pat" : "openai" },
+        secret: enteredCredential,
+      });
+    }
+    assertManagedCredentialSource(modelCredential, record);
+    record.credentialSourceId = modelCredential.id;
+    await save(record);
+
+    if (options.replaceKey && existingSource) {
+      enteredCredential = await modelKey(authMethod);
+      progress("Replacing the saved model credential...");
       modelCredential = await objectResponse(
         api,
         "name",
-        "GET",
-        `${base}/secrets/${record.secretId}`,
+        "PATCH",
+        `${base}/credential-sources/${modelCredential.id}`,
+        { secret: enteredCredential },
       );
-      if (modelCredential.name !== record.secretName) {
-        throw new Error("The recorded Secret does not belong to this local first-agent run.");
-      }
-    }
-
-    if (options.replaceKey && !enrolled) {
-      enteredCredential = await modelKey(authMethod);
-      progress("Replacing the saved model credential...");
-      if (resourceKind === "credential_source") {
-        modelCredential = await objectResponse(
-          api,
-          "name",
-          "PATCH",
-          `${base}/credential-sources/${modelCredential.id}`,
-          { secret: enteredCredential },
-        );
-        assertManagedCredentialSource(modelCredential, record);
-      } else {
-        await api("PATCH", `${base}/secrets/${modelCredential.id}`, { value: enteredCredential });
-      }
+      assertManagedCredentialSource(modelCredential, record);
       // The write succeeded. If the next lookup fails, retry it without replacing the key again.
       record.previousRevisionId = null;
       delete record.revisionId;
@@ -1349,9 +1260,7 @@ async function main(options: Options) {
         configurationId: record.configurationId,
         executionMode: record.harness === "codex" ? "dedicated" : "embedded",
         harnessAuth: expectedHarnessAuth(record),
-        ...(expectedCredentialSources(record) === undefined
-          ? {}
-          : { credentialSources: expectedCredentialSources(record) }),
+        credentialSources: expectedCredentialSources(record),
       });
     }
     assertManagedAgent(agent, record);
@@ -1362,7 +1271,7 @@ async function main(options: Options) {
     }
     const agentPath = `${base}/agents/${agent.id}`;
     progress("Authorizing the Agent to use its exact model credential...");
-    await ensureModelCredentialGrant(api, base, agent, modelCredential, resourceKind);
+    await ensureModelCredentialGrant(api, base, agent, modelCredential);
     const credentials = await objectResponse(
       api,
       "transportConfigured",

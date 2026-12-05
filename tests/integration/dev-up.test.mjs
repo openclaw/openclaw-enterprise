@@ -86,6 +86,7 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
   const result = await fixture.start();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Compute Driver: Kubernetes/);
+  assert.match(result.stdout, /Agent tools can read and copy credentials .*webhook secrets and Git session tokens/);
   assert.ok(result.stdout.includes(`Installation ID: ${matchingInstallationId}`));
   assert.doesNotMatch(result.stdout + result.stderr, new RegExp(serviceKey));
   const directory = fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
@@ -117,6 +118,7 @@ test("Kubernetes dev-up authenticates the Installation and cleanup uses its save
     mode: "development",
     environment: { OCC_CONFIG_PATH: installationPath },
   });
+  assert.equal(installation.occ.development, true);
   assert.equal(installation.presets.includeDefaults, true);
   assert.deepEqual(
     Object.fromEntries(

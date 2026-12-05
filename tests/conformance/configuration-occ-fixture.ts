@@ -19,8 +19,7 @@ import {
   createDevelopmentComputeDriver,
   registerAndSelectDrivers,
 } from "../helpers/development.ts";
-import { bindRole, grantRole, principalIAMState } from "../helpers/iam-grants.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { grantRole, principalIAMState } from "../helpers/iam-grants.ts";
 
 export const administrator = "principal-configuration-administrator";
 export const deployOnly = "principal-configuration-deploy-only";
@@ -56,7 +55,6 @@ export async function fixture(options: ControllerOptions = {}) {
     id: "configuration-administrator-role",
     bindingId: "configuration-administrator-binding",
     permissions: {
-      secret: ["create", "operate"],
       namespace: ["create", "read", "delete"],
       configuration: ["create", "read", "update", "delete"],
       agent: ["create", "read", "update", "deploy"],
@@ -67,7 +65,7 @@ export async function fixture(options: ControllerOptions = {}) {
   grantFixtureRole(iamState, deployOnly, {
     id: "configuration-deploy-only-role",
     bindingId: "configuration-deploy-only-binding",
-    permissions: { agent: ["deploy"], secret: ["operate"] },
+    permissions: { agent: ["deploy"] },
   });
   const iam = new NativeIAMDriver(
     { loadNativeIAMState: async () => iamState },
@@ -81,8 +79,7 @@ export async function fixture(options: ControllerOptions = {}) {
   const configurationDriver = createTestConfigurationDriver();
   const state = new InMemoryPlatformState();
   const controller = new OpenClawController(installation, { state, ...options });
-  const secretDriver = createTestSecretDriver();
-  registerAndSelectDrivers(controller, [iam, compute, configurationDriver, secretDriver]);
+  registerAndSelectDrivers(controller, [iam, compute, configurationDriver]);
   const namespace = await controller.createNamespace(administrator, {
     name: "Configuration conformance tenant",
   });
@@ -115,33 +112,13 @@ export async function fixture(options: ControllerOptions = {}) {
     transaction.namespaces.transitionNamespaceStatus(namespace.id, "provisioning", "ready"),
   );
 
-  const secret = await controller.createSecret(administrator, {
-    namespaceId: namespace.id,
-    name: "harness-key",
-    value: "synthetic-harness-key",
-  });
-  async function bindHarnessAuth(target: Readonly<Agent>) {
-    iamState.identities.push({
-      kind: "service_principal",
-      id: target.servicePrincipalId,
-      namespaceId: target.namespaceId,
-      agentId: target.id,
-    });
-    iamState.roles.push({
-      id: `harness-role-${target.id}`,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
-    });
-    bindRole(iamState, target.servicePrincipalId, {
-      id: `harness-binding-${target.id}`,
-      roleId: `harness-role-${target.id}`,
-      namespaceId: namespace.id,
-      resource: { kind: "secret", id: secret.id },
-    });
+  // The deterministic Compute fixture checks admission and never makes a provider call.
+  function bindHarnessAuth(target: Readonly<Agent>) {
     return controller.updateAgent(administrator, {
       namespaceId: namespace.id,
       agentId: target.id,
       configurationId: target.configurationId,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
     });
   }
   agent = await bindHarnessAuth(agent);

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import {
   AgentResponse,
   AgentRevisionListResponse,
@@ -156,8 +155,6 @@ async function channelFixture(
   };
 }
 
-const sourceOwners = new WeakSet<OpenClawController>();
-
 async function createEnvSourceBinding(
   context: Pick<
     Awaited<ReturnType<typeof channelFixture>>,
@@ -165,23 +162,7 @@ async function createEnvSourceBinding(
   >,
   name: string,
 ): Promise<SecretBinding> {
-  if (!sourceOwners.has(context.controller)) {
-    const store = context.controller.selectedDriver("secret");
-    const instanceId = await context.controller.activateTokenServiceInstance(
-      "configuration-source-owner",
-      randomUUID(),
-    );
-    const owner = new OCCTokenServiceDriver(
-      "configuration-source-owner",
-      context.controller.installation.id,
-      store,
-      instanceId,
-      context.platformState,
-    );
-    context.controller.registerDriver(owner);
-    context.controller.selectDriver("token_service", owner.id);
-    sourceOwners.add(context.controller);
-  }
+  await ensureStaticTokenService(context.controller, context.platformState);
   const response = await context.request(
     "POST",
     `/namespaces/${context.namespace.id}/credential-sources`,
@@ -994,11 +975,7 @@ export function registerConfigurationChannelCredentialCases(
 
       // Provisioning without bindings is checked against none: the first reference is refused
       // before the Configuration is created.
-      const harnessSecret = await context.controller.createSecret(context.principalId, {
-        namespaceId: context.namespace.id,
-        name: "channels-agent-key",
-        value: "synthetic-configuration-key",
-      });
+      const model = await createEnvSourceBinding(context, "channels-agent-key");
       await assert.rejects(
         context.controller.provisionAgent(context.principalId, {
           namespaceId: context.namespace.id,
@@ -1013,7 +990,7 @@ export function registerConfigurationChannelCredentialCases(
               channels: values.channels,
             },
           },
-          harnessAuth: { method: "api_key", source: harnessSecret.ref },
+          harnessAuth: { method: "credential_source", sourceId: model.source.id },
         }),
         {
           name: "ConfigurationHarnessError",

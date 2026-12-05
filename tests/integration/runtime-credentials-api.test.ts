@@ -318,6 +318,7 @@ async function createSharedApp(implementation: string) {
     }),
     createController(installation) {
       controller = new OpenClawController(installation, {
+        development: true,
         state: platformState,
         recordOperations: true,
       });
@@ -451,6 +452,7 @@ async function createSharedApp(implementation: string) {
   // directly, so its own id and implementation reach OCC.
   function restartController(computeDriver: ComputeDriver) {
     const restarted = new OpenClawController(initializedController.installation, {
+      development: true,
       state: platformState,
       recordOperations: false,
     });

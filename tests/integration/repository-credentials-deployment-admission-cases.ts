@@ -31,7 +31,7 @@ import {
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
   RepositoryOptionListResponse,
-  SecretResponse,
+  CredentialSourceResponse,
   type AgentWire,
   type ComputeDriver,
   type ConfigurationDriver,
@@ -863,11 +863,12 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     await f.state.transact((unit) =>
       unit.namespaces.transitionNamespaceStatus(f.namespace.id, "provisioning", "ready"),
     );
-    const secret = await f.request("POST", `/namespaces/${f.namespace.id}/secrets`, {
+    const source = await f.request("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
       name: "Provisioning model",
-      value: "synthetic-model-key",
+      type: "static",
+      secret: "synthetic-model-key",
     });
-    const { data: modelSecret } = checkedEnvelope(secret, SecretResponse, 201);
+    const { data: modelSource } = checkedEnvelope(source, CredentialSourceResponse, 201);
     for (const { label, networkProxy, message } of brokerProxyRefusals) {
       assertBrokerProxyRefused(
         await f.request("POST", `${f.collection}/provision`, {
@@ -875,7 +876,7 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
           name: `Provisioned ${label}`,
           executionMode: "dedicated",
           configuration: { kind: "agent", values: codexProxyValues("codex", networkProxy) },
-          harnessAuth: { method: "api_key", source: modelSecret.ref },
+          harnessAuth: { method: "credential_source", sourceId: modelSource.id },
           repositoryAccess: { defaultProfile: "git-write", repositories: selection },
         }),
         message,
@@ -1004,17 +1005,18 @@ export function registerRepositoryCredentialsDeploymentAdmissionCases({
     await f.state.transact((unit) =>
       unit.namespaces.transitionNamespaceStatus(f.namespace.id, "provisioning", "ready"),
     );
-    const secret = await f.request("POST", `/namespaces/${f.namespace.id}/secrets`, {
+    const source = await f.request("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
       name: "Provisioning model",
-      value: "synthetic-model-key",
+      type: "static",
+      secret: "synthetic-model-key",
     });
-    const { data: modelSecret } = checkedEnvelope(secret, SecretResponse, 201);
+    const { data: modelSource } = checkedEnvelope(source, CredentialSourceResponse, 201);
     const body = {
       requestId: `req_${randomUUID()}`,
       name: "Rejected provisioning",
       executionMode: "dedicated",
       configuration: { kind: "agent", values: f.configuration.values },
-      harnessAuth: { method: "api_key", source: modelSecret.ref },
+      harnessAuth: { method: "credential_source", sourceId: modelSource.id },
       repositoryAccess: {
         defaultProfile: "git-write",
         repositories: [{ repositoryRef: "foreign-project", profile: "git-write" }],

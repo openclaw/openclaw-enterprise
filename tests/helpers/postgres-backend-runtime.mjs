@@ -58,6 +58,7 @@ export function createBackendWorkerDrivers(
   options = {},
 ) {
   const installation = createInstallationDriverConfiguration();
+  Object.assign(installation.occ, { development: true });
   installation.backend = backends;
   installation.drivers.compute.id = computeDriver.id;
   if (options.secretDriver !== undefined) {
@@ -92,6 +93,7 @@ export function createBackendWorkerDrivers(
 export function createBackendController(fixture, options = {}) {
   const backends = options.backends ?? [backendDefinition()];
   const controller = new OpenClawController(fixture.installation, {
+    development: true,
     state: fixture.state,
     backends,
     driverConfigurations: options.driverConfigurations,
