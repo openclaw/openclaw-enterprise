@@ -287,7 +287,6 @@ test(
         },
       },
       harnessAuth: { method: "runtime" },
-      secretEnvironment: [],
     });
     t.after(async () => {
       const result = await driver.deleteNamespace(namespace);

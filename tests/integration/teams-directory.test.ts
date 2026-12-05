@@ -104,35 +104,6 @@ test("Teams rejects an invalid bot password before the Agent deploys", async (t)
   assert.equal(form.get("scope"), "https://api.botframework.com/.default");
   assert.equal(form.get("client_secret"), "bad-test-password");
   assert.equal((await fixture.request("GET", `${path}/revisions`)).body.data.length, 0);
-
-  // Channel credentials come only from Credential Sources: a Namespace Secret binding is
-  // refused at deploy before its value reaches Microsoft.
-  const legacy = await fixture.createSecret(namespace.id, "Legacy password", "legacy-password");
-  const legacyAgent = await fixture.createAgent(
-    namespace.id,
-    "Teams Secret binding",
-    {
-      channels: {
-        msteams: {
-          enabled: true,
-          appId: teamsDirectoryContext.appId,
-          tenantId: teamsDirectoryContext.tenantId,
-          appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
-        },
-      },
-    },
-    {
-      executionMode: "dedicated",
-      secretBindings: { MSTEAMS_APP_PASSWORD: { source: legacy.ref, delivery: { type: "env" } } },
-    },
-  );
-  const legacyDeploy = await fixture.request(
-    "POST",
-    `/namespaces/${namespace.id}/agents/${legacyAgent.id}/deploy`,
-  );
-  assert.equal(legacyDeploy.status, 400, JSON.stringify(legacyDeploy.body));
-  assert.equal(legacyDeploy.body.error.code, "CHANNEL_CREDENTIAL_BINDING_REQUIRED");
-  assert.equal(provider.calls.length, 1);
 });
 
 test("Teams deploy check without managed egress refuses before Microsoft", async (t) => {

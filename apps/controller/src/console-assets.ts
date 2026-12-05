@@ -102,6 +102,7 @@ const CONSOLE_ASSETS = new Map([
       "agents/credential-access.mts",
       "agents/secret-picker.mts",
       "agents/network-proxy.mts",
+      "agents/configuration-credentials.mts",
       "agents/credentials.mts",
       "agents/direct-credential-sources.mts",
       "channels/slack.mts",

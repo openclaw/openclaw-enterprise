@@ -527,27 +527,7 @@ export function registerConfigurationChannelCredentialCases(
     const slack = slackWith({});
     const botRefusal = unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN");
     const appRefusal = unboundReferenceRefusal("channels.slack.appToken", "SLACK_APP_TOKEN");
-    const legacySecret = await context.controller.createSecret(context.principalId, {
-      namespaceId: context.namespace.id,
-      name: "old-slack-bot",
-      value: "synthetic-old-slack-bot",
-    });
-    // A public Namespace Secret is no longer a valid Slack credential binding, even if
-    // the caller can operate it. Users must recreate it as a Credential Source.
-    assertRefused(
-      await context.request("POST", context.collection, {
-        kind: "agent",
-        values: slack,
-        secretBindings: {
-          ...bothBindings,
-          SLACK_BOT_TOKEN: { source: legacySecret.ref, delivery: { type: "env" } },
-        },
-      }),
-      botRefusal,
-      { label: "old Namespace Secret binding" },
-    );
-    // The Teams app password follows the same rule: a Namespace Secret binding is refused, and a
-    // Credential Source binding saves.
+    // The Teams app password saves with a Credential Source binding.
     const teams = {
       ...valid,
       channels: {
@@ -559,17 +539,6 @@ export function registerConfigurationChannelCredentialCases(
         },
       },
     };
-    assertRefused(
-      await context.request("POST", context.collection, {
-        kind: "agent",
-        values: teams,
-        secretBindings: {
-          MSTEAMS_APP_PASSWORD: { source: legacySecret.ref, delivery: { type: "env" } },
-        },
-      }),
-      unboundReferenceRefusal("channels.msteams.appPassword", "MSTEAMS_APP_PASSWORD"),
-      { label: "Teams app password bound to a Namespace Secret" },
-    );
     const teamsBindings = {
       MSTEAMS_APP_PASSWORD: await createEnvSourceBinding(context, "teams-password"),
     };
@@ -620,14 +589,9 @@ export function registerConfigurationChannelCredentialCases(
       botRefusal,
       { label: "create with one binding" },
     );
-    // A bound legacy Secret cannot supply a Slack policy ID. The caller enters the ID directly.
-    const policySecret = await context.controller.createSecret(context.principalId, {
-      namespaceId: context.namespace.id,
-      name: "slack-allowed-user",
-      value: "U0123456789",
-    });
+    // Policy IDs stay literal even when the placeholder names an authorized Source.
     const oldPolicy = slackWith({ dmPolicy: "allowlist", allowFrom: ["${SLACK_ALLOWED_USER}"] });
-    const oldPolicyBindings = { ...bothBindings, SLACK_ALLOWED_USER: { source: policySecret.ref } };
+    const oldPolicyBindings = { ...bothBindings, SLACK_ALLOWED_USER: bothBindings.SLACK_BOT_TOKEN };
     const oldPolicyRefusal = setting(
       "channels.slack.allowFrom[0]",
       "must use a literal Slack user ID",
@@ -639,7 +603,7 @@ export function registerConfigurationChannelCredentialCases(
         secretBindings: oldPolicyBindings,
       }),
       oldPolicyRefusal,
-      { label: "Secret-backed Slack policy ID" },
+      { label: "Source-backed Slack policy ID" },
     );
     // A partial Preset or Agent validation cannot accept an active policy rejected on save.
     assertRefused(

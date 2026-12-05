@@ -29,8 +29,7 @@ const SLACK_SECRET_INPUTS: FieldKeys = [
  * The secret-input fields of the channels Kubernetes Compute supports, on the channel and on each
  * named account: `extensions/<channel>/src/secret-contract.ts` at the commit in
  * `deploy/runtime/openclaw-source.json`. Update this list when that pin changes. The runtime reads a `$NAME`
- * value there as an environment SecretRef. Deploy delivers these inputs only from a Credential
- * Source binding.
+ * value there as an environment SecretRef.
  */
 const CHANNEL_SECRET_INPUTS: Readonly<Record<string, SecretInputFields>> = {
   slack: { channel: SLACK_SECRET_INPUTS, account: SLACK_SECRET_INPUTS },
@@ -55,7 +54,7 @@ export function enabledChannelEntries(
 
 /**
  * Each listed channel's references need a Configuration binding of that name where Compute
- * delivers channel values only from bindings. Active `CHANNEL_SECRET_INPUTS` require a Source.
+ * delivers channel values only from bindings. Active Slack credential inputs require a Source.
  * A reference is an env SecretRef's `id`, each `${NAME}` the runtime substitutes in a string
  * without a `:-fallback`, and in a secret-input field (`CHANNEL_SECRET_INPUTS`) also a `${NAME}`
  * with one and a `$NAME` value (`environment-references.ts`): an unbound name is never set there,
@@ -70,7 +69,7 @@ export function enabledChannelEntries(
 export function requireChannelSecretBindings(
   configuration: Readonly<OpenClawConfigurationDocument>,
   providers: readonly string[],
-  bound: ((name: string, requiresSource: boolean) => boolean) | undefined,
+  bound: ((name: string) => boolean) | undefined,
   createError: SettingError,
 ): void {
   const channels = asRecord(configuration.channels) ?? {};
@@ -253,14 +252,12 @@ function slackTokenRefusal(
   return undefined;
 }
 
-const unboundRequirement = (name: string, requiresSource: boolean): string => {
+const unboundRequirement = (name: string): string => {
   // Plain names show as written; any other env SecretRef id is quoted and shortened, so the
   // message keeps its cap.
   const written =
     name.length <= 32 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? name : quotedSettingKey(name, 32);
-  return requiresSource
-    ? `references ${written} without a Credential Source binding: bind ${written} to a Credential Source in secretBindings, or remove the reference`
-    : `references ${written} without a Configuration binding: bind ${written} in secretBindings, or remove the reference`;
+  return `references ${written} without a Credential Source binding: bind ${written} to a Credential Source in secretBindings, or remove the reference`;
 };
 
 // The text the runtime keeps as written may be the credential itself, so the refusal shows it only
@@ -301,11 +298,9 @@ function channelReferenceRefusal(
   path: string,
   keys: readonly (string | number)[],
   fields: SecretInputFields | undefined,
-  bound: (name: string, requiresSource: boolean) => boolean,
-  enabled = true,
+  bound: (name: string) => boolean,
 ): { readonly path: string; readonly requirement: string } | undefined {
   const secretInput = isSecretInput(keys, fields);
-  const requiresSource = secretInput && enabled;
   if (typeof value === "string") {
     const literal = secretInput ? unsubstitutedReference(value) : undefined;
     if (literal !== undefined) {
@@ -317,10 +312,8 @@ function channelReferenceRefusal(
     const name = [
       ...environmentReferenceNames(value, { fallbacks: secretInput }),
       ...(shorthand === undefined ? [] : [shorthand]),
-    ].find((reference) => !bound(reference, requiresSource));
-    return name === undefined
-      ? undefined
-      : { path, requirement: unboundRequirement(name, requiresSource) };
+    ].find((reference) => !bound(reference));
+    return name === undefined ? undefined : { path, requirement: unboundRequirement(name) };
   }
   if (Array.isArray(value)) {
     for (const [index, item] of value.entries()) {
@@ -330,7 +323,6 @@ function channelReferenceRefusal(
         [...keys, index],
         fields,
         bound,
-        enabled,
       );
       if (refusal !== undefined) {
         return refusal;
@@ -346,9 +338,9 @@ function channelReferenceRefusal(
     record.source === "env" &&
     typeof record.id === "string" &&
     record.id.length > 0 &&
-    !bound(record.id, requiresSource)
+    !bound(record.id)
   ) {
-    return { path, requirement: unboundRequirement(record.id, requiresSource) };
+    return { path, requirement: unboundRequirement(record.id) };
   }
   for (const [key, item] of Object.entries(record)) {
     const refusal = channelReferenceRefusal(
@@ -357,8 +349,6 @@ function channelReferenceRefusal(
       [...keys, key],
       fields,
       bound,
-      enabled &&
-        !(keys.length === 1 && keys[0] === "accounts" && asRecord(item)?.enabled === false),
     );
     if (refusal !== undefined) {
       return refusal;

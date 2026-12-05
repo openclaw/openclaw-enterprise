@@ -1788,7 +1788,7 @@ test(
     );
     const custodyKube = { stateDirectory, cluster: recorded.cluster, env: stack.environment };
     let readCustodyVersion;
-    if (selectedSandboxDriver === "openshell") {
+    if (selectedHarness === "openclaw" || selectedSandboxDriver === "openshell") {
       assert.match(agent.harnessAuth?.sourceId ?? "", /^cs_[A-Za-z0-9_-]+$/);
       assert.equal(agent.harnessAuth?.method, "credential_source");
       const source = await requestLocalApi(
@@ -1849,7 +1849,7 @@ test(
             binding.subjectId === agent.servicePrincipalId && binding.resourceKind === "secret",
         ),
         false,
-        "The OpenShell Agent must not receive Secret access.",
+        "The Source-backed Agent must not receive public Secret access.",
       );
     } else {
       const secretId = agent.harnessAuth?.source?.id;

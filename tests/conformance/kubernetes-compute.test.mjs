@@ -144,7 +144,7 @@ import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedde
 import { checkManagedReleaseDelivery } from "./kubernetes-managed-release-cases.ts";
 import { checkChannelPolicyDiagnostic } from "./kubernetes-channel-policy-diagnostic-case.ts";
 import {
-  checkCanonicalGatewayChannelSecret,
+  checkGatewayCredentialBindings,
   checkGatewayCredentialAggregateLimit,
   checkDedicatedModelCredentialPreparation,
   checkExactAccountTokenEgress,
@@ -6193,31 +6193,6 @@ test("native channel settings require readable Credential Source bindings", asyn
   });
   const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
 
-  // A Configuration stored before the cutover cannot start another revision with a
-  // public Namespace Secret in a Slack credential field.
-  assert.throws(
-    () =>
-      driver.validateHarnessAuth(
-        revision.harness,
-        revision.harnessAuth,
-        slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
-        {
-          ...appBinding,
-          SLACK_BOT_TOKEN: {
-            source: {
-              kind: "secret",
-              namespaceId: tenant.id,
-              id: "sec_00000000-0000-4000-8000-000000000002",
-            },
-          },
-        },
-      ),
-    {
-      name: "ConfigurationHarnessError",
-      message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
-    },
-  );
-
   assert.throws(
     () =>
       driver.validateHarnessAuth(
@@ -7663,7 +7638,7 @@ async function assertKubernetesOperatorCredentials(production, revision) {
   for (const [mode, accepted] of [
     [
       "embedded",
-      "api_key for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
+      "api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
     ],
     [
       "dedicated",
@@ -8844,8 +8819,8 @@ test(
 );
 
 test(
-  "dedicated Gateway references canonical CP channel Secrets and rejects a replaced source",
-  checkCanonicalGatewayChannelSecret,
+  "Gateway rejects missing delivery, foreign Sources, and reserved bindings",
+  checkGatewayCredentialBindings,
 );
 
 test(

@@ -43,7 +43,6 @@ import type { OAuthTokenCustody, OAuthCredentialRepository } from "../ports/oaut
 import type {
   SecretReferenceKind,
   SecretReferenceEntry,
-  SecretReadRepository,
   SecretRepository,
 } from "../ports/secrets.ts";
 import type { ServiceAccountRepository } from "../ports/service-accounts.ts";
@@ -137,6 +136,7 @@ import {
   normalizeHarnessAuthBinding,
   isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
+  embeddedModelSourceAuth,
   harnessAuthBindingFromSnapshot,
   normalizeSecretBindings,
   validPluginRevisionState,
@@ -456,7 +456,11 @@ export async function assertRevisionAuthAvailable(
       );
     }
   }
-  if (revision.harnessAuth?.method !== "credential_source") {
+  // Only proxied model requests use a pinned Connection Template route.
+  if (
+    revision.harnessAuth?.method !== "credential_source" ||
+    embeddedModelSourceAuth(revision.harness, revision.harnessAuth)
+  ) {
     return;
   }
   const { sourceId } = revision.harnessAuth;
@@ -840,9 +844,7 @@ export function validStandaloneCredentialDeployment(
 
 function assertAdmittedAgentRevision(revision: AgentRevision): void {
   assertExecutionAdmission(revision);
-  const gatewaySourceSelected = Object.values(revision.secretBindings ?? {}).some(
-    ({ source }) => source.kind === "credential_source",
-  );
+  const gatewaySourceSelected = Object.keys(revision.secretBindings ?? {}).length > 0;
   if (
     (revision.backendId !== null && !isBackendId(revision.backendId)) ||
     !/^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -887,7 +889,6 @@ function assertAdmittedAgentRevision(revision: AgentRevision): void {
         !/^[\x20-\x7e]{1,4096}$/.test(revision.compute.runtimeInputs))) ||
     (revision.sandboxDriverId !== undefined && !isNonEmptyString(revision.sandboxDriverId)) ||
     (revision.executionAdmission.mode === "standalone" && revision.sandboxDriverId === undefined) ||
-    (revision.secretDriverId !== undefined && !isNonEmptyString(revision.secretDriverId)) ||
     gatewaySourceSelected !== (revision.gatewayTokenServiceInstanceId !== undefined) ||
     (revision.gatewayTokenServiceInstanceId !== undefined &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -1221,8 +1222,10 @@ function normalizedSecretBindings(bindings?: SecretBindings): SecretBindings | u
   try {
     const normalized = normalizeSecretBindings(bindings);
     for (const { source } of Object.values(normalized)) {
-      const identifier = source.kind === "secret" ? secretIdentifier : credentialSourceIdentifier;
-      if (!namespaceIdentifier.test(source.namespaceId) || !identifier.test(source.id)) {
+      if (
+        !namespaceIdentifier.test(source.namespaceId) ||
+        !credentialSourceIdentifier.test(source.id)
+      ) {
         throw new ScopeViolationError("Secret bindings must reference exact resources.");
       }
     }
@@ -1246,17 +1249,14 @@ function secretBindingRefs(bindings?: SecretBindings): readonly SecretBindings[s
 function secretBindingsReference(
   bindings: SecretBindings | undefined,
   namespaceId: string,
-  secretId: string,
-  kind: "secret" | "credential_source" = "secret",
+  sourceId: string,
 ): boolean {
   return secretBindingRefs(bindings).some(
-    (source) =>
-      source.kind === kind && source.namespaceId === namespaceId && source.id === secretId,
+    (source) => source.namespaceId === namespaceId && source.id === sourceId,
   );
 }
 
 async function assertSecretBindingsAvailable(
-  secrets: Pick<SecretReadRepository, "findSecret">,
   credentialSources: Pick<CredentialSourceReadRepository, "findCredentialSource">,
   namespaceId: string,
   bindings: SecretBindings | undefined,
@@ -1266,31 +1266,23 @@ async function assertSecretBindingsAvailable(
     if (source.namespaceId !== namespaceId) {
       throw new ScopeViolationError("Secret bindings cannot cross Namespace boundaries.");
     }
-    if (source.kind === "secret") {
-      const secret = await secrets.findSecret(namespaceId, source.id);
-      if (secret === undefined) {
-        throw new ScopeViolationError("Secret bindings reference unavailable Secret metadata.");
-      }
-    } else {
-      const credentialSource = await credentialSources.findCredentialSource(namespaceId, source.id);
-      if (
-        credentialSource?.type !== "static" ||
-        credentialSource.state !== "ready" ||
-        credentialSource.ownerCapability !== "token_service" ||
-        (gatewayTokenServiceInstanceId !== undefined &&
-          credentialSource.tokenServiceInstanceId !== gatewayTokenServiceInstanceId)
-      ) {
-        throw new ScopeViolationError(
-          "Secret bindings reference unavailable static CredentialSources.",
-        );
-      }
+    const credentialSource = await credentialSources.findCredentialSource(namespaceId, source.id);
+    if (
+      credentialSource?.type !== "static" ||
+      credentialSource.state !== "ready" ||
+      credentialSource.ownerCapability !== "token_service" ||
+      (gatewayTokenServiceInstanceId !== undefined &&
+        credentialSource.tokenServiceInstanceId !== gatewayTokenServiceInstanceId)
+    ) {
+      throw new ScopeViolationError(
+        "Secret bindings reference unavailable static CredentialSources.",
+      );
     }
   }
 }
 
 async function assertConfigurationUsableByAgent(
   configurations: ConfigurationReadRepository,
-  secrets: SecretReadRepository,
   credentialSources: CredentialSourceReadRepository,
   namespaceId: string,
   configurationId: string,
@@ -1299,12 +1291,7 @@ async function assertConfigurationUsableByAgent(
   if (configuration === undefined) {
     throw new ScopeViolationError("The Agent references an unavailable Configuration.");
   }
-  await assertSecretBindingsAvailable(
-    secrets,
-    credentialSources,
-    namespaceId,
-    configuration.secretBindings,
-  );
+  await assertSecretBindingsAvailable(credentialSources, namespaceId, configuration.secretBindings);
 }
 
 function assertSecret(secret: Secret): void {
@@ -2605,12 +2592,6 @@ function repositories(
       }
       const secretBindings = normalizedSecretBindings(configuration.secretBindings);
       await assertSecretBindingsAvailable(
-        {
-          findSecret: async (namespaceId, secretId) => {
-            const secret = snapshot.secrets.get(agentKey(namespaceId, secretId));
-            return secret === undefined ? undefined : immutableCopy(secret);
-          },
-        },
         credentialSources,
         configuration.namespaceId,
         secretBindings,
@@ -2642,7 +2623,7 @@ function repositories(
         nextSecretBindings === undefined
           ? current.secretBindings
           : normalizedSecretBindings(nextSecretBindings);
-      await assertSecretBindingsAvailable(secrets, credentialSources, namespaceId, secretBindings);
+      await assertSecretBindingsAvailable(credentialSources, namespaceId, secretBindings);
       const { secretBindings: _currentSecretBindings, ...withoutSecretBindings } = current;
       const updated = immutableCopy({
         ...withoutSecretBindings,
@@ -2842,14 +2823,6 @@ function repositories(
       const add = (kind: SecretReferenceKind, id: string): void => {
         found.set(`${kind}\u0000${id}`, Object.freeze({ kind, id }));
       };
-      for (const configuration of snapshot.configurations.values()) {
-        if (
-          configuration.namespaceId === namespaceId &&
-          secretBindingsReference(configuration.secretBindings, namespaceId, secretId)
-        ) {
-          add("configuration", configuration.id);
-        }
-      }
       for (const source of snapshot.credentialSources.values()) {
         if (
           source.namespaceId === namespaceId &&
@@ -2866,8 +2839,7 @@ function repositories(
         if (
           agent.namespaceId === namespaceId &&
           (harnessSecretReference(agent.harnessAuth, namespaceId, secretId) ||
-            harnessSecretReference(activeRevision?.harnessAuth, namespaceId, secretId) ||
-            secretBindingsReference(activeRevision?.secretBindings, namespaceId, secretId))
+            harnessSecretReference(activeRevision?.harnessAuth, namespaceId, secretId))
         ) {
           add("agent", agent.id);
         }
@@ -2884,8 +2856,7 @@ function repositories(
           );
         if (
           revision !== undefined &&
-          (secretBindingsReference(revision.secretBindings, namespaceId, secretId) ||
-            harnessSecretReference(revision.harnessAuth, namespaceId, secretId))
+          harnessSecretReference(revision.harnessAuth, namespaceId, secretId)
         ) {
           add("agent", revision.agentId);
         }
@@ -3515,12 +3486,7 @@ function repositories(
             revision?.networkProxy?.credentialSourceId === credentialSourceId ||
             harnessCredentialSourceReference(revision?.harnessAuth, credentialSourceId) ||
             agentCredentialSourceReference(revision?.credentialSources, credentialSourceId) ||
-            secretBindingsReference(
-              revision?.secretBindings,
-              namespaceId,
-              credentialSourceId,
-              "credential_source",
-            )
+            secretBindingsReference(revision?.secretBindings, namespaceId, credentialSourceId)
           );
         });
       let predecessorReferenced = false;
@@ -3540,12 +3506,7 @@ function repositories(
           if (
             candidate.id !== active.id &&
             (candidate.networkProxy?.credentialSourceId === credentialSourceId ||
-              secretBindingsReference(
-                candidate.secretBindings,
-                namespaceId,
-                credentialSourceId,
-                "credential_source",
-              ))
+              secretBindingsReference(candidate.secretBindings, namespaceId, credentialSourceId))
           ) {
             predecessorReferenced = true;
             break;
@@ -3572,12 +3533,7 @@ function repositories(
         Array.from(snapshot.configurations.values()).some(
           (configuration) =>
             configuration.namespaceId === namespaceId &&
-            secretBindingsReference(
-              configuration.secretBindings,
-              namespaceId,
-              credentialSourceId,
-              "credential_source",
-            ),
+            secretBindingsReference(configuration.secretBindings, namespaceId, credentialSourceId),
         ) ||
         Array.from(snapshot.agents.values()).some((agent) => {
           const activeRevision = (
@@ -3598,7 +3554,6 @@ function repositories(
                 activeRevision?.secretBindings,
                 namespaceId,
                 credentialSourceId,
-                "credential_source",
               ))
           );
         }) ||
@@ -4067,7 +4022,6 @@ function repositories(
       }
       await assertConfigurationUsableByAgent(
         configurations,
-        secrets,
         credentialSources,
         agent.namespaceId,
         agent.configurationId,
@@ -4218,7 +4172,6 @@ function repositories(
       }
       await assertConfigurationUsableByAgent(
         configurations,
-        secrets,
         credentialSources,
         namespaceId,
         configurationId,
@@ -4467,7 +4420,6 @@ function repositories(
       const secretBindings = normalizedSecretBindings(revision.secretBindings);
       const plugins = revision.plugins === undefined ? undefined : immutableCopy(revision.plugins);
       await assertSecretBindingsAvailable(
-        secrets,
         credentialSources,
         revision.namespaceId,
         secretBindings,

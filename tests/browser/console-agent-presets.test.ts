@@ -13,6 +13,7 @@ import {
   useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import type { APIResponse, Dialog, Page, Request } from "playwright";
@@ -66,7 +67,10 @@ import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composition/token-service.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import {
@@ -79,6 +83,7 @@ import {
 } from "../integration/sandbox-driver-installation-fixture.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import {
+  AGENT_READ,
   accessibleDescription,
   accessBindingPostRequests,
   apiRequests,
@@ -95,6 +100,7 @@ import {
   pathRequests,
   secretOptionLabel,
   operateDeniedSecretOption,
+  revokeMemberGrant,
   secretPostRequests,
   selectSecret,
   settlePageRequests,
@@ -994,8 +1000,8 @@ test("Runtime-auth Presets retain OpenClaw when changing from Anthropic to OpenA
   );
 });
 
-// The same operator-managed binding on Kubernetes Compute, which takes only an API key for
-// embedded OpenClaw. The Installation's capabilities do not say so, so Create Agent asks Agent
+// The same operator-managed binding on Kubernetes Compute, which takes an API key or a Credential
+// Source for embedded OpenClaw. The Installation's capabilities do not say so, so Create Agent asks Agent
 // save's preflight with the Preset's runtime binding once they are read, and refuses the Preset
 // up front, naming what an operator changes: the form can change neither the binding nor the
 // execution mode the refusal names (finding 2427). Without the binding in the preflight, the form
@@ -1015,7 +1021,7 @@ test("Runtime-auth Presets are refused before anything is saved where Compute re
   });
 
   const refusal =
-    "This Preset's operator-managed credentials need a Compute Driver that supplies them. Agent setting harnessAuth.method must be api_key for embedded OpenClaw on Kubernetes Compute. Ask an Installation administrator to change the Preset's harnessAuth or the Compute Driver, or start without a Preset.";
+    "This Preset's operator-managed credentials need a Compute Driver that supplies them. Agent setting harnessAuth.method must be api_key or credential_source for embedded OpenClaw on Kubernetes Compute. Ask an Installation administrator to change the Preset's harnessAuth or the Compute Driver, or start without a Preset.";
   const validatePath = `/namespaces/${namespace.id}/agents/validate`;
   const createButton = (page: Page) =>
     page.getByRole("button", { name: "Create Agent", exact: true });
@@ -2424,17 +2430,31 @@ test("Partial Presets without a model policy retain the default Codex harness", 
 });
 
 test("Presets render variables into independent Agent drafts and keep partial-save retries fixed", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const secretDriver = createTestSecretDriver({ id: "preset-configuration-source-storage" });
+  let state: PlatformStateStore | undefined;
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    secretDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
   await fixture.bootstrap();
+  assert.ok(state);
+  await installDeviceTokenService(fixture.controller, state, secretDriver);
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
   const namespace = await fixture.createNamespace("Preset authoring", { ready: true });
-  const secret = await fixture.createSecret(
-    namespace.id,
-    "Preset channel token",
-    "test-channel-token",
-  );
+  const source = fixture.fixtureResponse(
+    await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+      body: { name: "Preset Gateway token", type: "static", secret: "test-channel-token" },
+    }),
+    201,
+    CredentialSourceResponse,
+    "create Preset Configuration Source",
+  ).data;
   const modelSecret = await fixture.createSecret(
     namespace.id,
     "Preset model key",
@@ -2453,7 +2473,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
       toolDefaults: { approval: "none" },
     },
   };
-  const secretBindings = { CHANNEL_TOKEN: { source: secret.ref, delivery: { type: "env" } } };
+  const secretBindings = { CHANNEL_TOKEN: { source: source.ref, delivery: { type: "env" } } };
   const preset = await createPreset(fixture, namespace.id, {
     name: "Reusable Agent",
     template: {
@@ -2504,7 +2524,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   await apply.click();
   await page
     .getByText(
-      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+      'Rendered Preset contains invalid Agent fields or credential bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
   assert.equal(await page.getByText("From Preset · Reusable Agent").count(), 0);
@@ -3397,6 +3417,294 @@ test("Preset launch reuses a model Credential Source in the Agent draft", async 
   assert.deepEqual(created.credentialSources, [{ sourceId: source.id }]);
   assert.equal(secretPostRequests(requests, namespace.id).length, 0);
   assert.equal(pathRequests(requests, "POST", sources).length, 0);
+});
+
+test("embedded OpenClaw enrolls and replaces its model Credential Source without a Namespace Secret", async (t) => {
+  const secretDriver = createTestSecretDriver({ id: "embedded-model-custody" });
+  const computeDriver = Object.assign(
+    createTestKubernetesComputeDriver("console-embedded-compute", { gatewayRuntime: true }),
+    {
+      async ensureNamespace(namespace: Namespace) {
+        return { namespaceId: namespace.id, namespaceReady: true };
+      },
+    },
+  );
+  const installation = createInstallationDriverConfiguration();
+  installation.drivers.compute.id = computeDriver.id;
+  Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+  const runtime = await loadInstallationFile(t, installation);
+  assert.ok(runtime);
+  let state: PlatformStateStore | undefined;
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    secretDriver,
+    computeDriver,
+    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery({ ...runtime, computeDriver }),
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Embedded model Source", { ready: true });
+  assert.ok(state);
+  const { owner } = await installDeviceTokenService(fixture.controller, state, secretDriver, "occ");
+  const root = `/namespaces/${namespace.id}`;
+  const sourcePath = `${root}/credential-sources`;
+
+  // Embedded startup uses the static value directly, even when its Source has a Template.
+  const template = await fixture.request("POST", "/connection-templates", {
+    body: {
+      namespaceId: namespace.id,
+      displayName: "Model requests",
+      mode: "static",
+      destinations: [{ method: "POST", host: "api.openai.com", port: 443, path: "/v1/responses" }],
+    },
+  });
+  assert.equal(template.status, 201);
+  const replacement = fixture.fixtureResponse(
+    await fixture.request("POST", sourcePath, {
+      body: {
+        name: "Replacement key",
+        type: "static",
+        connectionTemplateId: template.data.id,
+        secret: randomUUID(),
+      },
+    }),
+    201,
+    CredentialSourceResponse,
+    "create replacement model Source",
+  ).data;
+  // Seed the selected owner at the trusted post-exchange boundary; embedded must not offer
+  // this renewable credential. Separate OAuth browser coverage exercises the exchange itself.
+  const oauth = await owner.createSource(
+    {
+      type: "oauth2-refresh-token",
+      namespaceId: namespace.id,
+      name: "Codex OAuth",
+      consent: {
+        kind: "builtin_codex",
+        ownerPrincipalId: fixture.principal.id,
+        account: { accountId: "replacement-account", planType: "plus", isFedramp: false },
+      },
+      grant: {
+        accessToken: randomUUID(),
+        refreshToken: randomUUID(),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        requestedScopes: ["openid"],
+        grantedScopes: ["openid"],
+      },
+    },
+    t.signal,
+  );
+  const listed = await fixture.request("GET", sourcePath);
+  assert.equal(listed.status, 200);
+  assert.ok(listed.data.some((item: { id: string }) => item.id === oauth.id));
+  const embeddedWarning =
+    "Embedded OpenClaw is a testing mode. The Gateway and its tools can read and use the model key directly. Updating the Credential Source requires a managed redeploy.";
+  const preset = await createPreset(fixture, namespace.id, {
+    name: "embedded-model-source",
+    template: {
+      variables: { name: { type: "string" }, model: { type: "string" } },
+      agent: {
+        name: "{{ vars.name }}",
+        executionMode: "embedded",
+        harnessAuth: { method: "api_key" },
+      },
+      configuration: { values: createHarnessConfiguration("openclaw", "{{ vars.model }}") },
+    },
+  });
+
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+  await page.locator(".create-preset").getByLabel("Name", { exact: true }).fill("Embedded model");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5");
+  assert.equal(await page.getByLabel("Model Secret", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Use Preset" }).click();
+  const picker = page.getByLabel("Model credential", { exact: true });
+  await picker.selectOption(replacement.id);
+  assert.equal(
+    (await optionValues(picker)).some(({ value }) => value === oauth.id),
+    false,
+  );
+  await picker.selectOption("new");
+  const key = page.getByLabel("API key", { exact: true });
+  assert.equal(await key.getAttribute("type"), "password");
+  const credential = randomUUID();
+  await key.fill(credential);
+  // A non-Channel Gateway binding belongs to the same Embedded Pod as the model.
+  await openCreateTab(page, "configuration");
+  const json = page.getByLabel("Configuration JSON", { exact: true });
+  await json.fill(
+    JSON.stringify({
+      ...JSON.parse(await json.inputValue()),
+      cron: { webhookToken: "${GW_HOOK_TOKEN}" },
+    }),
+  );
+  await page.getByLabel("Environment variable", { exact: true }).fill("GW_HOOK_TOKEN");
+  await page.getByRole("button", { name: "Add binding", exact: true }).click();
+  const hook = page.getByLabel("Credential Source for GW_HOOK_TOKEN", { exact: true });
+  await hook.selectOption(replacement.id);
+  const enrollment = page.waitForResponse(
+    (response) =>
+      response.url() === `${fixture.origin}${sourcePath}` && response.request().method() === "POST",
+  );
+  const created = await createAgentThroughForm(page, fixture, namespace.id);
+  const source = (await createdReply(fixture, await enrollment, CredentialSourceResponse)).data;
+  assert.equal(source.type, "static");
+  assert.equal(source.config?.provider_preset, undefined);
+  assert.equal(JSON.stringify(source).includes(credential), false);
+  assert.equal(created.executionMode, "embedded");
+  assert.deepEqual(created.harnessAuth, { method: "credential_source", sourceId: source.id });
+  assert.deepEqual(created.credentialSources, [{ sourceId: source.id }]);
+
+  await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await waitForInputValue(hook, replacement.id);
+  await hook.focus();
+  await hook.selectOption(source.id);
+  const configurationPath = `${root}/configurations/${created.configurationId}`;
+  const replaceHook = responseTo(page, "PATCH", `${fixture.origin}${configurationPath}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await replaceHook).status(), 200);
+  assert.deepEqual((await fixture.request("GET", configurationPath)).data.secretBindings, {
+    GW_HOOK_TOKEN: { source: source.ref, delivery: { type: "env" } },
+  });
+  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  await page
+    .getByText(`${embeddedWarning} Saving changes the draft; deployment checks Source delivery.`, {
+      exact: true,
+    })
+    .waitFor();
+  await page.getByLabel("Existing Credential Source", { exact: true }).selectOption(replacement.id);
+  const patched = page.waitForResponse(
+    (response) =>
+      response.url() === `${fixture.origin}${root}/agents/${created.id}` &&
+      response.request().method() === "PATCH",
+  );
+  await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await patched).status(), 200);
+  await page.getByText("Authentication source saved.", { exact: true }).waitFor();
+  const saved = await fixture.request("GET", `${root}/agents/${created.id}`);
+  assert.deepEqual(saved.data.harnessAuth, {
+    method: "credential_source",
+    sourceId: replacement.id,
+  });
+  assert.deepEqual(saved.data.credentialSources, [{ sourceId: replacement.id }]);
+  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
+  assert.equal(pathRequests(requests, "POST", `${root}/iam/access-bindings`).length, 0);
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
+  assert.equal(
+    JSON.stringify(agentPostRequests(requests, namespace.id)).includes(credential),
+    false,
+  );
+  assert.equal(JSON.stringify(await consoleStorage(page)).includes(credential), false);
+
+  // Converting a draft without authentication, then replacing an admitted Source, needs Agent
+  // update and exact Source operate, not Agent create. Discovery read lets the editor choose;
+  // it is not needed to retain or save the current known ID after discovery access is removed.
+  const editorAgent = await fixture.createAgent(
+    namespace.id,
+    "Editor embedded model",
+    createHarnessConfiguration("openclaw", "gpt-5"),
+    { executionMode: "embedded", harnessAuth: null },
+  );
+  const editorAgentPath = `${root}/agents/${editorAgent.id}`;
+  const editorLabel = "embedded-source-editor";
+  const editor = await fixture.createNamespaceMember(editorLabel, namespace.id, [
+    ...AGENT_READ,
+    ["update", "agent"],
+    ["read", "credential_source"],
+    ["operate", "credential_source"],
+  ]);
+  const { page: editorPage } = await newPage(t, fixture);
+  const editorRequests = apiRequests(editorPage, fixture.origin);
+  await login(
+    editorPage,
+    fixture,
+    detailUrl(fixture, namespace.id, editorAgent.id, "draft", "credentials"),
+    editor.credentials,
+  );
+  await editorPage
+    .getByLabel("Authentication source", { exact: true })
+    .selectOption("credential_source");
+  await editorPage
+    .getByLabel("Existing Credential Source", { exact: true })
+    .selectOption(replacement.id);
+  const firstSource = responseTo(editorPage, "PATCH", `${fixture.origin}${editorAgentPath}`);
+  await editorPage.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  const converted = await firstSource;
+  assert.equal(converted.status(), 200);
+  const convertedAgent = (await converted.json()).data;
+  assert.deepEqual(convertedAgent.harnessAuth, {
+    method: "credential_source",
+    sourceId: replacement.id,
+  });
+  assert.deepEqual(convertedAgent.credentialSources, [{ sourceId: replacement.id }]);
+  await editorPage.getByText("Authentication source saved.", { exact: true }).waitFor();
+
+  await editorPage
+    .getByLabel("Existing Credential Source", { exact: true })
+    .selectOption(source.id);
+  const editorPatched = responseTo(editorPage, "PATCH", `${fixture.origin}${editorAgentPath}`);
+  await editorPage.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await editorPatched).status(), 200);
+  await editorPage.getByText("Authentication source saved.", { exact: true }).waitFor();
+  await settlePageRequests(editorPage);
+
+  revokeMemberGrant(fixture, editorLabel, ["read", "credential_source"]);
+  const undiscoverable = responseTo(editorPage, "GET", `${fixture.origin}${sourcePath}`);
+  await editorPage.reload();
+  const emptyList = await undiscoverable;
+  assert.equal(emptyList.status(), 200);
+  assert.deepEqual((await emptyList.json()).data, []);
+  await waitForInputValue(
+    editorPage.getByLabel("Existing Credential Source", { exact: true }),
+    source.id,
+  );
+  const knownIdPatched = responseTo(editorPage, "PATCH", `${fixture.origin}${editorAgentPath}`);
+  await editorPage.getByRole("button", { name: "Save authentication source", exact: true }).click();
+  assert.equal((await knownIdPatched).status(), 200);
+  assert.equal(pathRequests(editorRequests, "GET", `${root}/agent-capabilities`).length, 0);
+  assert.equal(pathRequests(editorRequests, "POST", `${root}/iam/access-bindings`).length, 0);
+
+  // Selecting an existing Source must submit that exact canonical binding without enrolling
+  // another credential or writing Agent IAM policy from the browser.
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(preset.id);
+  await page
+    .locator(".create-preset")
+    .getByLabel("Name", { exact: true })
+    .fill("Reused embedded model");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5");
+  await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByLabel("Model credential", { exact: true }).selectOption(replacement.id);
+  const reused = await createAgentThroughForm(page, fixture, namespace.id);
+  assert.deepEqual(reused.harnessAuth, { method: "credential_source", sourceId: replacement.id });
+  assert.deepEqual(reused.credentialSources, [{ sourceId: replacement.id }]);
+  await page.waitForURL((url) => url.pathname === `/console/agents/${reused.id}`);
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
+  assert.equal(pathRequests(requests, "POST", `${root}/iam/access-bindings`).length, 0);
+
+  // A fixed Preset has no picker; it still needs the direct-access and redeploy warning.
+  const fixed = await createPreset(fixture, namespace.id, {
+    name: "Embedded with a saved model key",
+    template: {
+      agent: {
+        name: "Fixed embedded model",
+        executionMode: "embedded",
+        harnessAuth: { method: "credential_source", sourceId: replacement.id },
+      },
+      configuration: { values: createHarnessConfiguration("openclaw", "gpt-5") },
+    },
+  });
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption(fixed.id);
+  await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByText(embeddedWarning, { exact: true }).waitFor();
 });
 
 async function applyPasswordPreset(page: Page, presetId: string, name: string, key: string) {
@@ -4384,7 +4692,7 @@ test("invalid Preset application retains chooser edits and the applied form", as
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
   await page
     .getByText(
-      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+      'Rendered Preset contains invalid Agent fields or credential bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
   await reopenCreateAgent(page);
