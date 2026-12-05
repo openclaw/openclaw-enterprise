@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37"
+last_updated_session: "authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7"
 ---
 
 # Agent repository credential flow
@@ -126,13 +126,20 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. For an existing versioned GitHub
-assignment, the Console offers **Reload draft** if its preflight finds a change. Otherwise it
-submits the saved version. `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft`
-captures the server's version before discovery. With session and IAM authority,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` checks the prepared and any submitted
-versions under the Agent lock. A mismatch returns `409 RESOURCE_CONFLICT`. An unassigned Agent
-has no saved version to submit.
+The picker and OCC require matching token permissions. For an existing versioned
+GitHub assignment, the Console offers **Reload draft** if its preflight finds a
+change. Otherwise it sends the saved assignment version with a repository Save
+or Clear. An unassigned Agent has no saved version to submit.
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
+server's assignment version before discovery. At save,
+`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
+authority. Under the Agent lock,
+`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks
+assignment authority and the prepared and any submitted versions before checking
+whether the edit only removes repositories. A mismatch returns
+`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
+offers **Reload draft** on the first refusal, even if another editor already
+saved the same removal.
 Deployment rechecks IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -384,6 +391,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
 - 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 
