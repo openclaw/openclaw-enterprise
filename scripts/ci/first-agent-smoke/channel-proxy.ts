@@ -655,7 +655,7 @@ async function gatewayEnvironment(
 }
 
 // One unauthenticated POST and one GET to an Agent's Teams callback URL, sent through the public
-// channels listener from a Pod in the platform namespace, its admitted ingress peer.
+// listener from a Pod in the platform namespace, its admitted ingress peer.
 async function callbackStatuses(
   stack: SmokeStack,
   routing: CallbackRouting,
@@ -731,7 +731,7 @@ async function callbackStatuses(
     // that error is tried again.
     let refused = 0;
     const statuses = await waitFor<{ post: number; get: number }>(
-      "the channels listener to admit the Teams callback probe",
+      "the public listener to admit the Teams callback probe",
       async () => {
         const { stdout } = await kubectl(
           stack,
