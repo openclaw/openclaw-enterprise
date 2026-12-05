@@ -15,6 +15,7 @@ import {
   waitFor,
   waitForReadyGatewayPod,
 } from "../helpers/harness-topology-k3d-real.mjs";
+import { withPreviewRouteHold } from "../helpers/preview-route-hold.ts";
 
 test(
   "production dedicated Codex consumes Envoy-routed workspace files through OCC",
@@ -144,49 +145,34 @@ test(
       // retain the policy until the route is gone, then finish on retry.
       const preview = `${topology.gatewayServiceName}-sandbox`;
       const namespace = topology.gatewayPlacement;
-      const route = await resource("httproute", preview, namespace);
-      const hold = "tests.openclaw.dev/hold-preview";
-      const patchRoute = (...operations) =>
-        kubectl(
-          "patch",
-          "httproute",
-          preview,
-          "--namespace",
-          namespace,
-          "--type=json",
-          "-p",
-          JSON.stringify([
-            { op: "test", path: "/metadata/uid", value: route.metadata.uid },
-            ...operations,
-          ]),
-        );
-      await patchRoute(
-        { op: "test", path: "/metadata/resourceVersion", value: route.metadata.resourceVersion },
-        {
-          op: "add",
-          path: "/metadata/finalizers",
-          value: [...(route.metadata.finalizers ?? []), hold],
+      await withPreviewRouteHold(
+        () => resource("httproute", preview, namespace),
+        (operations) =>
+          kubectl(
+            "patch",
+            "httproute",
+            preview,
+            "--namespace",
+            namespace,
+            "--type=json",
+            "-p",
+            JSON.stringify(operations),
+          ),
+        async () => {
+          const stopped = await topology.request(
+            "POST",
+            `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/stop`,
+          );
+          assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
+          await waitFor(
+            "worker to withdraw the preview route",
+            async () =>
+              (await resource("httproute", preview, namespace)).metadata.deletionTimestamp,
+          );
+          const policy = await resource("securitypolicy", preview, namespace);
+          assert.equal(policy.metadata.deletionTimestamp, undefined);
         },
       );
-      try {
-        const stopped = await topology.request(
-          "POST",
-          `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/stop`,
-        );
-        assert.equal(stopped.status, 202, JSON.stringify(stopped.error));
-        await waitFor(
-          "worker to withdraw the preview route",
-          async () => (await resource("httproute", preview, namespace)).metadata.deletionTimestamp,
-        );
-        const policy = await resource("securitypolicy", preview, namespace);
-        assert.equal(policy.metadata.deletionTimestamp, undefined);
-      } finally {
-        const held = await resource("httproute", preview, namespace);
-        const index = held.metadata.finalizers.indexOf(hold);
-        assert.ok(index >= 0);
-        const path = `/metadata/finalizers/${index}`;
-        await patchRoute({ op: "test", path, value: hold }, { op: "remove", path });
-      }
       await waitFor("worker to remove stopped Agent routing", async () => {
         for (const [kind, name] of [
           ["service", topology.gatewayServiceName],
