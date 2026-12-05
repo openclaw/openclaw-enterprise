@@ -13,6 +13,26 @@ otherwise the response is native Chat Completions JSON. Supported native
 completion parameters, including nested values, pass through unchanged. The
 runtime validates their semantics. OCC does not add its usual success envelope.
 
+A Compute Driver can attach an optional `parameterPolicy` to an `available`
+endpoint. `unsupportedParameters` lists own, top-level field names that the
+endpoint cannot apply. `omitEmptyArrayParameters` lists a subset of those names
+for which an empty array (`[]`) counts as omitted. Each declared name must match
+`/^[a-z][a-z0-9_]{0,63}$/`.
+
+OCC deduplicates declared names in Driver order before forwarding. Absent or
+`null` values count as omitted. `[]` counts as omitted only when listed in
+`omitEmptyArrayParameters`. Other values—including `0`, `false`, and `""`—fail
+with `400 INVALID_REQUEST` before Gateway key lookup or chat admission. Each
+error detail uses `path: "/<name>"`, `code: "INVALID_VALUE"`, and a bounded
+message, capped at 32 details. A malformed `parameterPolicy` fails closed with
+`503 DEPENDENCY_UNAVAILABLE`.
+
+For example, Kubernetes Compute applies a policy on Dedicated Codex revisions
+whose Gateway image is not qualified for per-request stream overrides. That
+policy lists `max_tokens`, `max_completion_tokens`, `temperature`, `top_p`,
+`response_format`, `frequency_penalty`, `presence_penalty`, `seed`, and `stop`,
+with `omitEmptyArrayParameters: ["stop"]`.
+
 `model` may be omitted or set to `openclaw`. OCC replaces it with the exact native
 Agent target supplied by Compute. Other values, unknown query parameters and
 caller-supplied `x-openclaw-*` headers are rejected. Caller credentials, cookies,
