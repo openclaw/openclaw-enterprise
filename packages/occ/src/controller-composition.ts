@@ -457,7 +457,6 @@ function createCredentialServices({
   liveRepositoryPolicy,
   installationId,
   stateAndAuthority: { transactions, authority, iamPolicy, resourceValues },
-  secretDriver,
   drivers,
   publicController,
   credentialSourceDelivery,
@@ -468,7 +467,6 @@ function createCredentialServices({
   liveRepositoryPolicy: () =>
     import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
-  secretDriver: ReturnType<typeof createSecretOperations>["secretDriver"];
   drivers: Pick<DriverRegistry, "hasSelection" | "enabledPluginDrivers">;
   publicController: Pick<
     ControllerDispatch,
@@ -530,7 +528,6 @@ function createCredentialServices({
     iamPolicy,
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
-    secretDriver,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy")) {
@@ -666,7 +663,6 @@ export function createControllerComposition(
     liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
     installationId: admittedInstallation.id,
     stateAndAuthority,
-    secretDriver: secretOperations.secretDriver,
     drivers,
     publicController,
     credentialSourceDelivery: options.credentialSourceDelivery,

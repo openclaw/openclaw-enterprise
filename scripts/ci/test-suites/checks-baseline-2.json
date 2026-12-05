@@ -120,7 +120,6 @@
     "tests/integration/google-id-token.test.ts",
     "tests/integration/first-agent-startup.test.ts",
     "tests/conformance/repository-sessions-memory.test.ts",
-    "tests/conformance/repository-credentials-github-token.test.ts",
     "tests/conformance/repository-credentials-registry.test.ts",
     "tests/integration/ci-openshell-preparation.test.ts",
     "tests/integration/ci-openshell.test.ts",
@@ -645,9 +644,6 @@
     },
     {
       "path": "tests/conformance/repository-credentials-github.test.ts"
-    },
-    {
-      "path": "tests/conformance/repository-credentials-github-token.test.ts"
     },
     {
       "path": "tests/conformance/repository-credentials-receive-pack.test.ts"

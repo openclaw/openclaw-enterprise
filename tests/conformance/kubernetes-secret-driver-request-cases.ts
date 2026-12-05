@@ -19,7 +19,6 @@ import {
   withRetryTimers,
 } from "../helpers/kubernetes-core-api.ts";
 import type { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
-import { assertProtectedStaticSecretRead } from "../helpers/protected-static-secret-read.ts";
 import type { SecretApi, SecretRequestFixtures } from "./kubernetes-secret-driver.test.ts";
 
 type Failure = string | number;
@@ -55,15 +54,15 @@ export function registerSecretRequestCases({
 
   test("kubernetes-secret-driver retries 429, 5xx and dropped reads on the pause schedule", async () => {
     for (const failure of ["dropped", 429, 500, 503]) {
-      const { client, driver, secret } = await storedSecret();
+      const { client, driver, secret, backendRef } = await storedSecret();
 
       // Five failures, then an answer: the read succeeds after the five scheduled pauses.
       client.readSecretFailureCodes.push(...Array.from({ length: 5 }, () => failure));
       let reads = client.reads;
       let pauses: number[] = [];
-      assert.equal(
-        await withRetryTimers(() => driver.withValue(secret, async (value) => value), pauses),
-        "stored-value",
+      assert.deepEqual(
+        await withRetryTimers(() => driver.resolve(secret), pauses),
+        backendRef,
         String(failure),
       );
       assert.equal(client.reads - reads, 6, String(failure));
@@ -119,11 +118,6 @@ export function registerSecretRequestCases({
     ][] = [
       ["create", "createNamespacedSecret", (driver, secret) => driver.create(secret, "new-value")],
       ["update", "replaceNamespacedSecret", (driver, secret) => driver.update(secret, "new-value")],
-      [
-        "update",
-        "replaceNamespacedSecret",
-        (driver, secret) => driver.compareAndSwap(secret, "stored-value", "new-value"),
-      ],
       ["delete", "deleteNamespacedSecret", (driver, secret) => driver.delete(secret)],
     ];
     for (const failure of ["dropped", 429, 503]) {
@@ -448,9 +442,7 @@ export function registerSecretRequestCases({
     // The mocked clock never moves: only the owner's abort can end the 100 ms pause.
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
-      const result = withComputeAbortSignal(owner.signal, () =>
-        driver.withValue(secret, async () => assert.fail("a cancelled read must not be used")),
-      );
+      const result = withComputeAbortSignal(owner.signal, () => driver.resolve(secret));
       const state = settlement(result);
       await nextTurns(20, () => state.settled);
       assert.equal(state.settled, false, "the dropped read waits in its retry pause");
@@ -496,25 +488,4 @@ export function registerSecretRequestCases({
       await result.catch(() => {});
     }
   });
-
-  test(
-    "kubernetes-secret-driver protects versioned static reads by exact UID",
-    { timeout: 5_000 },
-    async (t) => {
-      const { client, driver, identity } = namespacedDriver({ name: "protected-static" });
-      assert.equal(Reflect.set(client, "secretUid", "00000000-0000-4000-8000-000000000010"), true);
-      await assertProtectedStaticSecretRead(
-        t,
-        driver,
-        identity,
-        (error) =>
-          error instanceof SecretOwnershipError &&
-          error.message === "Secret backend identity changed.",
-      );
-      t.after(() => {
-        assert.equal(client.secrets.size, 0);
-        assert.equal(client.calls.deleteNamespacedSecret, 1);
-      });
-    },
-  );
 }
