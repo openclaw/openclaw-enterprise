@@ -893,7 +893,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     agent: Pick<Agent, "namespaceId" | "repositoryAccess">,
     previous?: RepositoryAccess,
     review?: RepositoryDraftReview,
-    expected?: string,
+    expected?: string | null,
   ) {
     if (agent.repositoryAccess) {
       await authorizeAssignment(principalId, previous, agent.repositoryAccess);
@@ -905,9 +905,13 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       agent.repositoryAccess !== undefined &&
       previous?.githubInstallationId !== undefined &&
       agent.repositoryAccess.githubInstallationId === undefined;
+    const assignmentChanged =
+      expected === null
+        ? previous?.githubInstallationId !== undefined
+        : (removesAssignment || expected !== undefined) && (!current || expected !== current);
     if (
       (review !== undefined && review.previousAssignmentVersion !== current) ||
-      ((removesAssignment || expected !== undefined) && (!current || expected !== current))
+      assignmentChanged
     ) {
       throw new ResourceStateConflictError(
         "The GitHub account assignment changed. Reload the Agent before saving.",

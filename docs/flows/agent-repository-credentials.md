@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7"
+updated: "2026-12-05"
+last_updated_session: "authoring-run/0cdc883a-09f5-4f69-a313-712b7e208188"
 ---
 
 # Agent repository credential flow
@@ -126,17 +126,15 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. For an existing versioned
-GitHub assignment, the Console offers **Reload draft** if its preflight finds a
-change. Otherwise it sends the saved assignment version with a repository Save
-or Clear. An unassigned Agent has no saved version to submit.
+The picker and OCC require matching token permissions. The Console offers
+**Reload draft** if its preflight finds a change. It sends the saved assignment
+version for an existing repository Save or Clear, and `null` when assigning a
+GitHub account to an unassigned draft.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
-server's assignment version before discovery. At save,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
-authority. Under the Agent lock,
+server's assignment version before discovery. Under the Agent lock,
 `packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks
-assignment authority and the prepared and any submitted versions before checking
-whether the edit only removes repositories. A mismatch returns
+assignment authority, the prepared version and any submitted condition before it
+checks whether the edit only removes repositories. A mismatch returns
 `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
 offers **Reload draft** on the first refusal, even if another editor already
 saved the same removal.
@@ -393,7 +391,9 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-05 01:53: Trace the first assignment condition through the locked save check. (authoring-run/0cdc883a-09f5-4f69-a313-712b7e208188 - bfd192d4577f928acdcf2e0ccb53f2376e1f0926)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
+- 2026-12-04 13:03: Document the first GitHub assignment guard. (authoring-run/d34f1b62-2c11-488a-ac2a-cc4303478139 - b97818a40b1f623e1037637509ff57158c7c06c4)
 - 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 - 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)

@@ -8250,9 +8250,14 @@ export async function renderAgentDetail(
           );
           return;
         }
-        // Fence repository saves against changes after the preflight read.
+        // Carry the preflight's observed absence for an initial GitHub assignment.
         const repositoryAccess = fields.access();
-        const expectedRepositoryAssignmentVersion = agent.repositoryAssignmentVersion;
+        const expectedRepositoryAssignmentVersion =
+          agent.repositoryAssignmentVersion ??
+          (repositoryAccess.githubInstallationId !== undefined &&
+          agent.repositoryAccess?.githubInstallationId === undefined
+            ? null
+            : undefined);
         mutationStarted = true;
         const savedAgent = agentForPage(
           await request(path, {
@@ -8261,7 +8266,9 @@ export async function renderAgentDetail(
             body: {
               configurationId: fresh.configurationId,
               repositoryAccess,
-              ...(expectedRepositoryAssignmentVersion && { expectedRepositoryAssignmentVersion }),
+              ...(expectedRepositoryAssignmentVersion !== undefined && {
+                expectedRepositoryAssignmentVersion,
+              }),
             },
           }),
         );
