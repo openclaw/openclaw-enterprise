@@ -56,7 +56,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     navigationAgentLookupMismatch?: true;
     namespaceStatus?: string;
     sessionUser?: unknown;
-    extraSecrets?: readonly { id: string; name: string }[];
     slackBindings?: boolean | "app" | readonly string[];
     auth?: null | string;
     namespaceDeleteOutcome?: string;
@@ -91,13 +90,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     diagnosticsState?: string;
     unreadableSecretId?: string;
     secretCallerPermissions?: { update?: boolean; delete?: boolean };
-    secretConsumers?: {
-      agents: readonly string[];
-      credentialSources: readonly string[];
-      provisioningRequests: readonly string[];
-      unreadable: number;
-      truncated: boolean;
-    };
     rules?: Parameters<typeof createFixtureFetch>[0];
     signedOut?: boolean;
     pendingOidcAttempt?: boolean;
@@ -312,10 +304,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     ref: secretRef(id),
   });
   for (const secret of [
-    secretMetadata("sec_demo_model", "Demo model API key (simulated)"),
-    secretMetadata("sec_demo_service_account", "Demo Service Accounts token (simulated)"),
-    secretMetadata("sec_demo_model_backup", "Backup model key (simulated)"),
-    ...(scenario.extraSecrets ?? []).map((secret) => secretMetadata(secret.id, secret.name)),
+    secretMetadata("sec_demo_key", "Standalone key (simulated)"),
+    secretMetadata("sec_demo_other", "Other standalone key (simulated)"),
+    secretMetadata("sec_demo_backup", "Backup standalone key (simulated)"),
   ]) {
     secrets.set(secret.id, secret);
   }
@@ -563,7 +554,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             409,
             "NAMESPACE_NOT_EMPTY",
             {},
-            "The requested Namespace is not empty. It still contains Agents, Configurations and Secrets.",
+            "The requested Namespace is not empty. It still contains: Agents (agt_00000000-0000-4000-8000-000000000003), Configurations (cfg_00000000-0000-4000-8000-000000000004 and 2 more), credential sources (1).",
             undefined,
             [
               { kind: "Agents", count: 1, ids: ["agt_00000000-0000-4000-8000-000000000003"] },
@@ -572,8 +563,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                 count: 3,
                 ids: ["cfg_00000000-0000-4000-8000-000000000004"],
               },
-              // The caller cannot read this Secret, so the API counts it without its ID.
-              { kind: "Secrets", count: 1, ids: [] },
+              // The caller cannot read this Source, so the API counts it without its ID.
+              { kind: "credential sources", count: 1, ids: [] },
             ],
           );
         }
@@ -1672,15 +1663,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         if (method === "GET") {
           return response({
             ...structuredClone(secret),
-            consumers: structuredClone(
-              scenario.secretConsumers ?? {
-                agents: [],
-                credentialSources: [],
-                provisioningRequests: [],
-                unreadable: 0,
-                truncated: false,
-              },
-            ),
+            consumers: {
+              agents: [],
+              credentialSources: [],
+              provisioningRequests: [],
+              unreadable: 0,
+              truncated: false,
+            },
             callerPermissions: { update: true, delete: true, ...scenario.secretCallerPermissions },
           });
         }
@@ -1690,17 +1679,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return response(structuredClone(updated));
         }
         if (method === "DELETE") {
-          const consumers = scenario.secretConsumers;
-          if (
-            consumers &&
-            (consumers.unreadable ||
-              consumers.truncated ||
-              [consumers.agents, consumers.credentialSources, consumers.provisioningRequests].some(
-                (ids) => ids.length,
-              ))
-          ) {
-            return response(undefined, 409, "RESOURCE_CONFLICT");
-          }
           secrets.delete(id ?? "");
           return new Response(null, { status: 204 });
         }

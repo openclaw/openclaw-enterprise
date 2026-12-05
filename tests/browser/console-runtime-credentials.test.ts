@@ -31,7 +31,6 @@ import { responseTo } from "./console-action-helpers.ts";
 import { slackAgentValues } from "./console-slack-agent.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import {
-  agentPrincipalDenied,
   CONFIGURATION_EDITS_PENDING,
   DEPENDENCY_UNAVAILABLE,
   READ_UNAVAILABLE,
@@ -102,7 +101,7 @@ const slack = {
 };
 
 test("draft Agent offers deployment without a generated-credential step", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const fixture = await createConsoleAppFixture(t, { dedicatedModelDelivery: () => "direct" });
   await fixture.bootstrap();
   const namespace = await createNamespace(fixture, "Runtime credential gate");
   const agent = await createAgent(
@@ -129,36 +128,6 @@ test("draft Agent offers deployment without a generated-credential step", async 
   );
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
-
-  // A one-click first deployment still requires this Agent's model Secret grant.
-  const originalBindings = [...fixture.policy.bindings];
-  fixture.policy.bindings.splice(
-    0,
-    fixture.policy.bindings.length,
-    ...originalBindings.filter((binding) => binding.subjectId !== agent.servicePrincipalId),
-  );
-  const deniedDeployment = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/agents/${agent.id}/deploy`) &&
-      response.request().method() === "POST",
-  );
-  await deploy.click();
-  assert.equal((await deniedDeployment).status(), 403);
-  // The API names the grant the Agent's own principal lacks and who gives it; the console shows
-  // that. The administrator may read the model Secret, so it is named (finding 2592).
-  const source = record(
-    record(agent.harnessAuth, "Agent harness authentication").source,
-    "Model Secret reference",
-  );
-  const sourceId = stringField(source.id, "Model Secret ID");
-  await page
-    .getByRole("alert")
-    .filter({
-      hasText: agentPrincipalDenied(`Agent ${agent.id}`, `Secret ${sourceId}`),
-    })
-    .waitFor();
-  await waitForEnabled(deploy);
-  fixture.policy.bindings.splice(0, fixture.policy.bindings.length, ...originalBindings);
 
   // A missing tenant RoleBinding refuses the credential check before admission (D396).
   const DEPLOY_CLUSTER_RBAC_REFUSED =
@@ -253,16 +222,6 @@ test("Deploy names a 503 refused before admission and keeps Deploy available", a
         details: [{ path: "/channels/slack/botToken", code: "INVALID_VALUE" }],
       },
       text: "Channel credential validation is temporarily unavailable. Retry before deploying.",
-      available: true,
-    },
-    {
-      // Direct Harness Secret authentication still has a named ownership refusal before admission.
-      error: {
-        code: "DEPENDENCY_UNAVAILABLE",
-        message:
-          "The selected Secret Driver does not own the Harness authentication Secret. Bind a Secret stored through the selected driver: set harnessAuth to another Secret, or create a new Secret with the key and bind that.",
-      },
-      text: "The selected Secret Driver does not own the Harness authentication Secret.",
       available: true,
     },
     {
@@ -717,7 +676,7 @@ test("operator-managed console binding saves and deploys without a managed crede
       exact: true,
     })
     .waitFor();
-  assert.equal(await page.getByLabel("API key Secret").isVisible(), false);
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
   const save = page.waitForResponse(
     (r) => r.url().endsWith(`/agents/${agent.id}`) && r.request().method() === "PATCH",
   );

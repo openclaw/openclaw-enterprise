@@ -1064,6 +1064,9 @@ for (const { name, initiallyReady, extendTimeout = false, firstPass } of [
         ...drivers,
         computeDriver: {
           ...drivers.computeDriver,
+          async preflight() {
+            return { warnings: [] };
+          },
           async ensureNamespace(namespace) {
             observations.push(namespace.id);
             return { namespaceId: namespace.id, namespaceReady: ready };

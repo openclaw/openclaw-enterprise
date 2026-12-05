@@ -623,7 +623,7 @@ test(
       },
     );
     const enrollmentMaterial = randomUUID();
-    const material = [enrollmentMaterial];
+    const material: string[] = [enrollmentMaterial];
     const scannedNamespaces = [namespaceId];
     const publicResponses: string[] = [];
     const remember = <T extends { body: string }>(response: T): T => {
@@ -1765,10 +1765,10 @@ test(
     };
     const createStaticSource = async (
       name: string,
-      options: { config?: object; connectionTemplateId?: string } = {},
+      options: { config?: object; connectionTemplateId?: string; secret?: string } = {},
       selectedApp = nativeApp,
     ) => {
-      const secret = randomUUID();
+      const secret = options.secret ?? randomUUID();
       material.push(secret);
       return request(
         "POST",
@@ -3755,7 +3755,7 @@ test(
       const drivers = await loadInstallationFile(context, config);
       assert.ok(drivers?.sandboxDriver);
       assert.ok(Reflect.set(drivers.computeDriver, "apiClients", clients));
-      const boxed = selectedController(drivers);
+      const boxed = selectedController(drivers, owner.id);
       const boxOwner = await installTokenServiceDriver(boxed, withCustody(drivers), state);
       assert.ok(boxOwner);
       return { drivers, controller: boxed, owner: boxOwner, app: createApp(boxed) };
@@ -3808,10 +3808,7 @@ test(
         const other = await draft();
         await assertStopped();
         const missing = await assertRefusedBoxDeploy(approved, bootstrap.app, model.id);
-        assert.equal(
-          missing.message,
-          "The selected Sandbox and Credential Proxy have no qualified staged credential enforcement.",
-        );
+        assert.match(missing.message, /stock launcher requires a plain static API key Source/);
         await assertStopped();
 
         // The real namespace and Agent alone are insufficient if the grant names another Source.
@@ -4057,6 +4054,60 @@ test(
         assert.equal((await box.owner.resolveCredential(ref, t.signal)).version, initial);
         const unrelated = await rotate(agentGrant.sourceId);
         assert.equal(unrelated.statusCode, 200, unrelated.body);
+      },
+    );
+
+    await t.test(
+      "the ARM64 receiver delivers the selected model only with development enabled",
+      async (subtest) => {
+        const config = stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" });
+        const normal = await mountStockBox(subtest, config);
+        const secret = randomUUID();
+        const model = await createStaticSource("Receiver model", { secret }, normal.app);
+        const target = await createDedicatedAgent(
+          "Receiver Codex",
+          { configurationId: codexConfiguration.id, sourceId: model.id },
+          normal.app,
+        );
+        const refusal = await assertRefusedBoxDeploy(target, normal.app, model.id);
+        assert.match(refusal.message, /occ\.development/);
+
+        const development = { ...config, occ: { ...config.occ, development: true } };
+        const box = await mountStockBox(subtest, development);
+        const path = `${base}/agents/${target.id}`;
+        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, target.id, deployed.id),
+        );
+        assert.ok(revision);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: target.id,
+          revision,
+          core,
+        });
+        await withWorker(box.drivers, async () => {
+          const deployment = await waitFor("the receiver Deployment", () =>
+            harness.getObject<V1Deployment>("Deployment", harness.harnessName),
+          );
+          const projection = deployment.spec?.template.spec?.volumes?.find(({ secret }) =>
+            secret?.items?.some(({ key }) => key === "OPENAI_API_KEY"),
+          )?.secret;
+          assert.ok(projection?.secretName);
+          const copy = harness.getObject<V1Secret>("Secret", projection.secretName);
+          assert.ok(
+            copy?.data?.OPENAI_API_KEY === Buffer.from(secret).toString("base64"),
+            "the receiver must get the selected Source value",
+          );
+          await request("POST", `${path}/stop`, undefined, 202, box.app);
+          const stopped = await waitForStopWork(target.id);
+          assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+          assert.equal(harness.hasObject("Secret", projection.secretName), false);
+        });
       },
     );
 

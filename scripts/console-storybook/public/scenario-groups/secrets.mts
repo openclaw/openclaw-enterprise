@@ -1,8 +1,4 @@
-import type {
-  NamespaceStatus,
-  SecretConsumers,
-  SecretMetadata,
-} from "@openclaw-enterprise/contracts";
+import type { NamespaceStatus, SecretMetadata } from "@openclaw-enterprise/contracts";
 import type { ErrorCode } from "../../../../packages/contracts/src/api/common.ts";
 import type { SecretDetailResponse } from "../../../../packages/contracts/src/api/resources.ts";
 import type { StoryAction } from "../../story-action.mts";
@@ -32,19 +28,14 @@ type SecretScenario = {
   namespaceStatus?: NamespaceStatus;
   secretCreateNotPermitted?: true;
   denySecretCreate?: true;
-  secretConsumers?: SecretConsumers;
   secretCallerPermissions?: SecretDetailResponse["data"]["callerPermissions"];
   actions?: readonly StoryAction[];
   rules?: readonly SecretRule[];
 };
 
-export function secretsScenarios({
-  presetSecretsPath,
-  click,
-}: {
-  presetSecretsPath: SecretListPath;
-  click(text: string): { click: string };
-}) {
+const secretsPath: SecretListPath = "/namespaces/ns_00000000-0000-4000-8000-000000000001/secrets";
+
+export function secretsScenarios({ click }: { click(text: string): { click: string } }) {
   return {
     secrets: {
       group: "Pages/Credentials/Secrets",
@@ -63,12 +54,12 @@ export function secretsScenarios({
       name: "Mobile",
       path: "/console/secrets",
       mobile: true,
-      actions: [{ selector: "#secret-search", value: "sec_demo_model" }],
+      actions: [{ selector: "#secret-search", value: "sec_demo_key" }],
       description:
-        "Compare the same 390 × 844 page with one search result, then with a list that scrolls.",
+        "Compare the same 390 × 844 page with one search result and with the search cleared.",
       steps: [
         "Open the one Secret, then Replace value. The top bar, dimmed page and sheet reach the right edge, with no empty strip. Press Escape without entering a value.",
-        "Clear Search Secrets, scroll to the last Secret and open it. The sheet reaches the available edge: beside a classic scrollbar, or under an overlay scrollbar. Escape returns focus to that Secret.",
+        "Clear Search Secrets and open the standalone Secret. The sheet reaches the available edge, and Escape returns focus to that Secret.",
       ],
     },
     secretsSearch: {
@@ -89,14 +80,14 @@ export function secretsScenarios({
       group: "Pages/Credentials/Secrets",
       name: "Loading",
       path: "/console/secrets",
-      rules: [{ path: presetSecretsPath, hold: true }],
+      rules: [{ path: secretsPath, hold: true }],
       description: "Namespace admission succeeds while the Secret list is still loading.",
     },
     secretsUnavailable: {
       group: "Pages/Credentials/Secrets",
       name: "Read unavailable",
       path: "/console/secrets",
-      rules: [{ path: presetSecretsPath, status: 503 }],
+      rules: [{ path: secretsPath, status: 503 }],
       description:
         "A failed Secret collection read shows recovery without stale Secret rows. The independent Source inventory can still load.",
     },
@@ -172,7 +163,7 @@ export function secretsScenarios({
       group: "Pages/Credentials/Secrets",
       name: "Unknown save outcome",
       path: "/console/secrets",
-      rules: [{ path: presetSecretsPath, method: "POST", bodyError: true }],
+      rules: [{ path: secretsPath, method: "POST", bodyError: true }],
       actions: [
         click("Create Secret"),
         { selector: "#secret-name", value: "Team API key" },
@@ -182,45 +173,16 @@ export function secretsScenarios({
       description:
         "An unreadable reply leaves an amber warning that the outcome is unknown. The value is erased and this dialog cannot resubmit.",
     },
-    secretsConsumers: {
-      group: "Pages/Credentials/Secrets",
-      name: "Consumers and restricted references",
-      path: "/console/secrets",
-      secretConsumers: {
-        agents: [
-          "agt_00000000-0000-4000-8000-000000000001",
-          "agt_00000000-0000-4000-8000-000000000099",
-        ],
-        credentialSources: [],
-        provisioningRequests: [],
-        unreadable: 2,
-        truncated: true,
-      },
-      actions: [click("Demo model API key (simulated)")],
-      description:
-        "The inspector says “This Secret is referenced.” The readable Agent keeps its link. A previously listed Agent shows no identity or link and asks you to reopen the Secret to check again. The hidden count and incomplete-list warning remain.",
-      steps: [
-        "Tab to Delete Secret. It looks unavailable and its accessible description is “This Secret is referenced.” Inspecting usage does not ask you to remove references.",
-        "In the standalone preview, close the inspector and search for sec_demo_model. Reopen the result, then follow Research assistant under Consumers. Use the keyboard shortcut for browser Back. The filter remains and the inspector stays closed. After revalidation, focus returns to the Secret row if it is still visible. Press Enter to reopen it.",
-      ],
-    },
     secretsReadOnly: {
       group: "Pages/Credentials/Secrets",
       name: "Read only for this caller",
       path: "/console/secrets",
       secretCallerPermissions: { update: false, delete: false },
-      secretConsumers: {
-        agents: ["agt_00000000-0000-4000-8000-000000000001"],
-        credentialSources: [],
-        provisioningRequests: [],
-        unreadable: 0,
-        truncated: false,
-      },
-      actions: [click("Demo model API key (simulated)")],
+      actions: [click("Standalone key (simulated)")],
       description:
-        "The inspector says “This Secret is referenced.” Consumers name the Agent, with its ID beside it. This caller cannot replace or delete the Secret.",
+        "The standalone Secret has no current consumers. This caller cannot replace or delete it.",
       steps: [
-        "Tab to Replace value and Delete Secret. Each takes focus and looks unavailable. Replace value is described by its access note. Delete Secret is described by the neutral usage sentence and its separate access note. Enter, Space or a click opens nothing.",
+        "Tab to Replace value and Delete Secret. Each takes focus and looks unavailable. Replace value is described by its access note. Delete Secret is described by its access note. Enter, Space or a click opens nothing.",
       ],
       gap: "The answer is advisory. The controller still authorizes each write.",
     },
@@ -235,9 +197,8 @@ export function secretsScenarios({
       group: "Pages/Credentials/Secrets",
       name: "Replace value",
       path: "/console/secrets",
-      actions: [click("Demo model API key (simulated)"), click("Replace value")],
-      description:
-        "Replacement preserves the reference and explains deployment and CredentialSource handoff. Existing values are never loaded.",
+      actions: [click("Standalone key (simulated)"), click("Replace value")],
+      description: "Replacement preserves the Secret ID. Existing values are never loaded.",
       steps: [
         "At short desktop and phone heights, use Tab and Shift+Tab through Show value, Value, Close and Replace value. Check that each focused control and its outline are fully visible.",
       ],
@@ -246,11 +207,9 @@ export function secretsScenarios({
       group: "Pages/Credentials/Secrets",
       name: "Replace denied",
       path: "/console/secrets",
-      rules: [
-        { suffix: "/secrets/sec_demo_model", method: "PATCH", status: 403, code: "FORBIDDEN" },
-      ],
+      rules: [{ suffix: "/secrets/sec_demo_key", method: "PATCH", status: 403, code: "FORBIDDEN" }],
       actions: [
-        click("Demo model API key (simulated)"),
+        click("Standalone key (simulated)"),
         click("Replace value"),
         { selector: "#secret-value", value: "synthetic-story-value" },
         { selector: 'dialog button[type="submit"]', click: true },
@@ -261,47 +220,24 @@ export function secretsScenarios({
       group: "Pages/Credentials/Secrets",
       name: "Delete confirmation",
       path: "/console/secrets",
-      actions: [click("Demo model API key (simulated)"), click("Delete Secret")],
+      actions: [click("Standalone key (simulated)"), click("Delete Secret")],
       description:
         "Permanent storage deletion requires confirmation and explains upstream revocation and previously delivered values.",
-    },
-    secretsDeleteConflict: {
-      group: "Pages/Credentials/Secrets",
-      name: "Concurrent reference conflict",
-      path: "/console/secrets",
-      rules: [
-        {
-          suffix: "/secrets/sec_demo_model",
-          method: "DELETE",
-          status: 409,
-          code: "RESOURCE_CONFLICT",
-          message:
-            "The Secret is still referenced by Agent agt_00000000-0000-4000-8000-000000000001. Remove those references first.",
-        },
-      ],
-      actions: [click("Demo model API key (simulated)")],
-      description:
-        "The inspector starts with “No current consumers were found.” A reference added after that read can still block deletion.",
-      steps: [
-        "Choose Delete Secret. Check that the confirmation has no removal guidance yet, then choose Permanently delete Secret.",
-        "The refusal names the Agent and asks you to remove the references, then close and reopen the Secret to inspect its current consumers.",
-        "Tab to Permanently delete Secret. It takes focus and looks unavailable, described by the refusal; Enter, Space or a click sends nothing (finding 2935).",
-      ],
     },
     secretsDeletionUnconfirmed: {
       group: "Pages/Credentials/Secrets",
       name: "Deletion could not be confirmed",
       path: "/console/secrets",
       rules: [
-        { suffix: "/secrets/sec_demo_model", method: "DELETE", bodyError: true },
+        { suffix: "/secrets/sec_demo_key", method: "DELETE", bodyError: true },
         {
-          suffix: "/secrets/sec_demo_model",
+          suffix: "/secrets/sec_demo_key",
           skip: 1,
           data: { id: "sec_different", name: "Different Secret (simulated)" },
         },
       ],
       actions: [
-        click("Demo model API key (simulated)"),
+        click("Standalone key (simulated)"),
         click("Delete Secret"),
         click("Permanently delete Secret"),
         click("Check deletion status"),

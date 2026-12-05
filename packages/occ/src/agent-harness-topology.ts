@@ -364,6 +364,10 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     const sandbox = dependencies.sandboxDriver();
     requireSandboxExecutionMode(sandbox, agent.executionMode);
     const auth = agent.harnessAuth;
+    const delivery =
+      agent.executionMode === "dedicated"
+        ? dependencies.credentialPolicy.dedicatedModelDelivery?.(sandbox)
+        : undefined;
     if (agent.preflight) {
       requireCredentialDelivery(
         dependencies.credentialPolicy,
@@ -377,7 +381,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
       if (
         auth?.method === "planned" &&
         auth.loginMode === "codex_pat" &&
-        dependencies.credentialPolicy.dedicatedModelDelivery?.(sandbox) === "interceptor"
+        delivery === "interceptor"
       ) {
         throw new ResourceStateConflictError("The stock interceptor requires a static API key.");
       }
@@ -421,9 +425,12 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
       sandbox,
       dependencies.loggingLevel,
     );
-    // A Configuration that selects no model yet is a draft: the binding has nothing to deliver
-    // to, so deployment refuses that pair and save does not.
-    const check = auth?.method === "credential_source" ? { method: "planned" as const } : auth;
+    // A draft can omit the model or its managed routes. Deployment checks the
+    // exact managed Source and routes together. Direct logins can check placement now.
+    const check =
+      auth?.method === "credential_source" && delivery !== "proxy"
+        ? { method: "planned" as const }
+        : auth;
     if (
       (check?.method === "runtime" || check?.method === "planned") &&
       selectsModel(configuration.values) &&

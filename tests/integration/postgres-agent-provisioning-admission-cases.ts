@@ -620,6 +620,10 @@ export function registerHandoffAdmissionCases() {
         },
       );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
+      fixture.cancelQueuedWorkAtTeardown(
+        admitted.data.provisioning.workId,
+        "The admission check ends before a Worker claims this request.",
+      );
       const resources = await fixture.pool.query<{
         agents: number;
         configurations: number;

@@ -168,7 +168,6 @@ export function registerRepositoryCases() {
       const { namespace, repoDriver, computeDriver, fixture, sourceId } =
         await repositoryProvisioningFixture(context, "provisioning-topology", {
           profiles: ["git-read", "git-write"],
-          stopAfterProvisioning: true,
         });
       const repositoryBindings = [{ repositoryRef: "project", profile: "git-read" }];
       const body = repositoryProvisioningBody(sourceId, { gatewayManagedMode: false });
@@ -224,7 +223,7 @@ export function registerRepositoryCases() {
 
       const boundCallsBeforeWorker = bound.mock.callCount();
       const legacyCallsBeforeWorker = legacy.mock.callCount();
-      await fixture.startWorker();
+      await fixture.startWorker({ stopAtHandoff: admitted.data.provisioning.workId });
       const status = await waitFor(
         "Agent provisioning to queue its initial deployment wait",
         async () => {

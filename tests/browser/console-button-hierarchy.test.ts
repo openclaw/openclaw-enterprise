@@ -441,9 +441,9 @@ test("a permanently disabled button says not allowed, not busy", async (t) => {
     namespace.id,
     "API-key plugin Agent",
     nativeValues("api-key-cursor", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", modelPreset: "openai" },
   );
-  assert.equal(agent.harnessAuth?.method, "api_key");
+  assert.equal(agent.harnessAuth?.method, "credential_source");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();

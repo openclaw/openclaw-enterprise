@@ -24,7 +24,6 @@ import {
   CredentialSourceResponse,
   IAMRoleResponse,
   NamespaceResponse,
-  SecretResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import {
   createScopedController,
@@ -35,7 +34,6 @@ import {
   kubectl,
   missing,
   resource,
-  resources,
   revisionName,
   waitFor,
 } from "../helpers/kubernetes-compute-real.mjs";
@@ -50,14 +48,6 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 const Uid = Type.Object({ uid: Type.String({ minLength: 1 }) });
 const StringRecord = Type.Record(Type.String(), Type.String());
 const Secret = Type.Object({ metadata: Uid, data: StringRecord });
-const SecretMetadataList = Type.Array(
-  Type.Object({
-    metadata: Type.Object({
-      name: Type.String({ minLength: 1 }),
-      labels: Type.Optional(StringRecord),
-    }),
-  }),
-);
 const ConfigurationMetadata = Type.Object({
   metadata: Type.Object({ annotations: StringRecord }),
 });
@@ -157,9 +147,9 @@ export async function runProvisioningApiCase(
   let handoffWorkerStop: Promise<void> | undefined;
   // OCC TokenService custody is installation-owned and stays outside tenant placement.
   const installationSecretNamespace = `oce-provisioning-secrets-${hash(randomUUID())}`;
-  let sourceRetired = true;
+  let sourcesRetired = true;
   context.after(async () => {
-    if (!sourceRetired) {
+    if (!sourcesRetired) {
       throw new Error(
         `Provisioning Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
       );
@@ -240,18 +230,20 @@ export async function runProvisioningApiCase(
   await fixture.stopWorker();
 
   const modelPat = `at-kubernetes-fixture-${randomUUID()}`;
-  const modelSecret = await fixture.requestChecked(
-    SecretResponse,
+  sourcesRetired = false;
+  const modelSource = await fixture.requestChecked(
+    CredentialSourceResponse,
     201,
     "POST",
-    `${namespacePath}/secrets`,
+    `${namespacePath}/credential-sources`,
     {
       name: `Provisioning model key ${randomUUID().slice(0, 8)}`,
-      value: modelPat,
+      type: "static",
+      config: { provider_preset: "codex-pat" },
+      secret: modelPat,
     },
   );
 
-  sourceRetired = false;
   const slackBotSource = await fixture.requestChecked(
     CredentialSourceResponse,
     201,
@@ -281,9 +273,8 @@ export async function runProvisioningApiCase(
     },
   };
   const requestedBody = provisioningRequestBody({
-    modelSecretRef: modelSecret.data.ref,
+    modelSourceId: modelSource.data.id,
     slackBotSourceRef: slackBotSource.data.ref,
-    authMethod: "codex_pat",
     gatewayAuth,
   });
   // This fixture proves provisioning and retained storage. Enabled channels
@@ -303,12 +294,12 @@ export async function runProvisioningApiCase(
   assert.equal(
     JSON.stringify(body).includes(modelPat),
     false,
-    "provisioning must carry only saved Secret references, not Secret values",
+    "provisioning must carry only Source references, not Secret values",
   );
   assert.equal(
     JSON.stringify(body).includes("xoxb-"),
     false,
-    "provisioning must carry only saved Secret references, not Slack token values",
+    "provisioning must carry only Source references, not Slack token values",
   );
   // Reject unsafe legacy enrollment and malformed human grants at the real
   // provisioning boundary, before committing an Agent or queuing deployment.
@@ -429,6 +420,7 @@ export async function runProvisioningApiCase(
 
   assert.ok("compute" in exactRevision.data);
   assert.equal(exactRevision.data.compute.id, driver.id);
+  assert.partialDeepStrictEqual(exactRevision.data.harnessAuth, body.harnessAuth);
   assert.equal(exactRevision.data.compute.implementation, driver.implementation);
   assert.deepEqual(
     exactRevision.data.secretBindings?.SLACK_BOT_TOKEN?.source,
@@ -451,19 +443,6 @@ export async function runProvisioningApiCase(
   );
   assert.equal(configuration.metadata.annotations["openclaw.dev/configuration-generation"], "1");
 
-  const secretList: unknown = await resources("secrets", placement);
-  assert.ok(Check(SecretMetadataList, secretList), "Malformed Kubernetes Secret list");
-  const provisionedSecrets = secretList.filter(
-    ({ metadata }) =>
-      metadata.labels?.["app.kubernetes.io/managed-by"] === "openclaw-enterprise" &&
-      metadata.labels?.["openclaw.dev/namespace"] === namespaceOwner.id &&
-      metadata.labels?.["openclaw.dev/secret"] !== undefined,
-  );
-  assert.equal(
-    provisionedSecrets.length,
-    1,
-    "only the direct Harness Secret belongs to the tenant Namespace Secret inventory",
-  );
   const transportName = `transport-${hash(provisioned.agentId)}`;
   const passwordName = `gateway-password-${hash(provisioned.agentId)}`;
   const transport = await readResource(Secret, "secret", transportName, placement);
@@ -478,15 +457,6 @@ export async function runProvisioningApiCase(
     ["gateway-password"],
     "the Gateway password must be a separate canonical credential",
   );
-  const canonicalNames = [
-    transportName,
-    passwordName,
-    ...provisionedSecrets.map(({ metadata }) => metadata.name),
-  ];
-  for (const name of canonicalNames) {
-    await readResource(Secret, "secret", name, placement);
-  }
-
   // Seed an owned pre-upgrade RWX workspace without altering any supported Agent.
   // No RWX provisioner is needed: rejection must happen before mounting the claim.
   const legacyConfiguration = await fixture.requestChecked(
@@ -513,6 +483,7 @@ export async function runProvisioningApiCase(
       configurationId: legacyConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: body.harnessAuth,
+      credentialSources: [{ sourceId: modelSource.data.id }],
     },
   );
 
@@ -523,8 +494,8 @@ export async function runProvisioningApiCase(
     "POST",
     `${namespacePath}/iam/roles`,
     {
-      name: `legacy-rwx-secrets-${randomUUID()}`,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: `legacy-rwx-sources-${randomUUID()}`,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     },
   );
 
@@ -532,8 +503,8 @@ export async function runProvisioningApiCase(
     subjectKind: "identity",
     subjectId: legacy.data.servicePrincipalId,
     roleId: role.data.id,
-    resourceKind: "secret",
-    resourceId: modelSecret.data.id,
+    resourceKind: "credential_source",
+    resourceId: modelSource.data.id,
   });
   assert.equal(legacyGrant.status, 201, JSON.stringify(legacyGrant.body));
   const credentials = await fixture.request("POST", `${legacyPath}/runtime-credentials`, {});
@@ -796,6 +767,7 @@ export async function runProvisioningApiCase(
       configurationId: legacyConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: body.harnessAuth,
+      credentialSources: [{ sourceId: modelSource.data.id }],
     },
   );
 
@@ -804,8 +776,8 @@ export async function runProvisioningApiCase(
     subjectKind: "identity",
     subjectId: mismatched.data.servicePrincipalId,
     roleId: role.data.id,
-    resourceKind: "secret",
-    resourceId: modelSecret.data.id,
+    resourceKind: "credential_source",
+    resourceId: modelSource.data.id,
   });
   assert.equal(grant.status, 201, JSON.stringify(grant.body));
   const sizeCredentials = await fixture.request(
@@ -898,16 +870,15 @@ export async function runProvisioningApiCase(
   await waitFor("configured Gateway state claim cleanup", async () =>
     (await missing("persistentvolumeclaim", provisionedClaimName, placement)) ? true : undefined,
   );
-  // Release the Source before teardown removes this fixture's private TokenService store.
+  // Release both Sources before teardown removes their private TokenService store.
   const configurationDeletion = await fixture.request(
     "DELETE",
     `${namespacePath}/configurations/${provisioned.configurationId}`,
   );
   assert.equal(configurationDeletion.status, 204, JSON.stringify(configurationDeletion.body));
-  const sourceDeletion = await fixture.request(
-    "DELETE",
-    `${namespacePath}/credential-sources/${slackBotSource.data.id}`,
-  );
-  assert.equal(sourceDeletion.status, 204, JSON.stringify(sourceDeletion.body));
-  sourceRetired = true;
+  for (const id of [slackBotSource.data.id, modelSource.data.id]) {
+    const deletion = await fixture.request("DELETE", `${namespacePath}/credential-sources/${id}`);
+    assert.equal(deletion.status, 204, JSON.stringify(deletion.body));
+  }
+  sourcesRetired = true;
 }

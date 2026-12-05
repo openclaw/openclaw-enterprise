@@ -1000,10 +1000,22 @@ async function main(options: Options) {
   if (installation.id !== local.installationId) {
     throw new Error("The controller Installation does not match Local Setup's administrator key.");
   }
-  if (
-    local.sandboxDriver === "none" &&
-    fields(installation.capabilities ?? {}, "development").development !== true
+  const capabilities = fields(installation.capabilities ?? {}, "capabilities");
+  if (options.harness === "codex") {
+    const delivery = local.sandboxDriver === "openshell" ? "proxy" : "direct";
+    if (capabilities.dedicatedModelDelivery !== delivery) {
+      throw new Error(
+        `This Local Setup requires ${delivery} delivery for Codex. Check the running controller's model delivery settings before retrying.`,
+      );
+    }
+  } else if (
+    fields(capabilities.openclaw ?? {}, "embeddedModelSources").embeddedModelSources !== true
   ) {
+    throw new Error(
+      "The running controller does not offer Embedded OpenClaw model Sources. Check your Local Setup before retrying.",
+    );
+  }
+  if (local.sandboxDriver === "none" && capabilities.development !== true) {
     throw new Error(
       "This Agent can expose the model key to its tools. For testing, enable occ.development in the Installation and restart the API and Worker. Use test credentials only.",
     );

@@ -58,7 +58,6 @@ interface FixtureOptions extends Partial<Omit<FixtureDrivers, "secretDriver">> {
   beforeWorkerStatement?: WorkerStatementHook;
   leaseDurationMs?: number;
   onWorkerEvent?: WorkerEventListener;
-  stopAfterProvisioning?: boolean;
   stopWorkerAfter?: (event: WorkerEvent) => boolean | undefined;
 }
 
@@ -462,7 +461,7 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
     }
   }
 
-  async function startWorker() {
+  async function startWorker({ stopAtHandoff }: { stopAtHandoff?: string } = {}) {
     assert.equal(worker, undefined, "the fixture worker is already running");
     assert.equal(workerPool, undefined, "the fixture worker pool is already open");
     workerPool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
@@ -477,12 +476,12 @@ export async function createProvisioningFixture<Compute extends FixtureDrivers["
       maxAttempts: 3,
       emit: (event) => {
         options.onWorkerEvent?.(event);
-        // stopAfterProvisioning: this persistence case ends at durable handoff, before
-        // credential service dispatch. stopWorkerAfter: the run ends inside the pass that
-        // emitted the event, so a retry whose jittered backoff is already due cannot be claimed
-        // before the test stops the worker (finding 1610).
+        // Tests share the queue. Stop only at the requested job's handoff, before
+        // dispatch or a due retry can start another pass.
         if (
-          (options.stopAfterProvisioning && event.code === "PROVISIONING_DEPLOYMENT_PENDING") ||
+          (stopAtHandoff !== undefined &&
+            event.workId === stopAtHandoff &&
+            event.code === "PROVISIONING_DEPLOYMENT_PENDING") ||
           options.stopWorkerAfter?.(event)
         ) {
           workerCompletion ??= started.stop();

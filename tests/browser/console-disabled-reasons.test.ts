@@ -89,8 +89,7 @@ test("a reader's disabled Deploy and authentication controls name their reasons"
   }
 
   // Credentials: the method select and Save need Agent update. Both are described by the note
-  // under the form, whose text the reader also sees. The API key Secret field's own status says
-  // what is bound.
+  // under the form, whose text the reader also sees. The stored Source selector shares that reason.
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   const save = page.getByRole("button", { name: "Save authentication source" });
   await save.waitFor();
@@ -104,11 +103,8 @@ test("a reader's disabled Deploy and authentication controls name their reasons"
   assert.ok(description(await accessibleDescription(method)).endsWith(reason));
   await expectReachableReason(page, method, await accessibleDescription(method));
   await expectReachableReason(page, save, reason);
-  const apiKey = page.getByRole("combobox", { name: "API key Secret", exact: true });
-  const status = page.locator("#harness-auth-secret-status");
-  await status.filter({ hasNotText: "Loading" }).filter({ hasText: /\S/ }).waitFor();
-  const bound = (await status.textContent())?.trim();
-  await expectReachableReason(page, apiKey, bound);
+  const credential = page.getByRole("combobox", { name: "Model credential", exact: true });
+  await expectReachableReason(page, credential, reason);
 });
 
 // Finding 2899: the Agents list, Secrets and Slack token controls a reader cannot use were

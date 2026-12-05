@@ -18,6 +18,7 @@ import {
   type ModelKubectl,
 } from "../../scripts/first-agent-model.ts";
 import {
+  directModelCapabilities,
   registerFirstAgentDeploymentCases,
   registerFirstAgentLockAndRecordCases,
 } from "./first-agent-startup-lifecycle-cases.ts";
@@ -514,7 +515,7 @@ async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?
           return;
         }
         const routes: Fields = {
-          "/installation": { id: "ins_test", capabilities: { development: true } },
+          "/installation": { id: "ins_test", capabilities: directModelCapabilities },
           "/namespaces": [{ id: "ns_test", name: "default" }],
           "/namespaces/ns_test": { id: "ns_test", status: "ready" },
           "/namespaces/ns_test/agents": [],

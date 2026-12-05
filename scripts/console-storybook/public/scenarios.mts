@@ -300,10 +300,7 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
-  ...secretsScenarios({
-    presetSecretsPath: "/namespaces/ns_00000000-0000-4000-8000-000000000001/secrets",
-    click,
-  }),
+  ...secretsScenarios({ click }),
 
   runtimeImages: {
     group: "Pages/Navigation",

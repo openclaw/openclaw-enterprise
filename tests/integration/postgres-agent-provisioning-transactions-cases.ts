@@ -160,7 +160,7 @@ export function registerTransactionCases() {
     "provisioning takes the IAM configuration lock before the Namespace lock",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      const fixture = await createFixture(context, { stopAfterProvisioning: true });
+      const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id);
       const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
@@ -179,7 +179,7 @@ export function registerTransactionCases() {
           "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
           ["occ:iam-configuration"],
         );
-        await fixture.startWorker();
+        await fixture.startWorker({ stopAtHandoff: admitted.data.provisioning.workId });
         await waitForLockWaiter(
           fixture.pool,
           backend.rows[0]!.pid,

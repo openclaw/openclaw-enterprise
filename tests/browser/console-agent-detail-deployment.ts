@@ -3210,7 +3210,7 @@ test("Agent draft plugin picker warns that API-key Codex Agents cannot use plugi
     { executionMode: "dedicated" },
   );
   assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "api_key");
+  assert.equal(agent.harnessAuth.method, "credential_source");
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");
@@ -3262,7 +3262,7 @@ test("Agent draft plugin browsing names the Plugin Driver, not API-key auth, und
     { executionMode: "dedicated" },
   );
   assert.ok(agent.harnessAuth);
-  assert.equal(agent.harnessAuth.method, "api_key");
+  assert.equal(agent.harnessAuth.method, "credential_source");
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const url = detailUrl(fixture, namespace.id, agent.id, "draft", "plugins");

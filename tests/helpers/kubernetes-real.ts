@@ -800,6 +800,11 @@ export async function createKubernetesFixtureHarnessAuth(
       name: "Compute fixture",
       createdAt: owner.createdAt,
     });
+    await unit.installations.selectTokenServiceInstance({
+      id: tokenServiceInstanceId,
+      driverId: "occ",
+      storeIdentity: installationId,
+    });
     await unit.namespaces.createNamespace(owner);
   });
   const storage = new KubernetesSecretDriver(

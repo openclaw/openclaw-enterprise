@@ -36,7 +36,11 @@ import {
 } from "../../packages/contracts/src/api/resources.ts";
 import { NAME_MAX_CHARACTERS } from "../../packages/contracts/src/api/plain-text.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
-import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  InMemoryPlatformState,
+  OpenClawController,
+} from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
 import { installDeviceTokenService } from "./device-token-service.ts";
@@ -860,6 +864,18 @@ export async function createConsoleAppFixture(t, options = {}) {
   let tokenService;
   async function ensureTokenService() {
     assert.ok(controller && secretDriver);
+    // Some scenarios install a provider before creating their first Agent. Both
+    // the model and any later Channel bindings must use that same store.
+    if (tokenService === undefined) {
+      try {
+        controller.currentTokenServiceInstanceId();
+        return;
+      } catch (error) {
+        if (!(error instanceof DependencyUnavailableError)) {
+          throw error;
+        }
+      }
+    }
     tokenService ??= installDeviceTokenService(
       controller,
       platformState,

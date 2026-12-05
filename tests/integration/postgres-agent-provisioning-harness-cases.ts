@@ -256,7 +256,6 @@ export function registerNativeAdminCases() {
       const fixture = await createFixture(context, {
         nativeAdmin: true,
         nativeAdminDomain: `  ${canonicalDomain.toUpperCase()}.  `,
-        stopAfterProvisioning: true,
       });
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id);
@@ -329,7 +328,7 @@ export function registerNativeAdminCases() {
         409,
         "opting out cannot replay a different plan under the same request ID",
       );
-      await fixture.startWorker();
+      await fixture.startWorker({ stopAtHandoff: admitted.data.provisioning.workId });
       const status = await waitFor("native admin first revision handoff", async () => {
         const result = await fixture.requestChecked(
           AgentProvisioningStatusResponse,
@@ -341,6 +340,7 @@ export function registerNativeAdminCases() {
         return result.data.revisionId ? handedOff(result.data) : undefined;
       });
       await fixture.stopWorker();
+      fixture.cancelProvisioningAtTeardown(namespace.id, status.agentId);
       assert.equal(status.agentId, queued.plan.reservedAgentId);
       const installation = required(await fixture.state.loadInstallation());
       const origin = `https://${deriveNativeAdminHost(installation.id, { id: status.agentId, namespaceId: namespace.id }, canonicalDomain)}:9443`;

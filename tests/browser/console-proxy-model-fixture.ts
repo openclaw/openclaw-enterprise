@@ -15,7 +15,9 @@ import {
   loadSelectedOpenShellAgentInstallation,
 } from "../integration/sandbox-driver-installation-fixture.ts";
 
-type Options = NonNullable<Parameters<typeof createConsoleAppFixture>[1]>;
+type Options = NonNullable<Parameters<typeof createConsoleAppFixture>[1]> & {
+  installTokenService?: boolean;
+};
 
 // The Console and Fastify use the selected production Proxy, Sandbox and TokenService
 // composition. Kubernetes transport and the Gateway client are fixtures; no workload runs.
@@ -24,6 +26,7 @@ export async function createProxyModelFixture(
   label: string,
   options: Options = {},
 ) {
+  const { installTokenService = true, ...appOptions } = options;
   const core = new FakeSecretCoreV1Api();
   const runtime = await loadSelectedOpenShellAgentInstallation(t, {
     installation: buildSandboxInstallation(),
@@ -36,7 +39,7 @@ export async function createProxyModelFixture(
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     ...installationControllerOptions(runtime.installation),
-    ...options,
+    ...appOptions,
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -54,7 +57,9 @@ export async function createProxyModelFixture(
   assert.ok(fixture.controller instanceof OpenClawController);
   fixture.controller.registerDriver(runtime.computeDriver);
   fixture.controller.selectDriver("compute", runtime.computeDriver.id);
-  await installTokenServiceDriver(fixture.controller, runtime, state);
+  if (installTokenService) {
+    await installTokenServiceDriver(fixture.controller, runtime, state);
+  }
   installSelectedSandboxDrivers(fixture.controller, runtime);
   return { fixture, namespace, installation };
 }

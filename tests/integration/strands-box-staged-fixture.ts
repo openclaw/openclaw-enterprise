@@ -176,9 +176,8 @@ async function startStagedBoxReadinessListener(
 }
 
 /**
- * Wires an in-memory Kubernetes API transport and TLS-pinned readiness listener onto
- * a loaded stock Strands Box installation so the real controller worker can reconcile,
- * verify materialProof/release attestation, activate, and stop an Agent end-to-end.
+ * Let the Worker prepare a Strands workload against an in-memory Kubernetes transport.
+ * Staged bindings also simulate a running Pod and its TLS-pinned readiness listener.
  */
 export async function attachStagedBoxKubernetesHarness(
   t: TestContext,
@@ -211,7 +210,12 @@ export async function attachStagedBoxKubernetesHarness(
   }).resourceName;
   const gatewayName = `gateway-${digest(agentId)}`;
   const podUid = randomUUID();
-  const tls = await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace);
+  const model = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  );
+  const tls = model
+    ? await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace)
+    : undefined;
 
   const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
   nodeState.gatewayAppliesBinding = true;
@@ -299,7 +303,7 @@ export async function attachStagedBoxKubernetesHarness(
         },
       };
       transport.objects.set(key, created);
-      if (created.kind === "Deployment" && created.metadata.name === harnessName) {
+      if (tls && created.kind === "Deployment" && created.metadata.name === harnessName) {
         const rsName = `${harnessName}-rs`;
         const rsUid = randomUUID();
         transport.save({
@@ -449,20 +453,19 @@ export async function attachStagedBoxKubernetesHarness(
     },
   });
 
-  const model = revision.credentialDeployment?.bindings.find(
-    ({ consumer }) => consumer.kind === "model",
-  );
-  assert.ok(model);
-  const readinessPort = await startStagedBoxReadinessListener(t, {
-    tls,
-    revisionId: revision.id,
-    modelSourceId: model.sourceRef.id,
-    harnessName,
-    kubernetesNamespace,
-    challenge: "a".repeat(64),
-    transport,
-    core,
-  });
+  const readinessPort =
+    model && tls
+      ? await startStagedBoxReadinessListener(t, {
+          tls,
+          revisionId: revision.id,
+          modelSourceId: model.sourceRef.id,
+          harnessName,
+          kubernetesNamespace,
+          challenge: "a".repeat(64),
+          transport,
+          core,
+        })
+      : undefined;
 
   // Keep the first start even if a later nudge or replacement fixes a missing binding.
   let firstGatewayStart: (() => "pod-spec" | { atStart: unknown; current: unknown }) | undefined;
@@ -605,7 +608,7 @@ export async function attachStagedBoxKubernetesHarness(
     endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
       const address: string = await serviceAddress(context, diagnostic, retainedPort);
-      return diagnostic ? `localhost:${readinessPort}` : address;
+      return diagnostic && readinessPort ? `localhost:${readinessPort}` : address;
     },
   });
 

@@ -152,7 +152,7 @@ export async function assertKubernetesFixtureAvailable() {
 }
 
 export function namespace(label) {
-  const id = `ns_${label}_${randomUUID()}`;
+  const id = `ns_${randomUUID()}`;
   return {
     id,
     name: label,

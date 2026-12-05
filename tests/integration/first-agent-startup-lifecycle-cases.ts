@@ -11,6 +11,12 @@ import test, { type TestContext } from "node:test";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
 
+export const directModelCapabilities = {
+  development: true,
+  dedicatedModelDelivery: "direct",
+  openclaw: { executionModes: ["embedded"], embeddedModelSources: true },
+};
+
 type Fixture = {
   directory: string;
   engineLog: string;
@@ -108,7 +114,10 @@ export function registerFirstAgentDeploymentCases({
         let transportConfigured = false;
         let interruptBeforeTransport = resume;
         let replaced = false;
-        let development = !proxied;
+        const expectedCapabilities = proxied
+          ? { dedicatedModelDelivery: "proxy", openclaw: { executionModes: ["dedicated"] } }
+          : directModelCapabilities;
+        let capabilities: Record<string, unknown> = expectedCapabilities;
         let incompleteLookup = false;
         const networkPath = `${agentPath}/sandbox-policy/networking`;
         const modelGrants = ["auth.openai.com", "chatgpt.com"].map((host) => ({
@@ -124,7 +133,7 @@ export function registerFirstAgentDeploymentCases({
         // Run the real helper and HTTP client against supported API envelopes. The
         // fixture supplies deployment evidence, not policy or credential decisions;
         // this does not exercise a controller, database, cluster, or model provider.
-        const { directory, engineLog, env } = await k3dFixture(
+        const { directory, engineLog, env, requests } = await k3dFixture(
           t,
           sandboxDriver,
           async (request, response) => {
@@ -144,10 +153,7 @@ export function registerFirstAgentDeploymentCases({
             };
             switch (`${request.method} ${request.url}`) {
               case "GET /installation":
-                data = {
-                  id: installationId,
-                  capabilities: development ? { development: true } : {},
-                };
+                data = { id: installationId, capabilities };
                 break;
               case "GET /namespaces":
                 data = [{ id: namespaceId, name: "default" }];
@@ -407,6 +413,16 @@ export function registerFirstAgentDeploymentCases({
         ]) {
           delete env[key];
         }
+        if (proxied && !resume) {
+          // The controller changed placement since Local Setup. Stop before asking for a token.
+          capabilities = directModelCapabilities;
+          assert.match(
+            await runFirstAgentAsync(env, "--harness", "codex"),
+            /requires proxy delivery/,
+          );
+          assert.deepEqual(requests, ["GET /installation"]);
+          capabilities = expectedCapabilities;
+        }
         // The operator credential can reach enrollment, while child processes such as kubectl
         // must not inherit it. Resuming does not need the credential file to exist.
         const credentialFile = join(directory, "local-model-token");
@@ -424,11 +440,11 @@ export function registerFirstAgentDeploymentCases({
           incompleteLookup = false;
         }
         if (embedded) {
-          development = false;
+          capabilities = { ...directModelCapabilities, development: undefined };
           // A local state file is insufficient. The running API must allow this placement.
           assert.match(await runFirstAgentAsync(env), /enable occ\.development/);
           assert.equal(source, undefined);
-          development = true;
+          capabilities = expectedCapabilities;
           const enrolled = await runFirstAgentAsync(env);
           assert.match(enrolled, /did not answer POST .*\/deploy/);
           assert.ok(binding);
@@ -442,10 +458,13 @@ export function registerFirstAgentDeploymentCases({
           // The concurrent revision can still use the old key. Retry its replacement
           // after Deploy refuses, without asking for or saving the credential again.
           await writeFile(credentialFile, "replacement-model-key");
-          development = false;
-          assert.match(await runFirstAgentAsync(env, "--replace-key"), /enable occ\.development/);
+          capabilities = { development: true, openclaw: { executionModes: ["embedded"] } };
+          assert.match(
+            await runFirstAgentAsync(env, "--replace-key"),
+            /Embedded OpenClaw model Sources/,
+          );
           assert.equal(replaced, false);
-          development = true;
+          capabilities = expectedCapabilities;
           incompleteLookup = true;
           assert.match(
             await runFirstAgentAsync(env, "--replace-key"),
@@ -565,7 +584,7 @@ export function registerFirstAgentLockAndRecordCases({
         return;
       }
       const responses: Record<string, unknown> = {
-        "/installation": { id: "ins_test", capabilities: { development: true } },
+        "/installation": { id: "ins_test", capabilities: directModelCapabilities },
         "/namespaces": [{ id: "ns_test", name: "default" }],
         "/namespaces/ns_test": { id: "ns_test", status: "ready" },
         "/namespaces/ns_test/agents": [],
@@ -719,7 +738,7 @@ export function registerFirstAgentLockAndRecordCases({
   test("first-Agent explains an invalid saved credential reference without changing the run", async (t) => {
     const requests: string[] = [];
     const reads: Record<string, unknown> = {
-      "/installation": { id: "ins_test", capabilities: { development: true } },
+      "/installation": { id: "ins_test", capabilities: directModelCapabilities },
       "/namespaces": [{ id: "ns_test", name: "default" }],
       "/namespaces/ns_test": { id: "ns_test", status: "ready" },
     };
