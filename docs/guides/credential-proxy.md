@@ -94,9 +94,9 @@ Prepared Git uses a separate standing or finite session procedure.
 
 ## Existing legacy protected exchanges
 
-The legacy Driver and its `drivers.credential_proxy` setting are retired.
-Startup rejects the setting. Use TokenService with the bundled OpenShell
-Sandbox for managed credentials.
+Startup rejects the retired protected sender configuration. For managed
+OpenShell credentials, configure TokenService and select the bundled OpenShell
+Credential Proxy and Sandbox.
 
 Settle work accepted by an earlier release with the original owner. See the
 [historical sender setup](https://github.com/openclaw/openclaw-enterprise/blob/105ffee9962176cf42fc7cfe013b8b94831435db/docs/guides/credential-proxy.md#prepare-enforcement-trust-and-custody)

@@ -18,7 +18,7 @@ images; individual Agents cannot choose implementations.
 2. Select the required Configuration, IAM, Compute, and Secret implementations.
    The table lists each capability and its allowed choices. Omit optional
    Sandbox, Credential Proxy, TokenService, ServiceAccount, Plugin, and Repo
-   selections unless you need them. Managed Agent credential delivery requires
+   selections unless you need them. Staged delivery through a Proxy requires
    a compatible Sandbox, Credential Proxy, and TokenService.
 3. Set `OCC_CONFIG_PATH` to the absolute path of that trusted YAML and select
    `NODE_ENV=development` or `NODE_ENV=production` explicitly. Run the API and
@@ -80,9 +80,13 @@ configured Agent grant.
 An installed Sandbox package can supply both capabilities in one registration.
 Select the same ID and the installed implementation identity, including its
 package version. The package reads its configuration from `drivers.sandbox`.
+Startup can register and list the package's Proxy in Settings. Production
+staged delivery through a Proxy requires a qualified OpenShell or Strands
+Box pair.
+
 Startup refuses incompatible implementations and the retired protected sender
 configuration shape. Without a Proxy selection, credential-free Sandbox
-deployments remain available and OCC refuses deployments that need delivery.
+deployments remain available. OCC refuses deployments that require a Proxy.
 Inspect the selected Proxy in **Settings → Installation Driver configuration**.
 
 Installed packages run unsandboxed with control-plane authority and

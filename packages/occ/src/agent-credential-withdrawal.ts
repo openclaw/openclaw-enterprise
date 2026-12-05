@@ -87,7 +87,7 @@ function revisionHoldsCredentialSource(
       revision.harnessAuth.sourceId === credentialSourceId) ||
     (revision.credentialSources ?? []).some(({ sourceId }) => sourceId === credentialSourceId) ||
     Object.values(revision.secretBindings ?? {}).some(
-      ({ source }) => source.kind === "credential_source" && source.id === credentialSourceId,
+      ({ source }) => source.id === credentialSourceId,
     )
   );
 }

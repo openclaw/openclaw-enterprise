@@ -49,6 +49,7 @@ import {
 import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../workspace-defaults.mjs";
 import {
   CODEX_SOURCE_DESTINATION_HINT,
+  EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
@@ -76,6 +77,10 @@ import {
   secretMetadata,
 } from "./secret-picker.mjs";
 import { createNetworkProxyFields, type NetworkProxyDraft } from "./network-proxy.mjs";
+import {
+  changeConfigurationBinding,
+  createConfigurationCredentialBindings,
+} from "./configuration-credentials.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
@@ -227,7 +232,6 @@ export interface CreateAgentDraft {
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
   directCredentialSources?: DirectCredentialSourceRowDraft[];
-  stagedChannelSecrets: SecretMetadata[];
   savedSecret: SecretMetadata | undefined;
   savedCredentialSource: RegisteredCredential | undefined;
   savedConfiguration: SavedConfiguration | undefined;
@@ -292,7 +296,7 @@ function agentSaveAccessReason(
     return "You need Secret operate on the selected model Secret.";
   }
   if (matches("Secret", "operate")) {
-    // Stored Configuration bindings can require Secret operate without naming a Secret.
+    // A direct Harness Secret denial can omit its identifier.
     return "You need Secret operate on a Secret this request uses.";
   }
   if (source?.kind === "service_account" && matches("ServiceAccount", "read", source.id)) {
@@ -459,7 +463,7 @@ function createdStaticSource(
   value: unknown,
   namespaceId: string,
   name: string,
-  preset: "openai" | "codex-pat",
+  preset: "openai" | "codex-pat" | undefined,
 ): RegisteredCredential {
   const source = responseFields(value);
   const config = responseFields(source.config);
@@ -1050,7 +1054,7 @@ function renderAgentForm(
   })();
   if (invalidField) {
     throw new Error(
-      `Rendered Preset contains invalid Agent fields or Secret bindings: ${invalidField}. Check the variables you entered, or ask a Preset editor to fix the template.`,
+      `Rendered Preset contains invalid Agent fields or credential bindings: ${invalidField}. Check the variables you entered, or ask a Preset editor to fix the template.`,
     );
   }
   const auth = responseFields(agent.harnessAuth);
@@ -1398,11 +1402,6 @@ function renderAgentForm(
     disabled: Boolean(binding || passwordAuth),
   });
   const modelCredentialField = modelCredentialPicker.field;
-  const embeddedSourceHint = element(
-    "p",
-    { className: "hint", hidden: true },
-    "Credential Sources require Dedicated execution. If this Installation supports it, choose Codex or select Dedicated under Runtime details.",
-  );
   const modelSourcePicker = createCredentialSourcePicker(context, {
     ...modelCredentialSourceSelection,
     id: "agent-model-credential",
@@ -1426,11 +1425,7 @@ function renderAgentForm(
       updateControls();
     },
   });
-  const existingSourceDestinationHint = element(
-    "p",
-    { className: "hint", hidden: true },
-    CODEX_SOURCE_DESTINATION_HINT,
-  );
+  const modelSourceHint = element("p", { className: "hint", hidden: true });
   // The picker owns validation and reports an accepted choice above. Searching its list
   // must not clear the field's validity or mark the draft as edited.
   for (const event of ["input", "change"]) {
@@ -1439,7 +1434,11 @@ function renderAgentForm(
   let secretNameConflict: string | null = null;
   const secretConflictMessage = element("p", { className: "status-body" });
   const ownsSecretRecovery = () =>
-    passwordAuth && !binding && ["api_key", "codex_pat"].includes(authMethod.value) && !savedSecret;
+    passwordAuth &&
+    !binding &&
+    ["api_key", "codex_pat"].includes(authMethod.value) &&
+    !savedSecret &&
+    !usesManagedStatic();
   function clearSecretConflictFeedback() {
     secretNameConflict = null;
     secretConflictMessage.textContent = "";
@@ -1552,13 +1551,11 @@ function renderAgentForm(
             ? "This Preset's saved credential and provider are fixed. Start without a Preset to use a different provider."
             : "This Preset's saved authentication source is preserved.",
         )
-      : null,
+      : modelSourcePicker.field,
+    modelSourceHint,
     ...(!binding
       ? [
-          modelSourcePicker.field,
-          existingSourceDestinationHint,
           modelCredentialField,
-          embeddedSourceHint,
           oauthLogin.section,
           transientCredentialField,
           secretConflictRecovery,
@@ -2415,13 +2412,6 @@ function renderAgentForm(
       : null;
   let pending = false;
   let channelEnrollmentPending = false;
-  context.holdWhileWriting({
-    writing: () => channelEnrollmentPending,
-    // The open Channel editor already reports that credential creation is in progress.
-    held: () => undefined,
-  });
-  // Create's own request. `pending` also covers the recovery controls' requests, which must not
-  // mark Create busy (finding 1961).
   let createPending = false;
   let outcomeUnknown = false;
   let rejectedAgentAttempt:
@@ -2431,7 +2421,6 @@ function renderAgentForm(
   let savedSecret = draft.savedSecret;
   let savedConfiguration = draft.savedConfiguration;
   let savedAgent: SavedAgent | undefined;
-  let stagedChannelSecrets = draft.stagedChannelSecrets ?? [];
   const feedback = element("p", { className: "error", role: "alert" });
   const savedStatus = element("p", { className: "hint", role: "status" });
   // Create's refusals show in the danger status block (UX plan C1). The line above keeps its
@@ -2741,6 +2730,26 @@ function renderAgentForm(
     )).section,
   );
   const pluginsPanel = element("div", {}, pluginFields.section);
+  const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
+    bindings: () => configurationSecretBindings,
+    excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
+    disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
+    onChange(key, binding) {
+      configurationSecretBindings = changeConfigurationBinding(
+        configurationSecretBindings,
+        key,
+        binding,
+      );
+      edited = true;
+      configurationError.clear();
+    },
+    onStateChange: () => updateControls(),
+  });
+  context.holdWhileWriting({
+    writing: () => channelEnrollmentPending || gatewayCredentialBindings.pending(),
+    // The open credential editor already reports that creation is in progress.
+    held: () => undefined,
+  });
   const configurationPanel = element(
     "div",
     {},
@@ -2750,6 +2759,7 @@ function renderAgentForm(
       "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
       configurationError.node,
     ),
+    gatewayCredentialBindings.section,
     reset,
   );
   const workspacePanel = element("div", {}, workspaceSection);
@@ -2905,7 +2915,6 @@ function renderAgentForm(
     pendingModelSelections,
     configurationSecretBindings,
     stagedNativeSlackBindings,
-    stagedChannelSecrets,
     modelCredentialSource,
     modelCredentialSecret,
     oauthLogin: oauthLogin.capture(),
@@ -3025,34 +3034,6 @@ function renderAgentForm(
       );
     });
   }
-  async function grantConfigurationSecretAccess(
-    agent: Pick<Agent, "servicePrincipalId">,
-    secrets: SecretMetadata[],
-    configuration: SavedConfiguration,
-  ) {
-    const bindings = Object.values(configuration.secretBindings ?? {});
-    const seen = new Set();
-    for (const secret of secrets) {
-      if (
-        secret.namespaceId !== namespaceId ||
-        seen.has(secret.id) ||
-        !bindings.some(
-          (binding) =>
-            binding?.source?.kind === "secret" &&
-            binding.source.namespaceId === namespaceId &&
-            binding.source.id === secret.id &&
-            binding.delivery?.type === "env",
-        )
-      ) {
-        continue;
-      }
-      seen.add(secret.id);
-      if (!context.isCurrent()) {
-        throw new Error("This view has changed. Reopen Agent creation before binding Secrets.");
-      }
-      await ensureCredentialOperateBinding(context, agent, secret);
-    }
-  }
   function renderChannelEditor() {
     const values = parseObject(configuration);
     if (values === undefined) {
@@ -3113,7 +3094,14 @@ function renderAgentForm(
       readOnly: Boolean(savedConfiguration),
       drawerContext: {
         drafts: context.drafts,
-        baseline: JSON.stringify([values, configurationSecretBindings]),
+        // The Configuration picker can replace the bindings after this tab renders.
+        // Snapshot the current draft when the drawer opens.
+        get baseline() {
+          return JSON.stringify([values, configurationSecretBindings]);
+        },
+        get secretBindings() {
+          return configurationSecretBindings;
+        },
         operatorId: context.operatorId,
         ...(context.installationAdmin == null
           ? {}
@@ -3122,11 +3110,8 @@ function renderAgentForm(
         request,
         agentName: () => name.value,
         creating: true,
-        secretBindings: configurationSecretBindings,
         isCurrent: context.isCurrent,
         onExpired: context.onExpired,
-        secretsCreateAllowed: context.secretsCreateAllowed,
-        secretsOperateDenied,
       },
       copy: {
         editableDescription:
@@ -3155,7 +3140,6 @@ function renderAgentForm(
         setModelFieldValue(configuration, JSON.stringify(updatedValues, null, 2));
         if (options.secretBindings !== undefined) {
           updateConfigurationBindings(options.secretBindings);
-          stagedChannelSecrets = [...stagedChannelSecrets, ...(options.changedSecrets ?? [])];
         }
         configurationError.clear();
       },
@@ -3182,7 +3166,7 @@ function renderAgentForm(
     const excludeKeys = slack.support(values).supported
       ? SLACK_SECRET_BINDINGS.map(({ key }) => key)
       : [];
-    const bindingKeys = slackCredentialBindingKeys(values, configurationSecretBindings).filter(
+    const bindingKeys = slackCredentialBindingKeys(values).filter(
       (key) => !excludeKeys.includes(key),
     );
     const bindingFieldsKey = JSON.stringify([bindingKeys, Boolean(savedConfiguration)]);
@@ -3209,13 +3193,9 @@ function renderAgentForm(
                 configurationSecretBindings[key] ?? null,
               );
             }
-            const next = { ...configurationSecretBindings };
-            if (binding) {
-              next[key] = binding;
-            } else {
-              delete next[key];
-            }
-            updateConfigurationBindings(next);
+            updateConfigurationBindings(
+              changeConfigurationBinding(configurationSecretBindings, key, binding),
+            );
             configurationError.clear();
             updateControls();
           },
@@ -3239,27 +3219,32 @@ function renderAgentForm(
     );
     updateControls();
   }
+  const canUseEmbeddedStatic = () =>
+    harness.value === "openclaw" &&
+    mode.value === "embedded" &&
+    authMethod.value === "api_key" &&
+    installationCapabilities?.openclaw?.embeddedModelSources === true;
+  const usesDedicatedStaticMethod = () =>
+    nativeProvider.value === "openai" &&
+    mode.value === "dedicated" &&
+    (authMethod.value === "api_key" ||
+      (harness.value === "codex" && authMethod.value === "codex_pat"));
   const staticSourceRequired = () =>
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
-    (authMethod.value === "api_key" ||
-      (harness.value === "codex" && authMethod.value === "codex_pat")) &&
-    installationCapabilities?.modelCredentialSourcePresets?.includes(
-      authMethod.value === "codex_pat" ? "codex-pat" : "openai",
-    ) === true;
+    canUseEmbeddedStatic() ||
+    (usesDedicatedStaticMethod() &&
+      installationCapabilities?.modelCredentialSourcePresets?.includes(
+        authMethod.value === "codex_pat" ? "codex-pat" : "openai",
+      ) === true);
   const canUseManagedStatic = () =>
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
-    (authMethod.value === "api_key" ||
-      (harness.value === "codex" && authMethod.value === "codex_pat")) &&
-    (staticSourceRequired() || !capabilityDiscoveryDone);
+    staticSourceRequired() || (usesDedicatedStaticMethod() && !capabilityDiscoveryDone);
   const usesModelSourcePicker = () =>
     !binding &&
     !passwordAuth &&
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
     (canUseManagedStatic() ||
-      (harness.value === "codex" && authMethod.value === "credential_source"));
+      (nativeProvider.value === "openai" &&
+        mode.value === "dedicated" &&
+        harness.value === "codex" &&
+        authMethod.value === "credential_source"));
   const usesManagedStatic = () =>
     savedCredentialSource !== undefined ||
     (!binding &&
@@ -3467,6 +3452,7 @@ function renderAgentForm(
       }
       node.disabled = planLocked;
     }
+    gatewayCredentialBindings.refresh();
     // Unsaved Agent fields remain editable after a known rejection; reuse the saved Configuration.
     for (const node of [
       configuration,
@@ -3735,12 +3721,6 @@ function renderAgentForm(
     modelCredentialField.hidden = Boolean(
       binding || passwordAuth || managedStatic || existingSource || usesOAuth,
     );
-    embeddedSourceHint.hidden = Boolean(
-      binding ||
-      nativeProvider.value !== "openai" ||
-      harness.value !== "openclaw" ||
-      mode.value !== "embedded",
-    );
     transientCredentialField.hidden =
       usesOAuth || existingSource || (!passwordAuth && !managedStatic);
     let modelSourcePurpose: ModelSourcePurpose = "openai";
@@ -3748,6 +3728,8 @@ function renderAgentForm(
       modelSourcePurpose = "builtin_codex";
     } else if (usesPat) {
       modelSourcePurpose = "codex-pat";
+    } else if (canUseEmbeddedStatic()) {
+      modelSourcePurpose = "embedded";
     }
     modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
     modelSourcePicker.setAddNewDisabled(Boolean(savedConfiguration));
@@ -3755,8 +3737,19 @@ function renderAgentForm(
     modelSourcePicker.setDisabled(
       planLocked || Boolean(savedAgent || savedCredentialSource || savedSecret),
     );
-    existingSourceDestinationHint.hidden =
-      !existingSource || harness.value !== "codex" || usesPat || usesOAuth;
+    let hint = "";
+    if (harness.value === "openclaw" && mode.value === "embedded") {
+      if (presetModelSource || (!binding && canUseEmbeddedStatic())) {
+        hint = EMBEDDED_SOURCE_HINT;
+      } else if (!binding && capabilityDiscoveryDone && nativeProvider.value === "openai") {
+        hint =
+          "This Installation has not reported model Credential Source delivery for Embedded execution.";
+      }
+    } else if (existingSource && harness.value === "codex" && !usesPat && !usesOAuth) {
+      hint = CODEX_SOURCE_DESTINATION_HINT;
+    }
+    modelSourceHint.textContent = hint;
+    modelSourceHint.hidden = !hint;
     newCredentialHelp.textContent = managedStatic
       ? "This credential will be saved for reuse and bound to the Agent."
       : "Stores the model credential as a Namespace Secret.";
@@ -3865,6 +3858,7 @@ function renderAgentForm(
           !repositories.isSettled() ||
           repositories.blocksCreate())) ||
       pending ||
+      !gatewayCredentialBindings.valid() ||
       outcomeUnknown ||
       !capabilitiesSettled() ||
       permissionsReading ||
@@ -3963,7 +3957,10 @@ function renderAgentForm(
 
   async function enrollModelSource(agentName: string) {
     const sourceName = `${agentName.slice(0, 150)} model credential`;
-    const preset = authMethod.value === "codex_pat" ? "codex-pat" : "openai";
+    let preset: "openai" | "codex-pat" | undefined;
+    if (!canUseEmbeddedStatic()) {
+      preset = authMethod.value === "codex_pat" ? "codex-pat" : "openai";
+    }
     const response = await request(`${namespacePath(namespaceId)}/credential-sources`, {
       method: "POST",
       expectedStatus: 201,
@@ -3971,7 +3968,7 @@ function renderAgentForm(
         name: sourceName,
         type: "static",
         secret: apiKey.value,
-        config: { provider_preset: preset },
+        ...(preset === undefined ? {} : { config: { provider_preset: preset } }),
       },
     });
     apiKey.value = "";
@@ -4464,6 +4461,7 @@ function renderAgentForm(
     if (
       modelCredentialPicker.pendingStatus() ||
       pending ||
+      !gatewayCredentialBindings.valid() ||
       outcomeUnknown ||
       provisioningAttempt ||
       credentialGrantRefused ||
@@ -4520,7 +4518,11 @@ function renderAgentForm(
       focusConfiguration();
       return;
     }
-    if (usesExistingModelSource() && !modelSourceProvider(values, harness.value, mode.value)) {
+    if (
+      usesExistingModelSource() &&
+      !canUseEmbeddedStatic() &&
+      !modelSourceProvider(values, harness.value, mode.value)
+    ) {
       configurationError.show(
         "The existing Credential Source cannot be used with this model provider or destination. Update the Configuration JSON or choose compatible authentication.",
       );
@@ -4910,7 +4912,7 @@ function renderAgentForm(
         (boundSource?.kind === "secret" ? boundSource : undefined);
       const modelSecret = credential && "ref" in credential ? credential.ref : credential;
       const modelGrant: CredentialReference | undefined =
-        harnessAuth.method === "credential_source"
+        harnessAuth.method === "credential_source" && mode.value === "dedicated"
           ? { kind: "credential_source", namespaceId, id: harnessAuth.sourceId }
           : modelSecret?.kind === "secret"
             ? modelSecret
@@ -4918,12 +4920,7 @@ function renderAgentForm(
       const directSourceGrants: CredentialReference[] = (credentialSources ?? [])
         .filter((entry) => entry.environment !== undefined)
         .map((entry) => ({ kind: "credential_source", namespaceId, id: entry.sourceId }));
-      const needsCredentialAccess =
-        modelGrant ||
-        directSourceGrants.length > 0 ||
-        Object.values(savedConfiguration.secretBindings ?? {}).some(
-          (binding) => binding?.source?.kind === "secret",
-        );
+      const needsCredentialAccess = modelGrant || directSourceGrants.length > 0;
       // A member's deploy writes these grants (RFC-0026), so only an administrator grants here.
       if (needsCredentialAccess && context.installationAdmin !== false) {
         // IAM binds a credential to a principal, not to an Agent ID. Confirm the principal on
@@ -4958,7 +4955,6 @@ function renderAgentForm(
         for (const directGrant of directSourceGrants) {
           await ensureCredentialOperateBinding(context, grantAgent, directGrant);
         }
-        await grantConfigurationSecretAccess(grantAgent, stagedChannelSecrets, savedConfiguration);
       }
       if (context.isCurrent()) {
         context.navigate(`agents/${savedAgent.id}?revision=draft`);
