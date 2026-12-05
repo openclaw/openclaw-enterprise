@@ -53,3 +53,17 @@ Before you roll the controller back to a release that does not render credential
 routes for every process (`binary: "/**"`), stop the OpenShell Agents deployed
 after the upgrade, and redeploy them once the rollback completes. An older
 controller refuses to deliver credentials to such a revision or withdraw them from it.
+
+## Installations with implicit Credential Proxy delivery
+
+The controller requires an explicit Credential Proxy for staged delivery. It
+rejects startup if the selected Drivers require a Proxy and
+`drivers.credential_proxy` is absent. On new Installations, follow the
+[Credential Proxy selection reference](../../reference/drivers/selection.md#select-a-credential-proxy)
+to configure staged delivery.
+
+The incumbent controller rejects the explicit selector at startup. The
+production upgrade commands also reject adding it to an existing implicit
+configuration. Keep the incumbent controller and settings together while the
+original owner has bindings or copies to retire. The original owner must
+confirm their retirement at the original placement before any owner change.

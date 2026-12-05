@@ -68,11 +68,12 @@ credentials through TokenService instead.
 
 ### Select a Credential Proxy
 
-For bundled OpenShell, set `drivers.credential_proxy` to
+On a new Installation with bundled OpenShell, configure a Sandbox and
+TokenService, then set `drivers.credential_proxy` to
 `{ id: openshell-sandbox, implementation: openshell }` if the selected Sandbox
-ID is `openshell-sandbox`. Using the existing Sandbox ID retains the shared
-registration and its identity. On a new Installation, you can choose a distinct
-Proxy ID. Both selections use the same OpenShell Gateway and Sandbox instance.
+ID is `openshell-sandbox`. Use the Sandbox ID for a shared registration or a
+distinct ID for a separate Proxy registration. Both registrations use the same
+OpenShell Gateway and Sandbox instance.
 For a managed [Strands Box Agent](strands-box.md#use-a-managed-openai-source),
 select `{ id: strands-box-sandbox, implementation: strands-box }` with its
 configured Agent grant.
@@ -88,6 +89,8 @@ Startup refuses incompatible implementations and the retired protected sender
 configuration shape. Without a Proxy selection, credential-free Sandbox
 deployments remain available. OCC refuses deployments that require a Proxy.
 Inspect the selected Proxy in **Settings → Installation Driver configuration**.
+For an existing Installation that used implicit delivery, see the
+[upgrade restriction](../../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
 
 Installed packages run unsandboxed with control-plane authority and
 access to controller credentials, database state, and Kubernetes identity.
