@@ -73,6 +73,12 @@ which names the setting and never its value, when a setting could move the
 handler or change its authentication. Kubernetes Compute calls it at
 Configuration save, deployment admission, and preparation.
 
+The path is a literal path: no escapes, dot segments, or patterns. The Driver
+must guarantee that its handler alone answers that path in the supported
+Gateway. The handler must authenticate the signed request for the configured
+application, and enforce tenant, sender, and conversation permissions, before
+Agent work starts.
+
 The Teams Driver returns `/api/messages`. It refuses:
 
 - `channels.msteams.accounts` and `defaultAccount`, because the native runtime
@@ -96,9 +102,9 @@ the Driver's path:
   `/namespaces/<namespace-id>/agents/<agent-id>/channels/<provider>`.
 - It replaces the full path with the Driver's path and forwards to that Agent's
   revision-specific Gateway Service on the main HTTP port.
-- It removes cookies, the API key, delegated identity, scopes, and untrusted
-  forwarding headers. It keeps `authorization`, which carries the provider's
-  signed token.
+- It keeps the body, the query, and `authorization`, which carries the
+  provider's signed token. It removes cookies, the API key, delegated identity,
+  scopes, untrusted forwarding headers, and upgrade requests.
 - It attaches a route-level SecurityPolicy, so that the OCC service key is not
   required on this route only.
 
@@ -116,17 +122,25 @@ Gateway on the declared path, whatever the caller sent.
 
 That holds only while the declared handler owns the path. Compute refuses:
 
-- two Drivers that declare the same path;
-- an enabled native hook whose base path is a callback path or a parent of it,
-  because the hooks handler runs before plugin routes and authenticates with
-  the hook token;
+- a provider with more than one installed Driver, and two Drivers that declare
+  the same path;
+- native hooks whose settings are not literal, or whose base path is a callback
+  path or a parent of it, because the hooks handler runs before plugin routes
+  and authenticates with the hook token;
 - included configuration files and the Gateway's debug command, which can
   change settings outside the Configuration that the Driver read.
 
-Managed mode makes the Gateway's configuration writer refuse edits, so the
-deployed settings stay as the Driver and Compute checked them. It does not
+Managed mode makes the Gateway's configuration writer refuse edits, and a
+callback Gateway starts from the read-only revision snapshot, so the deployed
+settings stay as the Driver and Compute checked them. Managed mode does not
 protect the configuration file against a direct write under the Gateway's
 identity.
+
+Envoy can normalize a path before it matches. The operator's trusted ingress
+must therefore reject upgrades and paths that are not in canonical form before
+any proxy normalizes them. The
+[Channel Driver reference](../../docs/reference/drivers/channel.md#callback-ingress)
+gives the checks.
 
 The planned [access design](../../docs/design/access.md) lets the Ingress
 Gateway forward only requests that the OpenClaw Access Gateway admitted. That
