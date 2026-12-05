@@ -278,9 +278,9 @@ The Kubernetes Compute Driver checks API server version and authenticated Namesp
 Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
 Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
-The worker validates settings, connects as the application role, loads Drivers,
-checks IAM, runs Compute preflight, emits `worker.started` and polls durable
-Namespace/AgentRevision work. Readiness requires fresh queue health.
+API and Worker check the [selected Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
+against active revisions and queued work. The Worker emits `worker.started`
+before polling. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 

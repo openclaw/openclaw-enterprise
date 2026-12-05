@@ -1,5 +1,25 @@
-import type { SandboxDriver } from "@openclaw-enterprise/contracts";
-import type { InstalledDriver, OpenClawController } from "@openclaw-enterprise/occ";
+import type {
+  CredentialSourceReference,
+  DriverRegistrationRef,
+  SandboxDriver,
+} from "@openclaw-enterprise/contracts";
+import {
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
+  ResourceStateConflictError,
+  type InstalledDriver,
+  type OpenClawController,
+  type PlatformReadView,
+} from "@openclaw-enterprise/occ";
+
+export async function requireCredentialProxySelection(
+  revisions: PlatformReadView["revisions"],
+  selection: DriverRegistrationRef | undefined,
+  source?: CredentialSourceReference,
+): Promise<void> {
+  if (await revisions.hasConflictingCredentialProxyWork(selection, source)) {
+    throw new ResourceStateConflictError(CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE);
+  }
+}
 
 /** Select Sandbox and Credential Proxy views, registering a shared owner once. */
 export function installSelectedSandboxDrivers(

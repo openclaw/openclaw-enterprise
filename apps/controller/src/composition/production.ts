@@ -16,7 +16,10 @@ import {
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
-import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./sandbox-drivers.ts";
 import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
   createPostgresPool,
@@ -164,6 +167,13 @@ export async function composeProduction(
     if (persistedInstallation === undefined) {
       throw new Error("The singleton Installation must be bootstrapped before production startup.");
     }
+
+    await state.read(({ revisions }) =>
+      requireCredentialProxySelection(
+        revisions,
+        config.drivers.credentialDeliveryRegistration?.ref,
+      ),
+    );
 
     const iamState = await state.loadNativeIAMState(persistedInstallation.id);
     validatePersistedNativeIAMState(iamState);

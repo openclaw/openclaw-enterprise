@@ -4327,6 +4327,54 @@ function repositories(
               .map((revision) => immutableCopy(revision))
           : [],
       ),
+    hasConflictingCredentialProxyWork: async (selection, source) => {
+      for (const [key, history] of snapshot.revisions) {
+        const agent = snapshot.agents.get(key);
+        if (
+          agent === undefined ||
+          snapshot.namespaces.get(agent.namespaceId)?.deletedAt !== undefined
+        ) {
+          continue;
+        }
+        for (const { id, credentialDeployment } of history) {
+          if (
+            credentialDeployment === undefined ||
+            (selection?.id === credentialDeployment.driver.id &&
+              selection.implementation === credentialDeployment.driver.implementation) ||
+            (source !== undefined &&
+              !credentialDeployment.bindings.some(
+                ({ sourceRef }) =>
+                  sourceRef.kind === source.kind &&
+                  sourceRef.namespaceId === source.namespaceId &&
+                  sourceRef.id === source.id,
+              ))
+          ) {
+            continue;
+          }
+          if (
+            agent.activeRevisionId === id ||
+            snapshot.operations.some(
+              (operation) =>
+                operation.namespaceId === agent.namespaceId &&
+                ((operation.kind === "agent_revision" && operation.resourceId === id) ||
+                  (operation.kind === "agent" &&
+                    operation.resourceId === agent.id &&
+                    (operation.target === "stopped" || operation.target === "deleted"))),
+            ) ||
+            [...snapshot.repositoryWithdrawals.values()].some(
+              (work) =>
+                work.namespaceId === agent.namespaceId &&
+                work.agentId === agent.id &&
+                work.revisionId === id &&
+                (work.state === "queued" || work.state === "claimed"),
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
     listRevisionMetadata: async (namespaceId, agentId) =>
       Object.freeze(
         snapshot.namespaces.get(namespaceId)?.deletedAt === undefined

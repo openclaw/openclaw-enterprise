@@ -182,7 +182,7 @@ type StaticUpdateGuard = (
   ref: CredentialSourceReference,
   agents: PlatformReadView["agents"],
   signal: AbortSignal,
-  revisions?: PlatformReadView["revisions"],
+  revisions: PlatformReadView["revisions"],
 ) => Promise<void>;
 
 export class OCCTokenServiceDriver implements TokenServiceDriver {
@@ -590,7 +590,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
   }
 
-  /** Bundled recipients with immutable projections require a stopped Agent before rotation. */
+  /** Check delivery constraints under the same locks as Agent admission. */
   bindStaticUpdateGuard(check: StaticUpdateGuard) {
     this.staticUpdateGuard = check;
   }

@@ -9,6 +9,7 @@ import {
   type Agent,
   type AgentRevision,
   type ComputeDriver,
+  type CredentialSourceReference,
   type GitHubAppInstallationCredentialSource,
   type SecretDriver,
   type StoredCredentialSource,
@@ -24,6 +25,7 @@ import {
   repositoryRemovalWorkKey,
   repositoryRetirementWorkKey,
   type OpenClawController,
+  type PlatformReadView,
   type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance } from "fastify";
@@ -50,6 +52,7 @@ import {
 import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
+import { requireCredentialProxySelection } from "./sandbox-drivers.ts";
 import {
   resolveOpenShellRepositoryBinding,
   admitOpenShellRepositoryCredentials,
@@ -292,6 +295,12 @@ export async function installTokenServiceDriver(
     );
   }
 
+  const checkProxySelection = (
+    source: CredentialSourceReference,
+    revisions: PlatformReadView["revisions"],
+  ) =>
+    requireCredentialProxySelection(revisions, drivers.credentialDeliveryRegistration?.ref, source);
+
   if (delivery instanceof StrandsBoxCredentialProxyDriver) {
     if (
       !(sandbox instanceof StrandsBoxSandboxDriver) ||
@@ -302,6 +311,7 @@ export async function installTokenServiceDriver(
     }
     const grant = sandbox.agentResponsesGrant;
     owner.bindStaticUpdateGuard(async (sourceRef, agents, signal, revisions) => {
+      await checkProxySelection(sourceRef, revisions);
       if (kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace) {
         const agent = await agents.findAgent(sourceRef.namespaceId, grant.agentId);
         if (agent?.desiredRuntimeState === "running" || agent?.activeRevisionId !== undefined) {
@@ -309,19 +319,11 @@ export async function installTokenServiceDriver(
             sourceRef.id === grant.sourceId ||
             agent.credentialSources?.some(({ sourceId }) => sourceId === sourceRef.id) === true;
           if (!referenced && agent.activeRevisionId !== undefined) {
-            const activeRevision = revisions
-              ? await revisions.findRevision(
-                  sourceRef.namespaceId,
-                  grant.agentId,
-                  agent.activeRevisionId,
-                )
-              : await state.read((view) =>
-                  view.revisions.findRevision(
-                    sourceRef.namespaceId,
-                    grant.agentId,
-                    agent.activeRevisionId!,
-                  ),
-                );
+            const activeRevision = await revisions.findRevision(
+              sourceRef.namespaceId,
+              grant.agentId,
+              agent.activeRevisionId,
+            );
             referenced =
               activeRevision?.credentialSources?.some(
                 ({ sourceId }) => sourceId === sourceRef.id,
@@ -492,6 +494,10 @@ export async function installTokenServiceDriver(
         return true;
       });
     }
+  } else {
+    owner.bindStaticUpdateGuard((sourceRef, _agents, _signal, revisions) =>
+      checkProxySelection(sourceRef, revisions),
+    );
   }
   if (delivery instanceof OpenShellCredentialProxyDriver) {
     if (sandbox === undefined || !delivery.isPairedWith(sandbox)) {

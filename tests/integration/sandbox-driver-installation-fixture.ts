@@ -88,14 +88,14 @@ export async function loadSelectedOpenShellAgentInstallation(
     installation: ReturnType<typeof buildSandboxInstallation>;
     computeId: string;
     tokenServiceId: string;
-    proxyId?: string;
+    proxyId?: string | null;
     core: object;
     gatewayClient: OpenShellGatewayClient;
   },
 ) {
   Object.assign(installation.drivers, {
     token_service: { id: tokenServiceId, configuration: {} },
-    credential_proxy: { id: proxyId, implementation: "openshell" },
+    ...(proxyId === null ? {} : { credential_proxy: { id: proxyId, implementation: "openshell" } }),
   });
   installation.drivers.compute.id = computeId;
   Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");

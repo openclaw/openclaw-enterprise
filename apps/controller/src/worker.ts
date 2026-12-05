@@ -50,7 +50,10 @@ import { isSecretHarnessAuth, isServiceAccountHarnessAuth } from "@openclaw-ente
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { installSelectedSandboxDrivers } from "./composition/sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./composition/sandbox-drivers.ts";
 import { isSandboxFacet } from "@openclaw-enterprise/contracts";
 import type {
   Agent,
@@ -1711,6 +1714,11 @@ export class ControllerWorker {
     const installation = await this.state.loadInstallation();
     if (installation === undefined) {
       throw new Error("The platform Installation must be bootstrapped before starting the worker.");
+    }
+    if (this.mode === "production") {
+      await this.state.read(({ revisions }) =>
+        requireCredentialProxySelection(revisions, this.credentialDeliveryRegistration?.ref),
+      );
     }
     this.installation = installation;
     this.startedAt = this.healthClock();

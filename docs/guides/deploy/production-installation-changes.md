@@ -3,6 +3,15 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
+Before removing or replacing a Credential Proxy that has delivered credentials,
+keep its selector in place until the recorded owner confirms retirement of its
+bindings and copies at the original placement. The settings-only preflight
+loads the candidate settings. It does not verify retirement. If startup reports
+a conflicting owner, restore the selection used for the affected work. Confirm
+retirement with that owner before trying again.
+See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
+and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
+
 An image upgrade accepts only [specific changes](production-upgrade.md#include-reviewed-settings),
 including [equivalent Gateway conversion](gateway-routing-upgrade.md).
 For example, new Gateway or Harness memory recommendations apply only if

@@ -247,6 +247,14 @@ certificate, restart each process that uses it to replace cached TLS connections
 The Installation selects the Credential Proxy. The Backend lists its Sandbox
 member and, when selected, its OpenShell TokenService member.
 
+Keep the original Gateway and backing store for an existing Installation.
+Restarting the Gateway with its original store preserves its ownership.
+Switching to another Gateway or store is unsupported, even if it uses the same
+Backend ID or endpoint. If you already made this change, verify which retained
+Sandboxes, Providers, and profiles belong to the Installation on the original
+system and retire them manually. Revoke affected credentials at their issuer
+if you cannot confirm retirement.
+
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,
 an authenticated User has platform administrator authority. Treat the dedicated

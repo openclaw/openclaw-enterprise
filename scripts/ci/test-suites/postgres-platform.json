@@ -38,6 +38,7 @@
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
+    "tests/integration/postgres-credential-proxy-selection.test.ts",
     "tests/integration/postgres-staged-agent-credential-binding.test.ts",
     "tests/integration/postgres-staged-github-source-admission.test.ts",
     "tests/integration/workspace-setup-worker.test.ts",
@@ -199,6 +200,12 @@
       "path": "tests/integration/postgres-static-token-service-lifecycle.test.ts",
       "expectedTests": [
         "staged TokenService lifecycle keeps private custody, audit, and exact update authority"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-credential-proxy-selection.test.ts",
+      "expectedTests": [
+        "production startup preserves the Proxy selected by outstanding staged Agent work"
       ]
     },
     {
