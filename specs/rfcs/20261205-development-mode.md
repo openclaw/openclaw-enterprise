@@ -157,11 +157,14 @@ when its callers use Sources.
 
 ### Driver contracts
 
-Keep the setting in OCC. Extend startup delivery through the existing Compute
-contract. Opt-in grants
-no permission, credential type, route or transport. Both TokenService
-owners keep their existing placement and access requirements. Verify the
-delivery boundary when adding a new recipient.
+OCC checks the setting. Both TokenService owners keep their existing
+placement and access requirements. Opt-in grants no permission, credential
+type, route or transport. Check who can read the value for each new recipient.
+
+Before a user enrolls a key, Compute can check whether the Harness supports
+the requested API key or Codex access token. Its validation input needs only
+the login method for this check. Admission and launch still require the
+exact authorized Source.
 
 The default receiver and plain Kubernetes Codex are development exceptions
 to the [Dedicated proxy rule](20261126-credential-source-consolidation.md).
