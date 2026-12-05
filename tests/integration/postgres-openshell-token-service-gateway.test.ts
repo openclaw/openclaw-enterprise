@@ -4,6 +4,7 @@ import test, { after, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
@@ -11,7 +12,10 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { trackSourceWorkspace } from "../helpers/openshell-token-service.ts";
+import {
+  openShellSourceBackend,
+  trackSourceWorkspace,
+} from "../helpers/openshell-token-service.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import {
   gatewaySourceWorkerFixture,
@@ -291,7 +295,7 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
   const gateway = runtime.openShellTokenServiceBackend?.client;
   assert.ok(gateway);
   // Only the Worker mounts operator credentials. Reload its Installation on each start.
-  const start = async (installation = scenario.installation) => {
+  const start = async (installation: object = scenario.installation) => {
     const worker = await loadInstallationFile(t, installation);
     assert.ok(worker);
     t.after(() => worker.openShellTokenServiceBackend?.client.close());
@@ -306,6 +310,7 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
         },
       }),
     });
+    return worker.openShellTokenServiceBackend?.client;
   };
   await start();
   await fixture.work(
@@ -507,6 +512,54 @@ test(
     }));
     assert.equal(await provider(), undefined);
     await verifyWorkspaceRecovery(t, scenario);
+  },
+);
+
+test(
+  "the Worker stops an admitted Embedded deployment when OpenShell denies credential export",
+  options,
+  async (t) => {
+    const scenario = await prepareEmbedded(t, true);
+    const { fixture, start, namespace, core, transport } = scenario;
+    await fixture.stop();
+    // A management certificate in the operator slot can inspect the Provider,
+    // but OpenShell denies the Worker permission to read its credential.
+    const backend = openShellSourceBackend(undefined, true);
+    const { certificatePath, privateKeyPath } = backend.configuration.auth;
+    backend.configuration.operatorTls = { certificatePath, privateKeyPath };
+    const worker = await start({ ...scenario.installation, backend: [backend] });
+    assert.ok(worker);
+    const operator = worker.credentialClientForNamespace(namespace);
+    assert.ok(operator instanceof GrpcOpenShellGatewayClient);
+    const exported = t.mock.method(operator, "getProviderCredential");
+    const management = t.mock.method(worker.clientForNamespace(namespace), "getProviderCredential");
+    const reveal = t.mock.method(operator, "revealSecret");
+    await reportGatewayReady(scenario.compute, transport);
+    const reads = core.reads;
+    const { id } = await scenario.deploy();
+    scenario.placeholder.id = id;
+    await fixture.work(
+      { id, idempotencyKey: `agent_revision:${id}:reconcile` },
+      "failed_permanent",
+    );
+    assert.equal(exported.mock.callCount(), 1);
+    const attempt = exported.mock.calls[0]!;
+    await assert.rejects(attempt.result!, { grpcStatus: 7 });
+    assert.equal(management.mock.callCount(), 0);
+    assert.equal(reveal.mock.callCount(), 0);
+    assert.equal(core.reads, reads);
+    assert.deepEqual(scenario.stagedWrites, []);
+    assert.deepEqual(transport.templates, []);
+
+    // Restoring operator access can still retrieve the original Source.
+    await fixture.stop();
+    const restored = await start();
+    assert.ok(restored);
+    const [, name, key] = attempt.arguments;
+    const credential = await restored
+      .credentialClientForNamespace(namespace)
+      .getProviderCredential(namespace, name, key, t.signal);
+    assert.ok(credential.value === scenario.value);
   },
 );
 

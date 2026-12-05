@@ -977,7 +977,7 @@ export const agentRevisions = occSchema.table(
         AND (${table.admittedSpec}
           - 'configuration_id' - 'configuration_kind' - 'configuration_generation'
           - 'draft_spec' - 'harness' - 'compute' - 'sandbox_driver_id' - 'sandbox_policy'
-          - 'secret_driver_id' - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
+          - 'secret_bindings' - 'gateway_token_service_instance_id' - 'harness_auth' - 'credential_sources' - 'plugins'
           - 'plugin_approvers' - 'repository_credentials' - 'egress_plan' - 'execution_admission' - 'credential_deployment') = '{}'::jsonb
     AND jsonb_typeof(${table.admittedSpec}->'configuration_id') = 'string'
         AND (${table.admittedSpec}->>'configuration_id') ~ ${identifierPatterns.configuration}
@@ -1023,13 +1023,6 @@ export const agentRevisions = occSchema.table(
           OR (
             jsonb_typeof(${table.admittedSpec}->'sandbox_driver_id') = 'string'
             AND COALESCE(btrim(${table.admittedSpec}->>'sandbox_driver_id'), '') <> ''
-          )
-        )
-        AND (
-          NOT (${table.admittedSpec} ? 'secret_driver_id')
-          OR (
-            jsonb_typeof(${table.admittedSpec}->'secret_driver_id') = 'string'
-            AND COALESCE(btrim(${table.admittedSpec}->>'secret_driver_id'), '') <> ''
           )
         )
         AND (

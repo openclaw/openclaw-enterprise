@@ -26,7 +26,6 @@ import type {
   Scope,
   SourceProviderPresetId,
   SecretBindings,
-  SecretEnvironmentProjection,
 } from "../../index.ts";
 import type {
   RepositoryCredentialMaterialRef,
@@ -83,7 +82,6 @@ export interface ComputeRevisionContext {
   readonly harnessAuth: ResolvedHarnessAuth;
   /** Non-model sources resolved again at dispatch, in admission order. */
   readonly credentialSources?: readonly Readonly<StoredCredentialSource>[];
-  readonly secretEnvironment: readonly SecretEnvironmentProjection[];
   /** Worker-owned Source access for the upstream proxy slot; never project it to Gateway. */
   readonly networkProxyCredential?: {
     authorize(signal: AbortSignal): Promise<void>;

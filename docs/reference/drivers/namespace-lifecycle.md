@@ -39,12 +39,15 @@ can rotate in place. For a permanent refusal, return `failure: "permanent"`
 and a sanitized `reason`. OCC retries a failed lookup that throws.
 
 Before participants run, OCC saves a private fingerprint of their registration
-IDs and declared identities. A retry must match it. For example, an OpenShell
-Workspace can outlive every Source and Client in it. A different Gateway cannot
-confirm its removal. If the original participant is unavailable, the identity
-changes or Compute can no longer confirm its claim, cleanup stays pending.
-Restore the original selection and placement before retrying. Neither cleanup
-exception above can release a Namespace with an outstanding recorded owner.
+IDs and declared identities. If an owner is missing, its identity changes or
+Compute loses its claim, cleanup stays pending. Restore the original selection
+and placement before retrying. Neither cleanup exception above can release a
+Namespace with an outstanding recorded owner.
+
+For example, an OpenShell Workspace can outlive its last Source. With OpenShell
+TokenService, OCC checks the Gateway store ID even then. A Sandbox-only Backend
+can start its Gateway during setup, so OCC records the endpoint instead. That
+check cannot detect a different store behind the same endpoint.
 
 ## Interrupted Credential Client registration
 

@@ -339,10 +339,12 @@ cases.revisionTest(
         },
       });
       assert.equal(legacyBinding.statusCode, 400, legacyBinding.body);
-      assert.equal(
-        legacyBinding.json().error.message,
-        "Configuration setting channels.slack.botToken references SLACK_BOT_TOKEN without a Credential Source binding: bind SLACK_BOT_TOKEN to a Credential Source in secretBindings, or remove the reference.",
-      );
+      assert.deepEqual(legacyBinding.json().error.details, [
+        {
+          path: "/configuration/secretBindings/SLACK_BOT_TOKEN/source/kind",
+          code: "INVALID_VALUE",
+        },
+      ]);
       assert.deepEqual(effects, { providerCalls: 0, botCustodyReads: 0, appCustodyReads: 0 });
       const refused = await api.inject({
         method: "POST",
@@ -1031,20 +1033,36 @@ cases.revisionTest(
   "the Worker reports a withdrawn Gateway Source before resolving or staging credentials",
   async (fixture, context) => {
     const scenario = await gatewaySourceWorkerFixture(fixture, context);
-    const { source, revision } = await gatewaySourceCandidate(fixture, scenario);
-    // A concurrent withdrawal can be recorded for an admitted queued companion revision
-    // before its reconcile work is claimed. Use the production PostgreSQL repository.
-    await fixture.state.transact(async (unit) => {
-      await unit.credentialSources.requestCredentialWithdrawal({
-        namespaceId: revision.namespaceId,
-        agentId: revision.agentId,
-        revisionId: revision.id,
-        credentialSourceId: source.id,
-        state: "pending",
-        requestedBy: fixture.actor.id,
-        requestedAt: new Date().toISOString(),
-      });
+    const { controller, namespaceId, stagedWrites, transport } = scenario;
+    const {
+      source,
+      custodyKey,
+      agent,
+      revision: serving,
+    } = await gatewaySourceCandidate(fixture, scenario);
+    await activateFixtureGateway(fixture, context, scenario, serving);
+    await fixture.stop();
+
+    // Withdraw while the previous revision is serving and its successor is queued.
+    const revision = await controller.deployAgent(
+      fixture.actor.id,
+      { namespaceId, agentId: agent.id },
+      resolveApprovedHarness,
+    );
+    const withdrawal = await controller.withdrawAgentCredentialSource(fixture.actor.id, {
+      namespaceId,
+      agentId: agent.id,
+      credentialSourceId: source.id,
     });
+    assert.equal(withdrawal.revisionId, serving.id);
+    assert.equal(withdrawal.state, "pending");
+    const queued = await fixture.state.read((view) =>
+      view.credentialSources.findCredentialWithdrawal(namespaceId, revision.id, source.id),
+    );
+    assert.equal(queued?.state, "pending");
+    const reads = context.mock.method(scenario.core, "readNamespacedSecret");
+    const staged = stagedWrites.length;
+    const launched = transport.templates.length;
     await fixture.start(scenario.compute, { transformDrivers: () => scenario.runtime });
     const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
     assert.equal((await fixture.work(work, "failed_permanent")).attempt_count, 1);
@@ -1052,11 +1070,14 @@ cases.revisionTest(
       (await fixture.workResult(work)).rows[0]?.reason_code,
       "CREDENTIAL_SOURCE_UNAVAILABLE",
     );
-    assert.deepEqual(scenario.stagedWrites, [], "a withdrawn Source must never be staged");
-    assert.equal(
-      scenario.transport.templates.some(({ name }) => name.startsWith("gateway-")),
-      false,
+    assert.ok(
+      !reads.mock.calls.some(
+        ({ arguments: [input] }) => `${input.namespace}/${input.name}` === custodyKey,
+      ),
+      "the Worker must refuse before reading the withdrawn Source value",
     );
+    assert.equal(stagedWrites.length, staged, "the withdrawn Source must not be staged again");
+    assert.equal(transport.templates.length, launched, "the successor must not launch");
   },
 );
 
@@ -3074,7 +3095,6 @@ cases.revisionTest(
         preparations += 1;
         assert.equal(activations, 0, "activation succeeds without another preparation");
         assert.deepEqual(revisionContext?.harnessAuth, revision.harnessAuth);
-        assert.deepEqual(revisionContext?.secretEnvironment, []);
         assert.ok(revisionContext?.configureCredentialDeployment);
         const configured = await revisionContext
           .configureCredentialDeployment(

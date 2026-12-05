@@ -961,10 +961,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           }
         }
       }
-      // Unlike the Agent's own bindings above, the named Configuration's Secret bindings get the
-      // full check even when `configurationId` is unchanged: deploy needs them usable, and only a
-      // Configuration write (or naming another Configuration) can replace them, so loosening this
-      // would not unblock the Agent. SecretBindingDriverError names that fix.
+      // Saving the Agent rechecks every Source in its current Configuration.
       const secretBindings = storedSecretBindings(configuration.secretBindings);
       // Deployment checks every variable again, so an update that changes neither the Sources
       // nor the Configuration is not refused for a Secret binding added to it since.

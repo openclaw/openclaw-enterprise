@@ -53,18 +53,20 @@ Extend the [Namespace lifecycle](../0035-namespace-driver-lifecycle.md) with
 an optional cleanup identity on participant hooks. Before calling participants,
 save a private fingerprint with the existing Namespace checkpoint. For
 OpenShell custody, identify the Backend, Gateway store, Workspace placement
-and responsible participant. Exclude credentials so certificate rotation
-does not change the owner. Keep this information out of the public Namespace.
+and responsible participant. A Sandbox-only Gateway can start during setup,
+so use its endpoint there. This cannot detect store replacement at the same
+address. Exclude credentials so certificate rotation does not change the
+owner. Keep this information out of the public Namespace.
 
 On retry and deletion, compare the current identity with the saved one.
 If the owner is missing or different, keep cleanup pending. Restore the
 original configuration and retry. Never release Compute on the strength
 of a different Gateway's response.
 
-As in the [Namespace lifecycle](../0035-namespace-driver-lifecycle.md), configure
-the Backend before creating Namespaces. Keep it and its participating Drivers
-in place through cleanup. OCC cannot provision an already ready Namespace by
-changing Driver selection.
+Configure the Backend before creating Namespaces. Keep it and its participating
+Drivers until cleanup finishes. Changing selection cannot provision a Namespace
+that is already ready. If setup started under an older release without a recorded
+identity, finish that setup there. Never infer an owner from new settings.
 
 ## Who can read the model key
 

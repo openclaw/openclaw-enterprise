@@ -8,7 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
-  requireLegacyProxyRetirementReady,
+  requireMigrationReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -18,6 +18,11 @@ const { drizzle } = dependency("drizzle-orm/node-postgres");
 /** @type {{ readMigrationFiles: import("./migration-history-preflight.ts").MigrationReader }} */
 const { readMigrationFiles } = dependency("drizzle-orm/migrator");
 const lock = [1868785005, 1835624306];
+const namespaceSetupPending = {
+  code: "MIGRATION_NAMESPACE_SETUP_PENDING",
+  message:
+    "Finish or retire in-progress Namespace setup on the installed release before retrying the upgrade.",
+};
 const installationIdPattern =
   "pattern" in InstallationId && typeof InstallationId.pattern === "string"
     ? new RegExp(InstallationId.pattern, "u")
@@ -239,6 +244,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preEmbeddedModelCredentialSources";
   }
   if (count === 120 && completedCount > 120) {
+    return "preConfigurationCredentialSources";
+  }
+  if (count === 121 && completedCount > 121) {
     return "preNamespaceCleanupOwner";
   }
   if (count === completedCount) {
@@ -731,9 +739,42 @@ export async function migrateWithHistory(
         if (!guard) {
           refuse("the pending legacy Proxy retirement has no readiness guard");
         }
-        await requireLegacyProxyRetirementReady(client, guard);
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
+          message:
+            "Legacy Proxy retirement requires settlement. " +
+            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
+        });
       }
       await checkMigration0120(client, installedCount, migrations.length);
+      const bindings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_configuration_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= bindings) {
+        // Skip the migration's exclusive lock. Writers stay live during preflight.
+        const guard = migrations[bindings]?.sql[1];
+        if (!guard) {
+          refuse("the pending Configuration binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+          message:
+            "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
+            "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
+            "Deletion permanently removes its workspace and version history.",
+        });
+      }
+      const cleanup = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_namespace_cleanup_owner"),
+      );
+      if (installedCount > 0 && installedCount <= cleanup) {
+        // Skip ALTER TABLE during preflight. It holds the write lock on apply.
+        const guard = migrations[cleanup]?.sql[1];
+        if (!guard) {
+          refuse("the pending Namespace cleanup migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, namespaceSetupPending);
+      }
     }
     if (!checkOnly) {
       if (history === "completed") {
@@ -767,7 +808,23 @@ export async function migrateWithHistory(
                 });
               },
             };
-      await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
+      try {
+        await db.dialect.migrate(migrations, migrationSession, { migrationsFolder: directory });
+      } catch (error) {
+        // A Worker can start setup after preflight. Report only the known refusal.
+        const cause = error instanceof Error ? error.cause : undefined;
+        if (
+          cause instanceof Error &&
+          "code" in cause &&
+          cause.code === "55000" &&
+          cause.message === namespaceSetupPending.message
+        ) {
+          throw Object.assign(new Error(namespaceSetupPending.message), {
+            code: namespaceSetupPending.code,
+          });
+        }
+        throw error;
+      }
     }
     return history;
   } finally {

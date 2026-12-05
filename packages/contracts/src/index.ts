@@ -549,7 +549,6 @@ export interface SecretMetadata extends SecretIdentity {
  */
 export interface SecretConsumers {
   readonly agents: readonly string[];
-  readonly configurations: readonly string[];
   readonly credentialSources: readonly string[];
   readonly provisioningRequests: readonly string[];
   readonly unreadable: number;
@@ -561,7 +560,7 @@ export interface SecretDetail extends SecretMetadata {
 }
 
 export interface SecretBinding {
-  readonly source: SecretReference | CredentialSourceReference;
+  readonly source: CredentialSourceReference;
   readonly delivery?: { readonly type: "env" };
 }
 
@@ -1489,7 +1488,6 @@ export interface AgentRevision extends Scope {
   };
   readonly sandboxDriverId?: string;
   readonly sandboxPolicy?: SandboxPolicySnapshot;
-  readonly secretDriverId?: string;
   readonly secretBindings?: SecretBindings;
   /** Private selected owner for this revision's Gateway Source bindings. */
   readonly gatewayTokenServiceInstanceId?: string;

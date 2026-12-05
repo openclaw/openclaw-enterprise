@@ -2430,17 +2430,31 @@ test("Partial Presets without a model policy retain the default Codex harness", 
 });
 
 test("Presets render variables into independent Agent drafts and keep partial-save retries fixed", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
+  const secretDriver = createTestSecretDriver({ id: "preset-configuration-source-storage" });
+  let state: PlatformStateStore | undefined;
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    secretDriver,
+    wrapState(current: PlatformStateStore) {
+      state = current;
+      return current;
+    },
+  });
   await fixture.bootstrap();
+  assert.ok(state);
+  await installDeviceTokenService(fixture.controller, state, secretDriver);
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
   const namespace = await fixture.createNamespace("Preset authoring", { ready: true });
-  const secret = await fixture.createSecret(
-    namespace.id,
-    "Preset channel token",
-    "test-channel-token",
-  );
+  const source = fixture.fixtureResponse(
+    await fixture.request("POST", `/namespaces/${namespace.id}/credential-sources`, {
+      body: { name: "Preset Gateway token", type: "static", secret: "test-channel-token" },
+    }),
+    201,
+    CredentialSourceResponse,
+    "create Preset Configuration Source",
+  ).data;
   const modelSecret = await fixture.createSecret(
     namespace.id,
     "Preset model key",
@@ -2459,7 +2473,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
       toolDefaults: { approval: "none" },
     },
   };
-  const secretBindings = { CHANNEL_TOKEN: { source: secret.ref, delivery: { type: "env" } } };
+  const secretBindings = { CHANNEL_TOKEN: { source: source.ref, delivery: { type: "env" } } };
   const preset = await createPreset(fixture, namespace.id, {
     name: "Reusable Agent",
     template: {
@@ -2510,7 +2524,7 @@ test("Presets render variables into independent Agent drafts and keep partial-sa
   await apply.click();
   await page
     .getByText(
-      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+      'Rendered Preset contains invalid Agent fields or credential bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
   assert.equal(await page.getByText("From Preset · Reusable Agent").count(), 0);
@@ -3520,6 +3534,19 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   assert.equal(await key.getAttribute("type"), "password");
   const credential = randomUUID();
   await key.fill(credential);
+  // A non-Channel Gateway binding belongs to the same Embedded Pod as the model.
+  await openCreateTab(page, "configuration");
+  const json = page.getByLabel("Configuration JSON", { exact: true });
+  await json.fill(
+    JSON.stringify({
+      ...JSON.parse(await json.inputValue()),
+      cron: { webhookToken: "${GW_HOOK_TOKEN}" },
+    }),
+  );
+  await page.getByLabel("Environment variable", { exact: true }).fill("GW_HOOK_TOKEN");
+  await page.getByRole("button", { name: "Add binding", exact: true }).click();
+  const hook = page.getByLabel("Credential Source for GW_HOOK_TOKEN", { exact: true });
+  await hook.selectOption(replacement.id);
   const enrollment = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}${sourcePath}` && response.request().method() === "POST",
@@ -3534,6 +3561,18 @@ test("embedded OpenClaw enrolls and replaces its model Credential Source without
   assert.deepEqual(created.credentialSources, [{ sourceId: source.id }]);
 
   await page.waitForURL((url) => url.pathname === `/console/agents/${created.id}`);
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await waitForInputValue(hook, replacement.id);
+  await hook.focus();
+  await hook.selectOption(source.id);
+  const configurationPath = `${root}/configurations/${created.configurationId}`;
+  const replaceHook = responseTo(page, "PATCH", `${fixture.origin}${configurationPath}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await replaceHook).status(), 200);
+  assert.deepEqual((await fixture.request("GET", configurationPath)).data.secretBindings, {
+    GW_HOOK_TOKEN: { source: source.ref, delivery: { type: "env" } },
+  });
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page
     .getByText(`${embeddedWarning} Saving changes the draft; deployment checks Source delivery.`, {
@@ -4653,7 +4692,7 @@ test("invalid Preset application retains chooser edits and the applied form", as
   await page.getByRole("button", { name: "Use Preset", exact: true }).click();
   await page
     .getByText(
-      'Rendered Preset contains invalid Agent fields or Secret bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
+      'Rendered Preset contains invalid Agent fields or credential bindings: agent.executionMode must be "embedded" or "dedicated". Check the variables you entered, or ask a Preset editor to fix the template.',
     )
     .waitFor();
   await reopenCreateAgent(page);
