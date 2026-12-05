@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type {
   ChannelProviderDriver,
   OpenClawConfigurationDocument,
@@ -34,52 +33,33 @@ function hasInclude(value: unknown): boolean {
 }
 
 export function resolveChannelCallbacks(
-  input: OpenClawConfigurationDocument,
+  configuration: OpenClawConfigurationDocument,
   installed: readonly ChannelProviderDriver[],
-): { configuration: OpenClawConfigurationDocument; callbacks: ChannelCallback[] } {
-  let configuration = input;
+): readonly ChannelCallback[] {
   const callbacks: ChannelCallback[] = [];
-  for (const provider of enabledChannelEntries(input).sort()) {
+  for (const provider of enabledChannelEntries(configuration).sort()) {
     const matches = installed.filter((entry) => entry.provider === provider);
-    const driver = matches.find(({ driver }) => driver.enablePublicListener)?.driver;
-    if (!driver?.enablePublicListener) {
+    const driver = matches.find(({ driver }) => driver.publicCallbackPath)?.driver;
+    if (!driver?.publicCallbackPath) {
       continue;
     }
-    if (matches.length !== 1 || !/^[a-z0-9][a-z0-9_-]*$/.test(provider)) {
+    if (matches.length !== 1 || !/^[a-z][a-z0-9_-]{0,63}$/.test(provider)) {
       refuse(
         "channels",
         "requires one installed Driver and a literal provider ID for each callback",
       );
     }
-    const setting = `channels.${provider}`;
-    const result = driver.enablePublicListener(structuredClone(configuration));
-    if (
-      !result ||
-      "port" in result ||
-      !literalPath(result.path) ||
-      callbacks.some(({ path }) => path === result.path)
-    ) {
-      refuse(setting, "requires a unique literal callback path on the main Gateway port");
+    const path = driver.publicCallbackPath(configuration);
+    if (!literalPath(path) || callbacks.some((callback) => callback.path === path)) {
+      refuse(
+        `channels.${provider}`,
+        "requires a unique literal callback path on the main Gateway port",
+      );
     }
-    // Each Driver sees earlier changes but can replace only its own enabled
-    // section. This also protects Gateway authentication and native hooks.
-    const section = asRecord(result.configuration?.channels)?.[provider];
-    const expected = {
-      ...configuration,
-      channels: { ...asRecord(configuration.channels), [provider]: section },
-    };
-    if (
-      !asRecord(section) ||
-      asRecord(section)?.enabled === false ||
-      !isDeepStrictEqual(result.configuration, expected)
-    ) {
-      refuse(setting, "may change only its own enabled channel settings");
-    }
-    configuration = result.configuration;
-    callbacks.push({ provider, path: result.path });
+    callbacks.push({ provider, path });
   }
   if (callbacks.length === 0) {
-    return { configuration, callbacks };
+    return callbacks;
   }
   if (hasInclude(configuration)) {
     refuse("channels", "requires inline configuration for public callbacks");
@@ -103,5 +83,5 @@ export function resolveChannelCallbacks(
       refuse("hooks.path", "must be a literal path that cannot claim a channel callback");
     }
   }
-  return { configuration, callbacks };
+  return callbacks;
 }

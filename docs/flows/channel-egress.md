@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
 updated: 2026-12-04
-last_updated_session: authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0
+last_updated_session: authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657
 ---
 
 # Channel egress flow
@@ -182,21 +182,10 @@ Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
 
 ### 1. Resolve one coherent set of requirements
 
-A public `channels` domain does not change outbound validation. In
-`apps/controller/src/drivers/compute/kubernetes/channel-callbacks.ts`,
-`resolveChannelCallbacks` applies declarations from enabled Drivers in
-provider order. Slack Socket Mode declares none. In the same directory,
-`index.ts:prepareChannelCallbacks` checks the stored revision against the
-current domain and withdraws stale exceptions. Preparation renders the
-returned configuration into the immutable Gateway snapshot.
-
-After readiness checks, `publishPublicGatewayRoutes` binds exact POST rules
-to the revision Service. `callbackService` checks its selector, port and
-immutable Gateway configuration before retaining or granting access.
-`reconcileGatewayException` verifies the route
-before exempting it from the OCC service key. The provider authenticates
-the request. Stop and replacement withdraw the route before its exception.
-See [ingress requirements and checks](../reference/drivers/channel.md#callback-ingress).
+[Public callbacks](../reference/drivers/channel.md#callback-ingress) leave
+outbound validation unchanged. In `apps/controller/src/drivers/compute/kubernetes/index.ts`,
+`callbackRoute` checks the revision Service and immutable snapshot before
+Compute retains or publishes an exception. Slack Socket Mode declares no callback.
 
 `apps/controller/src/drivers/channel/routing.ts:resolveChannelRouting`
 
@@ -337,6 +326,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
 - 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
 - 2026-12-04 19:57: Summarize listener ownership and link the current proxy selection check. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)

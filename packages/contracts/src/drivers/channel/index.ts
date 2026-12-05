@@ -31,24 +31,16 @@ export type ChannelCredentialReader = (
   validate: (value: string) => Promise<void>,
 ) => Promise<void>;
 
-/** One provider-authenticated POST handler on the Agent Gateway's main HTTP port. */
-export interface ChannelPublicListener {
-  readonly path: `/${string}`;
-  readonly configuration: OpenClawConfigurationDocument;
-}
-
 export interface ChannelDriver extends Driver {
   readonly capability: "channel";
   /** Deterministic provider requirements; never reads credentials or changes infrastructure. */
   enableRouting(): readonly NetworkDestinationRule[];
   /**
-   * Declare an exclusively owned, provider-authenticated callback and apply its
-   * settings to this provider only. Deterministic and idempotent. Throw on an
-   * unsupported configuration. Absence means the provider needs no public route.
+   * Return the fixed POST path owned and authenticated by this provider on the
+   * main Gateway port. Inspect the configuration without changing it. Reject
+   * unsupported settings. Omit this method for outbound-only transports.
    */
-  enablePublicListener?(
-    configuration: Readonly<OpenClawConfigurationDocument>,
-  ): ChannelPublicListener;
+  publicCallbackPath?(configuration: Readonly<OpenClawConfigurationDocument>): `/${string}`;
   /**
    * Closed JSON Schema object for this provider's lookup fields in `context`. OCC
    * validates every lookup's `context`, an absent one as `{}`, before it reads the

@@ -166,8 +166,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
   if (driver.capability === "channel") {
     return (
       typeof candidate.enableRouting === "function" &&
-      (candidate.enablePublicListener === undefined ||
-        typeof candidate.enablePublicListener === "function") &&
+      (candidate.publicCallbackPath === undefined ||
+        typeof candidate.publicCallbackPath === "function") &&
       typeof candidate.directoryContextSchema === "function" &&
       typeof candidate.lookupDirectory === "function" &&
       (candidate.validateCredentials === undefined ||

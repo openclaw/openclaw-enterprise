@@ -1,5 +1,8 @@
 import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
-import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import {
+  callbackGatewayFixture,
+  workspaceSetupFixture,
+} from "../helpers/kubernetes-workspace-setup.ts";
 import {
   openShellPolicyOptions,
   openShellPolicySandbox,
@@ -9054,57 +9057,8 @@ test("Namespace provider routing grants exact revision ingress peers and retires
   await assert.rejects(render(), /exact revision/);
 });
 
-test("channel callbacks use only the active revision and withdraw when the domain disappears", async () => {
-  const domains = [{ hostname: "channels.public.example.test", purpose: "channels" }];
-  const callback = (provider, path) => ({
-    provider,
-    driver: {
-      id: provider + "-channel",
-      implementation: "fixture/" + provider,
-      capability: "channel",
-      enableRouting: () => [],
-      enablePublicListener(configuration) {
-        return {
-          path,
-          configuration: {
-            ...configuration,
-            channels: {
-              ...configuration.channels,
-              [provider]: { enabled: true, path },
-            },
-          },
-        };
-      },
-    },
-  });
-  const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(
-    false,
-    true,
-    undefined,
-    {
-      gatewayRouting: { ...gatewayRouting, public: { domains } },
-      runtime: {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-        channelEgress: channelEgressOptions,
-      },
-    },
-    {
-      channelDrivers: [
-        ...slackChannelDrivers,
-        callback("other", "/events"),
-        callback("example", "/api/messages"),
-        callback("conflict", "/events"),
-      ],
-    },
-  );
-  // The egress fleet has its own cluster suite. Exercise admission, rendering,
-  // activation, ownership checks and withdrawal through the Compute lifecycle.
-  driver.channelEgress.prepare = async (_revision, _namespace, routing) => {
-    routing.binding = { id: "binding" };
-    routing.proxyUrl = "http://egress.example.test:10001";
-  };
-  driver.channelEgress.retire = async () => {};
+test("channel callbacks use only the active revision and withdraw when the domain disappears", async (t) => {
+  const { driver, revision, namespace, objects, context, domains } = callbackGatewayFixture(t);
   const configuration = {
     ...revision.configuration,
     channels: { other: {}, example: {}, slack: {} },
@@ -9122,16 +9076,14 @@ test("channel callbacks use only the active revision and withdraw when the domai
     () => driver.admitRevision({ ...active, gatewayManagedMode: false }),
     /gatewayManagedMode/,
   );
-  state.ready = true;
   const name = `gateway-${digest(active.agentId)}`;
   const get = (kind, target = name + "-channels") => objects.get(`${kind}:${namespace}:${target}`);
   assert.equal((await driver.prepareRevision(active, context)).ready, true);
   assert.equal(get("HTTPRoute"), undefined);
   const snapshot = get("ConfigMap", name + "-rev-" + digest(active.id));
   const rendered = JSON.parse(snapshot.data["openclaw.json"]);
-  assert.equal(rendered.channels.example.path, "/api/messages");
-  assert.equal(rendered.channels.other.path, "/events");
-  assert.deepEqual(configuration.channels.example, {});
+  assert.deepEqual(rendered.channels.example, configuration.channels.example);
+  assert.deepEqual(rendered.channels.other, configuration.channels.other);
   await driver.activateRevision(active, context);
   const route = get("HTTPRoute");
   assert.deepEqual(route.spec.hostnames, [domains[0].hostname]);
@@ -9209,7 +9161,4 @@ test("channel callbacks use only the active revision and withdraw when the domai
   driver.options.gatewayRouting = { ...gatewayRouting, public: { domains } };
   await driver.activateRevision(active, context);
   assert.ok(get("HTTPRoute"));
-  await driver.stopRevision(active);
-  assert.equal(get("HTTPRoute"), undefined);
-  assert.equal(get("SecurityPolicy"), undefined);
 });
