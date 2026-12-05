@@ -1040,6 +1040,12 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_PENDING"')) {
       return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }
+    if (code === 1 && output.includes('"code":"MIGRATION_LEGACY_PROXY_REFERENCES"')) {
+      if (refusal !== undefined) {
+        assert.match(output, refusal);
+      }
+      return { ok: false, code: "MIGRATION_LEGACY_PROXY_REFERENCES" };
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"')) {
       assert.ok(stdout === "", "A blocked credential cutover must not report migration success.");
       assert.ok(
@@ -1571,14 +1577,21 @@ const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 // the unprotected decision it was admitted under. Existing revisions have no first-deployment
 // recovery binding; every other stored field stays identical.
 function upgradedCanonicalData(data) {
+  // Agent drafts and admitted revisions both replace the old proxy Secret reference.
+  function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
+    return {
+      ...value,
+      network_proxy_url: value.network_proxy_url ?? null,
+      network_proxy_credential_source_id: value.network_proxy_credential_source_id ?? null,
+    };
+  }
+
   return {
     ...data,
     agents: data.agents.map(({ value }) => {
       const current = {
-        ...value,
+        ...upgradedProxy(value),
         predecessor_replacement: value.predecessor_replacement ?? null,
-        network_proxy_url: value.network_proxy_url ?? null,
-        network_proxy_secret_id: value.network_proxy_secret_id ?? null,
       };
       delete current.restart_generation;
       delete current.restart_domain;
@@ -1586,10 +1599,10 @@ function upgradedCanonicalData(data) {
     }),
     agent_revisions: data.agent_revisions.map(({ value }) => ({
       value: {
-        ...value,
-        network_proxy_url: value.network_proxy_url ?? null,
-        network_proxy_secret_id: value.network_proxy_secret_id ?? null,
+        ...upgradedProxy(value),
         network_proxy_admission: value.network_proxy_admission ?? null,
+        network_proxy_token_service_instance_id:
+          value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
         admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
           ? withRequestHeaders(value.admitted_spec)
@@ -1862,7 +1875,8 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
-      [117, "preServiceAccountSource"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2047,6 +2061,155 @@ registerPostgresMigrationTransactionCommandCases({
   historySnapshot,
   assertCompletedHistory,
 });
+
+test(
+  "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
+  requiresHistoryPostgres,
+  async (context) => {
+    const { agentDefaults, requestId, secretRef } =
+      await import("./postgres-agent-provisioning-setup.ts");
+    const fixture = await migrationHistoryFixture();
+    const proxyUrl = "https://proxy.example:8443";
+
+    // Isolate each blocker. A saved draft would otherwise mask missing checks for
+    // a previous revision or a provisioning request that has no Agent yet.
+    for (const owner of ["draft", "revision", "queued"]) {
+      const db = await historyDatabase(context, fixture, `proxy_${owner}`, { prefix: 117 });
+      const namespaceId = `ns_${randomUUID()}`;
+      const { agent, revision } = await seedCanonicalAgent(db, namespaceId, {
+        executionAdmission: true,
+        harnessSettings: true,
+      });
+      const secretId = `sec_${randomUUID()}`;
+      const modelId = `sec_${randomUUID()}`;
+      await db.app.query(
+        `INSERT INTO occ.secrets
+          (id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
+         VALUES ($1,$2,'Upstream proxy token','secrets','fixture','proxy-token','value',$3,now()),
+                ($4,$2,'Model key','secrets','fixture','model-key','value',$5,now())`,
+        [secretId, namespaceId, randomUUID(), modelId, randomUUID()],
+      );
+      const values = { agents: { defaults: agentDefaults() } };
+      const harnessAuth = { method: "api_key", source: secretRef(namespaceId, modelId) };
+      if (owner === "draft") {
+        await db.app.query(
+          "UPDATE occ.agents SET network_proxy_url=$2, network_proxy_secret_id=$3 WHERE id=$1",
+          [agent, proxyUrl, secretId],
+        );
+      } else if (owner === "revision") {
+        // Clearing the draft after deployment leaves the admitted proxy on the immutable revision.
+        await db.app.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,
+             network_proxy_url,network_proxy_secret_id,network_proxy_admission)
+           SELECT $1,namespace_id,agent_id,2,admitted_spec || $2::jsonb,now(),$3,$4,$5
+           FROM occ.agent_revisions WHERE id=$6`,
+          [
+            `rev_${randomUUID()}`,
+            {
+              draft_spec: values,
+              compute: { id: "kubernetes", implementation: "kubernetes" },
+              harness_auth: { ...harnessAuth, secretDriverId: "secrets" },
+              secret_driver_id: "secrets",
+            },
+            proxyUrl,
+            secretId,
+            JSON.stringify({
+              version: 1,
+              url: proxyUrl,
+              hostname: "proxy.example",
+              port: 8443,
+              addresses: ["192.168.10.20"],
+              gatewayUid: randomUUID(),
+              trust: null,
+            }),
+            revision,
+          ],
+        );
+      } else {
+        const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+        await new PostgresWorkQueue(db.app).enqueue({
+          kind: "provisioning",
+          idempotencyKey: workId,
+          namespaceId,
+          actorId: "migration-fixture",
+        });
+        await db.app.query(
+          `INSERT INTO occ.agent_provisioning_work
+            (work_id,namespace_id,actor_id,request_id,request_fingerprint,
+             status,completed_phase,plan,progress,created_at,updated_at)
+           VALUES ($1,$2,'migration-fixture',$3,$4,'queued','admitted',$5,'{}',now(),now())`,
+          [
+            workId,
+            namespaceId,
+            requestId(),
+            "0".repeat(64),
+            {
+              name: "Queued Agent",
+              configuration: { kind: "agent", values },
+              harnessAuth,
+              executionMode: "dedicated",
+              gatewayManagedMode: true,
+              networkProxy: { url: proxyUrl, credentialSecretId: secretId },
+              drivers: { compute: "kubernetes", configuration: "configuration", iam: "native-iam" },
+            },
+          ],
+        );
+      }
+
+      const snapshot = async () => ({
+        data: await canonicalData(db),
+        plans: (await db.app.query("SELECT * FROM occ.agent_provisioning_work")).rows,
+        receipts: await historyReceipts(db.migrator),
+      });
+      const before = await snapshot();
+      // The upgrade's read-only check must catch each blocker before any Agent Stops.
+      assert.deepEqual(
+        await runHistoryCommand(
+          db,
+          "production",
+          "--check",
+          /Delete an Agent only if a retained revision/,
+        ),
+        { ok: false, code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+        owner,
+      );
+      assert.deepEqual(await snapshot(), before);
+      assert.deepEqual(
+        await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+          const cause = error?.cause ?? error;
+          assert.match(
+            cause?.message ?? "",
+            /Legacy authenticated Network proxy selections require retirement/,
+          );
+        }),
+        { ok: false, code: "MIGRATION_FAILED" },
+        owner,
+      );
+      assert.deepEqual(await snapshot(), before);
+
+      if (owner === "draft") {
+        // A deliberately saved unauthenticated selection still carries its configured upstream URL.
+        await db.app.query("UPDATE occ.agents SET network_proxy_secret_id=NULL WHERE id=$1", [
+          agent,
+        ]);
+        assert.deepEqual(await runHistoryMigration(db, "production"), {
+          ok: true,
+          history: "preUpstreamProxyCredentialSources",
+        });
+        assert.deepEqual(
+          (
+            await db.app.query(
+              "SELECT network_proxy_url, network_proxy_credential_source_id FROM occ.agents WHERE id=$1",
+              [agent],
+            )
+          ).rows,
+          [{ network_proxy_url: proxyUrl, network_proxy_credential_source_id: null }],
+        );
+      }
+    }
+  },
+);
 
 test(
   "Canonical repository policy migration preserves stock TokenService metadata and revision egress",
@@ -3315,7 +3478,8 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
-      [117, "preServiceAccountSource"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -4230,7 +4394,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 117 });
+    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 118 });
     const installationId = `ins_${randomUUID()}`;
     const namespaceId = `ns_${randomUUID()}`;
     const instanceId = randomUUID();
@@ -5967,7 +6131,8 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
-      [117, "preServiceAccountSource"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6130,7 +6295,8 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
-      [117, "preServiceAccountSource"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6795,7 +6961,8 @@ test(
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
       [116, "preGitHubRepositoryReads"],
-      [117, "preServiceAccountSource"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6828,7 +6995,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [117, "CREATE TRIGGER"],
+                [118, "CREATE TRIGGER"],
+                [117, "ALTER TABLE"],
                 [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
@@ -6890,6 +7058,12 @@ test(
           // Abort the second replacement, after the new request validator is visible.
           failAt =
             "IF position('/issues' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
+        } else if (history === "preUpstreamProxyCredentialSources") {
+          // Abort after 0120 renames the Agent draft column.
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid='occ.agents'::regclass
+              AND attname='network_proxy_credential_source_id' AND NOT attisdropped
+          ) THEN RETURN; END IF;`;
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =
