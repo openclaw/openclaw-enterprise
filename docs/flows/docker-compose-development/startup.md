@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 09:05"
-last_updated_session: "authoring-run/51513e81-f845-439f-94a1-b24357e173eb"
+updated: "2026-12-04 21:08"
+last_updated_session: "authoring-run/4a2b3b35-fbbe-435b-a3be-4e5d91966475"
 ---
 
 # Compose development startup
@@ -215,9 +215,13 @@ timeout); `waitDevelopmentGatewayAPICRDs` shares one deadline across the four
 k3s Gateway API CRDs and skips 15s add-on diagnostics when canceled. Before gateway proxy trust,
 `internal/occdev/network_k3d.go:verifyDevelopmentNetworkPolicy` checks allowed
 and denied traffic with credential-free Pods and rechecks Driver policies after
-bootstrap. Probe Pods use short grace periods and UID-preconditioned deletes;
-cleanup waits for matching Pods before removing egress policy. Checks are
-point-in-time and single-node.
+bootstrap. Each probe must return its own completion receipt and a successful
+kubectl exit. The verifier requires three consecutive successful rounds. If
+verification ends early, the error identifies the most recent failed check
+and Pod if a check completed with a failure. A timeout or cancellation with
+no completed failure keeps its startup classification. Probe Pods use short
+grace periods and UID-preconditioned deletes. Cleanup waits for matching Pods
+before removing egress policy. Checks are point-in-time and single-node.
 
 With `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`,
 `internal/occdev/kubernetes.go:prepareDevelopmentCodexSandbox` returns no custom
@@ -427,6 +431,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 21:08: Require a completion receipt from each network probe and preserve failure attribution. (authoring-run/4a2b3b35-fbbe-435b-a3be-4e5d91966475 - 10d7372a5f122e41dbde3fe929ee25167276ecd7)
 
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
