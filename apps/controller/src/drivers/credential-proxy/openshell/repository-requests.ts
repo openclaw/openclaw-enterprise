@@ -22,18 +22,18 @@ const RETAINED_OPEN_SHELL_GIT_BINARIES: ReadonlySet<string> = new Set([
 /** Pull request creation was admitted for `gh` only before it moved to `/**`. */
 const RETAINED_PULL_REQUEST_CREATION_BINARY = "/usr/local/bin/gh";
 
-/** The current `/**` form of a retained `gh` pull request creation request; other requests as is. */
-export function currentRepositoryRequest<T extends DeploymentRequestMatch | CredentialInjectionRule>(
-  request: T,
-): T {
+type RepositoryRequest = DeploymentRequestMatch | CredentialInjectionRule;
+
+/** The `/**` form of a retained `gh` pull request creation request; other requests as is. */
+export function currentRepositoryRequest<T extends RepositoryRequest>(request: T): T {
   const policy = request.requestPolicy;
-  return request.binary === RETAINED_PULL_REQUEST_CREATION_BINARY &&
+  const retained =
+    request.binary === RETAINED_PULL_REQUEST_CREATION_BINARY &&
     request.host === "api.github.com" &&
     policy?.type === "http" &&
     policy.method === "POST" &&
-    /^\/repos\/[^/]+\/[^/]+\/pulls$/u.test(policy.path)
-    ? { ...request, binary: ANY_EXECUTABLE }
-    : request;
+    /^\/repos\/[^/]+\/[^/]+\/pulls$/u.test(policy.path);
+  return retained ? { ...request, binary: ANY_EXECUTABLE } : request;
 }
 
 export function isGitHubHttps({ host, ports }: DeploymentRequestMatch): boolean {
@@ -63,9 +63,9 @@ export function isAllowedOpenShellGitBinary(binary: string | undefined): boolean
  * (`subject`) requests keep their exact executable or subject.
  */
 export function canonicalizeRepositoryRequests(
-  requests: readonly (DeploymentRequestMatch | CredentialInjectionRule)[],
+  requests: readonly RepositoryRequest[],
 ): readonly Readonly<Record<string, unknown>>[] | undefined {
-  const seenExact: (DeploymentRequestMatch | CredentialInjectionRule)[] = [];
+  const seenExact: RepositoryRequest[] = [];
   const canonical: Record<string, unknown>[] = [];
   let gitMode: "any" | "retained" | undefined;
 
