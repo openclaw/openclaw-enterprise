@@ -3,14 +3,20 @@ import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { createSourceWorkspace } from "../helpers/openshell-token-service.ts";
-import { gatewaySourceWorkerFixture } from "./postgres-worker-credential-scenarios.ts";
+import { trackSourceWorkspace } from "../helpers/openshell-token-service.ts";
+import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
+import {
+  gatewaySourceWorkerFixture,
+  reportGatewayReady,
+} from "./postgres-worker-credential-scenarios.ts";
 
 const cases = createWorkerRevisionFixtures(import.meta.url, { lane: "openshell-token-service" });
 after(cases.cleanup);
@@ -34,18 +40,27 @@ const basic = () => `Basic ${Buffer.from(`fixture:${randomUUID()}`).toString("ba
 async function prepare(t: TestContext, operatorTls: boolean) {
   const fixture = await cases.setup(t, { maxAttempts: 1 });
   const scenario = await gatewaySourceWorkerFixture(fixture, t, {
-    paired: "openshell",
+    sandbox: true,
+    tokenService: "openshell",
     operatorTls,
     channelEgress: proxyChannelEgress,
   });
   const { controller, namespace, namespaceId, runtime } = scenario;
-  assert.ok(runtime.openShellTokenServiceBackend);
-  const { retainedSources } = await createSourceWorkspace(
-    t,
-    runtime.openShellTokenServiceBackend.client,
-    namespace,
-    namespaceId,
+  const gateway = runtime.openShellTokenServiceBackend?.client;
+  assert.ok(gateway);
+  const ready = await controller.handleNamespaceLifecycle(fixture.actor.id, namespaceId, "ready");
+  assert.equal(ready?.status, "ready");
+  const workspace = await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal);
+  assert.ok(workspace?.id);
+  const { retainedSources } = trackSourceWorkspace(t, gateway, namespace, workspace.id);
+  // Both Drivers use this Workspace. Only the Sandbox should reconcile it.
+  const participants = await fixture.observerPool.query(
+    `SELECT details->>'registrationId' AS owner FROM occ.audit_events
+     WHERE namespace_id=$1 AND action='openclaw.namespaces.lifecycle.ensure'
+       AND details->>'actor'='participant'`,
+    [namespaceId],
   );
+  assert.deepEqual(participants.rows, [{ owner: runtime.sandboxDriver?.id }]);
   const enroll = async (value: string, preset: "codex-pat" | null = null) => {
     const source = await scenario.enroll(value, preset);
     retainedSources.push(source.id);
@@ -263,5 +278,320 @@ test(
       "The reserved listener must receive only the bound proxy value and clear it on route refusal",
     );
     assert.ok(!transport.templates.some(({ name }) => name.startsWith("gateway-")));
+  },
+);
+
+async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
+  const fixture = await cases.setup(t, { maxAttempts: 1 });
+  const scenario = await gatewaySourceWorkerFixture(fixture, t, {
+    tokenService: "openshell",
+    operatorTls,
+  });
+  const { controller, compute, runtime, namespaceId, namespace, enroll } = scenario;
+  const gateway = runtime.openShellTokenServiceBackend?.client;
+  assert.ok(gateway);
+  // Only the Worker mounts operator credentials. Reload its Installation on each start.
+  const start = async (installation = scenario.installation) => {
+    const worker = await loadInstallationFile(t, installation);
+    assert.ok(worker);
+    t.after(() => worker.openShellTokenServiceBackend?.client.close());
+    Reflect.set(worker.computeDriver, "apiClients", Reflect.get(compute, "apiClients"));
+    await fixture.start(worker.computeDriver, {
+      transformDrivers: () => ({
+        ...worker,
+        secretDriver: runtime.secretDriver,
+        installation: {
+          ...worker.installation,
+          drivers: { ...worker.installation.drivers, secret: runtime.installation.drivers.secret },
+        },
+      }),
+    });
+  };
+  await start();
+  await fixture.work(
+    { id: namespaceId, idempotencyKey: `namespace:${namespaceId}:reconcile:ready` },
+    "succeeded",
+  );
+  const workspace = await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal);
+  assert.ok(workspace?.id);
+  const { retainedSources } = trackSourceWorkspace(t, gateway, namespace, workspace.id);
+  const actor = fixture.actor.id;
+  const { capabilities } = await controller.getInstallation(actor);
+  assert.deepEqual(capabilities?.openclaw?.executionModes, ["embedded"]);
+  assert.equal(capabilities?.openclaw?.embeddedModelSources, operatorTls ? true : undefined);
+  const value = randomUUID();
+  const source = await enroll(value);
+  retainedSources.push(source.id);
+  const configuration = await controller.createConfiguration(actor, {
+    namespaceId,
+    kind: "agent",
+    values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+  });
+  const agent = await controller.createAgent(
+    actor,
+    {
+      namespaceId,
+      name: "Embedded OpenClaw",
+      configurationId: configuration.id,
+      executionMode: "embedded",
+      harnessAuth: { method: "credential_source", sourceId: source.id },
+      credentialSources: [{ sourceId: source.id }],
+    },
+    resolveApprovedHarness,
+  );
+  const deploy = (principal = actor) =>
+    controller.deployAgent(principal, { namespaceId, agentId: agent.id }, resolveApprovedHarness);
+  return {
+    ...scenario,
+    fixture,
+    gateway,
+    start,
+    agent,
+    deploy,
+    source,
+    value,
+    configuration,
+    workspaceId: workspace.id,
+  };
+}
+
+async function verifyWorkspaceRecovery(
+  t: TestContext,
+  scenario: Awaited<ReturnType<typeof prepareEmbedded>>,
+) {
+  const {
+    fixture,
+    controller,
+    gateway,
+    installation,
+    core,
+    workspaceId,
+    start,
+    namespace,
+    namespaceId,
+  } = scenario;
+  const actor = fixture.actor.id;
+  // Even an empty Workspace needs its original owner. Restart without that Backend.
+  await fixture.stop();
+  const missing = structuredClone(installation);
+  Reflect.deleteProperty(missing, "backend");
+  Reflect.deleteProperty(missing.drivers, "token_service");
+  await start(missing);
+  const teardown = {
+    id: namespaceId,
+    idempotencyKey: `namespace:${namespaceId}:reconcile:deleted`,
+  };
+  await controller.deleteNamespace(actor, namespaceId);
+  await fixture.work(teardown, "failed_permanent");
+  const failure = await fixture.observerPool.query(
+    `SELECT details->>'reason' AS reason FROM occ.audit_events
+       WHERE namespace_id=$1 AND action='openclaw.namespaces.lifecycle.delete' AND outcome='failure'`,
+    [namespaceId],
+  );
+  assert.match(failure.rows[0]?.reason, /Restore the original Namespace cleanup/);
+  assert.equal((await controller.getNamespace(actor, namespaceId)).status, "deleting");
+  assert.equal(
+    (await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal))?.id,
+    workspaceId,
+  );
+  assert.ok(core.namespaces.has(namespace));
+
+  await fixture.stop();
+  await start();
+  await controller.deleteNamespace(actor, namespaceId);
+  await fixture.work(teardown, "succeeded");
+  assert.equal(core.namespaces.has(namespace), false);
+  assert.equal(
+    await gateway.clientForNamespace(namespace).getWorkspace(namespace, t.signal),
+    undefined,
+  );
+}
+
+test(
+  "the Worker delivers an Embedded model key from standalone OpenShell custody across restart and retires the Workspace",
+  options,
+  async (t) => {
+    const scenario = await prepareEmbedded(t, true);
+    const {
+      fixture,
+      controller,
+      gateway,
+      agent,
+      deploy,
+      source,
+      namespace,
+      namespaceId,
+      transport,
+    } = scenario;
+    const actor = fixture.actor.id;
+    const provider = () =>
+      gateway
+        .clientForNamespace(namespace)
+        .getProvider(namespace, openShellProviderName(source.id), t.signal);
+    const original = await provider();
+    assert.ok(original?.id);
+    // The API can admit this deployment even though only the Worker may export the key.
+    await assert.rejects(
+      controller
+        .selectedDriver("token_service")
+        .resolveCredential(
+          {
+            sourceRef: source.ref,
+            tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+          },
+          t.signal,
+        ),
+      /operator key is not mounted/,
+    );
+    const denied = randomUUID();
+    await fixture.copyActorGrants(denied, { withoutActions: ["operate"] });
+    await assert.rejects(deploy(denied), {
+      name: "AuthorizationDeniedError",
+      authorization: { action: "operate", resource: source.ref },
+    });
+    await reportGatewayReady(scenario.compute, transport);
+    const activate = async () => {
+      const { id } = await deploy();
+      scenario.placeholder.id = id;
+      await fixture.work({ id, idempotencyKey: `agent_revision:${id}:reconcile` }, "succeeded");
+      return scenario.stagedWrites.at(-1)!;
+    };
+    const staged = (name: string, key: string) =>
+      isDeepStrictEqual(transport.read("Secret", name, namespace).data, {
+        OPENAI_API_KEY: Buffer.from(key).toString("base64"),
+      });
+    const first = await activate();
+    assert.ok(staged(first, scenario.value));
+    await fixture.stop();
+
+    // A Worker restart must recover the same Provider and leave the running revision pinned.
+    const replacement = randomUUID();
+    const update = () =>
+      auditEvent(
+        fixture.installation.id,
+        namespaceId,
+        actor,
+        "openclaw.credential_sources.update",
+        source.ref,
+      );
+    await controller.updateManagedCredentialSource(
+      actor,
+      { namespaceId, credentialSourceId: source.id },
+      { secret: replacement },
+      (_ref, phase) => ({ ...update(), ...(phase && { details: { phase } }) }),
+      (reasonCode) => ({ ...update(), outcome: "failure", reasonCode }),
+    );
+    await scenario.start();
+    assert.ok(staged(first, scenario.value));
+    const second = await activate();
+    assert.ok(staged(second, replacement));
+    assert.equal(transport.objects.has(transport.key("Secret", first, namespace)), false);
+
+    // Removing the Agent retires its startup copy. The original belongs to the Source.
+    await controller.deleteAgent(actor, namespaceId, agent.id);
+    await waitUntil("Agent deletion", async () =>
+      fixture.state.read(
+        async (view) => (await view.agents.findAgent(namespaceId, agent.id)) === undefined,
+      ),
+    );
+    assert.equal(transport.objects.has(transport.key("Secret", second, namespace)), false);
+    assert.equal((await provider())?.id, original.id);
+    await controller.deleteConfiguration(actor, namespaceId, scenario.configuration.id);
+    await controller.deleteCredentialSource(actor, namespaceId, source.id, (_removed, phase) => ({
+      ...auditEvent(
+        fixture.installation.id,
+        namespaceId,
+        actor,
+        "openclaw.credential_sources.delete",
+        source.ref,
+      ),
+      ...(phase && { details: { phase } }),
+    }));
+    assert.equal(await provider(), undefined);
+    await verifyWorkspaceRecovery(t, scenario);
+  },
+);
+
+test(
+  "standalone OpenShell custody requires operator access for Embedded delivery and cannot admit Dedicated OpenClaw",
+  options,
+  async (t) => {
+    const { fixture, controller, namespaceId, agent, deploy } = await prepareEmbedded(t, false);
+    const actor = fixture.actor.id;
+
+    // Management access suffices to enroll the Source, but the Worker cannot read its value.
+    await assert.rejects(deploy(), {
+      name: "ResourceStateConflictError",
+      message: /operator certificate/,
+    });
+
+    // Changing the execution mode cannot turn the credential store into a Sandbox.
+    await controller.updateAgent(
+      actor,
+      {
+        namespaceId,
+        agentId: agent.id,
+        configurationId: agent.configurationId,
+        executionMode: "dedicated",
+      },
+      resolveApprovedHarness,
+    );
+    await assert.rejects(deploy(), { name: "DedicatedOpenClawSandboxError" });
+    assert.deepEqual(
+      await fixture.state.read((view) =>
+        view.revisions.listRevisionMetadata(namespaceId, agent.id),
+      ),
+      [],
+    );
+  },
+);
+
+test(
+  "OpenShell TokenService refuses to adopt or delete a foreign Workspace",
+  options,
+  async (t) => {
+    const fixture = await cases.setup(t);
+    const { controller, core, namespace, namespaceId, runtime } = await gatewaySourceWorkerFixture(
+      fixture,
+      t,
+      { tokenService: "openshell" },
+    );
+    const gateway = runtime.openShellTokenServiceBackend?.client;
+    assert.ok(gateway);
+    const client = gateway.clientForNamespace(namespace);
+    // A matching Kubernetes placement cannot confer ownership of another Namespace's Workspace.
+    const foreign = await client.createWorkspace(
+      namespace,
+      {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace-id": `ns_${randomUUID()}`,
+      },
+      t.signal,
+    );
+    assert.ok(foreign.id);
+    t.after(async () => {
+      try {
+        const signal = AbortSignal.timeout(15_000);
+        if ((await client.getWorkspace(namespace, signal))?.id === foreign.id) {
+          await client.deleteWorkspace(namespace, signal);
+        }
+      } finally {
+        gateway.close();
+      }
+    });
+
+    const actor = fixture.actor.id;
+    const created = await controller.handleNamespaceLifecycle(actor, namespaceId, "ready");
+    assert.equal(created?.status, "failed");
+    await controller.deleteNamespace(actor, namespaceId);
+    const blocked = await controller.handleNamespaceLifecycle(actor, namespaceId, "deleted");
+    assert.equal(blocked?.status, "deleting");
+    assert.equal((await client.getWorkspace(namespace, t.signal))?.id, foreign.id);
+    assert.ok(core.namespaces.has(namespace), "Keep Compute placement until cleanup succeeds");
+
+    // Once the collision is gone, a retry can confirm absence and finish Compute teardown.
+    await client.deleteWorkspace(namespace, t.signal);
+    await controller.handleNamespaceLifecycle(actor, namespaceId, "deleted");
+    assert.equal(core.namespaces.has(namespace), false);
   },
 );

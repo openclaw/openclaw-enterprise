@@ -107,6 +107,12 @@ true
 {{- if or (hasKey .Values "egressAuthority") (hasKey .Values "openshellGit") -}}{{- fail "egressAuthority and openshellGit are retired; select native TokenService delivery in Installation configuration" -}}{{- end -}}
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
+{{- /* A misspelled restriction would give the API the operator key. */ -}}
+{{- if omit .Values.backend.openshell "clientSecretName" "operatorSecretName" "operatorWorkerOnly" -}}
+{{- fail "Unknown backend.openshell setting. Use clientSecretName, operatorSecretName and operatorWorkerOnly." -}}
+{{- end -}}
+{{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
+{{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}

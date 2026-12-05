@@ -1,11 +1,15 @@
 # OpenShell credential custody
 
-Select OpenShell TokenService when you want the Gateway to hold credentials
-and deliver them to Sandboxes. OpenShell keeps each Source in a Workspace
-Provider. OCC stores the Source metadata and the identities of the objects it owns.
+Select OpenShell TokenService to keep each Source in a Workspace Provider.
 
-You can select this Driver in development or production, including with the
-standard Helm chart. **OCC must control each managed Workspace exclusively.**
+- For [Embedded OpenClaw](../drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw),
+  the Worker reads a static model key. Kubernetes Compute stages it for the
+  revision. This testing setup needs no Sandbox or Credential Proxy.
+- For native Dedicated delivery, the matching OpenShell Sandbox and Credential
+  Proxy attach the Provider. Without that pair, OCC refuses native delivery.
+
+**OCC must control each managed Workspace exclusively.** Both development
+and production Installations support this Driver.
 The paired Sandbox still needs [production isolation work](../drivers/openshell-sandbox.md#remaining-qualification-work).
 Keep Agent traffic separate from Gateway management RPCs and review the
 [verification limits](#verification-limits) before rollout.
@@ -17,26 +21,21 @@ Keep Agent traffic separate from Gateway management RPCs and review the
 | [Codex device login](#oauth-accounts) | Enrollment and renewal with the built-in preset                                |
 | [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
 
-For [Gateway startup bindings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
-use a ready static Source and [configure operator access](#supply-the-gateway-credentials).
-See [current support](../credential-sources.md#implementation-status) for Agent
-and Plugin limits.
+See [Agent and Plugin limits](../credential-sources.md#implementation-status).
 
 ## Configure the Installation
 
-Start with Kubernetes Compute and the bundled OpenShell Sandbox. OCC registers
-the paired Credential Proxy automatically. Startup rejects the retired
-`drivers.credential_proxy` setting. Give the API and Worker the same Installation
-configuration.
+Use Kubernetes Compute. Configure the same Installation in the API and Worker
+before creating Namespaces. Each Namespace gets one Workspace, even when
+both Drivers use it.
 
-If you already have credentials, plan the switch first. Changing the selection
-does not move them. Existing registrations can prevent activation of another
-TokenService or store. Keep access to the original store for retirement.
+Existing registrations can block a store change. OCC never moves credentials.
 
 1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
-2. In the [OpenShell Backend](../backends.md#openshell-gateway), keep
-   `drivers.sandbox` set to the selected Sandbox ID and add `drivers.token_service: openshell`.
-   Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.
+2. In the [OpenShell Backend](../backends.md#openshell-gateway), set
+   `drivers.token_service: openshell`. For custody alone, omit `sandbox` in
+   both places. For native attachment, include the same OpenShell Sandbox ID
+   in both. Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.
 3. Give the management identity permission to read Gateway information and the
    active built-in `default` Workspace. OCC uses that Workspace's UUID to identify
    the store. The Gateway must advertise exactly one credential driver,
@@ -68,17 +67,14 @@ authenticated user as a Platform Admin for Workspace access.
 For public Client registration and Sandbox attachment alone, use management
 access. Omit `operatorSecretName` and `operatorTls`.
 
-Configure a separate operator certificate for confidential Clients, GitHub Apps
-or Provider reads. OCC reads Providers for Gateway startup, PAT discovery,
-hosted Apps and authenticated MCP tool listing. Listing requires operator access
-even with a public Client. Provider reads need no Workspace Secret reveal.
+Use operator mTLS for Provider reads, confidential Clients and GitHub Apps.
+Provider reads work with Workspace Secret reveal disabled.
 
-**Review access before upgrading.** Earlier charts mounted
-`backend.openshell.operatorSecretName` only in the API. Keeping it gives the
-Worker and its upgrade preflight Job administrative access across Workspaces,
-even with reveal disabled. OpenShell sees one identity. If you cannot grant this access,
-[remove both settings](../../guides/deploy/production-installation-changes.md)
-before upgrading. This disables operator reads.
+**Limit operator access.** This identity can read Provider values across the
+Gateway even with reveal disabled. For Embedded model delivery alone, set
+`backend.openshell.operatorWorkerOnly: true`. The Worker gets the key. The
+API cannot read values, validate Slack credentials, list authenticated MCP
+tools or register confidential Clients and GitHub Apps in this configuration.
 
 For [OpenShell 0.1.11](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/cli.rs#L264-L266),
 set `--enable-operator-auth true` and use `--tls-client-ca` to trust the issuer.
@@ -94,12 +90,15 @@ backend:
   openshell:
     clientSecretName: gateway-management
     operatorSecretName: gateway-operator
+    operatorWorkerOnly: true # Omit when the API also needs operator access.
 ```
 
 Both processes mount the management Secret (`ca.crt`, `tls.crt`, `tls.key`)
 at `/etc/openclaw/openshell` as in the [Backend example](../backends.md#openshell-gateway).
-Helm mounts the operator Secret (`tls.crt`, `tls.key`) read-only in both processes.
-Set these paths in the Backend. Restart both processes after key rotation.
+By default, setting `operatorSecretName` mounts the operator Secret
+(`tls.crt`, `tls.key`) read-only in the API and Worker. Upgrade preflight Jobs
+omit it. Keep these Backend paths identical even with a Worker-only mount.
+Restart the processes that use the key after rotation.
 
 ```yaml
 operatorTls:
@@ -114,14 +113,10 @@ The OCE chart leaves Gateway settings unchanged.
 the key you supply at registration or rotation. OpenShell uses the stored key
 inside the Gateway to issue and renew installation tokens.
 
-**Confidential Template OAuth** requires `--enable-secret-reveal true` for
-the authorization code exchange. OCC reads the Client secret over operator mTLS
-to complete that exchange. With reveal disabled, the exchange fails. OpenShell
-can still renew existing Providers without revealing their Secrets to OCC.
-
-Secret reveal applies across the Gateway. Enabling it lets authorized operators
-read the values of all Workspace Secrets they can access, including long-lived
-GitHub App keys. Restrict access to operator credentials accordingly.
+**Confidential Template OAuth** requires `--enable-secret-reveal true`.
+OCC reads the Client secret for code exchange. OpenShell can renew existing
+Providers with reveal disabled. Enabling reveal lets authorized operators
+read all accessible Workspace Secrets, including long-lived GitHub App keys.
 
 ## Static Sources
 
@@ -135,10 +130,8 @@ maps it to the binding's environment at launch.
 
 For [Gateway startup](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
 or an [upstream channel proxy](../agents/network-proxy.md), select a ready static
-Source in the Agent's Namespace. The API and Worker read Providers over operator
-mTLS without Secret reveal. The API checks Slack credentials and searches the
-directory. Compute delivers startup values to the Gateway and proxy credentials
-to Envoy. Redeploy after rotation.
+Source in the Agent's Namespace. Compute delivers the value to the Gateway
+or Envoy. Redeploy after rotation.
 
 Withdraw, delete and replace earlier preview profiles. OCC can remove them
 but cannot use or update them.
@@ -309,6 +302,11 @@ failed removals and recovers interrupted registrations. The shared Client remain
 explicitly. Issued tokens may remain valid at GitHub until expiry.
 
 ## Workspace cleanup
+
+Keep the original Backend and Drivers until Namespace cleanup finishes.
+OCC checks the [cleanup identity](../drivers/namespace-lifecycle.md#remember-the-cleanup-owner)
+even after the last Source is gone. If it changes, restore the original
+configuration and retry.
 
 If Workspace deletion started early, retire the Sources and Clients in OCC.
 Then retry Workspace deletion. OCC can withdraw and remove credentials while

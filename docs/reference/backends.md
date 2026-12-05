@@ -10,7 +10,7 @@ accounts. Its nullable Agent `backendId` association neither grants permissions
 nor changes model or Harness selection. The GitHub Backend owns repository
 credential configuration for the built-in GitHub policy and uses the separate
 Agent `repositoryAccess` selection. The OpenShell Backend owns the gateway
-connection used for Sandbox and credential delivery.
+connection and Workspace used by the Sandbox, TokenService or both.
 Backends have no OCC resource or write API. Installation administrators can
 discover nonsecret configured IDs and types through `GET /backends`.
 
@@ -168,8 +168,9 @@ Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 
 For [OpenShell operator access](credential-sources/openshell.md#supply-the-gateway-credentials),
 set `backend.openshell.operatorSecretName` to a different existing Secret in the
-release namespace. Helm mounts the same operator key in the API, Worker and
-their upgrade preflight Jobs. Public OAuth Client registration and Sandbox
+release namespace. For Embedded model delivery, set
+`backend.openshell.operatorWorkerOnly: true` to restrict the mount to the Worker.
+Otherwise the API also receives the key. Public OAuth Client registration and Sandbox
 attachment work without this setting or `operatorTls`. The example below uses
 management access only.
 
@@ -233,19 +234,24 @@ Its closed `configuration` accepts:
   supervisors. Credential registration sends resolved values over this
   connection, and OCC cannot verify the NetworkPolicy itself.
 
-Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
-match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
-which supplies native Credential Proxy delivery with either TokenService.
+Use one OpenShell Backend. List at least one member in `drivers`. Each ID must
+match the corresponding Installation selection.
+
+| Use                                              | Backend members            |
+| ------------------------------------------------ | -------------------------- |
+| OpenShell stores credentials for Gateway startup | `token_service: openshell` |
+| OpenShell runs Sandboxes with OCC custody        | `sandbox` as above         |
+| OpenShell stores credentials and runs Sandboxes  | Both members               |
+
 For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
-`endpoint` with authenticated management access and set the Backend's
-`drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
+`endpoint` with authenticated management access. To adapt the example for
+Embedded delivery, replace the Sandbox member with `token_service: openshell`
+and add `operatorTls` to `configuration`. Native attachment requires the
+[OpenShell Sandbox](drivers/openshell-sandbox.md) and its paired Credential Proxy
+on the same Backend.
 
 Mount management credentials in both the API and Worker. After rotating a
 certificate, restart each process that uses it to replace cached TLS connections.
-
-The Sandbox registration provides the `credential_proxy` capability. The
-Backend configuration needs only its Sandbox member and, when selected, its
-OpenShell TokenService member.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,

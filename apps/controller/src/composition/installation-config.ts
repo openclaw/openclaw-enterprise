@@ -68,6 +68,7 @@ import type {
   DriverImplementation,
   IAMDriver,
   Identity,
+  NamespaceLifecycleHooks,
   BackendDefinition,
   OpenShellBackendDefinition,
   Permission,
@@ -139,8 +140,10 @@ import type { PreparedRepositoryGitConfiguration } from "../backends/repository-
 import {
   createOpenShellBackend,
   isOpenShellGatewayEligible,
+  openShellGatewayEndpoint,
   type OpenShellGateway,
 } from "../backends/openshell/backend.ts";
+import { workspaceCleanupIdentity } from "../backends/openshell/workspace.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 
@@ -1030,6 +1033,10 @@ async function composeInstallationConfiguration(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
   const operatorDir = environment.OCC_CHART_OPENSHELL_OPERATOR_DIR;
+  const operatorMounted = environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED;
+  if (operatorMounted !== undefined && operatorMounted !== "true" && operatorMounted !== "false") {
+    throw new Error("OCC_CHART_OPENSHELL_OPERATOR_MOUNTED must be true or false.");
+  }
   if (operatorDir !== undefined && (operatorDir || openShellBackend?.configuration.operatorTls)) {
     const tls = openShellBackend?.configuration.operatorTls;
     const management = openShellBackend?.configuration.auth;
@@ -1391,9 +1398,7 @@ async function composeInstallationConfiguration(
   }
   if (
     openShellBackend !== undefined &&
-    (sandbox === undefined ||
-      sandboxPackage !== undefined ||
-      openShellBackend.drivers.sandbox !== sandbox.id)
+    (sandboxPackage !== undefined || openShellBackend.drivers.sandbox !== sandbox?.id)
   ) {
     throw new Error(
       `backend[${openShellBackend.id}].drivers.sandbox must match the selected bundled OpenShell drivers.sandbox.id.`,
@@ -1456,12 +1461,12 @@ async function composeInstallationConfiguration(
           { id: configured.id, implementation: configured.implementation, preprovisionedNamespace },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
-  // One gateway object serves both member Drivers, so they share clients and naming.
+  // Members share one Gateway. A process-local mount must not change the installed Driver identity.
   const openShell =
     openShellBackend === undefined
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
-        createOpenShellBackend(openShellBackend));
+        createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
   const repositoryBackend = backends.find((backend) => backend.type === "github");
   let repositoryRuntime;
   if (repoSelection !== undefined && repositoryBackend !== undefined) {
@@ -1639,14 +1644,10 @@ async function composeInstallationConfiguration(
   }
   if (
     selectsOpenShellTokenService &&
-    (!openShell ||
-      !openShellBackend?.configuration.endpoint ||
-      !isOpenShellGatewayEligible(openShellBackend) ||
-      !credentialDeliveryRegistration ||
-      !kubernetesCompute)
+    (!openShell || !isOpenShellGatewayEligible(openShellBackend) || !kubernetesCompute)
   ) {
     throw new Error(
-      "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
+      "OpenShell TokenService requires a fixed authenticated TLS Gateway and Kubernetes Compute.",
     );
   }
   const channelOptions = (compute.configuration as unknown as KubernetesComputeDriverOptions)
@@ -1735,10 +1736,34 @@ async function composeInstallationConfiguration(
     computeDriver = new KubernetesComputeDriver(kubernetes, selection);
   }
   const sandboxOwner = credentialDeliveryRegistration ?? sandboxDriver;
+  const sandboxCleanupIdentity: NamespaceLifecycleHooks["cleanupIdentity"] =
+    openShellBackend?.drivers.sandbox === undefined
+      ? undefined
+      : ({ namespace, signal }) =>
+          workspaceCleanupIdentity("sandbox", openShellBackend.id, async () => {
+            // A Sandbox-only Gateway can be provisioned during setup and gone during cleanup.
+            // Pin its address without requiring new permissions or contacting it before setup.
+            const gateway = selectsOpenShellTokenService
+              ? { store: await OpenShellTokenServiceDriver.readStoreIdentity(openShell!, signal) }
+              : {
+                  endpoint: openShellGatewayEndpoint(
+                    openShellBackend.configuration,
+                    namespace.name,
+                  ),
+                };
+            return { namespace, gateway };
+          });
   const namespaceLifecycleBindings =
     sandboxDriver === undefined || sandboxOwner?.namespaceLifecycleHooks !== undefined
       ? []
-      : [sandboxNamespaceLifecycleBinding(computeDriver, sandboxDriver, sandboxOwner!)];
+      : [
+          sandboxNamespaceLifecycleBinding(
+            computeDriver,
+            sandboxDriver,
+            sandboxOwner!,
+            sandboxCleanupIdentity,
+          ),
+        ];
   const createIAMDriver = (state: NativeIAMStateStore): IAMDriver => {
     return iamPackage === undefined
       ? new NativeIAMDriver(state, { id: iam.id, implementation: iam.implementation })

@@ -238,6 +238,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 119 && completedCount > 119) {
     return "preEmbeddedModelCredentialSources";
   }
+  if (count === 120 && completedCount > 120) {
+    return "preNamespaceCleanupOwner";
+  }
   if (count === completedCount) {
     return "completed";
   }

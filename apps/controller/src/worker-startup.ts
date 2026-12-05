@@ -4,7 +4,6 @@ import {
   createPostgresPool,
   PostgresMetricsSnapshot,
   PostgresPlatformState,
-  type InstalledDriver,
 } from "@openclaw-enterprise/occ";
 import type { ComputeDriver } from "@openclaw-enterprise/contracts";
 import { startRepositoryReceiptServer } from "./backends/repository-credentials/receipt-server.ts";
@@ -13,12 +12,13 @@ import {
   startPreparedGitHubGitOwner,
 } from "./backends/repository-credentials/prepared-git-owner.ts";
 import { repositoryGitAuthority } from "./composition/repository-credentials/custody-selection.ts";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources, closeResources } from "./composition/close-resources.ts";
 import {
   loadInstallationConfiguration,
   loadOperationalLoggingConfiguration,
   loadStartupConfigurationSnapshot,
   readPublicCaBundle,
+  type InstallationRuntimeDrivers,
   type StartupConfigurationSnapshot,
 } from "./composition/installation-config.ts";
 import { PresetFileError } from "./composition/installation-presets.ts";
@@ -127,7 +127,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
   let metricsClosing: Promise<void> | undefined;
   let receiptServer: Awaited<ReturnType<typeof startRepositoryReceiptServer>> | undefined;
   let preparedRepositoryGit: Awaited<ReturnType<typeof startPreparedGitHubGitOwner>> | undefined;
-  let credentialDeliveryRegistration: InstalledDriver | undefined;
+  let drivers: InstallationRuntimeDrivers | undefined;
   async function closeMetrics() {
     metricsClosing ??= (async () => {
       try {
@@ -210,7 +210,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         : {}),
     });
     const workerState = new PostgresPlatformState(pool);
-    const drivers = await loadInstallationConfiguration({
+    drivers = await loadInstallationConfiguration({
       mode,
       environment,
       startupConfiguration,
@@ -240,7 +240,6 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
         exists: (grant) => workerState.hasGatewayRuntimeGrant(grant),
       },
     });
-    credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
     let computeDriver: ComputeDriver | undefined;
     if (drivers === undefined && mode === "development") {
       const { createDevelopmentDockerComputeDriver } =
@@ -355,12 +354,10 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       await unlink(cleanupReadinessPath).catch(() => {});
     }
     if (worker !== undefined) {
-      // The Worker owns credential delivery after startup. Close the registration here if startup failed first.
+      // The Worker owns Driver cleanup after construction.
       await worker.stop().catch(() => {});
     } else {
-      await closeResources(credentialDeliveryRegistration, { close: () => pool?.end() }).catch(
-        () => {},
-      );
+      await closeDriverResources(drivers, { close: () => pool?.end() }).catch(() => {});
     }
     let logger: OccLogger;
     try {

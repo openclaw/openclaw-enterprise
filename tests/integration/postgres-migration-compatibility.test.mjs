@@ -1735,7 +1735,7 @@ async function canonicalData(db) {
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
     installation: ["github_policy_version"],
-    namespaces: ["participants_ran"],
+    namespaces: ["participants_ran", "cleanup_owner"],
   };
   const hasPresets =
     (await db.app.query("SELECT to_regclass('occ.presets') AS relation")).rows[0].relation !== null;
@@ -1878,6 +1878,7 @@ test(
       [117, "preUpstreamProxyCredentialSources"],
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
+      [120, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3482,6 +3483,7 @@ test(
       [117, "preUpstreamProxyCredentialSources"],
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
+      [120, "preNamespaceCleanupOwner"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3636,6 +3638,14 @@ test(
               [namespaceId],
             );
             assert.deepEqual(rows, [{ participants_ran: true }]);
+          }
+          if (history === "preNamespaceCleanupOwner") {
+            // Existing Namespaces have no recorded owner. Never infer one during upgrade.
+            const { rows } = await db.app.query(
+              "SELECT cleanup_owner FROM occ.namespaces WHERE id = $1",
+              [namespaceId],
+            );
+            assert.deepEqual(rows, [{ cleanup_owner: null }]);
           }
           if (prefix === 94) {
             const { rows } = await db.app.query(
@@ -6136,6 +6146,7 @@ test(
       [117, "preUpstreamProxyCredentialSources"],
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
+      [120, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6301,6 +6312,7 @@ test(
       [117, "preUpstreamProxyCredentialSources"],
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
+      [120, "preNamespaceCleanupOwner"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6968,6 +6980,7 @@ test(
       [117, "preUpstreamProxyCredentialSources"],
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
+      [120, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7000,6 +7013,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [120, "GRANT"],
                 [119, "ALTER TABLE"],
                 [118, "CREATE TRIGGER"],
                 [117, "ALTER TABLE"],

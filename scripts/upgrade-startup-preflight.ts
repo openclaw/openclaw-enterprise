@@ -1019,11 +1019,12 @@ function job(
   }
   const application = preflightContainer(applicationReference);
   const container: Container = selectFields(application, containerFields);
-  // Startup checks do not open the runtime audit transport. On first upgrade,
-  // cert-manager has yet to issue the listener and CA Secrets.
+  // Startup checks never read OpenShell credentials with the operator identity.
+  // They also skip the audit transport, whose certificates may not exist yet.
   if (container.volumeMounts) {
-    container.volumeMounts = container.volumeMounts.filter(({ name }) =>
-      component === "api" ? name !== "runtime-audit-tls" : name !== "runtime-audit-ca",
+    const auditVolume = component === "api" ? "runtime-audit-tls" : "runtime-audit-ca";
+    container.volumeMounts = container.volumeMounts.filter(
+      ({ name }) => name !== "openshell-operator" && name !== auditVolume,
     );
   }
   // The image entrypoint is node; name it so a chart command cannot change the check.

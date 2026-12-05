@@ -904,7 +904,7 @@ export function createControllerComposition(
       options.gatewayStartupSourceDelivery?.(compute, owner) !== true
     ) {
       throw new ResourceStateConflictError(
-        "The selected Compute and TokenService do not support Gateway Source delivery for this binding. If your TokenService requires an operator certificate, configure it for the API and Worker.",
+        "The selected Compute and TokenService do not support Gateway Source delivery for this binding. If your TokenService requires an operator certificate, configure it for the Worker and for any API operations that read credential values.",
       );
     }
     return { owner, compute };

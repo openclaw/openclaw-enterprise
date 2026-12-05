@@ -836,6 +836,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
         clientForNamespace: () => ({
           health: async () => {},
           getWorkspace: async () => ({
+            id: "workspace-id",
             name,
             phase: 1,
             labels: {
@@ -966,7 +967,8 @@ test("closed Installation observes only its operator-bound Namespace, including 
   policies = [workspacePolicy];
 
   account.automountServiceAccountToken = true;
-  // Sandbox validation now runs through the shared lifecycle after Compute observation.
+  // Sandbox validation runs through the shared lifecycle after Compute observation.
+  let cleanupOwner;
   const observation = await reconcileNamespaceLifecycle(
     driver,
     drivers.namespaceLifecycleBindings.map(({ owner, hooks }) => ({ id: owner.id, hooks })),
@@ -974,7 +976,13 @@ test("closed Installation observes only its operator-bound Namespace, including 
     "ready",
     new AbortController().signal,
     () => {},
+    {
+      beforeParticipants: async (owner) => {
+        cleanupOwner = owner;
+      },
+    },
   );
+  assert.ok(cleanupOwner);
   assert.equal(observation.namespaceReady, false);
   account.automountServiceAccountToken = false;
   writes.length = 0;

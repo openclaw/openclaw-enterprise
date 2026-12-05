@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+last_updated_session: authoring-run/e8779e51-d5f3-4278-839a-e7b222109ec4
 ---
 
 # Production Startup Flow
@@ -144,13 +144,11 @@ require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
 `formatStartupConfigurationFailure` and `configurationLogDetails` report
 up to 32 fields without values.
 
-For [OpenShell custody](../reference/credential-sources/openshell.md),
-[Installation validation](../../apps/controller/src/composition/installation-config.ts)
-requires Kubernetes Compute, paired Sandbox and Proxy, and a fixed authenticated HTTPS Backend.
-Helm shares the optional operator Secret between API and Worker.
-Startup and the hook require matching mount and `operatorTls` paths or neither.
-The hook never reads operator keys.
-[Activation](../../apps/controller/src/composition/token-service.ts) checks Gateway store identity.
+[OpenShell startup](../../apps/controller/src/composition/installation-config.ts)
+checks [custody requirements](../reference/credential-sources/openshell.md) and `operatorTls` paths.
+Helm mounts the optional operator key in both processes or just the Worker
+(`operatorWorkerOnly`). Hooks and [preflight](../../scripts/upgrade-startup-preflight.ts) omit it.
+[Activation](../../apps/controller/src/composition/token-service.ts) checks store identity.
 
 Helm supplies `OCC_CHART_GATEWAY_ROUTING` even when disabled.
 [`effectiveComputeSelection`](../../apps/controller/src/composition/gateway-routing.ts)
@@ -371,6 +369,7 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-04 20:02: Trace Worker-only operator access. (authoring-run/e8779e51-d5f3-4278-839a-e7b222109ec4 - 42d5f20df495736884bd18719e4b7d0e84260f28)
 - 2026-12-04 14:58: Use the same routing schema at startup and in Compute. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 

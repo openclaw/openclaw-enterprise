@@ -6,7 +6,7 @@ import {
   postgresAgentAuditState,
   validateOpenShellAuditPool,
 } from "./control-plane-audit.ts";
-import { closeResources } from "./close-resources.ts";
+import { closeDriverResources } from "./close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
@@ -147,7 +147,7 @@ export async function composeProduction(
   });
 
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(config.drivers.credentialDeliveryRegistration, database);
+    closeDriverResources(config.drivers, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
