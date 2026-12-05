@@ -140,13 +140,6 @@ export function laneDefinition(name: string) {
   return lanes.get(name) ?? emptyLane;
 }
 
-export function repositoryCredentialsFileNeedsBinary(file: string) {
-  const registered = laneDefinition("repository-credentials-container").files.find(
-    ({ path }) => path === file,
-  );
-  return registered?.requiredEnv.includes("REPOSITORY_CREDENTIALS_GH_BINARY") ?? true;
-}
-
 export function lanePrepare(name: string) {
   return laneDefinition(name).prepare;
 }
