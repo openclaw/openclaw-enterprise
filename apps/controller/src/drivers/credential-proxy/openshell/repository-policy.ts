@@ -5,6 +5,7 @@ import {
   isCanonicalRepositoryGrantList,
   injectionRequestMatch,
   bindingUsesHeader,
+  pathCovered,
   type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
@@ -20,9 +21,14 @@ import {
 import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
+  githubRepositoryReadRequests,
+  isGitHubIssueCreationRequest,
+  isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import {
   compileOpenShellCredentialPolicy,
+  openShellCredentialMethodLimits,
+  requestPaths,
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellCredentialRoute,
 } from "../../sandbox/openshell/credential-policy.ts";
@@ -101,9 +107,8 @@ export function narrowOpenShellRepositoryRoutes(
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   // A retained revision renders, reads back and withdraws with its own executables.
-  const requests = canonicalizeRepositoryRequests(
-    injection.allowedRequests.map(injectionRequestMatch),
-  );
+  const admitted = injection.allowedRequests.map(injectionRequestMatch);
+  const requests = canonicalizeRepositoryRequests(admitted);
   if (!requests) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -117,7 +122,7 @@ export function narrowOpenShellRepositoryRoutes(
   });
   const git = openShellRepositoryCredentialRequests(grants);
   const issues =
-    requests.length > git.length + publication.length &&
+    admitted.some(isGitHubIssueCreationRequest) &&
     grants.every(
       ({ access, apiLimits }) =>
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
@@ -126,7 +131,29 @@ export function narrowOpenShellRepositoryRoutes(
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         )
       : [];
-  const expected = canonicalizeRepositoryRequests([...git, ...publication, ...issues]);
+  const reads: DeploymentRequestMatch[] = [];
+  if (admitted.some(isGitHubRepositoryReadRequest)) {
+    const ids = (revision.repositoryCredentials?.bindings ?? [])
+      .map(({ grant }) => grant.repositoryId)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (
+      ids.length !== grants.length ||
+      new Set(ids).size !== ids.length ||
+      grants.some(
+        ({ apiLimits }) =>
+          limitRepositoryApi(apiLimits, "issues", true, false) === "none" ||
+          limitRepositoryApi(apiLimits, "pull_requests", true, false) === "none",
+      )
+    ) {
+      throw new Error("The admitted repository credential policy is unsupported.");
+    }
+    reads.push(
+      ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+      ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
+    );
+  }
+  const api = [...publication, ...issues, ...reads];
+  const expected = canonicalizeRepositoryRequests([...git, ...api]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
@@ -147,17 +174,26 @@ export function narrowOpenShellRepositoryRoutes(
       throw new Error("The repository credential needs a REST network rule.");
     }
     const allowed = route.rules[0]?.allow;
+    const expectedApi = api.filter(
+      ({ binary, host, requestPolicy }) =>
+        requestPolicy?.type === "http" &&
+        route.binary === binary &&
+        route.host === host &&
+        route.port === 443 &&
+        route.endpointPath === route.path &&
+        pathCovered(route.path, requestPolicy.path),
+    );
     if (
-      [...publication, ...issues].some(
-        ({ binary, host, requestPolicy }) =>
-          route.binary === binary &&
-          route.host === host &&
-          route.port === 443 &&
-          route.path === requestPolicy.path &&
-          route.endpointPath === requestPolicy.path &&
-          route.rules.length === 1 &&
-          allowed?.method === requestPolicy.method &&
-          allowed.path === requestPolicy.path,
+      expectedApi.some(({ requestPolicy }) => requestPolicy?.path === route.path) &&
+      isDeepStrictEqual(
+        route.rules,
+        expectedApi.flatMap(({ requestPolicy }) =>
+          requestPolicy?.type === "http"
+            ? requestPaths(requestPolicy.path).map((p) => ({
+                allow: { method: requestPolicy.method, path: p },
+              }))
+            : [],
+        ),
       )
     ) {
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
@@ -253,6 +289,7 @@ export function openShellRepositoryDeploymentPolicy(
           protocol: "rest",
           enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
           rules: route.rules,
+          ...openShellCredentialMethodLimits(route),
           credential_binding: { provider: route.provider },
         },
       ],

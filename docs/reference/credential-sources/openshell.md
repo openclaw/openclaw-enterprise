@@ -13,14 +13,9 @@ Keep Agent traffic separate from Gateway management RPCs and review the
 | Credential                            | Supported configuration                                                        |
 | ------------------------------------- | ------------------------------------------------------------------------------ |
 | [Static Source](#static-sources)      | A generic key, an OpenAI API key or a Codex PAT                                |
-| [Template OAuth](#oauth-accounts)     | A manual Template and a confidential Namespace Client with a controlled issuer |
+| [Template OAuth](#oauth-accounts)     | Manual or MCP Template and a public or confidential Client at a trusted issuer |
 | [Codex device login](#oauth-accounts) | Enrollment and renewal with the built-in preset                                |
 | [GitHub App](#github-app-custody)     | A Namespace Client and short-lived repository tokens that OpenShell renews     |
-
-To connect accounts with public OAuth Clients or MCP-discovered Templates,
-use OCC TokenService. OCC checks that an MCP-discovered token endpoint
-resolves only to public addresses on each token request. The Gateway resolves the
-host independently during renewal and cannot apply that check.
 
 For [Gateway startup bindings](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
 use a ready static Source and [configure operator access](#supply-the-gateway-credentials).
@@ -70,11 +65,13 @@ authenticated user as a Platform Admin for Workspace access.
 
 ### Supply the Gateway credentials
 
-Use one operator certificate for the OCC API and Worker. Keep it separate
-from the management identity. Operator access lets OCC register Namespace
-Clients and read Provider credentials, including tokens for Gateway startup,
-PAT discovery and hosted Apps. For Sandbox attachment alone, keep management
-access and omit both `operatorSecretName` and `operatorTls`.
+For public Client registration and Sandbox attachment alone, use management
+access. Omit `operatorSecretName` and `operatorTls`.
+
+Configure a separate operator certificate for confidential Clients, GitHub Apps
+or Provider reads. OCC reads Providers for Gateway startup, PAT discovery,
+hosted Apps and authenticated MCP tool listing. Listing requires operator access
+even with a public Client. Provider reads need no Workspace Secret reveal.
 
 **Review access before upgrading.** Earlier charts mounted
 `backend.openshell.operatorSecretName` only in the API. Keeping it gives the
@@ -110,7 +107,7 @@ operatorTls:
   privateKeyPath: /etc/openclaw/openshell-operator/tls.key
 ```
 
-For Namespace Clients, set `--enable-workspace-secrets true` on the Gateway.
+For confidential Clients and GitHub Apps, set `--enable-workspace-secrets true`.
 The OCE chart leaves Gateway settings unchanged.
 
 **Configured GitHub Apps can leave Secret reveal disabled.** OCC verifies
@@ -136,13 +133,15 @@ For Sandbox delivery, each approved request must use the Provider's
 Source only once because the Provider supplies one placeholder. The Sandbox
 maps it to the binding's environment at launch.
 
-For [dedicated Gateway delivery](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
-bind a ready static Source in the same Namespace. The API uses operator mTLS for
-Slack validation and directory lookup. The Worker uses it to read the credential
-for Compute. Both read the Provider without Secret reveal. Redeploy after rotation.
+For [Gateway startup](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
+or an [upstream channel proxy](../agents/network-proxy.md), select a ready static
+Source in the Agent's Namespace. The API and Worker read Providers over operator
+mTLS without Secret reveal. The API checks Slack credentials and searches the
+directory. Compute delivers startup values to the Gateway and proxy credentials
+to Envoy. Redeploy after rotation.
 
-If a Source still uses an earlier preview profile, withdraw it, delete it and
-enroll a replacement. OCC can remove those profiles but cannot use or update them.
+Withdraw, delete and replace earlier preview profiles. OCC can remove them
+but cannot use or update them.
 
 ## Direct bindings
 
@@ -152,15 +151,18 @@ delivers each rotation and renewal itself. OCC does not recheck the Agent's
 permissions then, so removing its `operate` grant does not end access.
 [Withdraw the binding](withdrawal.md) to stop it.
 
-## Namespace Clients
+<a id="namespace-clients"></a>
 
-For signing keys, see [GitHub App custody](#github-app-custody).
+## OAuth Clients
 
-Register a [confidential OAuth Client](../connection-templates.md#register-a-client)
-in a ready Namespace with a generated placement. OCC stores one Workspace Secret
-per Client. Several accounts can share it. The secret can contain up to 8,192
-UTF-8 bytes. Supply 1–16 exact, canonical HTTPS token URLs without queries, each
-at most 2,048 UTF-8 bytes. Rotation preserves the Secret identity and allowed URLs.
+[Register a public Client](../connection-templates.md#register-a-client) (`none`)
+for the Installation or one Namespace. OCC stores only the registration metadata.
+Each account gets a separate Source and Provider in its own Namespace.
+
+Register confidential Clients in a ready Namespace with a generated placement.
+Accounts can share the Client's Workspace Secret (up to 8,192 UTF-8 bytes).
+Supply 1–16 exact, canonical HTTPS token URLs without queries, each at most
+2,048 UTF-8 bytes. Rotation preserves the Secret identity and allowed URLs.
 
 Use OAuth client secrets and refresh tokens without leading or trailing whitespace.
 OpenShell 0.1.11 trims these values when it sends a renewal request.
@@ -171,22 +173,27 @@ Secret can still indicate a pending write. Never remove a replacement by name.
 
 ## OAuth accounts
 
-Use a controlled issuer that guarantees **the same account and the same granted
-scopes on every refresh**. OCC shows the original consent. The Gateway renews
-directly, so that record cannot establish which account or scopes a later token
-represents. If the issuer can change either, do not use this Driver for the account.
+Use only an issuer that guarantees **the same account and granted scopes on every
+refresh**. OCC shows the original consent. The Gateway renews directly, so OCC
+cannot confirm the account or scopes of a later token.
 
-Configure trusted TLS roots and direct outbound access from the Gateway. Remove
-HTTP, HTTPS and all-proxy settings from its environment.
+For [Template consent](../connection-templates.md#connect-an-account), select a
+manual or MCP Template and a compatible Client. The Gateway renews each account
+with the original Client and allowed token URL. MCP renewal includes the saved resource.
 
-- For [Template consent](../connection-templates.md#connect-an-account), use a
-  manual Template and a Namespace Client with `client_secret_basic` or
-  `client_secret_post`. OCC offers only Clients eligible for renewal. Each account
-  has its own Provider and grant. The Gateway uses the original allowed token URL and
-  reads the shared Client Secret when renewing.
-- Built-in Codex device login uses its own preset and needs no Template or
-  registered Client. Limit testing to controlled accounts. Use a token
-  endpoint that responds directly without redirects.
+Built-in Codex device login uses its own preset. Limit testing to controlled accounts.
+
+**Use trusted, direct HTTPS token endpoints that never redirect.** Configure
+trusted TLS roots and remove HTTP, HTTPS and all-proxy settings from the Gateway.
+On OpenShell 0.1.11, public Clients have no Workspace Secret endpoint restriction.
+Assume their renewals can follow redirects. For both Client types, the Gateway
+resolves addresses independently and cannot enforce OCC's public-address check
+for MCP. Restrict Gateway egress to trusted destinations.
+[OpenShell #6248](https://github.com/ai-openshell/openshell/issues/6248) tracks
+optional IP policy.
+
+Use OCC custody if you require redirect refusal or public addresses for MCP
+on every renewal.
 
 If deployment reports **Reconnect required**, OpenShell has stopped renewing
 the grant. Connect the account again, select the new Source for the Agent, and
@@ -219,8 +226,8 @@ If you can confirm ownership, remove the Provider first, then its profile.
 
 Clear blocking references and [delete the Source](../credential-sources.md#delete-a-source).
 If deletion stays pending, restore access to the original Gateway so cleanup can
-finish. Removing the Provider stops local renewal and preserves the shared Client
-Secret for other accounts. Revoke the upstream grant separately at the issuer.
+finish. Removing the Provider stops local renewal and preserves the Client.
+Revoke the upstream grant separately at the issuer.
 
 ## GitHub App custody
 
