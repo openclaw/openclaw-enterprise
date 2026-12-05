@@ -226,6 +226,8 @@ test("keys the schema does not have are named, kept by a Settings edit, and save
     logging: { futureKnob: 7 },
     session: { resetByChannel: { slack: { mode: "idle", futureKnob: 1 } } },
     transcripts: { autoStart: [{ providerId: "meet", futureKnob: 2 }] },
+    // Text with a line break, which a one-line text box would drop.
+    memory: { search: { queryInstruction: "prefix\nsuffix" } },
   };
   const { fixture, page, values, configurationPath, saved } = await openDraft(
     t,
@@ -252,6 +254,13 @@ test("keys the schema does not have are named, kept by a Settings edit, and save
   // A Settings edit beside an unknown key keeps it, and the save sends both.
   await viewButton(page, "Settings").click();
   const search = page.getByRole("combobox", { name: "Search settings", exact: true });
+  // Text with a line break has no text box, which would write it back on one line. The save
+  // below sends it as it was.
+  await search.fill("memory.search.queryInstruction");
+  await search.press("Enter");
+  const instruction = settingRow(page, "memory.search.queryInstruction");
+  await instruction.getByRole("button", { name: /^Edit in JSON: / }).waitFor();
+  assert.equal(await instruction.locator("input, textarea").count(), 0);
   await search.fill("log level");
   await search.press("Enter");
   await settingRow(page, "logging.level").getByRole("combobox").selectOption({ label: "error" });
@@ -554,6 +563,8 @@ test("a setting with no form control sends the reader to the JSON, and the form 
     // Text where named entries belong, and an object where a list belongs.
     session: { resetByChannel: "all" },
     diagnostics: { flags: { verbose: true } },
+    // Text where a whole section belongs.
+    talk: "keep-me",
   };
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
   await jsonEditor(page).fill(JSON.stringify(document));
@@ -581,6 +592,14 @@ test("a setting with no form control sends the reader to the JSON, and the form 
     assert.equal(await row.getByRole("button", { name: /^Add to / }).count(), 0, path);
     assert.equal(await row.locator("input").count(), 0, path);
   }
+
+  // A section that holds another shape shows it as one row. Its settings, which would replace
+  // it, are not offered.
+  await sectionSelect(page).selectOption("talk");
+  await settingRow(page, "talk")
+    .getByRole("button", { name: /^Edit in JSON: / })
+    .waitFor();
+  assert.equal(await page.locator(".configuration-settings-list .configuration-row").count(), 1);
 
   // Another change in the form keeps both values.
   await search.fill("log level");

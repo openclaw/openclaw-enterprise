@@ -76,7 +76,8 @@ Configuration on their next deployment.
    Console reads the runtime schema before it shows the form.
 2. Type part of the setting's name in **Search settings** and select a match.
    You can also choose a section in **Section**. A dot marks a section that
-   sets a value.
+   sets a value. The search finds a list or a set of named entries, not the
+   settings in its items: search for the list, then open the item.
 3. Change the value in its row. Select **?** to read the full help, the path of
    the setting, its default, and a documentation link. Select **Reset to
    default** (↺) to remove the value. The runtime then uses its default. A text
@@ -89,7 +90,7 @@ Configuration on their next deployment.
 The form does not show the `channels` and `plugins` settings; use the
 **Channels** and **Plugins** tabs or the JSON view. A setting that the form
 cannot show as a control has an **Edit in JSON** button, for example a Secret
-reference. If the document has a
+reference or text with a line break. If the document has a
 setting that the schema does not have, the form names it above the sections and
 keeps it. Select **Open JSON** to edit that setting. The form does not check a
 value against the schema: the save applies the same checks as a JSON edit. JSON
