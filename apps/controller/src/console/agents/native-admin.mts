@@ -49,9 +49,10 @@ function readAvailability(value: unknown): Availability {
 // ask someone who can (finding 3168). An unknown permission answer addresses an editor.
 function unsupportedText(reason: UnsupportedReason | undefined, canEdit: boolean) {
   if (reason === "not-enabled") {
-    return canEdit
-      ? "Browser chat is off for this Agent. To turn it on, add the browser chat settings to its draft Configuration, then deploy it."
-      : "Browser chat is off for this Agent. Ask someone who can edit its Configuration to turn on browser chat, then deploy it.";
+    const settings = canEdit
+      ? "Save the browser chat settings in its draft Configuration."
+      : "Ask someone who can edit its Configuration to turn on browser chat.";
+    return `Browser chat is off for this Agent. ${settings} If the current version uses staged managed credentials or the draft adds a staged managed model credential, an operator must stop the Agent and wait for shutdown. Then someone with deploy permission can deploy the draft.`;
   }
   return canEdit
     ? "Browser access is not supported by this Agent’s current version. Check the browser chat settings in its Configuration and its Compute support, then deploy a supported version."
