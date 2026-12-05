@@ -36,7 +36,8 @@ const configurationId = id("cfg");
 const revisionId = id("rev");
 const nativeBrowserOrigin = "https://agent-0123456789abcdef0123456789abcdef.agents.example.com";
 const secretRef = { kind: "secret", namespaceId, id: id("sec") };
-const harnessAuth = { method: "api_key", source: secretRef };
+const harnessAuth = { method: "credential_source", sourceId: id("cs") };
+const credentialSources = [{ sourceId: harnessAuth.sourceId }];
 
 export const configuration = {
   gateway: {
@@ -90,6 +91,7 @@ const agent = {
   servicePrincipalId: "principal-docs-agent",
   backendId: null,
   harnessAuth,
+  credentialSources,
   executionMode: "dedicated",
   gatewayManagedMode: true,
   desiredRuntimeState: "stopped",
@@ -130,6 +132,7 @@ const revision = {
   },
   backendId: null,
   harnessAuth,
+  credentialSources,
   createdAt: time,
 };
 const secret = { id: secretRef.id, namespaceId, name: "model-api-key", ref: secretRef };
@@ -481,7 +484,7 @@ export const requestExamples = {
     modelProviderId: modelProvider.id,
     executionMode: "dedicated",
   },
-  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth },
+  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth, credentialSources },
   provisionAgent: {
     name: agent.name,
     requestId: provisioning.requestId,

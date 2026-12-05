@@ -16372,6 +16372,18 @@
                               "required": ["executionModes"],
                               "type": "object"
                             },
+                            "dedicatedModelDelivery": {
+                              "anyOf": [
+                                { "const": "direct", "type": "string" },
+                                { "const": "interceptor", "type": "string" },
+                                { "const": "proxy", "type": "string" }
+                              ]
+                            },
+                            "development": {
+                              "const": true,
+                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
+                              "type": "boolean"
+                            },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "modelCredentialSourcePresets": {
                               "items": {
@@ -16730,6 +16742,18 @@
                               },
                               "required": ["executionModes"],
                               "type": "object"
+                            },
+                            "dedicatedModelDelivery": {
+                              "anyOf": [
+                                { "const": "direct", "type": "string" },
+                                { "const": "interceptor", "type": "string" },
+                                { "const": "proxy", "type": "string" }
+                              ]
+                            },
+                            "development": {
+                              "const": true,
+                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
+                              "type": "boolean"
                             },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "modelCredentialSourcePresets": {
@@ -18909,6 +18933,18 @@
                           "additionalProperties": false,
                           "description": "The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration.",
                           "properties": {
+                            "dedicatedModelDelivery": {
+                              "anyOf": [
+                                { "const": "direct", "type": "string" },
+                                { "const": "interceptor", "type": "string" },
+                                { "const": "proxy", "type": "string" }
+                              ]
+                            },
+                            "development": {
+                              "const": true,
+                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
+                              "type": "boolean"
+                            },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "modelCredentialSourcePresets": {
                               "items": {
@@ -19223,16 +19259,15 @@
                           "backendId": null,
                           "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                           "createdAt": "2026-10-01T12:00:00.000Z",
+                          "credentialSources": [
+                            { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                          ],
                           "desiredRuntimeState": "stopped",
                           "executionMode": "dedicated",
                           "gatewayManagedMode": true,
                           "harnessAuth": {
-                            "method": "api_key",
-                            "source": {
-                              "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                              "kind": "secret",
-                              "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                            }
+                            "method": "credential_source",
+                            "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                           },
                           "id": "agt_123e4567-e89b-42d3-a456-426614174000",
                           "name": "Documentation assistant",
@@ -19334,16 +19369,18 @@
                                       {
                                         "additionalProperties": false,
                                         "properties": {
-                                          "method": { "const": "api_key", "type": "string" },
+                                          "method": { "const": "codex_pat", "type": "string" },
                                           "source": {
                                             "additionalProperties": false,
-                                            "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                             "properties": {
                                               "id": {
-                                                "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                                "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                                 "type": "string"
                                               },
-                                              "kind": { "const": "secret", "type": "string" },
+                                              "kind": {
+                                                "const": "service_account",
+                                                "type": "string"
+                                              },
                                               "namespaceId": {
                                                 "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                                 "type": "string"
@@ -19351,54 +19388,6 @@
                                             },
                                             "required": ["kind", "namespaceId", "id"],
                                             "type": "object"
-                                          }
-                                        },
-                                        "required": ["method", "source"],
-                                        "type": "object"
-                                      },
-                                      {
-                                        "additionalProperties": false,
-                                        "properties": {
-                                          "method": { "const": "codex_pat", "type": "string" },
-                                          "source": {
-                                            "anyOf": [
-                                              {
-                                                "additionalProperties": false,
-                                                "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                                "properties": {
-                                                  "id": {
-                                                    "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                    "type": "string"
-                                                  },
-                                                  "kind": { "const": "secret", "type": "string" },
-                                                  "namespaceId": {
-                                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                    "type": "string"
-                                                  }
-                                                },
-                                                "required": ["kind", "namespaceId", "id"],
-                                                "type": "object"
-                                              },
-                                              {
-                                                "additionalProperties": false,
-                                                "properties": {
-                                                  "id": {
-                                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                    "type": "string"
-                                                  },
-                                                  "kind": {
-                                                    "const": "service_account",
-                                                    "type": "string"
-                                                  },
-                                                  "namespaceId": {
-                                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                    "type": "string"
-                                                  }
-                                                },
-                                                "required": ["kind", "namespaceId", "id"],
-                                                "type": "object"
-                                              }
-                                            ]
                                           }
                                         },
                                         "required": ["method", "source"],
@@ -19756,7 +19745,7 @@
         ]
       },
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source listed in credentialSources or selected for Harness authentication, a Plugin connection or the network proxy. Requires operate permission on each Credential Source bound by the selected Configuration.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires operate permission on each Credential Source listed in credentialSources or selected for Harness authentication, a Plugin connection or the network proxy. Requires operate permission on each Credential Source bound by the selected Configuration.",
         "operationId": "createAgent",
         "parameters": [
           {
@@ -19859,16 +19848,15 @@
                           {
                             "additionalProperties": false,
                             "properties": {
-                              "method": { "const": "api_key", "type": "string" },
+                              "method": { "const": "codex_pat", "type": "string" },
                               "source": {
                                 "additionalProperties": false,
-                                "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                 "properties": {
                                   "id": {
-                                    "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
-                                  "kind": { "const": "secret", "type": "string" },
+                                  "kind": { "const": "service_account", "type": "string" },
                                   "namespaceId": {
                                     "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -19876,51 +19864,6 @@
                                 },
                                 "required": ["kind", "namespaceId", "id"],
                                 "type": "object"
-                              }
-                            },
-                            "required": ["method", "source"],
-                            "type": "object"
-                          },
-                          {
-                            "additionalProperties": false,
-                            "properties": {
-                              "method": { "const": "codex_pat", "type": "string" },
-                              "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "service_account", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  }
-                                ]
                               }
                             },
                             "required": ["method", "source"],
@@ -20106,16 +20049,15 @@
                         "backendId": null,
                         "configurationId": "cfg_223e4567-e89b-42d3-a456-426614174000",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "desiredRuntimeState": "stopped",
                         "executionMode": "dedicated",
                         "gatewayManagedMode": true,
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "agt_223e4567-e89b-42d3-a456-426614174000",
                         "modelProviderId": "mpr_123e4567-e89b-42d3-a456-426614174000",
@@ -20213,16 +20155,15 @@
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "method": { "const": "api_key", "type": "string" },
+                                    "method": { "const": "codex_pat", "type": "string" },
                                     "source": {
                                       "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                       "properties": {
                                         "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
                                         },
-                                        "kind": { "const": "secret", "type": "string" },
+                                        "kind": { "const": "service_account", "type": "string" },
                                         "namespaceId": {
                                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
@@ -20230,54 +20171,6 @@
                                       },
                                       "required": ["kind", "namespaceId", "id"],
                                       "type": "object"
-                                    }
-                                  },
-                                  "required": ["method", "source"],
-                                  "type": "object"
-                                },
-                                {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "method": { "const": "codex_pat", "type": "string" },
-                                    "source": {
-                                      "anyOf": [
-                                        {
-                                          "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": { "const": "secret", "type": "string" },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        },
-                                        {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": {
-                                              "const": "service_account",
-                                              "type": "string"
-                                            },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        }
-                                      ]
                                     }
                                   },
                                   "required": ["method", "source"],
@@ -20551,18 +20444,6 @@
             "scope": "installation"
           },
           { "action": "read", "resourceKind": "configuration", "scope": "requested" },
-          {
-            "action": "read",
-            "condition": "associated_service_account",
-            "resourceKind": "service_account",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
-            "scope": "requested"
-          },
           {
             "action": "operate",
             "condition": "bound_credential_source",
@@ -22168,7 +22049,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision": {
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.",
         "operationId": "provisionAgent",
         "parameters": [
           {
@@ -22249,12 +22130,8 @@
                     },
                     "executionMode": "dedicated",
                     "harnessAuth": {
-                      "method": "api_key",
-                      "source": {
-                        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                        "kind": "secret",
-                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                      }
+                      "method": "credential_source",
+                      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                     },
                     "name": "Documentation assistant",
                     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -22349,16 +22226,15 @@
                           {
                             "additionalProperties": false,
                             "properties": {
-                              "method": { "const": "api_key", "type": "string" },
+                              "method": { "const": "codex_pat", "type": "string" },
                               "source": {
                                 "additionalProperties": false,
-                                "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                 "properties": {
                                   "id": {
-                                    "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
-                                  "kind": { "const": "secret", "type": "string" },
+                                  "kind": { "const": "service_account", "type": "string" },
                                   "namespaceId": {
                                     "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -22366,51 +22242,6 @@
                                 },
                                 "required": ["kind", "namespaceId", "id"],
                                 "type": "object"
-                              }
-                            },
-                            "required": ["method", "source"],
-                            "type": "object"
-                          },
-                          {
-                            "additionalProperties": false,
-                            "properties": {
-                              "method": { "const": "codex_pat", "type": "string" },
-                              "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "service_account", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  }
-                                ]
                               }
                             },
                             "required": ["method", "source"],
@@ -22432,7 +22263,7 @@
                       },
                       { "type": "null" }
                     ],
-                    "description": "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. TokenService Sources require direct Agent creation; guided provisioning returns 409."
+                    "description": "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. OCC checks that the selected deployment supports the Source."
                   },
                   "initialWorkspaceFiles": {
                     "additionalProperties": false,
@@ -22811,18 +22642,6 @@
           { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
           { "action": "administer", "resourceKind": "installation", "scope": "requested" },
           {
-            "action": "read",
-            "condition": "associated_service_account",
-            "resourceKind": "service_account",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
-            "scope": "requested"
-          },
-          {
             "action": "operate",
             "condition": "bound_credential_source",
             "resourceKind": "credential_source",
@@ -22833,7 +22652,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}": {
       "get": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "getAgentProvisioning",
         "parameters": [
           {
@@ -23112,12 +22931,6 @@
           },
           {
             "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
             "condition": "bound_credential_source",
             "resourceKind": "credential_source",
             "scope": "requested"
@@ -23127,7 +22940,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}/retry": {
       "post": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "retryAgentProvisioning",
         "parameters": [
           {
@@ -23402,12 +23215,6 @@
             "action": "read",
             "condition": "associated_service_account",
             "resourceKind": "service_account",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
             "scope": "requested"
           },
           {
@@ -23738,7 +23545,7 @@
     },
     "/namespaces/{namespaceId}/agents/validate": {
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each Credential Source submitted for a Plugin connection or network proxy.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each Credential Source submitted for Harness authentication, a Plugin connection or network proxy.",
         "operationId": "validateAgentCreate",
         "parameters": [
           {
@@ -23819,12 +23626,8 @@
                     },
                     "executionMode": "dedicated",
                     "harnessAuth": {
-                      "method": "api_key",
-                      "source": {
-                        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                        "kind": "secret",
-                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                      }
+                      "method": "credential_source",
+                      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                     },
                     "name": "Documentation assistant"
                   }
@@ -23908,16 +23711,15 @@
                           {
                             "additionalProperties": false,
                             "properties": {
-                              "method": { "const": "api_key", "type": "string" },
+                              "method": { "const": "codex_pat", "type": "string" },
                               "source": {
                                 "additionalProperties": false,
-                                "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                 "properties": {
                                   "id": {
-                                    "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
-                                  "kind": { "const": "secret", "type": "string" },
+                                  "kind": { "const": "service_account", "type": "string" },
                                   "namespaceId": {
                                     "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -23925,51 +23727,6 @@
                                 },
                                 "required": ["kind", "namespaceId", "id"],
                                 "type": "object"
-                              }
-                            },
-                            "required": ["method", "source"],
-                            "type": "object"
-                          },
-                          {
-                            "additionalProperties": false,
-                            "properties": {
-                              "method": { "const": "codex_pat", "type": "string" },
-                              "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "service_account", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  }
-                                ]
                               }
                             },
                             "required": ["method", "source"],
@@ -24004,7 +23761,7 @@
                       },
                       { "type": "null" }
                     ],
-                    "description": "The Harness authentication Agent create will name, so Agent save's check of it against the execution mode and Compute settings runs here too. For a Secret the caller saves next, send only its `method`. The Secret and credential source are not read; omitted or null skips this check."
+                    "description": "Send the selected binding or just its planned login method before creating a Credential Source. Omit it or send null to skip the authentication check."
                   },
                   "initialWorkspaceFiles": {
                     "additionalProperties": false,
@@ -24225,16 +23982,15 @@
                         "backendId": null,
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "desiredRuntimeState": "stopped",
                         "executionMode": "dedicated",
                         "gatewayManagedMode": true,
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "name": "Documentation assistant",
@@ -24331,16 +24087,15 @@
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "method": { "const": "api_key", "type": "string" },
+                                    "method": { "const": "codex_pat", "type": "string" },
                                     "source": {
                                       "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                       "properties": {
                                         "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
                                         },
-                                        "kind": { "const": "secret", "type": "string" },
+                                        "kind": { "const": "service_account", "type": "string" },
                                         "namespaceId": {
                                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
@@ -24348,54 +24103,6 @@
                                       },
                                       "required": ["kind", "namespaceId", "id"],
                                       "type": "object"
-                                    }
-                                  },
-                                  "required": ["method", "source"],
-                                  "type": "object"
-                                },
-                                {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "method": { "const": "codex_pat", "type": "string" },
-                                    "source": {
-                                      "anyOf": [
-                                        {
-                                          "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": { "const": "secret", "type": "string" },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        },
-                                        {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": {
-                                              "const": "service_account",
-                                              "type": "string"
-                                            },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        }
-                                      ]
                                     }
                                   },
                                   "required": ["method", "source"],
@@ -24685,16 +24392,15 @@
                         "backendId": null,
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "desiredRuntimeState": "stopped",
                         "executionMode": "dedicated",
                         "gatewayManagedMode": true,
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "name": "Documentation assistant",
@@ -24793,16 +24499,18 @@
                                     {
                                       "additionalProperties": false,
                                       "properties": {
-                                        "method": { "const": "api_key", "type": "string" },
+                                        "method": { "const": "codex_pat", "type": "string" },
                                         "source": {
                                           "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                           "properties": {
                                             "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                               "type": "string"
                                             },
-                                            "kind": { "const": "secret", "type": "string" },
+                                            "kind": {
+                                              "const": "service_account",
+                                              "type": "string"
+                                            },
                                             "namespaceId": {
                                               "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                               "type": "string"
@@ -24810,54 +24518,6 @@
                                           },
                                           "required": ["kind", "namespaceId", "id"],
                                           "type": "object"
-                                        }
-                                      },
-                                      "required": ["method", "source"],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "method": { "const": "codex_pat", "type": "string" },
-                                        "source": {
-                                          "anyOf": [
-                                            {
-                                              "additionalProperties": false,
-                                              "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                              "properties": {
-                                                "id": {
-                                                  "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                  "type": "string"
-                                                },
-                                                "kind": { "const": "secret", "type": "string" },
-                                                "namespaceId": {
-                                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                  "type": "string"
-                                                }
-                                              },
-                                              "required": ["kind", "namespaceId", "id"],
-                                              "type": "object"
-                                            },
-                                            {
-                                              "additionalProperties": false,
-                                              "properties": {
-                                                "id": {
-                                                  "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                  "type": "string"
-                                                },
-                                                "kind": {
-                                                  "const": "service_account",
-                                                  "type": "string"
-                                                },
-                                                "namespaceId": {
-                                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                                  "type": "string"
-                                                }
-                                              },
-                                              "required": ["kind", "namespaceId", "id"],
-                                              "type": "object"
-                                            }
-                                          ]
                                         }
                                       },
                                       "required": ["method", "source"],
@@ -25212,7 +24872,7 @@
         ]
       },
       "patch": {
-        "description": "Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the current and requested Harness Secrets, if any. Requires operate permission on each Credential Source in the selected Configuration. OCC also checks operate on current and requested Sources in credentialSources, Harness authentication and the network proxy. Submitting Plugin selections checks current and submitted Plugin Sources. Submitting credentialSources also checks selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.",
+        "description": "Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on a ServiceAccount still named by a saved binding when present. Requires operate permission on each Credential Source in the selected Configuration. OCC also checks operate on current and requested Sources in credentialSources, Harness authentication and the network proxy. Submitting Plugin selections checks current and submitted Plugin Sources. Submitting credentialSources also checks selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.",
         "operationId": "updateAgent",
         "parameters": [
           {
@@ -25254,14 +24914,13 @@
                   "summary": "Example request",
                   "value": {
                     "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
+                    "credentialSources": [
+                      { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                    ],
                     "executionMode": "dedicated",
                     "harnessAuth": {
-                      "method": "api_key",
-                      "source": {
-                        "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                        "kind": "secret",
-                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                      }
+                      "method": "credential_source",
+                      "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                     }
                   }
                 }
@@ -25337,16 +24996,15 @@
                           {
                             "additionalProperties": false,
                             "properties": {
-                              "method": { "const": "api_key", "type": "string" },
+                              "method": { "const": "codex_pat", "type": "string" },
                               "source": {
                                 "additionalProperties": false,
-                                "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                 "properties": {
                                   "id": {
-                                    "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
                                   },
-                                  "kind": { "const": "secret", "type": "string" },
+                                  "kind": { "const": "service_account", "type": "string" },
                                   "namespaceId": {
                                     "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -25354,51 +25012,6 @@
                                 },
                                 "required": ["kind", "namespaceId", "id"],
                                 "type": "object"
-                              }
-                            },
-                            "required": ["method", "source"],
-                            "type": "object"
-                          },
-                          {
-                            "additionalProperties": false,
-                            "properties": {
-                              "method": { "const": "codex_pat", "type": "string" },
-                              "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  },
-                                  {
-                                    "additionalProperties": false,
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "service_account", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
-                                  }
-                                ]
                               }
                             },
                             "required": ["method", "source"],
@@ -25591,16 +25204,15 @@
                         "backendId": null,
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "desiredRuntimeState": "stopped",
                         "executionMode": "dedicated",
                         "gatewayManagedMode": true,
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "name": "Documentation assistant",
@@ -25697,16 +25309,15 @@
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "method": { "const": "api_key", "type": "string" },
+                                    "method": { "const": "codex_pat", "type": "string" },
                                     "source": {
                                       "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                       "properties": {
                                         "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
                                         },
-                                        "kind": { "const": "secret", "type": "string" },
+                                        "kind": { "const": "service_account", "type": "string" },
                                         "namespaceId": {
                                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
@@ -25714,54 +25325,6 @@
                                       },
                                       "required": ["kind", "namespaceId", "id"],
                                       "type": "object"
-                                    }
-                                  },
-                                  "required": ["method", "source"],
-                                  "type": "object"
-                                },
-                                {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "method": { "const": "codex_pat", "type": "string" },
-                                    "source": {
-                                      "anyOf": [
-                                        {
-                                          "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": { "const": "secret", "type": "string" },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        },
-                                        {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": {
-                                              "const": "service_account",
-                                              "type": "string"
-                                            },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        }
-                                      ]
                                     }
                                   },
                                   "required": ["method", "source"],
@@ -26039,12 +25602,6 @@
             "action": "read",
             "condition": "associated_service_account",
             "resourceKind": "service_account",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
             "scope": "requested"
           },
           {
@@ -30209,7 +29766,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/deploy": {
       "post": {
-        "description": "Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.",
+        "description": "Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.",
         "operationId": "deployAgent",
         "parameters": [
           {
@@ -30335,6 +29892,9 @@
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "configurationKind": "agent",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "gatewayManagedMode": true,
                         "harness": {
                           "configuration": {
@@ -30350,12 +29910,8 @@
                           "version": "1"
                         },
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "rev_123e4567-e89b-42d3-a456-426614174000",
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -30484,16 +30040,15 @@
                             {
                               "additionalProperties": false,
                               "properties": {
-                                "method": { "const": "api_key", "type": "string" },
+                                "method": { "const": "codex_pat", "type": "string" },
                                 "source": {
                                   "additionalProperties": false,
-                                  "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                   "properties": {
                                     "id": {
-                                      "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                      "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                       "type": "string"
                                     },
-                                    "kind": { "const": "secret", "type": "string" },
+                                    "kind": { "const": "service_account", "type": "string" },
                                     "namespaceId": {
                                       "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                       "type": "string"
@@ -30501,51 +30056,6 @@
                                   },
                                   "required": ["kind", "namespaceId", "id"],
                                   "type": "object"
-                                }
-                              },
-                              "required": ["method", "source"],
-                              "type": "object"
-                            },
-                            {
-                              "additionalProperties": false,
-                              "properties": {
-                                "method": { "const": "codex_pat", "type": "string" },
-                                "source": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                      "properties": {
-                                        "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                          "type": "string"
-                                        },
-                                        "kind": { "const": "secret", "type": "string" },
-                                        "namespaceId": {
-                                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": ["kind", "namespaceId", "id"],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "additionalProperties": false,
-                                      "properties": {
-                                        "id": {
-                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                          "type": "string"
-                                        },
-                                        "kind": { "const": "service_account", "type": "string" },
-                                        "namespaceId": {
-                                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": ["kind", "namespaceId", "id"],
-                                      "type": "object"
-                                    }
-                                  ]
                                 }
                               },
                               "required": ["method", "source"],
@@ -30853,18 +30363,6 @@
             "scope": "requested"
           },
           {
-            "action": "read",
-            "condition": "associated_service_account",
-            "resourceKind": "service_account",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
-            "scope": "requested"
-          },
-          {
             "action": "operate",
             "condition": "bound_credential_source",
             "resourceKind": "credential_source",
@@ -30905,7 +30403,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/deploy-first": {
       "post": {
-        "description": "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.",
+        "description": "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source.",
         "operationId": "deployAgentFirst",
         "parameters": [
           {
@@ -31168,20 +30666,6 @@
             "condition": "missing_runtime_credentials",
             "phase": "fresh_admission",
             "resourceKind": "agent",
-            "scope": "requested"
-          },
-          {
-            "action": "read",
-            "condition": "associated_service_account",
-            "phase": "fresh_admission",
-            "resourceKind": "service_account",
-            "scope": "requested"
-          },
-          {
-            "action": "operate",
-            "condition": "bound_secret",
-            "phase": "fresh_admission",
-            "resourceKind": "secret",
             "scope": "requested"
           },
           {
@@ -35378,7 +34862,7 @@
                           "type": "boolean"
                         },
                         "agentSourcesOperate": {
-                          "description": "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
+                          "description": "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
                           "type": "boolean"
                         },
                         "configurationRead": {
@@ -35406,6 +34890,62 @@
                         "deploy": {
                           "description": "Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
                           "type": "boolean"
+                        },
+                        "modelDelivery": {
+                          "description": "Current placement hints for an Agent editor. Each Source operation and deployment still requires authorization.",
+                          "properties": {
+                            "dedicatedModelDelivery": {
+                              "anyOf": [
+                                { "const": "direct", "type": "string" },
+                                { "const": "interceptor", "type": "string" },
+                                { "const": "proxy", "type": "string" }
+                              ]
+                            },
+                            "development": {
+                              "const": true,
+                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
+                              "type": "boolean"
+                            },
+                            "deviceAuthorization": { "const": true, "type": "boolean" },
+                            "openclaw": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "embeddedModelSources": {
+                                  "const": true,
+                                  "description": "The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw.",
+                                  "type": "boolean"
+                                },
+                                "executionModes": {
+                                  "description": "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
+                                  "items": {
+                                    "anyOf": [
+                                      { "const": "embedded", "type": "string" },
+                                      { "const": "dedicated", "type": "string" }
+                                    ]
+                                  },
+                                  "maxItems": 2,
+                                  "type": "array",
+                                  "uniqueItems": true
+                                },
+                                "sandboxDriverUnavailable": {
+                                  "const": true,
+                                  "description": "Present while the selected Sandbox Driver is unavailable. executionModes is then empty until it returns, and Agent save and deploy answer 503 DEPENDENCY_UNAVAILABLE.",
+                                  "type": "boolean"
+                                },
+                                "settingRefusals": {
+                                  "additionalProperties": false,
+                                  "description": "Present when the selected Sandbox Driver can provision a mode missing from executionModes but its settings refuse it. Each value is the message Agent save and deploy return for that mode, naming the setting an operator changes. Absent for other reasons a mode is missing.",
+                                  "properties": {
+                                    "dedicated": { "minLength": 1, "type": "string" }
+                                  },
+                                  "type": "object"
+                                }
+                              },
+                              "required": ["executionModes"],
+                              "type": "object"
+                            }
+                          },
+                          "type": "object"
                         },
                         "operate": {
                           "description": "Whether the selected IAM Driver allows Agent operate (used for Stop) now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
@@ -35579,12 +35119,12 @@
                       "additionalProperties": false,
                       "properties": {
                         "operateDenied": {
-                          "description": "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret.",
+                          "description": "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Other callers receive an empty list.",
                           "items": { "minLength": 1, "type": "string" },
                           "type": "array"
                         },
                         "unreadableOperateDenied": {
-                          "description": "Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count.",
+                          "description": "Always zero. Models now use Credential Sources.",
                           "minimum": 0,
                           "type": "integer"
                         }
@@ -37960,6 +37500,9 @@
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "configurationKind": "agent",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "gatewayManagedMode": true,
                         "harness": {
                           "configuration": {
@@ -37975,12 +37518,8 @@
                           "version": "1"
                         },
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "rev_123e4567-e89b-42d3-a456-426614174000",
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
@@ -38113,16 +37652,15 @@
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "method": { "const": "api_key", "type": "string" },
+                                    "method": { "const": "codex_pat", "type": "string" },
                                     "source": {
                                       "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                       "properties": {
                                         "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
                                         },
-                                        "kind": { "const": "secret", "type": "string" },
+                                        "kind": { "const": "service_account", "type": "string" },
                                         "namespaceId": {
                                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
@@ -38130,54 +37668,6 @@
                                       },
                                       "required": ["kind", "namespaceId", "id"],
                                       "type": "object"
-                                    }
-                                  },
-                                  "required": ["method", "source"],
-                                  "type": "object"
-                                },
-                                {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "method": { "const": "codex_pat", "type": "string" },
-                                    "source": {
-                                      "anyOf": [
-                                        {
-                                          "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": { "const": "secret", "type": "string" },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        },
-                                        {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": {
-                                              "const": "service_account",
-                                              "type": "string"
-                                            },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        }
-                                      ]
                                     }
                                   },
                                   "required": ["method", "source"],
@@ -40995,16 +40485,15 @@
                         "backendId": null,
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "desiredRuntimeState": "stopped",
                         "executionMode": "dedicated",
                         "gatewayManagedMode": true,
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "name": "Documentation assistant",
@@ -41101,16 +40590,15 @@
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "method": { "const": "api_key", "type": "string" },
+                                    "method": { "const": "codex_pat", "type": "string" },
                                     "source": {
                                       "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                       "properties": {
                                         "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
                                         },
-                                        "kind": { "const": "secret", "type": "string" },
+                                        "kind": { "const": "service_account", "type": "string" },
                                         "namespaceId": {
                                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
@@ -41118,54 +40606,6 @@
                                       },
                                       "required": ["kind", "namespaceId", "id"],
                                       "type": "object"
-                                    }
-                                  },
-                                  "required": ["method", "source"],
-                                  "type": "object"
-                                },
-                                {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "method": { "const": "codex_pat", "type": "string" },
-                                    "source": {
-                                      "anyOf": [
-                                        {
-                                          "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": { "const": "secret", "type": "string" },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        },
-                                        {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": {
-                                              "const": "service_account",
-                                              "type": "string"
-                                            },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        }
-                                      ]
                                     }
                                   },
                                   "required": ["method", "source"],
@@ -41757,16 +41197,15 @@
                         "backendId": null,
                         "configurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                         "createdAt": "2026-10-01T12:00:00.000Z",
+                        "credentialSources": [
+                          { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
+                        ],
                         "desiredRuntimeState": "stopped",
                         "executionMode": "dedicated",
                         "gatewayManagedMode": true,
                         "harnessAuth": {
-                          "method": "api_key",
-                          "source": {
-                            "id": "sec_123e4567-e89b-42d3-a456-426614174000",
-                            "kind": "secret",
-                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                          }
+                          "method": "credential_source",
+                          "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
                         },
                         "id": "agt_123e4567-e89b-42d3-a456-426614174000",
                         "name": "Documentation assistant",
@@ -41863,16 +41302,15 @@
                                 {
                                   "additionalProperties": false,
                                   "properties": {
-                                    "method": { "const": "api_key", "type": "string" },
+                                    "method": { "const": "codex_pat", "type": "string" },
                                     "source": {
                                       "additionalProperties": false,
-                                      "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
                                       "properties": {
                                         "id": {
-                                          "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
                                         },
-                                        "kind": { "const": "secret", "type": "string" },
+                                        "kind": { "const": "service_account", "type": "string" },
                                         "namespaceId": {
                                           "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                           "type": "string"
@@ -41880,54 +41318,6 @@
                                       },
                                       "required": ["kind", "namespaceId", "id"],
                                       "type": "object"
-                                    }
-                                  },
-                                  "required": ["method", "source"],
-                                  "type": "object"
-                                },
-                                {
-                                  "additionalProperties": false,
-                                  "properties": {
-                                    "method": { "const": "codex_pat", "type": "string" },
-                                    "source": {
-                                      "anyOf": [
-                                        {
-                                          "additionalProperties": false,
-                                          "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": { "const": "secret", "type": "string" },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        },
-                                        {
-                                          "additionalProperties": false,
-                                          "properties": {
-                                            "id": {
-                                              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            },
-                                            "kind": {
-                                              "const": "service_account",
-                                              "type": "string"
-                                            },
-                                            "namespaceId": {
-                                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                              "type": "string"
-                                            }
-                                          },
-                                          "required": ["kind", "namespaceId", "id"],
-                                          "type": "object"
-                                        }
-                                      ]
                                     }
                                   },
                                   "required": ["method", "source"],
@@ -48894,7 +48284,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "operateDenied": {
-                          "description": "Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice.",
+                          "description": "Readable Namespace Secrets the caller cannot operate, sorted by ID. Only callers with Agent create permission receive this advice.",
                           "items": { "minLength": 1, "type": "string" },
                           "type": "array"
                         }
@@ -49842,15 +49232,14 @@
                                 { "type": "number" },
                                 { "type": "boolean" }
                               ],
-                              "description": "A value of the declared type. Password variables take no default."
+                              "description": "A value of the declared type."
                             },
                             "description": { "type": "string" },
                             "type": {
                               "anyOf": [
                                 { "const": "string", "type": "string" },
                                 { "const": "number", "type": "string" },
-                                { "const": "boolean", "type": "string" },
-                                { "const": "password", "type": "string" }
+                                { "const": "boolean", "type": "string" }
                               ]
                             }
                           },
@@ -50040,15 +49429,14 @@
                                       { "type": "number" },
                                       { "type": "boolean" }
                                     ],
-                                    "description": "A value of the declared type. Password variables take no default."
+                                    "description": "A value of the declared type."
                                   },
                                   "description": { "type": "string" },
                                   "type": {
                                     "anyOf": [
                                       { "const": "string", "type": "string" },
                                       { "const": "number", "type": "string" },
-                                      { "const": "boolean", "type": "string" },
-                                      { "const": "password", "type": "string" }
+                                      { "const": "boolean", "type": "string" }
                                     ]
                                   }
                                 },
@@ -50491,15 +49879,14 @@
                                       { "type": "number" },
                                       { "type": "boolean" }
                                     ],
-                                    "description": "A value of the declared type. Password variables take no default."
+                                    "description": "A value of the declared type."
                                   },
                                   "description": { "type": "string" },
                                   "type": {
                                     "anyOf": [
                                       { "const": "string", "type": "string" },
                                       { "const": "number", "type": "string" },
-                                      { "const": "boolean", "type": "string" },
-                                      { "const": "password", "type": "string" }
+                                      { "const": "boolean", "type": "string" }
                                     ]
                                   }
                                 },
@@ -50780,15 +50167,14 @@
                                 { "type": "number" },
                                 { "type": "boolean" }
                               ],
-                              "description": "A value of the declared type. Password variables take no default."
+                              "description": "A value of the declared type."
                             },
                             "description": { "type": "string" },
                             "type": {
                               "anyOf": [
                                 { "const": "string", "type": "string" },
                                 { "const": "number", "type": "string" },
-                                { "const": "boolean", "type": "string" },
-                                { "const": "password", "type": "string" }
+                                { "const": "boolean", "type": "string" }
                               ]
                             }
                           },
@@ -50977,15 +50363,14 @@
                                       { "type": "number" },
                                       { "type": "boolean" }
                                     ],
-                                    "description": "A value of the declared type. Password variables take no default."
+                                    "description": "A value of the declared type."
                                   },
                                   "description": { "type": "string" },
                                   "type": {
                                     "anyOf": [
                                       { "const": "string", "type": "string" },
                                       { "const": "number", "type": "string" },
-                                      { "const": "boolean", "type": "string" },
-                                      { "const": "password", "type": "string" }
+                                      { "const": "boolean", "type": "string" }
                                     ]
                                   }
                                 },
