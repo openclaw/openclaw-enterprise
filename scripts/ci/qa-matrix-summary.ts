@@ -152,7 +152,7 @@ const stages = new Map([
   ["authorized Agent reads and linked deployment audit records", "audit"],
   ["console Secret lifecycle, Agent references and Namespace deletion blockers", "Console Secrets"],
   ["real model nonce, unauthenticated denial and exact identity", "model turn"],
-  ["embedded configured-provider Secret and real model turn", "configured provider"],
+  ["embedded configured-provider Source and real model turn", "configured provider"],
   ["trusted native UI and live WebSocket model response", "native UI"],
   ["Source authorization, native Gateway delivery and revision cleanup", "Gateway delivery"],
   ["ordinary Agent cleanup", "Agent cleanup"],

@@ -28,7 +28,7 @@ export const previewChannelProxyCredential: StaticSource = {
   config: {},
 };
 const templateSourceId = "cs_00000000-0000-4000-8000-000000000022";
-const previewTemplateSource: StaticSource = {
+export const previewTemplateSource: StaticSource = {
   ...source(templateSourceId, "Reporting credential"),
   config: {},
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
@@ -507,6 +507,23 @@ export const credentialSourceScenarios = {
     actions: [{ selector: "#harness-auth-existing-source", value: replacementId }],
     description:
       "Choose another ready Source and save authentication. The simulated Agent PATCH replaces the Harness Source Reference without enrolling another Source. An active Agent must complete Stop before deployment of the replacement.",
+  },
+  credentialsReplaceEmbeddedSource: {
+    group: "Components/Credentials",
+    name: "Replace an Embedded OpenClaw Credential Source",
+    path: `/console/agents/agt_00000000-0000-4000-8000-000000000001?namespace=${namespaceId}&revision=draft&tab=credentials`,
+    harnessId: "openclaw",
+    agentExecutionMode: "embedded",
+    openclawExecutionModes: ["embedded"],
+    embeddedModelSources: true,
+    auth: "api-source",
+    initialCredentialSources: [previewTemplateSource],
+    actions: [{ selector: "#harness-auth-existing-source", value: previewTemplateSource.id }],
+    description:
+      "Select a ready static Template Source for an Embedded OpenClaw draft. The notice explains that Embedded is a testing mode, the Gateway and its tools can use the key directly, and Source updates require a managed redeploy. Saving simulates the Agent PATCH; it does not deploy the Agent.",
+    steps: [
+      "Select Save authentication source. Confirm the draft shows the selected Source and its previous Source is no longer selected.",
+    ],
   },
   credentialsFirstManagedSource: {
     group: "Components/Credentials",

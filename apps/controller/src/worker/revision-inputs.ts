@@ -1,6 +1,7 @@
 import {
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
+  embeddedModelSourceAuth,
   isNativeStagedRepositoryRevision,
   isSecretHarnessAuth,
   importedPluginDigest,
@@ -175,9 +176,12 @@ export async function resolveRevisionHarnessAuth(
     harnessAuth = { ...auth, backendRef: secret.backendRef };
   } else if (revision.harnessAuth.method === "credential_source") {
     const auth = revision.harnessAuth;
+    const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
     if (
       auth.tokenServiceInstanceId === undefined ||
-      !revision.credentialDeployment ||
+      (embeddedModel
+        ? auth.sourceType !== "static" || revision.credentialDeployment !== undefined
+        : revision.credentialDeployment === undefined) ||
       currentTokenServiceInstanceId() !== auth.tokenServiceInstanceId
     ) {
       return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");

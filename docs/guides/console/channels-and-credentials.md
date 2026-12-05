@@ -69,10 +69,12 @@ the console. Use the operator workflow for those Agents.
 | **None**                         | No binding; deployment remains blocked.                                                                           |
 | **API key**                      | Select a Namespace Secret containing the API key, or create one through the picker.                               |
 | **Service Accounts**             | Select a Namespace Secret containing a service account token; available for the Codex Harness.                    |
-| **Credential Source**            | Select a compatible, readable, ready model Source for Dedicated execution. Built-in ChatGPT OAuth requires Codex. |
+| **Credential Source**            | Select a compatible ready Source; Embedded OpenClaw requires supported static Source delivery.                    |
 | **ChatGPT OAuth (Experimental)** | Codex Harness only: sign in through a device code; see [credential lifecycle](../deploy/credential-lifecycle.md). |
 | **Operator-managed credentials** | Credentials configured on the runtime host; OCC does not validate them.                                           |
 | **ChatGPT service account**      | Select an already issued account in this Namespace. This selector does not create an account.                     |
+
+For Embedded OpenClaw, use a ready static Credential Source in the Agent Namespace. This option appears only when the Installation reports support for direct model Source delivery. Source `read` permits discovery; saving the binding requires exact Source `operate`. Embedded is a testing mode: the Gateway and its tools can read the usable model key, and Connection Template routes do not restrict its use. A credential update requires a managed redeployment. Renewable Sources are unavailable in this mode.
 
 In any Secret picker, typing a Secret's exact name selects it when you press
 Enter or leave the field, as choosing its suggestion does; other text restores

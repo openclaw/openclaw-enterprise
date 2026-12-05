@@ -637,9 +637,9 @@ test(
                         },
                       );
                       await step(
-                        "embedded configured-provider Secret and real model turn",
+                        "embedded configured-provider Source and real model turn",
                         async () => {
-                          // Keep the admitted model and Secret, changing only the logical provider.
+                          // Keep the admitted model and Source, changing only the logical provider.
                           const values = structuredClone(agent.configuration.values);
                           const selected = values.agents.defaults.model;
                           const primary =

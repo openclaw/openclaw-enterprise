@@ -405,6 +405,7 @@ export interface InstallationCapabilities {
    */
   readonly openclaw?: {
     readonly executionModes: readonly HarnessExecutionMode[];
+    readonly embeddedModelSources?: true;
     readonly settingRefusals?: { readonly dedicated?: string };
     readonly sandboxDriverUnavailable?: true;
   };
@@ -1996,6 +1997,7 @@ export * from "./api/resources.ts";
 export * from "./api/routes.ts";
 
 export {
+  embeddedModelSourceAuth,
   normalizeHarnessAuthBinding,
   harnessAuthBindingFromSnapshot,
   isSecretHarnessAuth,

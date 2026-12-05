@@ -30,7 +30,11 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { createFixtureFetch } from "../preview-rules.mts";
 import type { servePluginDiscovery } from "../plugin-discovery-fixture.mts";
-import { previewChannelProxyCredential, previewModelSources } from "./credential-sources.mts";
+import {
+  previewChannelProxyCredential,
+  previewModelSources,
+  previewTemplateSource,
+} from "./credential-sources.mts";
 
 type RepositoryOption = RepositoryOptionListResponse["data"][number];
 
@@ -50,15 +54,20 @@ type CreateAgentScenario = {
   namespaceStatus?: NamespaceStatus;
   namespaceRechecks?: readonly (NamespaceStatus | "missing" | number)[];
   nativeWorkerSupport?: false | "custom-image";
-  openclawExecutionModes?: readonly "dedicated"[];
+  openclawExecutionModes?: NonNullable<InstallationCapabilities["openclaw"]>["executionModes"];
+  embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
   pluginDiscoveryCredential?: "none";
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: PluginFieldsOptions["capabilities"];
   oauthCatalog?: string;
-  // Deliberately unsupported input for the Preset validation scenario.
-  presetAgent?: { executionMode: "turbo" };
+  presetAgent?:
+    | { executionMode: "turbo" }
+    | {
+        executionMode: "embedded";
+        harnessAuth: { method: "credential_source"; sourceId: string };
+      };
   presetAuth?: "codex_pat";
   presetVariables?: Readonly<Record<string, PresetVariable>>;
   presetWorkspaceFiles?: Readonly<Record<string, string>>;
@@ -1680,7 +1689,30 @@ export const createAgentProvisioningScenarios = {
       { selector: ".launch-runtime summary", click: true },
     ],
     description:
-      "Selecting OpenClaw defaults to Embedded, keeping OpenClaw and its model credential together in the Gateway. The model credential field explains that Credential Sources require Dedicated execution. Unsupported channel editing remains disabled.",
+      "Selecting OpenClaw defaults to Embedded. This simulated Installation has not reported Embedded model Source delivery, so the form explains that the capability is unavailable. Unsupported channel editing remains disabled.",
+  },
+  createEmbeddedCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Embedded OpenClaw with a Credential Source",
+    path: create,
+    openclawExecutionModes: ["embedded"],
+    embeddedModelSources: true,
+    initialCredentialSources: [
+      { ...previewTemplateSource, name: "Model key with a Connection Template" },
+    ],
+    actions: [
+      ...form,
+      { selector: "#agent-name", value: "Embedded assistant" },
+      { selector: "#agent-model", value: "gpt-5.6-sol" },
+      { selector: "#agent-harness", value: "openclaw" },
+    ],
+    description:
+      "A qualified Installation lets Embedded OpenClaw reuse a ready static Source or save a new API key as a Source when creating the Agent draft.",
+    steps: [
+      "Select Model key with a Connection Template. Check the notice that Embedded is a testing mode and that the Gateway and its tools can read and use the key directly.",
+      "Select Add new credential and enter a dummy API key. Confirm that the field masks the value.",
+      "Create the Agent and open its Credentials tab to see the saved Source reference. Updating the Source requires a managed redeploy. This story simulates the save and does not deploy the Agent.",
+    ],
   },
   createOpenclawWithoutNativeWorkers: {
     group: "Pages/Create Agent",
@@ -2891,6 +2923,26 @@ export const createAgentProvisioningScenarios = {
     ],
     description:
       "The saved API-key credential fixes the provider. Models and compatible harnesses remain editable; JSON cannot redirect the credential to another provider.",
+  },
+  createEmbeddedBoundCredentialPreset: {
+    group: "Pages/Create Agent",
+    name: "Embedded Preset with a saved Credential Source",
+    path: create,
+    openclawExecutionModes: ["embedded"],
+    embeddedModelSources: true,
+    initialCredentialSources: [previewTemplateSource],
+    presetAgent: {
+      executionMode: "embedded",
+      harnessAuth: { method: "credential_source", sourceId: previewTemplateSource.id },
+    },
+    actions: [
+      { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
+      { selector: "#preset-variable-name", value: "Preset credential demo" },
+      { selector: "#preset-variable-model", value: "openai/gpt-5.1" },
+      click("Use Preset"),
+    ],
+    description:
+      "The simulated Preset fixes a static model Source. The form still explains that Embedded is a testing mode, the Gateway and its tools can use the key directly, and Source updates require a managed redeploy.",
   },
   createAnthropic: {
     group: "Pages/Create Agent",

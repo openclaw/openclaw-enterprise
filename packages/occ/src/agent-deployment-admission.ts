@@ -12,6 +12,7 @@ import {
   ANY_EXECUTABLE,
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
+  embeddedModelSourceAuth,
   injectionRequestMatch,
   validateInjectionRules,
   inferenceKeyDestination,
@@ -110,7 +111,6 @@ import type { createProvisioningWorker } from "./agent-provisioning-worker.ts";
 import {
   exactConfiguration,
   storedSecretBindings,
-  requireDedicatedGatewaySources,
   type createConfigurationOperations,
 } from "./configuration-operations.ts";
 import { credentialSourceRef, isManagedTokenServiceSource } from "./credential-source-metadata.ts";
@@ -1026,7 +1026,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     metadataBindings: Configuration["secretBindings"],
   ) {
     const secretBindings = storedSecretBindings(metadataBindings);
-    requireDedicatedGatewaySources(secretBindings, agent.executionMode);
     const bound = await dependencies.configuration.authorizeBindings(
       state,
       principalId,
@@ -1575,20 +1574,25 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         principalId,
         lockedAgent,
       );
+      const embeddedModel = embeddedModelSourceAuth(requestedHarness, harnessAuth);
       if (
         lockedAgent.activeRevisionId !== undefined &&
         harnessAuth.method === "credential_source" &&
-        harnessAuth.tokenServiceInstanceId !== undefined
+        harnessAuth.tokenServiceInstanceId !== undefined &&
+        embeddedModel === undefined
       ) {
         throw new ResourceStateConflictError(
           "Replacing an active Agent revision with a staged managed credential is not supported.",
         );
       }
-      const modelSource = await lockModelCredentialSource(
-        state,
-        lockedAgent.namespaceId,
-        harnessAuth,
-      );
+      // Embedded OpenClaw consumes the admitted static value in its Gateway.
+      // Only a Sandbox model needs a Proxy route and a pinned provider policy.
+      if (embeddedModel) {
+        dependencies.requireGatewaySourceDelivery(embeddedModel.tokenServiceInstanceId, compute);
+      }
+      const modelSource = embeddedModel
+        ? undefined
+        : await lockModelCredentialSource(state, lockedAgent.namespaceId, harnessAuth);
       const modelAuthority =
         modelSource &&
         (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
@@ -1609,7 +1613,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         harnessAuth,
         configuration.values,
       );
-      dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      if (!embeddedModel) {
+        dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      }
       const modelTemplate =
         modelSource && modelAuthority?.kind === "static_template"
           ? { sourceId: modelSource.id, version: modelAuthority.template }
@@ -1885,12 +1891,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         executionAdmission,
         ...(credentialDeployment === undefined ? {} : { credentialDeployment }),
       };
-      assertExecutionAdmission(execution);
+      const admission = {
+        ...execution,
+        harness: revisionHarness,
+        harnessAuth,
+        credentialSources,
+        repositoryCredentials,
+      };
+      assertExecutionAdmission(admission);
       try {
         if (compute.validateExecutionAdmission === undefined) {
-          assertExecutionReleaseAllowed(execution);
+          assertExecutionReleaseAllowed(admission);
         } else {
-          const admission = { ...execution, harnessAuth, credentialSources, repositoryCredentials };
           compute.validateExecutionAdmission(admission, delivery?.owner);
         }
       } catch {
@@ -2035,8 +2047,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
 
       const candidate = prepareComputeRevision(compute, revisionDraft);
       await admittedSources.assertTemplatesCurrent();
-      if (gatewayTokenServiceInstanceId !== undefined) {
-        dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
+      const startupOwner = gatewayTokenServiceInstanceId ?? embeddedModel?.tokenServiceInstanceId;
+      if (startupOwner !== undefined) {
+        dependencies.requireGatewaySourceDelivery(startupOwner, compute);
       }
       // Database locks do not freeze process-local selections across awaited Driver calls.
       if (prepared !== undefined) {
