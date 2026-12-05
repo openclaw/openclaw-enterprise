@@ -64,8 +64,9 @@ That requirement applies in both modes.
   unchanged.
 - **Existing installations.** Leave saved files unchanged. Omitting the flag
   turns it off. Both [custom Helm profiles](../../docs/guides/deploy/installation-profiles.md#choose-a-profile)
-  use affected deployments. Explain the choice when rendering them. Upgrade
-  preflight checks running revisions and planned redeployments. If the new
+  use affected deployments. The renderer defaults to off. If the operator opts
+  in, write the setting before computing the Helm checksum.
+- **Upgrades.** Check running revisions and planned redeployments. If the new
   settings block either, refuse the upgrade before stopping any Agent. Name
   each affected Agent and profile. Retry after moving to a supported proxy,
   stopping the affected Agents or opting in on an isolated installation.
