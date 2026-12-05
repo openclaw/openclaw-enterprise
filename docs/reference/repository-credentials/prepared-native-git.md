@@ -40,13 +40,8 @@ also answers 503, so a session can get it with fewer requests. Run parallel clon
 fetches in groups no larger than the configured
 [service limits](../repository-credentials.md#client-routing-and-limits).
 
-A separately selected protected Credential Proxy can authorize a bounded
-`metadata-read` operation. Its [response policy](../../../apps/controller/src/drivers/repo/github/access/metadata-response.ts)
-requires HTTP 200 and the exact repository ID and full name. After stream end, the
-[transport](../../../apps/controller/src/drivers/repo/access/transport/upstream.ts)
-rejects actual trailers (a declaration alone is not one), enforces byte limits before and
-after rewriting, then releases the configured `{ id, full_name }` as fixed JSON with
-no-store headers. Streamed responses cannot make that guarantee.
+The [protected metadata exchange](../credential-sources/protected-repository-metadata.md)
+is retired. A prepared session does not grant repository metadata API access.
 
 ## Let the Agent open a draft pull request
 
@@ -106,7 +101,7 @@ Every fresh native OPEN carries `preparedOnly: true`. The receiver requires a
 prepared backend, and the durable attempt records protocol 3. Readiness alone
 cannot authorize OPEN; an older receiver rejects the new request field. Existing
 v1 records support original-ID lookup and close, never fresh creation or native
-release. The independent direct development-token tool cannot answer this request.
+release.
 If OCE cannot verify prepared authority, do not fall back to an ambient token or
 grant broader broker access.
 The broker Service must record the same hostname selected for the session and route

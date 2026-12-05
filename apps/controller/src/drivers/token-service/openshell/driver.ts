@@ -67,7 +67,7 @@ import {
   type ProviderIdentity,
   type StoredProvider,
 } from "./provider.ts";
-import { oauthRefresh, supportsOpenShellRenewal } from "./refresh.ts";
+import { oauthRefresh } from "./refresh.ts";
 import { OpenShellClientSecrets, isWorkspaceSecretValue } from "./workspace-secret.ts";
 
 export type { OpenShellNativeProvider } from "./provider.ts";
@@ -166,9 +166,13 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     this.id = options.driverId;
     this.options = options;
     this.providers = new OpenShellProviderStore(options);
-    this.clientScopes = options.backend.client.hasOperatorCredentials
-      ? { oauth2: ["namespace"], "github-app": ["namespace"] }
-      : {};
+    this.clientScopes = {
+      "oauth2-public": ["installation", "namespace"],
+      ...(options.backend.client.hasOperatorCredentials && {
+        oauth2: ["namespace"],
+        "github-app": ["namespace"],
+      }),
+    };
     const issuer = createGitHubAppSourceIssuer(options.githubAppIssuerOptions);
     this.clients = new OpenShellClientSecrets({
       driverId: this.id,
@@ -453,18 +457,11 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     const source = buildOAuthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
     const registration = await this.registration(source);
     const { grant } = input;
-    const refreshFor = async (
-      tx: PlatformUnitOfWork,
-      current: OAuthCredentialSource,
-      workspace: string,
-    ) => {
-      const secretName = await this.clientSecretName(
-        current,
-        registration,
-        tx.credentialClients,
-        workspace,
-        signal,
-      );
+    const refreshFor = async (tx: PlatformUnitOfWork, workspace: string) => {
+      const secret = await this.lockRenewalClient(tx.credentialClients, source, registration);
+      const secretName = secret
+        ? await this.clients.reference(secret, workspace, registration.tokenUrl, signal)
+        : undefined;
       return oauthRefresh(registration, grant.refreshToken, secretName);
     };
 
@@ -479,7 +476,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
           source,
           credential: grant.accessToken,
           expiresAt: grant.expiresAt,
-          refreshFor: (workspace) => refreshFor(tx, source, workspace),
+          refreshFor: (workspace) => refreshFor(tx, workspace),
         },
         signal,
       );
@@ -489,7 +486,7 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       await this.providers.configureRenewal(
         current,
         grant.expiresAt,
-        (workspace) => refreshFor(tx, source, workspace),
+        (workspace) => refreshFor(tx, workspace),
         signal,
       );
     });
@@ -504,34 +501,30 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
       { kind: "oauth_refresh_token", namespaceId: source.namespaceId, sourceId: source.id },
       source,
     );
-    if (
-      !account ||
-      !supportsOpenShellRenewal({
-        tokenUrl: account.registration.tokenUrl,
-        method: account.registration.tokenEndpointAuthMethod,
-        requirePublicAddresses: account.registration.resource !== undefined,
-      })
-    ) {
+    if (!account || URL.parse(account.registration.tokenUrl)?.protocol !== "https:") {
       throw new ResourceStateConflictError("The Gateway cannot renew this OAuth registration.");
     }
     return account.registration;
   }
 
-  private async clientSecretName(
+  // Check the selected Client before both Provider creation and renewal setup,
+  // even when there is no Workspace Secret to reference.
+  private async lockRenewalClient(
+    credentialClients: PlatformUnitOfWork["credentialClients"],
     source: Readonly<OAuthCredentialSource>,
     registration: OAuthConnectionRegistration,
-    credentialClients: PlatformUnitOfWork["credentialClients"],
-    workspace: string,
-    signal: AbortSignal,
-  ) {
-    if (source.credentialClientId === undefined) {
+  ): Promise<OAuthClientSecretInstance | undefined> {
+    if (source.consent.kind === "builtin_codex") {
       return undefined;
+    }
+    if (source.credentialClientId === undefined) {
+      ownershipConflict();
     }
     const stored = await credentialClients.lock(source.credentialClientId);
     if (
       !stored ||
       stored.kind !== "oauth2" ||
-      stored.namespaceId !== source.namespaceId ||
+      (stored.namespaceId !== undefined && stored.namespaceId !== source.namespaceId) ||
       stored.clientId !== registration.clientId ||
       stored.issuer !== registration.issuer ||
       stored.tokenEndpointAuthMethod !== registration.tokenEndpointAuthMethod ||
@@ -539,18 +532,23 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     ) {
       ownershipConflict();
     }
+    if (stored.tokenEndpointAuthMethod === "none") {
+      if (
+        stored.tokenServiceInstanceId !== undefined ||
+        stored.registrationRef !== undefined ||
+        stored.backendRef !== undefined
+      ) {
+        ownershipConflict();
+      }
+      return undefined;
+    }
     if (
-      stored.tokenEndpointAuthMethod === "none" ||
+      stored.namespaceId !== source.namespaceId ||
       stored.tokenServiceInstanceId !== this.options.tokenServiceInstanceId
     ) {
       ownershipConflict();
     }
-    return this.clients.reference(
-      { ...stored, tokenServiceInstanceId: this.options.tokenServiceInstanceId },
-      workspace,
-      registration.tokenUrl,
-      signal,
-    );
+    return { ...stored, tokenServiceInstanceId: stored.tokenServiceInstanceId };
   }
 
   async updateSource(

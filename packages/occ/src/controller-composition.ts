@@ -93,6 +93,7 @@ import type {
   SupportsCredentialDeployment,
 } from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
+import { createNetworkProxySourceAuthorization } from "./agent-network-proxy.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
 import { DriverRegistry } from "./driver-registry.ts";
@@ -305,15 +306,17 @@ function createComputeConfigurationPolicy(
   // Configuration writes and Kubernetes admission apply the same channel binding rule.
   function requireBundledChannelBindings(
     values: OpenClawConfigurationDocument,
-    secretBindings: SecretBindings,
+    secretBindings?: SecretBindings,
   ): void {
     if (bundledKubernetesCompute()) {
       requireChannelSecretBindings(
         values,
         enabledChannelEntries(values),
-        (name, requiresSource) =>
-          Object.hasOwn(secretBindings, name) &&
-          (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
+        secretBindings === undefined
+          ? undefined
+          : (name, requiresSource) =>
+              Object.hasOwn(secretBindings, name) &&
+              (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
         (setting, requirement) =>
           new ConfigurationHarnessError(configurationSettingMessage(setting, requirement)),
       );
@@ -454,7 +457,6 @@ function createCredentialServices({
   liveRepositoryPolicy,
   installationId,
   stateAndAuthority: { transactions, authority, iamPolicy, resourceValues },
-  secretDriver,
   drivers,
   publicController,
   credentialSourceDelivery,
@@ -465,7 +467,6 @@ function createCredentialServices({
   liveRepositoryPolicy: () =>
     import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
-  secretDriver: ReturnType<typeof createSecretOperations>["secretDriver"];
   drivers: Pick<DriverRegistry, "hasSelection" | "enabledPluginDrivers">;
   publicController: Pick<
     ControllerDispatch,
@@ -527,7 +528,6 @@ function createCredentialServices({
     iamPolicy,
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
-    secretDriver,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy")) {
@@ -663,7 +663,6 @@ export function createControllerComposition(
     liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
     installationId: admittedInstallation.id,
     stateAndAuthority,
-    secretDriver: secretOperations.secretDriver,
     drivers,
     publicController,
     credentialSourceDelivery: options.credentialSourceDelivery,
@@ -891,6 +890,19 @@ export function createControllerComposition(
     hasSandbox: () => drivers.hasSelection("sandbox"),
     clock: resourceValues.now,
   });
+  function requireGatewaySourceDelivery(instanceId: string, expectedCompute?: ComputeDriver) {
+    const owner = managedCredentialSources.ownedTokenServiceDriver(instanceId);
+    const compute = selectedCompute();
+    if (
+      (expectedCompute !== undefined && compute !== expectedCompute) ||
+      options.gatewayStartupSourceDelivery?.(compute, owner) !== true
+    ) {
+      throw new ResourceStateConflictError(
+        "The selected Compute and TokenService do not support Gateway Source delivery for this binding. If your TokenService requires an operator certificate, configure it for the API and Worker.",
+      );
+    }
+    return { owner, compute };
+  }
   const setupDiscovery: SetupDiscovery = new SetupDiscovery({
     installationId: admittedInstallation.id,
     transactions,
@@ -901,8 +913,7 @@ export function createControllerComposition(
       publicController.getAgentSandboxPolicy(principalId, namespaceId, agentId, facet),
     selectCompute: selectedCompute,
     channelDriver: (provider) => drivers.channelDriver(provider),
-    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
   });
   const runtimeCredentials: AgentRuntimeCredentials = new AgentRuntimeCredentials({
     transactions,
@@ -940,6 +951,10 @@ export function createControllerComposition(
     agentRuntimeConfiguration: (values, harness, compute, sandbox) =>
       renderAgentRuntimeConfiguration(values, harness, compute, sandbox),
   });
+  const authorizeNetworkProxySource = createNetworkProxySourceAuthorization({
+    authority,
+    requireSourceDelivery: requireGatewaySourceDelivery,
+  });
   const agentDrafts = createAgentDraftOperations({
     authority,
     transactions,
@@ -963,7 +978,7 @@ export function createControllerComposition(
       publicController.updateConfiguration(actorId, input),
     installationId: admittedInstallation.id,
     selectedCompute: () => drivers.selection("compute")?.driver as ComputeDriver | undefined,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
+    authorizeNetworkProxySource,
     refuseRepositoryNetworkOverlap: (actorId, policy) =>
       sandboxPolicyOperations.refuseRepositoryNetworkOverlap(actorId, policy),
     bindCreator: iamPolicy.bindCreator,
@@ -976,9 +991,7 @@ export function createControllerComposition(
     drivers,
     configurationDriver: configurationOperations.selectedDriver,
     requireBundledChannelBindings,
-    selectedCompute,
-    ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
     installationId: admittedInstallation.id,
@@ -989,11 +1002,14 @@ export function createControllerComposition(
     authority,
     runtimeCredentials,
     settings: configurationOperations,
+    requireGatewaySourceDelivery,
     sandboxPolicy: sandboxPolicyOperations,
     secrets: secretOperations,
+    authorizeNetworkProxySource,
     selectedIAM: () => publicController.selectedDriver("iam"),
     channels: deploymentChannels,
     modelPolicyAgent,
+    validateProvisioningModel: (...args) => deploymentRequests.validateProvisioningModel(...args),
     harness: harnessAuthOperations,
     plugins: agentPlugins,
     repository: repositoryPolicy,
@@ -1036,7 +1052,7 @@ export function createControllerComposition(
     backendId: (requested) => resolveAgentBackendId(backendMap, requested),
     configurationDriver: configurationOperations.selectedDriver,
     configuration: configurationOperations,
-    gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery,
+    requireGatewaySourceDelivery,
     modelPolicyAgent,
     agentModelGrant: options.agentModelGrant,
     modelCredentialPreset: options.modelCredentialPreset,
@@ -1046,7 +1062,7 @@ export function createControllerComposition(
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,
     secretDriver: secretOperations.secretDriver,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
+    authorizeNetworkProxySource,
     validateComputeConfiguration,
     timestamp: resourceValues.timestamp,
     nextIdentifier: resourceValues.nextIdentifier,

@@ -12,7 +12,7 @@
 - [Example](#example)
 
 Set these fields under `drivers.compute.configuration` in the Installation
-startup YAML. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
+startup YAML, except [routing](#private-routing) when Helm runs OCC. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
 both after changes. The [schema and validator](../../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 reject unknown fields and invalid combinations before provisioning.
 [Selection fields](../compute.md#configuration) are shared with other Drivers.
@@ -165,21 +165,31 @@ also applies to failed scratch checks.
 
 ## Private routing
 
+Helm supplies the fields below. Omit the **entire** `gatewayRouting` object
+from the Installation when Helm runs OCC, even if routing is disabled.
+Outside Helm, set it here to use an external Gateway. Supply equivalent
+[listeners, TLS and access controls](../../gateway-routing.md#routing-configuration).
+For public domains, set `OCC_AUTH_BASE_URL`, `OCC_AGENT_NATIVE_ADMIN_DOMAIN`
+and the same session mode on each startup consumer so it can check host isolation.
+Omit it for direct access.
+
 With `runtime` configured, dedicated Harnesses require `gatewayRouting` and
 node enrollment. Direct gateway clients cannot satisfy this requirement.
 When using private routing, omit `network.gatewayClients`;
 Compute derives the Envoy peer. See [private routes](networking-and-isolation.md)
 for deployment and authentication requirements.
 
-| Setting                               | Type    | Requirement | Value, default, and constraints                                                                                                                   |
-| ------------------------------------- | ------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gatewayRouting.gatewayName`          | string  | Required    | Existing Gateway name.                                                                                                                            |
-| `gatewayRouting.gatewayNamespace`     | string  | Required    | Namespace containing the Gateway.                                                                                                                 |
-| `gatewayRouting.envoyNamespace`       | string  | Required    | Namespace containing the Envoy proxy.                                                                                                             |
-| `gatewayRouting.hostname`             | string  | Optional    | DNS hostname without port/path. Omission derives an internal hostname from Gateway identity; two-cluster execution requires an explicit hostname. |
-| `gatewayRouting.endpointPort`         | integer | Optional    | External endpoint port, `1`–`65535`; default `443`.                                                                                               |
-| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional    | Envoy target port, `1`–`65535`; default `10443`.                                                                                                  |
-| `gatewayRouting.sandbox`              | object  | Optional    | Requires `domain`; `publicPort` defaults to `443`. Requires `runtime` and a valid, unreserved gateway port plus one. No sandbox route by default. |
+| Setting                               | Type    | Requirement            | Value, default, and constraints                                                                                                                                     |
+| ------------------------------------- | ------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gatewayRouting.gatewayName`          | string  | Required               | Existing Gateway name.                                                                                                                                              |
+| `gatewayRouting.gatewayNamespace`     | string  | Required               | Namespace containing the Gateway.                                                                                                                                   |
+| `gatewayRouting.envoyNamespace`       | string  | Required               | Namespace containing the Envoy proxy.                                                                                                                               |
+| `gatewayRouting.hostname`             | string  | Optional               | Omit for Service DNS. Two clusters require an explicit host. Outside Helm, Compute also accepts canonical IPv4. Verify Gateway support and IP certificate coverage. |
+| `gatewayRouting.endpointPort`         | integer | Optional               | External endpoint port, `1`–`65535`; default `443`.                                                                                                                 |
+| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional               | Envoy target port, `1`–`65535`; default `10443`.                                                                                                                    |
+| `gatewayRouting.public`               | object  | Optional               | Omit for private access alone.                                                                                                                                      |
+| `gatewayRouting.public.domains`       | array   | Required with `public` | Use `[]` for private access alone. See [domain rules](../../gateway-routing.md#public-domains).                                                                     |
+| `gatewayRouting.public.externalPort`  | integer | Optional               | Advertised public HTTPS port, `1`–`65535`. Defaults to `443`.                                                                                                       |
 
 ## Experimental execution cluster
 

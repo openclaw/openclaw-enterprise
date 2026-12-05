@@ -39,8 +39,6 @@ export type {
   ExecutionAdmission,
   StaticEgressSource,
   CredentialReadLifetime,
-  CredentialInputRead,
-  VersionedSecretValue,
   EgressExecution,
   InferenceGrant,
   EgressBinding,
@@ -1480,6 +1478,8 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 export interface AgentRevision extends Scope {
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
+  /** Private selected owner for this revision's upstream proxy Source. */
+  readonly networkProxyTokenServiceInstanceId?: string;
   readonly executionAdmission: ExecutionAdmission;
   readonly egressPlan?: ProxyPlan;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
@@ -1881,7 +1881,7 @@ export type {
   IAMConfiguredPolicyChanges,
 } from "./drivers/iam/index.ts";
 export type { ServiceAccountDriver } from "./drivers/service-account/index.ts";
-export type { PrivateSecretRef, PrivateSecretStore, SecretDriver } from "./drivers/secret/index.ts";
+export type { PrivateSecretRef, SecretDriver } from "./drivers/secret/index.ts";
 export type {
   CredentialSourceAttachment,
   ExternalChatgptAuth,
@@ -2036,7 +2036,7 @@ export type {
   PresetLaunchSettings,
   PresetVariable,
 } from "./presets.ts";
-export { normalizePresetTemplate } from "./presets.ts";
+export { normalizePresetTemplate, validateInstallationPresetTemplate } from "./presets.ts";
 export {
   PRESET_JSON_MAX_BYTES,
   PresetValidationError,

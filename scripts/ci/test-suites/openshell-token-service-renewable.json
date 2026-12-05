@@ -24,8 +24,15 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-openshell-mcp-oauth.test.ts",
+      "expectedTests": [
+        "OpenShell enrolls public and confidential MCP accounts and limits authenticated tool discovery to operator reads"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-openshell-oauth-clients.test.ts",
       "expectedTests": [
+        "OpenShell renews public OAuth grants in each Namespace without operator access or a Client Secret",
         "OpenShell renews confidential OAuth Template grants and reuses the registered Client secret",
         "OpenShell requires reconnection for delivery after the issuer rejects a refresh grant",
         "OpenShell retires an OAuth Source while its Workspace is terminating"
