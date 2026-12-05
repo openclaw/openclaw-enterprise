@@ -780,7 +780,7 @@ test("native repository delivery names a missing or misplaced broker peer in sta
   );
 });
 
-test("closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody", async (t) => {
+test("closed Installation limits Compute and Configuration to its operator-bound Namespace", async (t) => {
   const { gatewayRouting, digest } = await import("../helpers/kubernetes-routed-scenarios.mjs");
   const controllerRequire = createRequire(
     new URL("../../apps/controller/package.json", import.meta.url),
@@ -845,7 +845,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
       },
     }),
   });
-  const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
+  const { computeDriver: driver, configurationDriver } = drivers;
   const ns = {
     apiVersion: "v1",
     kind: "Namespace",
@@ -940,8 +940,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   });
   await driver.preflight();
   await configurationDriver.controlNamespace(core, id);
-  await secretDriver.readyNamespace(core, id);
-  assert.equal(reads.length, 3);
+  assert.equal(reads.length, 2);
 
   const tenant = { id };
   assert.equal((await driver.ensureNamespace(tenant)).namespaceReady, true);
@@ -1001,9 +1000,6 @@ test("closed Installation observes only its operator-bound Namespace, including 
   }
   await assert.rejects(configurationDriver.controlNamespace(core, id), {
     message: /does not match the Installation|control-plane storage namespace/,
-  });
-  await assert.rejects(secretDriver.readyNamespace(core, id), {
-    message: /Kubernetes Secret namespace verification/,
   });
   assert.deepEqual(writes, []);
 });

@@ -59,45 +59,18 @@ async function getNamespaceCallerPermissions({
   // Targets match Namespace deletion, operationTarget() for creation, and
   // requireInstallationAdmin. The console reads this answer
   // instead of an Installation-only read, which the API audits when it is refused.
-  const [namespaceDelete, agentCreate, secretCreate, installationAdminister, publishPlugins] =
-    await Promise.all([
-      callerMay(actorId, "delete", { kind: "namespace", id: namespaceId, namespaceId }),
-      callerMay(actorId, "create", { kind: "agent", id: namespaceId, namespaceId }),
-      callerMay(actorId, "create", { kind: "secret", id: namespaceId, namespaceId }),
-      callerMay(actorId, "administer", { kind: "installation", id: installationId }),
-      callerMay(actorId, "publish_plugins", { kind: "namespace", id: namespaceId, namespaceId }),
-    ]);
+  const [namespaceDelete, agentCreate, installationAdminister, publishPlugins] = await Promise.all([
+    callerMay(actorId, "delete", { kind: "namespace", id: namespaceId, namespaceId }),
+    callerMay(actorId, "create", { kind: "agent", id: namespaceId, namespaceId }),
+    callerMay(actorId, "administer", { kind: "installation", id: installationId }),
+    callerMay(actorId, "publish_plugins", { kind: "namespace", id: namespaceId, namespaceId }),
+  ]);
   return {
     publishPlugins,
     delete: namespaceDelete,
     agents: { create: agentCreate },
-    secrets: { create: secretCreate },
     installation: { administer: installationAdminister },
   };
-}
-
-async function getNamespaceSecretPermissions({
-  controller,
-  actorId,
-  namespaceId,
-  callerMay,
-}: PermissionAdviceContext): Promise<{ readonly operateDenied: readonly string[] }> {
-  // Namespace read, checked and audited as the Namespace permission answer checks it
-  // (finding 2478), so listing the Secrets below is never a refused, audited read.
-  await controller.getNamespace(actorId, namespaceId);
-  // Agent create authorizes Secret operate on its Harness authentication source and on its
-  // Configuration's Secret bindings, and a directory search before it needs the same two
-  // grants (finding 2469). Only a caller who may create an Agent here gets an answer, so it
-  // reports nothing such a request would not, and only on the Secrets the caller may list.
-  // The target matches operationTarget() for createAgent.
-  const operateDenied = (await callerMay(actorId, "create", {
-    kind: "agent",
-    id: namespaceId,
-    namespaceId,
-  }))
-    ? await controller.listSecretsOperateDenied(actorId, namespaceId)
-    : [];
-  return { operateDenied };
 }
 
 async function getAgentCallerPermissions({
@@ -236,34 +209,6 @@ async function getAgentCallerPermissions({
   };
 }
 
-async function getAgentSecretPermissions({
-  controller,
-  actorId,
-  namespaceId,
-  agentId,
-  callerMay,
-}: AgentPermissionAdviceContext): Promise<{
-  readonly operateDenied: readonly string[];
-  readonly unreadableOperateDenied: number;
-}> {
-  // Route authorization already required Agent read, and the read proves the Agent exists.
-  const agent = await controller.getAgentForBrowsing(actorId, namespaceId, agentId);
-  const configuration: ResourceRef = {
-    kind: "configuration",
-    id: agent.configurationId,
-    namespaceId,
-  };
-  if (
-    !(await callerMay(actorId, "update", { kind: "agent", id: agentId, namespaceId })) ||
-    !(await callerMay(actorId, "read", configuration)) ||
-    !(await callerMay(actorId, "read", { kind: "namespace", id: namespaceId, namespaceId }))
-  ) {
-    return { operateDenied: [], unreadableOperateDenied: 0 };
-  }
-  const { readable } = await controller.secretsOperateDenied(actorId, namespaceId, new Set());
-  return { operateDenied: readable, unreadableOperateDenied: 0 };
-}
-
 // One request answers every probe from one policy snapshot, not one load per probe.
 function inSnapshot<Context extends PermissionAdviceContext, Result>(
   advice: (context: Context) => Promise<Result>,
@@ -273,7 +218,5 @@ function inSnapshot<Context extends PermissionAdviceContext, Result>(
 
 export const permissionAdvice = {
   getNamespaceCallerPermissions: inSnapshot(getNamespaceCallerPermissions),
-  getNamespaceSecretPermissions: inSnapshot(getNamespaceSecretPermissions),
   getAgentCallerPermissions: inSnapshot(getAgentCallerPermissions),
-  getAgentSecretPermissions: inSnapshot(getAgentSecretPermissions),
 };

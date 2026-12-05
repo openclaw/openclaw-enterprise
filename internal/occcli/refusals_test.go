@@ -145,7 +145,7 @@ func TestRefusedCommandsNameTheGrantTheyNeed(t *testing.T) {
 		texts = append(texts, err.Error())
 	}
 	want := "FORBIDDEN: " + denied + "\n" +
-		grantHint("agent deploy", "Agent deploy and Configuration read, plus access to the ServiceAccount, Secrets and credential sources it binds, Agent read and operate for a first deploy, and SandboxPolicy read when the Agent has saved network policy additions", true)
+		grantHint("agent deploy", "Agent deploy and Configuration read, plus access to the ServiceAccount and credential sources it binds, Agent read and operate for a first deploy, and SandboxPolicy read when the Agent has saved network policy additions", true)
 	if !strings.HasSuffix(texts[0], want) || texts[0] != texts[1] {
 		t.Fatalf("refusals = %q, want both to end with %q", texts, want)
 	}
@@ -174,14 +174,6 @@ func TestRefusedCommandsNameTheGrantTheyNeed(t *testing.T) {
 	if want := createHint("namespace create", "Namespace create, plus Installation administer with --existing-namespace", "Namespaces"); err == nil || !strings.HasSuffix(err.Error(), "\n"+want) {
 		t.Fatalf("namespace create refusal = %v, want suffix %q", err, want)
 	}
-	secretFile := filepath.Join(t.TempDir(), "secret.json")
-	if err := os.WriteFile(secretFile, []byte(`{"name":"Refused","value":"synthetic-value"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	err = runRefused(t, keyFile, denied, "--namespace", testNamespaceID, "secret", "create", "--file", secretFile)
-	if want := createHint("secret create", "Secret create", "Secrets"); err == nil || !strings.HasSuffix(err.Error(), "\n"+want) {
-		t.Fatalf("secret create refusal = %v, want suffix %q", err, want)
-	}
 	// OCC filters this list by what the caller can read. Keep its refusal intact;
 	// the CLI cannot name a missing grant for the list itself.
 	err = runRefused(t, keyFile, denied, "namespace", "list")
@@ -192,7 +184,7 @@ func TestRefusedCommandsNameTheGrantTheyNeed(t *testing.T) {
 	// grant or the caller's own missing grant (finding 2534), and other
 	// failures ("" answers 404) keep OCC's text alone.
 	for _, message := range []string{
-		"The Agent principal is not authorized to operate the Secret.",
+		"The Agent principal is not authorized to operate the Credential Source.",
 		"Not authorized: this needs Agent deploy on Agent " + testAgentID + ". Ask an Installation administrator to grant it.",
 		"",
 	} {

@@ -23,7 +23,6 @@ import {
   type CreateAgentBody,
   type CreateConfigurationBody,
   type CreateNamespaceBody as CreateNamespaceBodySchema,
-  type CreateSecretBody,
   type CredentialSourceResponse,
   type CredentialWithdrawalResponse,
   type RegisterTokenServiceSourceBody,
@@ -32,10 +31,8 @@ import {
   type HarnessExecutionMode,
   type IAMAccessBindingListResponse,
   type NamespaceResponse,
-  type SecretResponse,
   type UpdateAgentBody,
   type UpdateConfigurationBody,
-  type UpdateSecretBody,
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
@@ -123,12 +120,10 @@ type RequestPayload =
   | CreateNamespaceBody
   | CreateAgentBody
   | CreateConfigurationBody
-  | CreateSecretBody
   | RegisterTokenServiceSourceBody
   | UpdateTokenServiceSourceBody
   | UpdateAgentBody
   | UpdateConfigurationBody
-  | UpdateSecretBody
   | AgentRuntimeCredentialsBody;
 type WorkspaceFiles = Record<string, string>;
 type DnsAnswer = { address: string };
@@ -558,74 +553,6 @@ test(
       "the real worker must recover explicit namespace selection from PostgreSQL",
     );
 
-    // A real Kubernetes finalizer can hold an accepted delete. OCC must retain the immutable
-    // backend identity through the failure so an authorized retry can still settle its row.
-    const cleanupCollection = `/namespaces/${primaryNamespaceId}/secrets`;
-    const cleanupFixture = await request<SecretResponse>("POST", cleanupCollection, {
-      name: "held-delete-fixture",
-      value: `fixture-only-${randomUUID()}`,
-    });
-    assert.equal(cleanupFixture.status, 201, JSON.stringify(cleanupFixture.error));
-    assert.ok(cleanupFixture.data);
-    const cleanupId = cleanupFixture.data.id;
-    const cleanupPath = `${cleanupCollection}/${cleanupId}`;
-    const readCleanupRecord = () =>
-      state.read((view) => view.secrets.findSecret(primaryNamespaceId, cleanupId));
-    const cleanupRecord = await readCleanupRecord();
-    assert.ok(cleanupRecord);
-    const cleanupBackend = cleanupRecord.backendRef;
-    async function checkHeldDelete(
-      url: string,
-      namespace: string,
-      name: string,
-      check: (held: ResourceByKind["secret"]) => Promise<void>,
-    ) {
-      const remove = () =>
-        app.inject({
-          method: "DELETE",
-          url,
-          headers: {
-            ...authenticatedHeaders(session),
-            origin: authBaseURL,
-            host: new URL(authBaseURL).host,
-          },
-        });
-      const setFinalizers = (finalizers: string[]) =>
-        kubectl(
-          "patch",
-          "secret",
-          name,
-          "--namespace",
-          namespace,
-          "--type=merge",
-          "-p",
-          JSON.stringify({ metadata: { finalizers } }),
-        );
-      await setFinalizers(["openclaw.dev/test-hold-secret-deletion"]);
-      try {
-        assert.equal((await remove()).statusCode, 503);
-        const held = await resource("secret", name, namespace);
-        assert.ok(held.metadata.deletionTimestamp, "Kubernetes accepted the exact DELETE");
-        await check(held);
-      } finally {
-        await setFinalizers([]);
-      }
-      await waitFor("held test Secret to disappear", () => missing("secret", name, namespace));
-      assert.equal((await remove()).statusCode, 204);
-    }
-    await checkHeldDelete(
-      cleanupPath,
-      cleanupBackend.namespaceName,
-      cleanupBackend.name,
-      async (held) => {
-        assert.equal(held.metadata.uid, cleanupBackend.uid);
-        assert.deepEqual(await readCleanupRecord(), cleanupRecord);
-        assert.equal((await request("PATCH", cleanupPath, { value: randomUUID() })).status, 503);
-        await assert.rejects(apiDrivers.secretDriver.resolve(cleanupRecord), /being deleted/);
-      },
-    );
-    assert.equal(await readCleanupRecord(), undefined);
-
     // Static retirement must erase the usable value even while Kubernetes holds the object.
     const sourceCollection = `/namespaces/${primaryNamespaceId}/credential-sources`;
     sourcesRetired = false;
@@ -645,17 +572,44 @@ test(
       state.read((view) =>
         view.credentialSources.findCredentialSource(primaryNamespaceId, sourceId),
       );
-    await checkHeldDelete(
-      `${sourceCollection}/${sourceId}`,
-      installationSecretNamespace,
-      backing.metadata.name,
-      async (held) => {
-        assert.equal((await readSource())?.state, "deleting");
-        assert.ok(
-          Buffer.from(held.data.value!, "base64").toString() === JSON.stringify({ removed: true }),
-        );
-      },
+    const backingName = backing.metadata.name;
+    const setFinalizers = (finalizers: string[]) =>
+      kubectl(
+        "patch",
+        "secret",
+        backingName,
+        "--namespace",
+        installationSecretNamespace,
+        "--type=merge",
+        "-p",
+        JSON.stringify({ metadata: { finalizers } }),
+      );
+    const removeSource = () =>
+      app.inject({
+        method: "DELETE",
+        url: `${sourceCollection}/${sourceId}`,
+        headers: {
+          ...authenticatedHeaders(session),
+          origin: authBaseURL,
+          host: new URL(authBaseURL).host,
+        },
+      });
+    await setFinalizers(["openclaw.dev/test-hold-secret-deletion"]);
+    try {
+      assert.equal((await removeSource()).statusCode, 503);
+      const held = await resource("secret", backingName, installationSecretNamespace);
+      assert.ok(held.metadata.deletionTimestamp, "Kubernetes accepted the exact DELETE");
+      assert.equal((await readSource())?.state, "deleting");
+      assert.ok(
+        Buffer.from(held.data.value!, "base64").toString() === JSON.stringify({ removed: true }),
+      );
+    } finally {
+      await setFinalizers([]);
+    }
+    await waitFor("held test Secret to disappear", () =>
+      missing("secret", backingName, installationSecretNamespace),
     );
+    assert.equal((await removeSource()).statusCode, 204);
     assert.equal(await readSource(), undefined);
 
     // Admission grants the Agent access to the exact model and Gateway Sources.

@@ -37,7 +37,6 @@ const sequentialIdPrefixes: Partial<Record<ResourceKind, string>> = {
   namespace: "ns",
   agent: "agt",
   agent_revision: "rev",
-  secret: "sec",
   preset: "pre",
   service_account: "sa",
 };

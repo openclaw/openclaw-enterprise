@@ -1,7 +1,6 @@
 import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
 import { dedicatedModelDelivery } from "../../apps/controller/src/composition/installation-config.ts";
 import assert from "node:assert/strict";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
@@ -12,7 +11,7 @@ import {
 import { request as httpsRequest, Server as HttpsServer } from "node:https";
 import { stripTypeScriptTypes } from "node:module";
 import { text } from "node:stream/consumers";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 import { assertApiError } from "../helpers/api-error.ts";
@@ -56,19 +55,14 @@ import {
 import { SandboxPolicyViewResponse } from "../../packages/contracts/src/api/sandbox-policy.ts";
 import {
   AgentCallerPermissionsResponse,
-  AgentSecretPermissionsResponse,
   NamespaceAgentCapabilitiesResponse,
   NamespaceCallerPermissionsResponse,
-  NamespaceSecretPermissionsResponse,
   NamespaceListResponse,
   NamespaceResponse,
   AgentListResponse,
   ConfigurationResponse,
-  SecretDetailResponse,
   InstallationResponse,
   AgentRevisionReadResponse,
-  type SecretWire,
-  type NamespaceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import { GitHubRepositoryPolicy } from "../../apps/controller/src/drivers/repo/github/policy.ts";
@@ -77,12 +71,10 @@ import contract from "../../packages/contracts/openapi/occ-api.openapi.json" wit
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 type Session = Awaited<ReturnType<Fixture["signIn"]>>;
-type Grants = readonly (readonly [PermissionAction, ResourceKind])[];
 type Permissions =
   readonly Permission[] | Partial<Record<ResourceKind, readonly PermissionAction[]>>;
 type InjectionResponse = Awaited<ReturnType<Fixture["app"]["inject"]>>;
 type Outage = Parameters<Fixture["withIamOutage"]>[0];
-type FixtureOptions = { wrapState?: (state: PlatformStateStore) => PlatformStateStore };
 
 // Check the original envelope without projecting away unexpected or private fields.
 function checkedResponse<T extends TSchema>(
@@ -367,51 +359,6 @@ test("the Namespace Agent capabilities authorize before resolving the exact Name
   });
 });
 
-// The Secrets page disables Create Secret on a false answer (finding 2365), so the answer must be
-// the decision createSecret makes: Secret create on the Namespace collection, not Secret read and
-// not Agent create. Each step proves the answer against the same real POST.
-test("the Namespace Secret create answer matches what Secret creation checks", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Secret create answer", { ready: true });
-  const permissionsPath = `/namespaces/${namespace.id}/permissions`;
-  const secretsPath = `/namespaces/${namespace.id}/secrets`;
-  // Namespace read lets the member ask; Secret read and Agent create are other decisions.
-  const member = await fixture.createNamespaceMember("secret-create-answer", namespace.id, [
-    ["read", "namespace"],
-    ["read", "secret"],
-    ["create", "agent"],
-  ]);
-  const session = await fixture.signIn(member.credentials);
-  const answer = async () => {
-    const summary = await fixture.request("GET", permissionsPath, { session });
-    assert.equal(summary.status, 200);
-    return checkedResponse(fixture, summary, NamespaceCallerPermissionsResponse).data;
-  };
-  const create = (name: string) =>
-    fixture.request("POST", secretsPath, { session, body: { name, value: "synthetic-value" } });
-
-  assert.deepEqual(await answer(), {
-    delete: false,
-    agents: { create: true },
-    secrets: { create: false },
-    installation: { administer: false },
-    publishPlugins: false,
-  });
-  // A false answer is not an attempted operation: only the real POST is audited as denied.
-  const denials = () => authorizationDenials(fixture.auditSink);
-  assert.equal(denials().length, 0);
-  assertApiError(await create("Refused token"), 403, "FORBIDDEN");
-  assert.deepEqual(
-    denials().map((event) => event.action),
-    ["openclaw.secrets.create"],
-  );
-
-  grantMember(fixture, "secret-create-answer", [["create", "secret"]]);
-  assert.deepEqual((await answer()).secrets, { create: true });
-  assert.equal((await create("Created token")).status, 201);
-});
-
 // The console reads this answer instead of probing GET /observability, whose refusal the API
 // audits, and gates Backends, Settings and the Access tab on it (findings 2620-2622). So it must
 // be the decision Installation-wide operations make, and not one inferred from a Namespace grant:
@@ -465,60 +412,6 @@ test("the Namespace Installation administer answer matches what Installation-wid
   restrict(fixture.policy, "administer", "installation", { resourceId: installation.id });
   assert.deepEqual((await answer()).installation, { administer: false });
   assertApiError(await backends(), 403, "FORBIDDEN");
-});
-
-// The console's Secret dialog disables Replace value and Delete Secret when the exact Secret
-// read's callerPermissions say the caller may not, instead of refusing after the value is typed
-// (finding D761). So each must be the decision the real PATCH and DELETE make, including a
-// Restriction over an administrator, and reading it must audit nothing.
-test("the Secret read's caller answer matches what Secret replace and delete check", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Secret write answer", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Answered token", "synthetic-value");
-  const secretPath = `/namespaces/${namespace.id}/secrets/${secret.id}`;
-  const answer = async (session?: Session) => {
-    const read = await fixture.request("GET", secretPath, session === undefined ? {} : { session });
-    assert.equal(read.status, 200);
-    return checkedResponse(fixture, read, SecretDetailResponse).data.callerPermissions;
-  };
-  const replace = (session?: Session) =>
-    fixture.request("PATCH", secretPath, {
-      ...(session === undefined ? {} : { session }),
-      body: { value: "synthetic-rotated" },
-    });
-  const denials = () => authorizationDenials(fixture.auditSink);
-
-  // A reader may neither replace nor delete; a false answer is not an attempted operation.
-  const member = await fixture.createNamespaceMember("secret-write-answer", namespace.id, [
-    ["read", "namespace"],
-    ["read", "secret"],
-  ]);
-  const session = await fixture.signIn(member.credentials);
-  assert.deepEqual(await answer(session), { update: false, delete: false });
-  assert.deepEqual(denials(), []);
-  assertApiError(await replace(session), 403, "FORBIDDEN");
-  assertApiError(await fixture.request("DELETE", secretPath, { session }), 403, "FORBIDDEN");
-  assert.deepEqual(
-    denials().map((event) => event.action),
-    ["openclaw.secrets.update", "openclaw.secrets.delete"],
-  );
-
-  // Each grant changes its own answer and its own write.
-  grantMember(fixture, "secret-write-answer", [["update", "secret"]]);
-  assert.deepEqual(await answer(session), { update: true, delete: false });
-  assert.equal((await replace(session)).status, 200);
-
-  // A Restriction on Secret update overrides an administrator's grant, in the answer and the
-  // write alike.
-  assert.deepEqual(await answer(), { update: true, delete: true });
-  restrict(fixture.policy, "update", "secret", { namespaceId: namespace.id });
-  assert.deepEqual(await answer(), { update: false, delete: true });
-  assertApiError(await replace(), 403, "FORBIDDEN");
-
-  grantMember(fixture, "secret-write-answer", [["delete", "secret"]]);
-  assert.deepEqual(await answer(session), { update: false, delete: true });
-  assert.equal((await fixture.request("DELETE", secretPath, { session })).status, 204);
 });
 
 // The console's Logs view skips the log text read for a caller whose Agent answer says readLogs
@@ -634,7 +527,6 @@ test("caller permission summaries report primary IAM decisions without authorizi
   assert.deepEqual(adminNamespace.data, {
     delete: true,
     agents: { create: true },
-    secrets: { create: true },
     installation: { administer: true },
     publishPlugins: true,
   });
@@ -723,7 +615,6 @@ test("caller permission summaries report primary IAM decisions without authorizi
   assert.deepEqual(namespaceSummary.data, {
     delete: false,
     agents: { create: false },
-    secrets: { create: false },
     installation: { administer: false },
     publishPlugins: false,
   });
@@ -894,317 +785,6 @@ test("Configuration permission advice names each denied Source binding and match
   assert.equal(allowed.configurationSecretsOperate, false);
   const accepted = await deploy();
   assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
-});
-
-// A signed-in member of `namespace` holding `grants` across it, plus read on each of the
-// `readable` Secrets. `grant` adds one more grant: on one resource, or across the Namespace
-// without `resourceId`, as Agent create needs. `data` and `answer` read the Secret answer at
-// `answerPath`.
-async function secretAnswerMember(
-  fixture: Fixture,
-  namespace: NamespaceWire,
-  answerPath: string,
-  label: string,
-  grants: Grants,
-  readable: readonly Pick<SecretWire, "id">[],
-  schema: typeof AgentSecretPermissionsResponse | typeof NamespaceSecretPermissionsResponse,
-) {
-  const created = await fixture.createNamespaceMember(label, namespace.id, grants);
-  const grant = (id: string, action: PermissionAction, kind: ResourceKind, resourceId?: string) =>
-    grantRole(fixture.policy, created.principal.id, {
-      id: `role-${label}-${id}`,
-      bindingId: `binding-${label}-${id}`,
-      namespaceId: namespace.id,
-      permissions: [{ action, resourceKind: kind }],
-      resource: resourceId === undefined ? undefined : { kind, id: resourceId },
-    });
-  for (const secret of readable) {
-    grant(`read-${secret.id}`, "read", "secret", secret.id);
-  }
-  const session = await fixture.signIn(created.credentials);
-  const data = async () => {
-    const response = await fixture.request("GET", answerPath, { session });
-    assert.equal(response.status, 200);
-    return checkedResponse(fixture, response, schema).data;
-  };
-  const answer = async () => (await data()).operateDenied;
-  return { session, grant, answer, data, principal: created.principal };
-}
-
-async function secretAnswerFixture(t: TestContext, options: FixtureOptions = {}) {
-  const fixture = await createConsoleAppFixture(t, options);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Secret operate answer", { ready: true });
-  const spare = await fixture.createSecret(namespace.id, "Spare key", "spare-value");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Secret answer agent",
-    createHarnessConfiguration("openclaw", "gpt-4.1"),
-  );
-  const other = await fixture.createSecret(namespace.id, "Other key", "other-value");
-  const answerPath = `/namespaces/${namespace.id}/agents/${agent.id}/permissions/secrets`;
-  const member = (label: string, grants: Grants, readable: readonly Pick<SecretWire, "id">[]) =>
-    secretAnswerMember(
-      fixture,
-      namespace,
-      answerPath,
-      label,
-      grants,
-      readable,
-      AgentSecretPermissionsResponse,
-    );
-  return { fixture, namespace, agent, other, spare, answerPath, member };
-}
-
-test("Agent Secret advice names only readable Secrets for an authorized editor", async (t) => {
-  const { fixture, namespace, agent, spare, answerPath, member } = await secretAnswerFixture(t);
-  const reads: Grants = [
-    ["read", "namespace"],
-    ["read", "agent"],
-    ["read", "configuration"],
-  ];
-  const empty = { operateDenied: [], unreadableOperateDenied: 0 };
-  const editor = await member("secret-answer-editor", reads, [spare]);
-  editor.grant("configuration", "update", "configuration", agent.configurationId);
-  assert.deepEqual(await editor.data(), empty);
-  editor.grant("agent", "update", "agent", agent.id);
-  assert.deepEqual(await editor.data(), { operateDenied: [spare.id], unreadableOperateDenied: 0 });
-  const outage = await fixture.withIamOutage(
-    (request) => request.action === "operate" && request.resource.kind === "secret",
-    () => fixture.request("GET", answerPath, { session: editor.session }),
-  );
-  assertApiError(outage, 503, "DEPENDENCY_UNAVAILABLE");
-  editor.grant("operate-spare", "operate", "secret", spare.id);
-  assert.deepEqual(await editor.data(), empty);
-
-  const before = authorizationDenials(fixture.auditSink).length;
-  for (const omitted of ["configuration", "namespace"]) {
-    const limited = await member(
-      `no-${omitted}-read`,
-      reads.filter(([, kind]) => kind !== omitted),
-      [spare],
-    );
-    limited.grant("agent", "update", "agent", agent.id);
-    assert.deepEqual(await limited.data(), empty);
-  }
-  assert.equal(authorizationDenials(fixture.auditSink).length, before);
-  const missing = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/agents/agt_00000000-0000-4000-8000-000000000000/permissions/secrets`,
-  );
-  assert.equal(missing.status, 404);
-});
-
-function createSecretAnswerReadRecorder(t: TestContext) {
-  const unit = new AsyncLocalStorage<symbol>();
-  let units = 0;
-  const decisions: { action: PermissionAction; unitId: symbol | undefined }[] = [];
-  const wrapState = (state: PlatformStateStore): PlatformStateStore => ({
-    read: (work) => {
-      units += 1;
-      return unit.run(Symbol(), () => state.read(work));
-    },
-    transact: (work) => state.transact(work),
-  });
-
-  function observe(iamDriver: Fixture["iamDriver"], answer: () => Promise<string[]>) {
-    const authorize = iamDriver.authorize;
-    iamDriver.authorize = async (request) => {
-      if (request.resource.kind === "secret") {
-        decisions.push({ action: request.action, unitId: unit.getStore() });
-      }
-      return authorize.call(iamDriver, request);
-    };
-    t.after(() => {
-      iamDriver.authorize = authorize;
-    });
-
-    return async () => {
-      decisions.length = 0;
-      units = 0;
-      const denied = await answer();
-      // All Secret decisions for this answer must share the same read unit.
-      const unitId = decisions[0]?.unitId;
-      assert.notEqual(unitId, undefined, "Expected a Secret decision inside a read unit");
-      assert.ok(
-        decisions.every((decision) => decision.unitId === unitId),
-        "Secret decisions must share one read unit",
-      );
-      return { denied, units, decisions: [...decisions] };
-    };
-  }
-
-  return { wrapState, observe };
-}
-
-// The answer makes one decision per readable Secret. They share one platform read unit, so the
-// native IAM Driver reads its policy once for all of them; outside a unit each would check out
-// its own database connection and policy read (finding 2473). The units the answer opens do not
-// grow with the number of Secrets.
-test("the Agent Secret answer makes its Secret decisions in one read unit", async (t) => {
-  const { wrapState, observe } = createSecretAnswerReadRecorder(t);
-  const { fixture, namespace, agent, other, spare, member } = await secretAnswerFixture(t, {
-    wrapState,
-  });
-  const editor = await member(
-    "secret-answer-units",
-    [
-      ["read", "namespace"],
-      ["read", "agent"],
-      ["read", "configuration"],
-      ["read", "secret"],
-    ],
-    [],
-  );
-  editor.grant("agent", "update", "agent", agent.id);
-  const measure = observe(fixture.iamDriver, editor.answer);
-  const few = await measure();
-  assert.deepEqual(few.denied, [other.id, spare.id].sort());
-  for (let index = 0; index < 6; index += 1) {
-    await fixture.createSecret(namespace.id, `Extra token ${index}`, "extra-value");
-  }
-  const many = await measure();
-  assert.equal(many.denied.length, 8);
-  // Each readable Secret costs a read and an operate decision in the shared read unit.
-  assert.equal(many.decisions.filter(({ action }) => action === "operate").length, 8);
-  assert.equal(many.units, few.units);
-});
-
-async function namespaceSecretAnswerFixture(t: TestContext, options: FixtureOptions = {}) {
-  const fixture = await createConsoleAppFixture(t, options);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Create Secret answer", { ready: true });
-  const model = await fixture.createSecret(namespace.id, "Key", "key-value");
-  const spare = await fixture.createSecret(namespace.id, "Spare key", "spare-value");
-  const answerPath = `/namespaces/${namespace.id}/permissions/secrets`;
-  const member = (label: string, grants: Grants, readable: readonly Pick<SecretWire, "id">[]) =>
-    secretAnswerMember(
-      fixture,
-      namespace,
-      answerPath,
-      label,
-      grants,
-      readable,
-      NamespaceSecretPermissionsResponse,
-    );
-  const denials = () => authorizationDenials(fixture.auditSink);
-  return { fixture, namespace, model, spare, answerPath, member, denials };
-}
-
-test("the Namespace Secret answer filters readable Secrets by create and operate permissions", async (t) => {
-  const { fixture, namespace, model, spare, answerPath, member, denials } =
-    await namespaceSecretAnswerFixture(t);
-  // A Secret the member cannot read: the answer never names it, operable or not.
-  await fixture.createSecret(namespace.id, "Unread key", "unread-value");
-  const readable = [model, spare];
-
-  // An administrator may operate every Secret, so nothing is listed.
-  const admin = await fixture.request("GET", answerPath);
-  assert.equal(admin.status, 200);
-  assert.deepEqual(admin.data, { operateDenied: [] });
-
-  // Without Agent create, the advisory endpoint omits the list.
-  const creator = await member(
-    "create-secret-answer",
-    [
-      ["read", "namespace"],
-      ["read", "configuration"],
-      ["create", "configuration"],
-    ],
-    readable,
-  );
-  assert.deepEqual(await creator.answer(), []);
-  // Agent create without operate on any Secret: every readable Secret is listed, by ID.
-  creator.grant("agent-create", "create", "agent");
-  assert.deepEqual(await creator.answer(), [model.id, spare.id].sort());
-  // An exact grant leaves the other key unavailable.
-  creator.grant("operate-model", "operate", "secret", model.id);
-  assert.deepEqual(await creator.answer(), [spare.id]);
-  // The probes are answers, not attempted operations.
-  assert.equal(denials().length, 0);
-
-  creator.grant("operate-spare", "operate", "secret", spare.id);
-  assert.deepEqual(await creator.answer(), []);
-
-  // Without Namespace read the answer is refused and audited exactly like the Namespace
-  // permission answer, whether or not the caller may create Agents, and so is an unknown
-  // Namespace (finding 2478): the probe reveals nothing the Namespace answer does not.
-  const permissionsPath = `/namespaces/${namespace.id}/permissions`;
-  const missingNamespace = "/namespaces/ns_00000000-0000-4000-8000-000000000000/permissions";
-  const sameAsNamespaceAnswer = async (session: Session, path: string) => {
-    const outcome = async (suffix: string) => {
-      const before = denials().length;
-      const response = await fixture.request("GET", path + suffix, { session });
-      return {
-        status: response.status,
-        code: checkedResponse(fixture, response, ErrorResponse, 403).error.code,
-        denials: denials().length - before,
-      };
-    };
-    const namespaceAnswer = await outcome("");
-    assert.equal(namespaceAnswer.status, 403);
-    assert.equal(namespaceAnswer.denials, 1);
-    assert.deepEqual(await outcome("/secrets"), namespaceAnswer);
-  };
-  const creatorWithoutRead = await member(
-    "create-secret-answer-no-namespace-read",
-    [
-      ["create", "agent"],
-      ["create", "configuration"],
-    ],
-    readable,
-  );
-  const stranger = await member("create-secret-answer-stranger", [["read", "configuration"]], []);
-  for (const { session } of [creatorWithoutRead, stranger]) {
-    await sameAsNamespaceAnswer(session, permissionsPath);
-    await sameAsNamespaceAnswer(session, missingNamespace);
-  }
-  await sameAsNamespaceAnswer(creator.session, missingNamespace);
-
-  // An IAM failure on a Secret's operate decision is not a denial: the whole answer is
-  // unavailable, so the console keeps every Secret choosable instead of marking some.
-  const deniedBefore = denials().length;
-  const outage = await fixture.withIamOutage(
-    (request) => request.action === "operate" && request.resource.kind === "secret",
-    () => fixture.request("GET", answerPath, { session: creator.session }),
-  );
-  assertApiError(outage, 503, "DEPENDENCY_UNAVAILABLE");
-  assert.equal(denials().length, deniedBefore);
-});
-
-// The answer makes one decision per readable Secret. They share one platform read unit, so the
-// native IAM Driver reads its policy once for all of them, as for the Agent Secret answer
-// (finding 2473). The units the answer opens do not grow with the number of Secrets.
-test("the Namespace Secret answer makes its Secret decisions in one read unit", async (t) => {
-  const { wrapState, observe } = createSecretAnswerReadRecorder(t);
-  const { fixture, namespace, model, spare, member } = await namespaceSecretAnswerFixture(t, {
-    wrapState,
-  });
-  const creator = await member(
-    "create-secret-answer-units",
-    [
-      ["read", "namespace"],
-      ["read", "secret"],
-      ["create", "agent"],
-    ],
-    [],
-  );
-  const measure = observe(fixture.iamDriver, creator.answer);
-  const few = await measure();
-  const expectedDenied = [model.id, spare.id];
-  assert.deepEqual(few.denied, [...expectedDenied].sort());
-  assert.equal(few.decisions.filter(({ action }) => action === "read").length, 2);
-  assert.equal(few.decisions.filter(({ action }) => action === "operate").length, 2);
-  for (let index = 0; index < 6; index += 1) {
-    const extra = await fixture.createSecret(namespace.id, `Extra key ${index}`, "extra-value");
-    expectedDenied.push(extra.id);
-  }
-  const many = await measure();
-  assert.deepEqual(many.denied, expectedDenied.sort());
-  // Each readable Secret costs a read and an operate decision in the shared read unit.
-  assert.equal(many.decisions.filter(({ action }) => action === "read").length, 8);
-  assert.equal(many.decisions.filter(({ action }) => action === "operate").length, 8);
-  assert.equal(many.units, few.units);
 });
 
 test("the Agent sources answer matches what a real Agent update checks", async (t) => {
@@ -2025,7 +1605,6 @@ test("Console hides foreign Repository delegation and checks saved policy author
     ["agent_revision", "rev"],
     ["configuration", "cfg"],
     ["sandbox_policy", "sbp"],
-    ["secret", "sec"],
   ]);
   const github = {
     id: "test-github",
@@ -2581,7 +2160,6 @@ test("an IAM failure on any caller permission decision fails the whole answer in
   for (const [label, failing] of [
     ["namespace.delete", decision("delete", "namespace", namespace.id)],
     ["agents.create", decision("create", "agent", namespace.id)],
-    ["secrets.create", decision("create", "secret", namespace.id)],
   ] as const) {
     assertApiError(
       await outage(namespacePermissions, failing),
@@ -2590,19 +2168,6 @@ test("an IAM failure on any caller permission decision fails the whole answer in
       label,
     );
   }
-  const secret = await fixture.createSecret(namespace.id, "Other key", "other-value");
-  for (const action of ["update", "delete"] as const) {
-    assertApiError(
-      await outage(
-        `/namespaces/${namespace.id}/secrets/${secret.id}`,
-        decision(action, "secret", secret.id),
-      ),
-      503,
-      "DEPENDENCY_UNAVAILABLE",
-      `secret ${action}`,
-    );
-  }
-
   // This caller can edit only the Configuration, isolating the bound Source decision.
   const member = await fixture.createNamespaceMember("answer-outage", namespace.id, [
     ["read", "namespace"],

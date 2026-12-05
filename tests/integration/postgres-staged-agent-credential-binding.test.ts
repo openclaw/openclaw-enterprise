@@ -892,14 +892,6 @@ test(
     );
     assert.ok(recorded?.ownerCapability === "token_service");
     assert.equal(JSON.stringify(recorded).includes(enrollmentMaterial), false);
-    assert.equal(
-      (
-        await pool.query("SELECT count(*)::int AS count FROM occ.secrets WHERE namespace_id=$1", [
-          namespaceId,
-        ])
-      ).rows[0].count,
-      0,
-    );
     const resolve = async () =>
       (
         await owner.resolveCredential(
@@ -923,11 +915,8 @@ test(
           (item: { kind: string }) => item.kind === "credential sources",
         );
     };
-    assert.deepEqual(await sourceBlocker(), {
-      kind: "credential sources",
-      count: 1,
-      ids: [sourceId],
-    });
+    const expectedBlocker = { kind: "credential sources", count: 1, ids: [sourceId] };
+    assert.deepEqual(await sourceBlocker(), expectedBlocker);
 
     // After restart without the recorded owner selected, metadata remains available from
     // PostgreSQL while operations requiring the credential owner still fail closed.
@@ -1495,6 +1484,7 @@ test(
     const retirementFailed = remember(await inject("DELETE", sourcePath));
     assert.equal(retirementFailed.statusCode, 503, retirementFailed.body);
     assert.equal((await inject("GET", sourcePath)).json().data.state, "deleting");
+    assert.deepEqual(await sourceBlocker(), expectedBlocker);
     const sourceBindingCount = async () =>
       (
         await pool.query(

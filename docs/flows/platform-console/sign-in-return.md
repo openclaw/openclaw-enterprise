@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: 2026-11-24
-last_updated_session: authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5
+updated: 2026-12-04
+last_updated_session: authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba
 ---
 
 # Console sign-in and destination recovery
@@ -95,8 +95,8 @@ minute. Each reports the origin check with its own text; every other password
 answers `429` with the wait and `503` with an outage message; every refusal
 keeps the endpoint's one message.
 When login interrupts a recognized console route, `navigation.mts` records its
-page, validated Namespace ID, recognized Agent version and tab, and a Secrets page
-link's validated Secret ID, without unrelated query parameters. Password
+page, validated Namespace ID, recognized Agent version and tab. It drops
+unrelated query parameters. Password
 sign-in carries that intent in the current view; external sign-in stores it in
 tab `sessionStorage` with the one-use attempt ID and a ten-minute limit. The
 console consumes it only after confirming that attempt and its session, and
@@ -171,6 +171,8 @@ reads. After **Retry**, Namespace and Agent reads carry the confirmed binding.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 23:33: Remove the retired Secret detail link from sign-in return. (authoring-run/bb321b99-dc14-445a-b6d1-6f09838da4ba - aaf482fc9c7fca05a96a50d53f22b18891680724)
 
 - 2026-11-24 10:03: Distinguish the session cookie and origin checks for sign-in and sign-out. (authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5 - 265dfda012f6c161342bcc7a2f6c98d6fe0b919f)
 

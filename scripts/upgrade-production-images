@@ -1715,6 +1715,7 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
+              elif . == [["migration.failed", "MIGRATION_NAMESPACE_SECRETS_REMAIN"]] then "namespace-secrets"
               elif . == [["migration.failed", "MIGRATION_LEGACY_HARNESS_BINDINGS"]] then "harness-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"]] then "configuration-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
@@ -1729,7 +1730,9 @@ run_preflight_jobs() {
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
             migration_failure=''
           fi
-          if [[ "$migration_failure" == harness-bindings ]]; then
+          if [[ "$migration_failure" == namespace-secrets ]]; then
+            message="Namespace Secrets block the upgrade (MIGRATION_NAMESPACE_SECRETS_REMAIN). No ${writer_qualifier}Agent or OCC writer was stopped. Remove references and delete each Secret through the installed OCC API. Retry after its storage owner confirms deletion. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == harness-bindings ]]; then
             message="Old Harness bindings block the upgrade (MIGRATION_LEGACY_HARNESS_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. On the installed release, remove Namespace Secret references from Agent drafts and Presets and settle pending provisioning. Back up affected workspaces before deleting Agents with old revisions. Deleting an Agent permanently removes its workspace and version history. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == configuration-bindings ]]; then
             message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."

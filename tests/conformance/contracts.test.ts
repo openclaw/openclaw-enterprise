@@ -658,7 +658,6 @@ test("the singleton platform resource model keeps Namespace ownership explicit",
     "configuration",
     "preset",
     "service_account",
-    "secret",
     "agent",
     "agent_revision",
     "credential_source",
@@ -669,7 +668,16 @@ test("the singleton platform resource model keeps Namespace ownership explicit",
   for (const kind of RESOURCE_KINDS) {
     assert.equal(isResourceKind(kind), true);
   }
-  for (const unsupported of ["provider", "driver", "plugin", "gateway", "claw", "", undefined]) {
+  for (const unsupported of [
+    "secret",
+    "provider",
+    "driver",
+    "plugin",
+    "gateway",
+    "claw",
+    "",
+    undefined,
+  ]) {
     assert.equal(isResourceKind(unsupported), false);
   }
 });

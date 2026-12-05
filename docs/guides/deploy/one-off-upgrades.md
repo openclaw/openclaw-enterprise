@@ -68,6 +68,11 @@ without Slack. Stop leaves immutable revisions in place. If you must
 save any workspace data you need first. Deletion removes that data and the
 Agent identity. If you need to keep the identity, do not proceed.
 
+Delete obsolete Namespace Secrets through the installed controller. Confirm
+that its Driver removed the backing objects. Older controllers can report
+success while deletion is pending. Resolve any remaining cleanup before the
+upgrade. Leave TokenService storage and Compute delivery copies to their owners.
+
 Review **current saved Agent drafts**. Stop followed by Deploy creates a new
 Agent revision from that draft, including unpublished edits. Review the draft
 together with the Harness overrides requested by the revision running before

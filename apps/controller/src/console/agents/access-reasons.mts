@@ -37,8 +37,6 @@ const accessRequired = (task: string, access: string, permissions?: Installation
 export const agentCreateDenied = (permissions?: InstallationPermissions) =>
   accessRequired("Creating an Agent", "Agent create in this Namespace", permissions);
 export const AGENT_CREATE_DENIED = agentCreateDenied();
-export const secretCreateDenied = (permissions?: InstallationPermissions) =>
-  accessRequired("Creating a Secret", "Secret create in this Namespace", permissions);
 export function namespaceCreateDenied(installationAdmin: boolean | null) {
   const required = "Creating a Namespace requires Namespace create in this Installation.";
   if (installationAdmin === true) {
@@ -140,21 +138,6 @@ export const modelCredentialRejectedReadOnly = (access: CredentialFixAccess) =>
 // failure asks for nothing more, of any reader: the draft's authentication settings have changed (D752).
 export const MODEL_CREDENTIAL_REJECTED_REPLACED = `${VERSION_AUTH_FAILURE} The draft's authentication settings have since changed.`;
 
-export const SECRET_READ_DENIED = notIncluded("reading this Secret", "Secret read on it");
-export const SECRET_UPDATE_DENIED = notIncluded(
-  "replacing this Secret's value",
-  "Secret update on it",
-);
-export const SECRET_DELETE_DENIED = notIncluded("deleting this Secret", "Secret delete on it");
-// A link to a Secret the readable list leaves out. The list answers the same for a Secret that
-// does not exist, so the text says either may be true (finding D761).
-export const SECRET_LINK_UNLISTED = `This Secret is not in your readable list: it may not exist, or your access does not include reading it. ${askForGrant("Secret read on it")}`;
-// The same link for an Installation administrator, who is that "Installation administrator": the
-// text asks nothing, and names the linked Secret only when its ID is well formed, so a link
-// cannot put other words on the page (finding D769).
-const SECRET_ID = /^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export const secretLinkUnlistedForAdministrator = (secretId: string) =>
-  `No ${SECRET_ID.test(secretId) ? `Secret ${secretId}` : "such Secret"} is in your readable list for this Namespace.`;
 // Deployment admission checks exact caller and Agent authority on the selected Source.
 export const credentialCheckedAtDeploy = () =>
   "Deployment checks exact Credential Source operate permission and the Agent's access.";

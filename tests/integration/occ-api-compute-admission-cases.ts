@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -371,7 +372,7 @@ export function registerSshAdmissionCases(): void {
       createHarnessConfiguration("openclaw", "gpt-5.1"),
     );
     // Neither an actor source grant nor an Agent source grant is needed: OCC owns no source.
-    for (const resourceKind of ["secret", "service_account"] as const) {
+    for (const resourceKind of ["credential_source", "service_account"] as const) {
       for (const action of ["read", "operate"] as const) {
         controller.fixture.state.restrictions.push({
           id: `deny-runtime-${resourceKind}-${action}`,
@@ -384,7 +385,7 @@ export function registerSshAdmissionCases(): void {
     }
     const collection = `/namespaces/${namespace.id}/agents`;
     for (const extra of [
-      { source: { kind: "secret" } },
+      { sourceId: `cs_${randomUUID()}` },
       { serviceAccountId: "sa_not_allowed" },
       { value: "never-a-credential" },
       { environmentVariable: "OPENAI_API_KEY" },

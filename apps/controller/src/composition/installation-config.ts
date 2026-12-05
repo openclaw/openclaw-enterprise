@@ -1540,7 +1540,6 @@ async function composeInstallationConfiguration(
     {
       id: secret.id,
       implementation: secret.implementation,
-      preprovisionedNamespace,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
     },
   );

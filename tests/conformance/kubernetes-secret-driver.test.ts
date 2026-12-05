@@ -4,316 +4,80 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { mock } from "node:test";
 import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
   SecretOwnershipError,
   SecretValidationError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
+import { withMutationDeadline } from "../../apps/controller/src/admission/mutation-deadline.ts";
+import { withComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import {
   controlledRequestTimeouts,
+  MINIMUM_SEND_BUDGET_MS,
+  READ_RETRY_PAUSES_MS,
+  frozenClock,
+  nextTurns,
+  settlement,
   untilSent,
   withRetryTimers,
 } from "../helpers/kubernetes-core-api.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
-import type { Secret, SecretBackendRef } from "../../packages/contracts/src/index.ts";
-import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import { registerSecretRequestCases } from "./kubernetes-secret-driver-request-cases.ts";
-import { asRecord } from "../../packages/utils/src/index.ts";
+import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 
-type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];
-export type SecretApi = InstanceType<KubernetesSdk["CoreV1Api"]>;
-type CreateSecretRequest = Parameters<SecretApi["createNamespacedSecret"]>[0];
-
-type Placement = {
-  layout?: NonNullable<Parameters<FakeSecretCoreV1Api["addNamespace"]>[1]>;
-  name?: string;
-};
-
-type StoredSecret = {
-  type?: string;
-  immutable?: boolean;
-  metadata: {
-    uid: string;
-    resourceVersion: string;
-    labels: Record<string, string>;
-    annotations: Record<string, string>;
-  };
-  data: Record<string, string>;
-};
-
-function isStringMap(value: unknown): value is Record<string, string> {
-  const record = asRecord(value);
-  return record !== undefined && Object.values(record).every((entry) => typeof entry === "string");
-}
-
-function isStoredSecret(value: unknown): value is StoredSecret {
-  const secret = asRecord(value);
-  const metadata = asRecord(secret?.metadata);
-  return (
-    metadata !== undefined &&
-    typeof metadata.uid === "string" &&
-    typeof metadata.resourceVersion === "string" &&
-    isStringMap(metadata.labels) &&
-    isStringMap(metadata.annotations) &&
-    isStringMap(secret?.data) &&
-    (secret?.type === undefined || typeof secret.type === "string") &&
-    (secret?.immutable === undefined || typeof secret.immutable === "boolean")
-  );
-}
-
-function requireStoredSecret(client: FakeSecretCoreV1Api, key: string): StoredSecret {
-  const value: unknown = client.secrets.get(key);
-  assert.ok(isStoredSecret(value), "Expected stored Secret metadata and encoded data");
-  return value;
-}
-
-function secretId() {
-  return `sec_${randomUUID()}`;
-}
-
-function namespaceId() {
-  return `ns_${randomUUID()}`;
-}
-
-// A fake client with one OCC Namespace, a Driver that uses it, and a Secret identity there.
-function namespacedDriver({ layout = "shared", name = "model-key" }: Placement = {}) {
+function storage() {
   const client = new FakeSecretCoreV1Api();
-  const nsId = namespaceId();
-  const namespace = client.addNamespace(nsId, layout);
   const driver = new KubernetesSecretDriver(
     { authentication: { mode: "inCluster" } },
     { id: "secret-kubernetes", implementation: "occ/kubernetes-secret" },
   );
   assert.equal(Reflect.set(driver, "client", Promise.resolve(client)), true);
-  const identity = { id: secretId(), namespaceId: nsId, name };
-  // Creates one more Secret there, under a fresh Secret ID.
-  const createFresh = () => driver.create({ ...identity, id: secretId() }, "value");
-  return { client, nsId, namespace, driver, identity, createFresh };
+  const secret = { installationId: "ins_" + randomUUID(), id: randomUUID() };
+  const createFresh = () => driver.create(secret, "stored-value");
+  return { client, driver, secret, createFresh };
 }
 
-// The same, with that Secret created, and the record OCC keeps for it.
-async function storedSecret({
-  value = "stored-value",
-  ...placement
-}: Placement & { value?: string } = {}) {
-  const setup = namespacedDriver(placement);
-  const backendRef = await setup.driver.create(setup.identity, value);
-  const secret = {
-    ...setup.identity,
-    driverId: setup.driver.id,
-    backendRef,
-    createdAt: new Date().toISOString(),
-  };
-  return { ...setup, backendRef, secret };
+async function storedSecret() {
+  const setup = storage();
+  await setup.createFresh();
+  const [address] = setup.client.secrets.keys();
+  assert.ok(address);
+  return { ...setup, address };
 }
 
-for (const layout of ["shared", "adopted", "split"] as const) {
-  test(`kubernetes-secret-driver stores, verifies, updates, resolves, and deletes one exact Namespace Secret (${layout})`, async () => {
-    const { client, nsId, namespace, driver, identity, backendRef, secret } = await storedSecret({
-      layout,
-    });
-    assert.equal(backendRef.namespaceName, namespace);
-    assert.equal(backendRef.key, "value");
-    assert.match(backendRef.name, /^secret-[a-f0-9]{12}-[a-f0-9]{12}-[a-f0-9]{12}$/);
-
-    const stored = requireStoredSecret(client, `${namespace}/${backendRef.name}`);
-    assert.equal(stored.type, "Opaque");
-    assert.equal(stored.immutable, false);
-    assert.deepEqual<Record<string, string>>(stored.metadata.labels, {
-      "app.kubernetes.io/managed-by": "openclaw-enterprise",
-      "openclaw.dev/namespace": nsId,
-      "openclaw.dev/secret": identity.id,
-    });
-    assert.deepEqual<Record<string, string>>(stored.metadata.annotations, {
-      "openclaw.dev/namespace-id": nsId,
-      "openclaw.dev/secret-id": identity.id,
-      "openclaw.dev/secret-name": "model-key",
-      "openclaw.dev/secret-driver-id": "secret-kubernetes",
-    });
-
-    stored.metadata.labels["operator.example/retained"] = "true";
-    stored.metadata.annotations["operator.example/retained"] = "true";
-    await driver.update(secret, "rotated-value");
-    const updated = requireStoredSecret(client, `${namespace}/${backendRef.name}`);
-    assert.equal(updated.metadata.uid, backendRef.uid);
-    assert.equal(updated.metadata.labels["operator.example/retained"], "true");
-    assert.equal(updated.metadata.annotations["operator.example/retained"], "true");
-    assert.ok(updated.data.value !== undefined);
-    assert.equal(Buffer.from(updated.data.value, "base64").toString("utf8"), "rotated-value");
-    assert.deepEqual(await driver.resolve(secret), backendRef);
-
-    const deleted = { ...secret, backendRef: { ...backendRef, uid: updated.metadata.uid } };
-    await driver.delete(deleted);
-    assert.deepEqual(client.deletes[0], {
-      uid: updated.metadata.uid,
-      resourceVersion: updated.metadata.resourceVersion,
-    });
-    await assert.rejects(driver.resolve(secret), SecretBackendUnavailableError);
-    await driver.delete(deleted);
-  });
-}
-
-test("kubernetes-secret-driver refuses a replacement at the address of an accepted delete", async () => {
-  const { client, namespace, driver, backendRef, secret } = await storedSecret();
-  const address = `${namespace}/${backendRef.name}`;
-  const replacement = structuredClone(requireStoredSecret(client, address));
-  replacement.metadata.uid = randomUUID();
-  const deleteOriginal = client.deleteNamespacedSecret.bind(client);
-  // Model an independent Kubernetes writer creating a new object before the Driver's readback.
-  client.deleteNamespacedSecret = async (request) => {
-    const deleted = await deleteOriginal(request);
-    client.secrets.set(address, replacement);
-    return deleted;
-  };
-  await assert.rejects(driver.delete(secret), SecretOwnershipError);
-  assert.equal(requireStoredSecret(client, address).metadata.uid, replacement.metadata.uid);
-  assert.equal(client.deletes.length, 1);
-});
-
-test("kubernetes-secret-driver fails closed on missing placement, invalid values, and foreign backends", async () => {
-  const scenarios: {
-    name: string;
-    mutateStored?: (stored: StoredSecret) => void;
-    mutateRecord?: (record: Secret) => Secret;
-    mutateBackendRef?: (backendRef: SecretBackendRef) => SecretBackendRef;
-  }[] = [
-    {
-      name: "foreign namespace label",
-      mutateStored: (stored) => (stored.metadata.labels["openclaw.dev/namespace"] = namespaceId()),
-    },
-    {
-      name: "foreign Secret label",
-      mutateStored: (stored) => (stored.metadata.labels["openclaw.dev/secret"] = secretId()),
-    },
-    {
-      name: "foreign namespace annotation",
-      mutateStored: (stored) =>
-        (stored.metadata.annotations["openclaw.dev/namespace-id"] = namespaceId()),
-    },
-    {
-      name: "record owned by another Secret Driver",
-      mutateRecord: (record) => ({ ...record, driverId: "secret-other-driver" }),
-    },
-    {
-      name: "foreign driver annotation",
-      mutateStored: (stored) =>
-        (stored.metadata.annotations["openclaw.dev/secret-driver-id"] = "other"),
-    },
-    {
-      name: "foreign backend namespace",
-      mutateBackendRef: (backendRef) => ({ ...backendRef, namespaceName: "foreign-namespace" }),
-    },
-    {
-      name: "foreign backend UID",
-      mutateBackendRef: (backendRef) => ({ ...backendRef, uid: "foreign-uid" }),
-    },
-    {
-      name: "foreign backend key",
-      mutateBackendRef: (backendRef) => ({ ...backendRef, key: "token" }),
-    },
-    {
-      name: "unmanaged Secret",
-      mutateStored: (stored) => delete stored.metadata.labels["app.kubernetes.io/managed-by"],
-    },
-    {
-      name: "service account token Secret",
-      mutateStored: (stored) => (stored.type = "kubernetes.io/service-account-token"),
-    },
-    { name: "immutable Secret", mutateStored: (stored) => (stored.immutable = true) },
-    { name: "Secret without its value key", mutateStored: (stored) => delete stored.data.value },
-  ];
-  for (const scenario of scenarios) {
-    const stored = await storedSecret({ value: "safe-value" });
-    const { client, namespace, driver, backendRef } = stored;
-    scenario.mutateStored?.(requireStoredSecret(client, `${namespace}/${backendRef.name}`));
-    const record = {
-      ...stored.secret,
-      backendRef: scenario.mutateBackendRef?.(backendRef) ?? backendRef,
-    };
-    const secret = scenario.mutateRecord?.(record) ?? record;
-    await assert.rejects(driver.resolve(secret), SecretOwnershipError, scenario.name);
-    await assert.rejects(driver.delete(secret), SecretOwnershipError, scenario.name);
-    assert.equal(client.calls.deleteNamespacedSecret, 0, scenario.name);
-    assert.equal(client.secrets.size, 1, scenario.name);
-  }
-
-  const { client, driver, identity } = namespacedDriver();
+test("Kubernetes custody refuses a different owner even at the expected address", async () => {
+  const { client, driver, secret } = await storedSecret();
+  const [stored] = client.secrets.values();
+  assert.ok(stored?.metadata.annotations);
+  stored.metadata.annotations["openclaw.dev/private-secret-id"] = randomUUID();
   await assert.rejects(
-    () => driver.create({ ...identity, id: secretId() }, ""),
-    SecretValidationError,
-  );
-  await assert.rejects(
-    () => driver.create({ ...identity, id: secretId() }, "\ud800"),
-    SecretValidationError,
-  );
-  await assert.rejects(
-    () => driver.create({ ...identity, id: secretId(), namespaceId: namespaceId() }, "safe-value"),
-    SecretBackendUnavailableError,
-  );
-
-  // Malformed identities and values are refused before any request, and nothing is stored,
-  // even when a namespace carries the unprefixed ID.
-  const unprefixed = `namespace_${randomUUID()}`;
-  client.addNamespace(unprefixed);
-  const listed = client.calls.listNamespace;
-  for (const [name, invalid, value] of [
-    ["Secret ID prefix", { ...identity, id: `secret_${randomUUID()}` }, "safe-value"],
-    ["Namespace ID prefix", { ...identity, namespaceId: unprefixed }, "safe-value"],
-    ["empty name", { ...identity, name: "" }, "safe-value"],
-    // 65,537 UTF-8 bytes in 32,769 UTF-16 code units.
-    ["one byte over the limit", identity, `${"é".repeat(32_768)}x`],
-  ] as const) {
-    await assert.rejects(() => driver.create(invalid, value), SecretValidationError, name);
-  }
-  assert.equal(client.calls.listNamespace, listed);
-  assert.equal(client.secrets.size, 0);
-
-  // Exactly 65,536 UTF-8 bytes fit.
-  const largest = "é".repeat(32_768);
-  const backendRef = await driver.create(identity, largest);
-  const secret = {
-    ...identity,
-    driverId: driver.id,
-    backendRef,
-    createdAt: new Date().toISOString(),
-  };
-  // Updates refuse invalid values before writing.
-  await assert.rejects(driver.update(secret, ""), SecretValidationError);
-  // A record without a name or a backend reference is refused before it is used.
-  await assert.rejects(driver.update({ ...secret, name: "" }, "safe-value"), SecretValidationError);
-  await assert.rejects(driver.delete({ ...secret, name: "" }), SecretValidationError);
-  await assert.rejects(
-    // @ts-expect-error An absent backend reference must fail at the runtime boundary.
-    driver.resolve({ ...secret, backendRef: undefined }),
-    SecretValidationError,
-  );
-  assert.equal(client.calls.replaceNamespacedSecret, 0);
-  assert.equal(
-    requireStoredSecret(client, `${backendRef.namespaceName}/${backendRef.name}`).data.value,
-    Buffer.from(largest).toString("base64"),
-  );
-
-  // Each create gets a fresh backend name, so a failed create's cleanup can only find its own.
-  const again = await driver.create(identity, "safe-value");
-  assert.notEqual(again.name, backendRef.name);
-  assert.equal(client.secrets.size, 2);
-
-  // A create whose stored object lacks OCC ownership (a mutating webhook, say) is refused.
-  const realCreate = client.createNamespacedSecret.bind(client);
-  client.createNamespacedSecret = async (request: CreateSecretRequest) => {
-    const labels = request.body.metadata?.labels;
-    assert.ok(labels);
-    delete labels["openclaw.dev/secret"];
-    return realCreate(request);
-  };
-  await assert.rejects(
-    driver.create({ ...identity, id: secretId() }, "safe-value"),
+    driver.withValue(secret, async () => assert.fail("foreign value")),
     SecretOwnershipError,
   );
+  await assert.rejects(driver.update(secret, "replacement"), SecretOwnershipError);
+  await assert.rejects(driver.delete(secret), SecretOwnershipError);
+  assert.equal(client.calls.replaceNamespacedSecret, 0);
+  assert.deepEqual(client.deletes, []);
 });
 
+test("cleanup of a refused create cannot delete a replacement under the same name", async () => {
+  const { client, createFresh } = storage();
+  const create = client.createNamespacedSecret.bind(client);
+  client.createNamespacedSecret = async (request) => {
+    // Admission removed the owner annotation. Another writer then replaced that object.
+    const observed = await create(request);
+    assert.ok(observed.metadata.annotations);
+    delete observed.metadata.annotations["openclaw.dev/private-secret-id"];
+    const [stored] = client.secrets.values();
+    assert.ok(stored);
+    stored.metadata.uid = "replacement";
+    return observed;
+  };
+  await assert.rejects(createFresh, SecretBackendUnavailableError);
+  assert.deepEqual(client.deletes, [{ uid: "uid-1", resourceVersion: "1" }]);
+  assert.equal(client.secrets.size, 1);
+});
 test("kubernetes-secret-driver refuses unknown options and implementations", () => {
   const authentication = { mode: "inCluster" } as const;
   for (const options of [
@@ -333,7 +97,7 @@ test("kubernetes-secret-driver refuses unknown options and implementations", () 
 });
 
 test("kubernetes-secret-driver rejects malformed or oversized stored values on transient use", async () => {
-  const { client, driver } = namespacedDriver();
+  const { client, driver } = storage();
   const ref = { installationId: `ins_${randomUUID()}`, id: "fixture-grant" };
   const original = "\uFEFFrotated-value";
   await driver.create(ref, original);
@@ -360,7 +124,7 @@ test("kubernetes-secret-driver rejects malformed or oversized stored values on t
 });
 
 test("private custody admits one replacement of an observed credential", async () => {
-  const { client, driver } = namespacedDriver();
+  const { client, driver } = storage();
   const ref = { installationId: `ins_${randomUUID()}`, id: "fixture-grant" };
   await driver.create(ref, "current");
   await assert.rejects(driver.compareAndSwap(ref, "", "refused"), SecretValidationError);
@@ -382,7 +146,7 @@ test("kubernetes-secret-driver delete reports inaccessible backends instead of i
   // The read's own 10 s deadline fires on demand, so the timeout case does not wait for it.
   const timeouts = controlledRequestTimeouts(t);
   for (const failure of [403, 500, "timeout"]) {
-    const { client, namespace, driver, backendRef, secret } = await storedSecret();
+    const { client, address, driver, secret } = await storedSecret();
     const readCountBeforeDelete = client.reads;
     if (failure === "timeout") {
       client.readSecretStalls = true;
@@ -407,45 +171,153 @@ test("kubernetes-secret-driver delete reports inaccessible backends instead of i
         SecretBackendUnavailableError,
       );
     }
-    assert.equal(client.secrets.has(`${namespace}/${backendRef.name}`), true);
+    assert.equal(client.secrets.has(address), true);
     assert.deepEqual(client.deletes, []);
     assert.ok(client.reads > readCountBeforeDelete);
   }
+  const { client, driver, secret } = await storedSecret();
+  client.readSecretFailureCodes.push(403);
+  const reads = client.reads;
+  await assert.rejects(
+    () => driver.withValue(secret, async (value) => value),
+    (error) =>
+      error instanceof SecretBackendUnavailableError && /not authorized/.test(error.message),
+  );
+  assert.equal(client.reads - reads, 1);
 });
 
-test("canonical storage discovery rejects ambiguous, foreign and insecure adopted targets before a write", async () => {
-  for (const scenario of ["duplicate", "foreign", "unrestricted"]) {
-    const { client, namespace, driver, identity } = namespacedDriver({ layout: "adopted" });
-    const stored = client.namespaces.get(namespace);
-    assert.ok(stored, "The fixture must contain the adopted Namespace");
-    if (scenario === "duplicate") {
-      const duplicate = structuredClone(stored);
-      duplicate.metadata.name = "second-claim";
-      client.namespaces.set("second-claim", duplicate);
-    }
-    if (scenario === "foreign") {
-      stored.metadata.annotations["openclaw.dev/namespace-id"] = namespaceId();
-    }
-    if (scenario === "unrestricted") {
-      delete stored.metadata.labels["pod-security.kubernetes.io/enforce"];
-    }
-    await assert.rejects(driver.create(identity, "safe-value"), SecretBackendUnavailableError);
-    assert.equal(client.secrets.size, 0);
+test("kubernetes-secret-driver retries 429, 5xx and dropped reads on the pause schedule", async () => {
+  for (const failure of ["dropped", 429, 500, 503]) {
+    const { client, driver, secret } = await storedSecret();
+
+    // Five failures, then an answer: the read succeeds after the five scheduled pauses.
+    client.readSecretFailureCodes.push(...Array.from({ length: 5 }, () => failure));
+    let reads = client.reads;
+    let pauses: number[] = [];
+    assert.deepEqual(
+      await withRetryTimers(() => driver.withValue(secret, async (value) => value), pauses),
+      "stored-value",
+      String(failure),
+    );
+    assert.equal(client.reads - reads, 6, String(failure));
+    assert.deepEqual(pauses, READ_RETRY_PAUSES_MS, String(failure));
+
+    // A sixth failure ends the read once the schedule is spent.
+    client.readSecretFailureCodes.push(...Array.from({ length: 6 }, () => failure));
+    reads = client.reads;
+    pauses = [];
+    await assert.rejects(
+      () => withRetryTimers(() => driver.withValue(secret, async (value) => value), pauses),
+      (error) =>
+        error instanceof SecretBackendUnavailableError &&
+        error.message === "The Kubernetes Secret read failed.",
+      String(failure),
+    );
+    assert.equal(client.reads - reads, 6, String(failure));
+    assert.deepEqual(pauses, READ_RETRY_PAUSES_MS, String(failure));
   }
 });
 
-export type SecretRequestFixtures = {
-  namespacedDriver: typeof namespacedDriver;
-  storedSecret: typeof storedSecret;
-  requireStoredSecret: typeof requireStoredSecret;
-  isStoredSecret: typeof isStoredSecret;
-  secretId: typeof secretId;
-};
+test("kubernetes-secret-driver sends a failed write once, even when a read would retry", async () => {
+  const writes: readonly [
+    action: string,
+    method: keyof FakeSecretCoreV1Api["calls"],
+    write: (driver: KubernetesSecretDriver, secret: PrivateSecretRef) => Promise<unknown>,
+  ][] = [
+    ["create", "createNamespacedSecret", (driver, secret) => driver.create(secret, "new-value")],
+    ["update", "replaceNamespacedSecret", (driver, secret) => driver.update(secret, "new-value")],
+    ["delete", "deleteNamespacedSecret", (driver, secret) => driver.delete(secret)],
+  ];
+  for (const failure of ["dropped", 429, 503]) {
+    for (const [action, method, write] of writes) {
+      const { client, driver, secret } = await storedSecret();
+      const target = action === "create" ? { ...secret, id: randomUUID() } : secret;
+      const before = client.calls[method];
+      client.failureCodes[method].push(failure);
+      const pauses: number[] = [];
+      await assert.rejects(
+        () => withRetryTimers(() => write(driver, target), pauses),
+        (error) =>
+          error instanceof SecretBackendUnavailableError &&
+          error.message === `The Kubernetes Secret ${action} failed.`,
+        `${method} ${failure}`,
+      );
+      assert.equal(client.calls[method] - before, 1, `${method} ${failure}`);
+      assert.deepEqual(pauses, [], `${method} ${failure}`);
+    }
+  }
+});
+test("kubernetes-secret-driver sends no create and reads nothing back with less than the minimum send budget left", async (t) => {
+  const clock = frozenClock(t);
+  const { client, createFresh } = storage();
+  client.readSecretFailureCodes.push(403);
+  await assert.rejects(
+    withMutationDeadline(clock.now + MINIMUM_SEND_BUDGET_MS - 1, createFresh),
+    (error) =>
+      error instanceof SecretBackendUnavailableError &&
+      error.message === "The Kubernetes Secret create was not sent: the request ran out of time.",
+  );
+  assert.equal(client.calls.createNamespacedSecret, 0);
+  assert.equal(client.reads, 0);
+  assert.equal(client.secrets.size, 0);
+});
 
-registerSecretRequestCases({
-  namespacedDriver,
-  storedSecret,
-  requireStoredSecret,
-  isStoredSecret,
-  secretId,
+test("kubernetes-secret-driver ends a retry pause at once when the owner cancels", async () => {
+  const { client, driver, secret } = await storedSecret();
+  const owner = new AbortController();
+  const reads = client.reads;
+  client.readSecretFailureCodes.push("dropped", "dropped");
+
+  // The mocked clock never moves: only the owner's abort can end the 100 ms pause.
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const result = withComputeAbortSignal(owner.signal, () =>
+      driver.withValue(secret, async (value) => value),
+    );
+    const state = settlement(result);
+    await nextTurns(20, () => state.settled);
+    assert.equal(state.settled, false, "the dropped read waits in its retry pause");
+    assert.equal(client.reads - reads, 1);
+
+    owner.abort();
+    await nextTurns(20, () => state.settled);
+    assert.equal(state.settled, true, "the owner's abort ends the pause");
+    await assert.rejects(
+      result,
+      (error) =>
+        error instanceof SecretBackendUnavailableError &&
+        error.message === "The Kubernetes Secret read was cancelled.",
+    );
+    assert.equal(client.reads - reads, 1, "no read after the cancellation");
+  } finally {
+    // Settles the read even when an assertion above failed first.
+    owner.abort();
+    mock.timers.reset();
+  }
+});
+
+test("kubernetes-secret-driver reports a read the owner cancels in flight as cancelled", async () => {
+  const { client, driver, secret } = await storedSecret();
+  const owner = new AbortController();
+  const reads = client.reads;
+  // The read waits for its abort signal, then rejects with the abort reason.
+  client.readSecretStalls = true;
+  const result = withComputeAbortSignal(owner.signal, () =>
+    driver.withValue(secret, async (value) => value),
+  );
+  try {
+    await untilSent(() => client.reads > reads, "the read");
+    owner.abort(new Error("claim lost"));
+    await assert.rejects(
+      result,
+      (error) =>
+        error instanceof SecretBackendUnavailableError &&
+        error.message === "The Kubernetes Secret read was cancelled.",
+    );
+    assert.equal(client.reads - reads, 1, "no read after the cancellation");
+  } finally {
+    // Settles the read even when an assertion above failed first.
+    owner.abort(new Error("claim lost"));
+    await result.catch(() => {});
+  }
 });
