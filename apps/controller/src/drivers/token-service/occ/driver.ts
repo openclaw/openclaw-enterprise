@@ -51,6 +51,7 @@ import {
 } from "../codex-device-authorization.ts";
 import {
   createGitHubAppSourceIssuer,
+  GitHubTokenRefusedError,
   type GitHubAppIssuerOptions,
   type GitHubAppSourceIssuer,
   type GitHubSigningClient,
@@ -152,12 +153,29 @@ function encodeGitHubAppCredential(
 }
 
 function sourceMaintenanceResult(
-  sources: ReadonlyArray<{ readonly id: string }>,
+  sources: ReadonlyArray<{ readonly id: string; readonly namespaceId: string }>,
   limit: number,
   outcomes: readonly PromiseSettledResult<unknown>[],
 ) {
   return {
     cursor: sources.length === limit ? sources.at(-1)?.id : undefined,
+    // Each failed Source by ID. A refusal (GitHub 4xx, a grant or scope that is gone)
+    // cannot clear on its own, unlike a network or 5xx failure.
+    failures: sources.flatMap(({ id, namespaceId }, index) => {
+      const outcome = outcomes[index];
+      return outcome?.status === "rejected"
+        ? [
+            {
+              id,
+              namespaceId,
+              delivery: outcome.reason instanceof CredentialDeliveryFailedError,
+              refused:
+                outcome.reason instanceof GitHubTokenRefusedError ||
+                outcome.reason instanceof ResourceStateConflictError,
+            },
+          ]
+        : [];
+    }),
     failed: outcomes.some(
       (outcome) =>
         outcome.status === "rejected" && !(outcome.reason instanceof CredentialDeliveryFailedError),
@@ -877,30 +895,32 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  async maintainOAuthSources(limit: number, afterId?: string) {
+  async maintainOAuthSources(limit: number, afterId?: string, deferred?: ReadonlySet<string>) {
     const oauth = this.oauth;
     if (!oauth) {
-      return { cursor: undefined, failed: false, deliveryFailed: false };
+      return { cursor: undefined, failed: false, deliveryFailed: false, failures: [] };
     }
     const sources = await this.state.read(({ oauthCredentials }) =>
       oauthCredentials.listDueOAuthSources(this.tokenServiceInstanceId, limit, afterId),
     );
     const outcomes = await Promise.allSettled(
       sources.map(({ id, namespaceId }) =>
-        oauth.refresh(
-          this.oauthAccount({ kind: "credential_source", namespaceId, id }),
-          AbortSignal.timeout(30_000),
-          "due",
-        ),
+        deferred?.has(id)
+          ? undefined
+          : oauth.refresh(
+              this.oauthAccount({ kind: "credential_source", namespaceId, id }),
+              AbortSignal.timeout(30_000),
+              "due",
+            ),
       ),
     );
     return sourceMaintenanceResult(sources, limit, outcomes);
   }
 
   /** Process one page independently of Agent deployments. */
-  async maintainGitSources(limit: number, afterId?: string) {
+  async maintainGitSources(limit: number, afterId?: string, deferred?: ReadonlySet<string>) {
     if (!this.githubApp) {
-      return { cursor: undefined, failed: false, deliveryFailed: false };
+      return { cursor: undefined, failed: false, deliveryFailed: false, failures: [] };
     }
     const sources = await this.state.read(({ credentialSources }) =>
       credentialSources.scanReadyTokenServiceSourceIds(
@@ -912,14 +932,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
     const outcomes = await Promise.allSettled(
       sources.map(({ id, namespaceId }) =>
-        this.renewGitHubAppSource(
-          {
-            sourceRef: { kind: "credential_source", namespaceId, id },
-            tokenServiceInstanceId: this.tokenServiceInstanceId,
-          },
-          AbortSignal.timeout(30_000),
-          "due",
-        ),
+        deferred?.has(id)
+          ? undefined
+          : this.renewGitHubAppSource(
+              {
+                sourceRef: { kind: "credential_source", namespaceId, id },
+                tokenServiceInstanceId: this.tokenServiceInstanceId,
+              },
+              AbortSignal.timeout(30_000),
+              "due",
+            ),
       ),
     );
     return sourceMaintenanceResult(sources, limit, outcomes);

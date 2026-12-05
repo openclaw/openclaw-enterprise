@@ -8433,8 +8433,13 @@ test(
     const revocationsBeforeBound = github.trace.filter(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     ).length;
-    // The scheduled maintenance loop logs GIT_SOURCE_RENEWAL_FAILED whenever this reports failed.
-    assert.equal((await owner.maintainGitSources(100)).failed, true);
+    // The scheduled maintenance loop logs GIT_SOURCE_RENEWAL_FAILED for each failed Source and
+    // defers a refused one: a grant that is no longer approved cannot recover on its own.
+    const scan = await owner.maintainGitSources(100);
+    assert.equal(scan.failed, true);
+    assert.ok(scan.failures.some(({ id, refused }) => id === boundSourceId && refused));
+    const deferred = await owner.maintainGitSources(100, undefined, new Set([boundSourceId]));
+    assert.ok(!deferred.failures.some(({ id }) => id === boundSourceId));
     await assert.rejects(
       () => owner.forceRefresh(boundInstance, t.signal),
       /The GitHub App Source scope is no longer approved\./,

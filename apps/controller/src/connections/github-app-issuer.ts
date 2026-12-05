@@ -27,6 +27,13 @@ const requestTimeoutMs = 10_000;
 const responseLimitBytes = 256 * 1024;
 const minimumValidityMs = 60_000;
 
+/** GitHub answered the mint with a 4xx: a permission or grant is gone, so retrying soon cannot help. */
+export class GitHubTokenRefusedError extends Error {
+  constructor() {
+    super("GitHub did not issue a usable installation token.");
+  }
+}
+
 export interface GitHubAppIssuerOptions {
   readonly apiOrigin?: string;
   readonly ca?: Uint8Array;
@@ -280,6 +287,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       mode: "due" | "forced" = "due",
     ) {
       let candidate: string | undefined;
+      let refused = false;
       try {
         const appId = parseGitHubNumericId(scope.appId);
         const installationId = parseGitHubNumericId(scope.installationId);
@@ -320,6 +328,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const { expected, body } = selectedScope(selection);
         const reply = await mint(scope.installationId, jwt, body, signal);
         candidate = reply.token;
+        refused = reply.status >= 400 && reply.status < 500;
         if (
           projection?.expiresAt === invalidGitHubGrantExpiry &&
           candidate === projection.credential
@@ -398,7 +407,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       if (isGitHubWireCredential(candidate)) {
         await revoke(candidate, AbortSignal.timeout(3_000)).catch(() => false);
       }
-      throw new Error("GitHub did not issue a usable installation token.");
+      throw refused
+        ? new GitHubTokenRefusedError()
+        : new Error("GitHub did not issue a usable installation token.");
     },
     revoke,
   };
