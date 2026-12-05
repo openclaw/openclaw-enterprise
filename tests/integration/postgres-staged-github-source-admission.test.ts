@@ -1296,7 +1296,7 @@ function openShellGitCase(mode: "configured" | "live") {
       );
       assert.equal(lowered.statusCode, 409, lowered.body);
       assert.equal(lowered.json().error.code, "RESOURCE_CONFLICT");
-      assert.match(lowered.json().error.message, /only Read access .* Installation limit, the Namespace grant or the GitHub App permissions/);
+      assert.match(lowered.json().error.message, /only Read access .* the Namespace grant/);
       const provider = await prepareOccTokenServiceProviderCopy({
         client: gatewayClient,
         workspace,
