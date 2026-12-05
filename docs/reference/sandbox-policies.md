@@ -102,9 +102,8 @@ host and port (kept for node enrollment). OpenShell also rejects IPv4 literals, 
 `deny_rules` when `GET` is allowed without `HEAD`, and keeps
 `repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
 for a direct host keeps working and can be removed. The OpenShell compile accepts
-`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
-themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
-rule both name `/**` for the model host. Users cannot submit
+`binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
+routes with it. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
