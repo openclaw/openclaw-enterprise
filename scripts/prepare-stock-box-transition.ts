@@ -1,8 +1,8 @@
 /// <reference lib="es2024.string" />
-import { constants, lstatSync } from "node:fs";
+import { type BigIntStats, constants, lstatSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, join, parse, resolve, sep } from "node:path";
 import { prepareStockBoxTransition } from "./lib/stock-box-transition.ts";
 import { renderInstallationProfile } from "./render-installation-profile.ts";
 
@@ -70,33 +70,103 @@ function parseJson(bytes: Buffer): unknown {
 
 // Use a private operator-owned parent, with no symlink ancestors. The operator
 // must serialize writers to this directory throughout preparation and review.
+function checkDirectory(info: BigIntStats, last: boolean) {
+  requireCondition(info.isDirectory());
+  if (last) {
+    requireCondition(info.uid === BigInt(process.getuid!()) && (info.mode & 0o077n) === 0n);
+  } else {
+    requireCondition((info.mode & 0o022n) === 0n || (info.mode & 0o1000n) !== 0n);
+  }
+}
+
 export async function checkParent(path: string) {
   const parent = dirname(path);
   const root = parse(parent).root;
   let current = root;
+  let parentIdentity: string | undefined;
   for (const part of parent.slice(root.length).split(sep).filter(Boolean)) {
     current = join(current, part);
-    const info = await lstat(current);
-    requireCondition(info.isDirectory());
-    if (current === parent) {
-      requireCondition(info.uid === process.getuid!() && (info.mode & 0o077) === 0);
-    } else {
-      requireCondition((info.mode & 0o022) === 0 || (info.mode & 0o1000) !== 0);
-    }
+    const info = await lstat(current, { bigint: true });
+    checkDirectory(info, current === parent);
+    parentIdentity = `${info.dev}:${info.ino}`;
   }
-  requireCondition(parent !== root);
+  requireCondition(parentIdentity !== undefined);
+  return parentIdentity;
+}
+
+const readFlags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY;
+
+// Node has no openat. On Linux, resolve each component relative to the previous
+// directory descriptor. O_PATH (not exported by node:fs) pins the final entry
+// without opening a device or FIFO for I/O. Reopen only a pinned regular file.
+async function readLinuxInput(file: string, parent: string, used: Set<string>) {
+  const pathOnly = 0o10000000;
+  const directoryFlags = pathOnly | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const parts = dirname(resolve(file)).split(sep).filter(Boolean);
+  requireCondition(parts.length > 0);
+  let directory = await open("/", directoryFlags);
+  try {
+    for (const [index, part] of parts.entries()) {
+      const previous = directory;
+      directory = await open(`/proc/self/fd/${previous.fd}/${part}`, directoryFlags);
+      await previous.close();
+      checkDirectory(await directory.stat({ bigint: true }), index === parts.length - 1);
+    }
+    const info = await directory.stat({ bigint: true });
+    requireCondition(`${info.dev}:${info.ino}` === parent);
+    const entry = await open(
+      `/proc/self/fd/${directory.fd}/${basename(file)}`,
+      pathOnly | constants.O_NOFOLLOW,
+    );
+    try {
+      const expected = await entry.stat({ bigint: true });
+      requireCondition(expected.isFile());
+      return await readCheckedInput(
+        file,
+        parent,
+        used,
+        `/proc/self/fd/${entry.fd}`,
+        readFlags,
+        expected,
+      );
+    } finally {
+      await entry.close();
+    }
+  } finally {
+    await directory.close();
+  }
 }
 
 export async function readInput(file: string, used: Set<string>) {
-  await checkParent(file);
-  const entry = await lstat(file, { bigint: true });
-  requireCondition(entry.isFile());
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const parent = await checkParent(file);
+  if (process.platform === "linux") {
+    return readLinuxInput(file, parent, used);
+  }
+  // Avoid opening a device or FIFO for I/O. Only the descriptor checks below
+  // authorize reading. The operator must still serialize directory writers.
+  const expected = await lstat(file, { bigint: true });
+  requireCondition(expected.isFile());
+  return readCheckedInput(file, parent, used, file, readFlags | constants.O_NOFOLLOW, expected);
+}
+
+async function readCheckedInput(
+  file: string,
+  parent: string,
+  used: Set<string>,
+  path: string,
+  flags: number,
+  expected: BigIntStats,
+) {
+  const handle = await open(path, flags);
   try {
     const info = await handle.stat({ bigint: true });
+    requireCondition((await checkParent(file)) === parent);
+    const entry = await lstat(file, { bigint: true });
     const identity = `${info.dev}:${info.ino}`;
     requireCondition(
       info.isFile() &&
+        info.dev === expected.dev &&
+        info.ino === expected.ino &&
         info.dev === entry.dev &&
         info.ino === entry.ino &&
         info.uid === BigInt(process.getuid!()) &&

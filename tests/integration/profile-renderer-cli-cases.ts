@@ -4,7 +4,12 @@ import { createHash } from "node:crypto";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -44,6 +49,19 @@ import {
   arrayAt,
   textAt,
 } from "./profile-renderer-fixture.ts";
+
+// Check permissions and read bytes from the same file, even if its name changes.
+function readPrivateOutput(path: string): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    assert.ok(info.isFile(), `expected a regular file at ${path}`);
+    assert.equal(info.mode & 0o777, 0o600);
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function registerCliCases(): void {
   test("renderer advertises all supported profiles and renders openclaw and codex", (t) => {
@@ -349,9 +367,8 @@ export function registerCliCases(): void {
     assert.equal(ok.status, 0, ok.stderr);
     assert.deepEqual(readdirSync(dir), ["approved-deployment.json"]);
     const file = join(dir, "approved-deployment.json");
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    const bytes = readFileSync(file, "utf8");
-    const deployment: unknown = JSON.parse(bytes);
+    const bytes = readPrivateOutput(file);
+    const deployment: unknown = JSON.parse(bytes.toString("utf8"));
     assert.equal(propertyAt(deployment, "kind"), "Deployment");
     assert.equal(propertyAt(deployment, "metadata", "namespace"), pins.namespaceName);
     const pod = objectAt(deployment, "spec", "template", "spec");
@@ -369,7 +386,7 @@ export function registerCliCases(): void {
     assert.equal(propertyAt(env[0], "value"), undefined);
     assert.ok(textAt(env[0], "valueFrom", "secretKeyRef", "name"));
     assert.equal(invoke(dir).status, 1);
-    assert.equal(readFileSync(file, "utf8"), bytes);
+    assert.deepEqual(readPrivateOutput(file), bytes);
 
     const refused = join(root, "refused");
     save(routing, { enabled: false });
@@ -423,10 +440,22 @@ export function registerCliCases(): void {
     function save(name: string, value: unknown) {
       writeFileSync(join(root, name), JSON.stringify(value), { mode: 0o600 });
     }
-    function invoke(out: string, refusalStage?: string, label = refusalStage ?? "") {
+    function invoke(
+      out: string,
+      refusalStage?: string,
+      label = refusalStage ?? "",
+      preload?: string,
+    ) {
       const result = spawnSync(
         process.execPath,
-        [script, "--input", join(root, "request.json"), "--out-dir", out],
+        [
+          ...(preload ? ["--import", pathToFileURL(preload).href] : []),
+          script,
+          "--input",
+          join(root, "request.json"),
+          "--out-dir",
+          out,
+        ],
         {
           cwd: repository,
           encoding: "utf8",
@@ -578,9 +607,7 @@ export function registerCliCases(): void {
       const filenames = ["api-values.json", "successor-secret.json", "worker-values.json"];
       assert.deepEqual(readdirSync(out).sort(), filenames);
       function read(name: string) {
-        const path = join(out, name);
-        assert.equal(statSync(path).mode & 0o777, 0o600);
-        return objectAt(JSON.parse(readFileSync(path, "utf8")));
+        return objectAt(JSON.parse(readPrivateOutput(join(out, name)).toString("utf8")));
       }
       assert.deepEqual(read("successor-secret.json"), {
         apiVersion: "v1",
@@ -624,10 +651,10 @@ export function registerCliCases(): void {
           },
         });
       }
-      const saved = filenames.map((name) => readFileSync(join(out, name)));
+      const saved = filenames.map((name) => readPrivateOutput(join(out, name)));
       invoke(out, "output path");
       assert.deepEqual(
-        filenames.map((name) => readFileSync(join(out, name))),
+        filenames.map((name) => readPrivateOutput(join(out, name))),
         saved,
       );
       if (!binding) {
@@ -635,6 +662,25 @@ export function registerCliCases(): void {
         save("request.json", { ...request, secret: "missing.json" });
         invoke(refused, "startup Secret");
         assert.equal(existsSync(refused), false);
+        // Swap the checked Secret directory for another valid private directory.
+        // Both files would pass all content checks.
+        for (const name of ["source", "substitute"]) {
+          mkdirSync(join(root, name), { mode: 0o700 });
+          save(join(name, "secret.json"), secret);
+        }
+        const substitute = statSync(join(root, "substitute"), { bigint: true });
+        save("request.json", { ...request, secret: "source/secret.json" });
+        invoke(
+          refused,
+          "startup Secret",
+          "replaced input directory",
+          join(repository, "tests/fixtures/stock-transition-replace-parent.ts"),
+        );
+        const current = statSync(join(root, "source"), { bigint: true });
+        assert.equal(current.dev, substitute.dev);
+        assert.equal(current.ino, substitute.ino);
+        assert.equal(existsSync(refused), false);
+
         const cases: Record<
           string,
           (input: { request: typeof request; secret: typeof secret; values: Values }) => void
@@ -832,12 +878,28 @@ export function registerCliCases(): void {
       const manifests = helmTemplate(output);
       assert.match(manifests, /name: OCC_CHART_STRANDS_BOX_WORKER_READINESS\s+value: "enabled"/);
       assert.match(manifests, /resources: \[replicasets\]\s+verbs: \[get\]/);
-      const route = manifests
+      const routes = manifests
         .split(/\n---\n/)
-        .find((entry) => entry.includes("name: openclaw-enterprise-strands-worker-readiness"));
-      assert.ok(route);
-      assert.match(route, /app.kubernetes.io\/component: worker/);
-      assert.match(route, /port: 18791/);
+        .filter((entry) => /^kind: NetworkPolicy$/m.test(entry))
+        .map((entry) => loadYaml(entry))
+        .filter(
+          (policy) =>
+            propertyAt(policy, "metadata", "name") ===
+            "openclaw-enterprise-strands-worker-readiness",
+        );
+      assert.equal(routes.length, 1);
+      const spec = objectAt(routes[0], "spec");
+      assert.equal(
+        propertyAt(spec, "podSelector", "matchLabels", "app.kubernetes.io/component"),
+        "worker",
+      );
+      const egress = arrayAt(spec, "egress");
+      assert.equal(egress.length, 1);
+      const ports = arrayAt(egress[0], "ports");
+      assert.equal(ports.length, 1);
+      assert.equal(propertyAt(ports[0], "protocol"), "TCP");
+      assert.equal(propertyAt(ports[0], "port"), 18791);
+      assert.equal(propertyAt(ports[0], "endPort"), undefined);
     },
   );
 
