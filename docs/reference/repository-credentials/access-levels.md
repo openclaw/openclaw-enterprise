@@ -80,8 +80,11 @@ the following body with your values.
 
 Use `none` to deny access. That denial follows the repository ID across renames
 and persists even with no grants. Use `null` to remove the limit. A reduction
-narrows existing grants and can trigger withdrawal. Raising or clearing a
-limit restores nothing automatically. Submit Namespace edits in a separate
+narrows existing grants and can trigger withdrawal. Deploying an Agent saved
+with Write over a Read limit is refused with a message naming the lowered
+access. Raising or clearing a
+limit restores nothing automatically: grant the access again, then Stop and
+deploy each Agent whose access was withdrawn. Submit Namespace edits in a separate
 request with `changes`.
 
 ## Registry profiles
@@ -237,6 +240,7 @@ The GitHub App and Namespace registration must allow `pull_requests: write`.
 Namespace `apiLimits` can withhold creation while Git Write remains available.
 `pull_requests: read` or `none` withholds creation. `default: none` also
 withholds it unless `pull_requests: write` overrides the default.
+A grant on a Console-managed Client accepts only `pull_requests: write`; omit it to withhold creation.
 The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.

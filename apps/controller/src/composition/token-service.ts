@@ -826,6 +826,8 @@ async function cleanupSources(
   }
 }
 
+export const refusedRenewalRetryMs = 60_000;
+
 async function maintainSources(
   maintain: OCCTokenServiceDriver["maintainGitSources"],
   kind: "git-source" | "oauth-source",
@@ -837,14 +839,28 @@ async function maintainSources(
     kind === "git-source" ? "GIT_SOURCE_RENEWAL_FAILED" : "OAUTH_SOURCE_RENEWAL_FAILED";
   const scanFailed = kind === "git-source" ? "GIT_SOURCE_SCAN_FAILED" : "OAUTH_SOURCE_SCAN_FAILED";
   let cursor: string | undefined;
+  // A refused renewal waits a minute, like a refused OAuth client; transient failures retry next scan.
+  const refusedUntil = new Map<string, number>();
   while (!stop.aborted) {
     try {
-      const result = await maintain(batchSize, cursor);
-      if (logger && (result.failed || result.deliveryFailed)) {
-        emitOccLogEvent(logger, {
-          event: `${kind}.maintenance-failed`,
-          code: result.failed ? renewalFailed : "CREDENTIAL_DELIVERY_FAILED",
-        });
+      for (const [id, until] of refusedUntil) {
+        if (until <= Date.now()) {
+          refusedUntil.delete(id);
+        }
+      }
+      const result = await maintain(batchSize, cursor, new Set(refusedUntil.keys()));
+      for (const failure of result.failures) {
+        if (failure.refused) {
+          refusedUntil.set(failure.id, Date.now() + refusedRenewalRetryMs);
+        }
+        if (logger) {
+          emitOccLogEvent(logger, {
+            event: `${kind}.maintenance-failed`,
+            code: failure.delivery ? "CREDENTIAL_DELIVERY_FAILED" : renewalFailed,
+            namespaceId: failure.namespaceId,
+            credentialSourceId: failure.id,
+          });
+        }
       }
       cursor = result.cursor;
       if (cursor !== undefined) {

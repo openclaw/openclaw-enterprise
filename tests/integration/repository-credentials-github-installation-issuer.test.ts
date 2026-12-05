@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 import test from "node:test";
+import { scheduleTokenServiceMaintenance } from "../../apps/controller/src/composition/token-service.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { preparationIssuerAuthority } from "../../apps/controller/src/drivers/repo/github/access/origin.ts";
 import type { GitHubPreparationAdmission } from "../../apps/controller/src/drivers/repo/github/access/prepared-contracts.ts";
 import { createGitHubPreparationOwner } from "../../apps/controller/src/drivers/repo/github/access/prepared-owner.ts";
 import type { GitHubPreparationDiagnostic } from "../../apps/controller/src/drivers/repo/github/access/provider-diagnostics.ts";
-import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
+import {
+  createGitHubAppSourceIssuer,
+  GitHubTokenRefusedError,
+} from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { createOccLogger, emitOccLogEvent } from "../../apps/controller/src/logging.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createPreparedStore } from "../fixtures/repository-credentials/github/prepared-store.ts";
@@ -385,9 +390,14 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
   let fullName = repository.repository;
   let actions: "read" | "write" = "read";
   let candidate = "approved-candidate";
+  let status = 201;
   const requests: string[] = [];
   const server = createServer(tls, async (req, res) => {
     requests.push(`${req.method} ${req.url}`);
+    if (status !== 201) {
+      res.writeHead(status).end(JSON.stringify({ message: "refused" }));
+      return;
+    }
     if (req.method === "DELETE") {
       assert(req.headers.authorization === `Bearer ${candidate}`, "wrong token revoked");
       res.writeHead(204).end();
@@ -426,11 +436,76 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
   actions = "write";
   candidate = "elevated-candidate";
   await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
+  // A 4xx (the App lost a permission) is a refusal; an outage stays an ordinary failure.
+  status = 422;
+  await assert.rejects(mint(), GitHubTokenRefusedError);
+  status = 503;
+  await assert.rejects(mint(), (error) => !(error instanceof GitHubTokenRefusedError));
   assert.deepEqual(requests, [
     "POST /app/installations/91374/access_tokens",
     "POST /app/installations/91374/access_tokens",
     "DELETE /installation/token",
     "POST /app/installations/91374/access_tokens",
     "DELETE /installation/token",
+    "POST /app/installations/91374/access_tokens",
+    "POST /app/installations/91374/access_tokens",
   ]);
+});
+
+test("scheduled renewal waits after a refused Source, retries a transient one and logs Source IDs", async (t) => {
+  const namespaceId = `ns_${randomUUID()}`;
+  const refused = `cs_${randomUUID()}`;
+  const transient = `cs_${randomUUID()}`;
+  const passes: string[][] = [];
+  const secondPass = Promise.withResolvers<void>();
+  const owner = Object.assign(Object.create(OCCTokenServiceDriver.prototype), {
+    maintainGitSources: async (_limit: number, _after?: string, deferred?: ReadonlySet<string>) => {
+      passes.push([...(deferred ?? [])]);
+      if (passes.length === 2) {
+        secondPass.resolve();
+      }
+      const failures = [
+        { id: refused, namespaceId, delivery: false, refused: true },
+        { id: transient, namespaceId, delivery: false, refused: false },
+      ].filter(({ id }) => !deferred?.has(id));
+      return { cursor: undefined, failed: true, deliveryFailed: false, failures };
+    },
+    maintainOAuthSources: async () => ({
+      cursor: undefined,
+      failed: false,
+      deliveryFailed: false,
+      failures: [],
+    }),
+  }) as OCCTokenServiceDriver;
+  const hooks: (() => Promise<void>)[] = [];
+  const app = { addHook: (_name: string, hook: () => Promise<void>) => hooks.push(hook) };
+  const controller = { cleanupDeploymentSources: async () => undefined };
+  const logged: Record<string, unknown>[] = [];
+  const logger = createOccLogger({
+    component: "renewal-test",
+    destination: { write: (chunk) => logged.push(JSON.parse(String(chunk))) },
+  });
+  type Schedule = Parameters<typeof scheduleTokenServiceMaintenance>;
+  const stop = scheduleTokenServiceMaintenance(
+    app as unknown as Schedule[0],
+    owner,
+    controller as unknown as Schedule[2],
+    logger,
+  );
+  t.after(stop);
+  await hooks[0]!();
+  await secondPass.promise;
+  await stop();
+  // The next scan (five seconds later) skips only the refused Source.
+  assert.deepEqual(passes.slice(0, 2), [[], [refused]]);
+  assert.deepEqual(
+    logged
+      .filter(({ code }) => code === "GIT_SOURCE_RENEWAL_FAILED")
+      .map(({ namespaceId: ns, credentialSourceId }) => [ns, credentialSourceId]),
+    [
+      [namespaceId, refused],
+      [namespaceId, transient],
+      [namespaceId, transient],
+    ],
+  );
 });
