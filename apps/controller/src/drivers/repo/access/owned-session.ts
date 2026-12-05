@@ -8,8 +8,8 @@ import { createProviderQueue } from "./provider-queue.ts";
 import { snapshotBinding } from "./sessions.ts";
 import type { SessionConstructor } from "./session-construction.ts";
 
-/** Development owns acquisition, custody and retirement; the service owns admission. */
-export function developmentSessionConstructor(
+/** For Backends that acquire their own credentials, each session owns custody and retirement. */
+export function ownedSessionConstructor(
   options: Readonly<{
     factory: RepositoryBackendFactory;
     config: ServiceConfig;

@@ -233,6 +233,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preUpstreamProxyCredentialSources";
   }
   if (count === 118 && completedCount > 118) {
+    return "preServiceAccountSource";
+  }
+  if (count === 119 && completedCount > 119) {
     return "preEmbeddedModelCredentialSources";
   }
   if (count === completedCount) {

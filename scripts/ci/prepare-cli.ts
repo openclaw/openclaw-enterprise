@@ -2,7 +2,6 @@ import { chmod, writeFile } from "node:fs/promises";
 import {
   nativeIAMBarrierFile,
   normalizeFile,
-  repositoryCredentialsFileNeedsBinary,
   type PrepareFileOptions,
   type PrepareLaneOptions,
 } from "./prepare-inputs.ts";
@@ -81,15 +80,6 @@ export async function runPreparationCli(
   ) {
     throw new Error(
       "The selected private PostgreSQL fixture must be prepared within the test runner.",
-    );
-  }
-  if (
-    args.file &&
-    args.lane === "repository-credentials-container" &&
-    repositoryCredentialsFileNeedsBinary(normalizeFile(args.file))
-  ) {
-    throw new Error(
-      "Repository credential binary consumers must be prepared within the test runner.",
     );
   }
   const result = args.file
