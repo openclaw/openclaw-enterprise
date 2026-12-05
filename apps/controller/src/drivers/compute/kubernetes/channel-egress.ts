@@ -1,3 +1,4 @@
+import { startChannelTimer } from "../channel-preparation-timing.ts";
 import { NETWORK_PROFILE_LABEL, ORDINARY_NETWORK_PROFILE } from "./resources/network.ts";
 import type {
   AgentNetworkProxy,
@@ -1824,24 +1825,34 @@ export class KubernetesChannelEgress {
     routing: PreparedChannelRouting,
     context?: ComputeRevisionContext,
   ): Promise<void> {
-    const { uid } = await this.fleet();
-    const proxy = await this.prepareProxy(revision, namespace, context);
-    if (proxy && proxy.binding.gatewayUid !== uid) {
-      throw new Error("The admitted channel proxy Gateway was replaced.");
+    const finishPrepare = startChannelTimer(revision.id, "channelPrepareMs");
+    try {
+      const { uid } = await this.fleet();
+      const proxy = await this.prepareProxy(revision, namespace, context);
+      if (proxy && proxy.binding.gatewayUid !== uid) {
+        throw new Error("The admitted channel proxy Gateway was replaced.");
+      }
+      let binding = await this.reserve(revision, namespace, routing, uid, proxy?.binding);
+      await this.verifyPolicySet(binding);
+      if (proxy?.encodedCredential) {
+        binding = await this.fillCredentialSlot(binding, proxy.encodedCredential);
+        await this.waitCredentialRoute(binding, true);
+      }
+      binding = await this.transition(binding, "active", routing.destinations, uid);
+      const finishWait = startChannelTimer(revision.id, "channelWaitInstalledMs");
+      try {
+        await this.waitInstalled(binding, uid, routing.destinations);
+      } finally {
+        finishWait?.();
+      }
+      await this.waitSds(binding, true);
+      await this.reconcileGrants(binding);
+      await this.verifyPolicySet(binding);
+      routing.binding = binding;
+      routing.proxyUrl = `http://${this.options.serviceName}.${this.options.envoyNamespace}.svc:${binding.port}`;
+    } finally {
+      finishPrepare?.();
     }
-    let binding = await this.reserve(revision, namespace, routing, uid, proxy?.binding);
-    await this.verifyPolicySet(binding);
-    if (proxy?.encodedCredential) {
-      binding = await this.fillCredentialSlot(binding, proxy.encodedCredential);
-      await this.waitCredentialRoute(binding, true);
-    }
-    binding = await this.transition(binding, "active", routing.destinations, uid);
-    await this.waitInstalled(binding, uid, routing.destinations);
-    await this.waitSds(binding, true);
-    await this.reconcileGrants(binding);
-    await this.verifyPolicySet(binding);
-    routing.binding = binding;
-    routing.proxyUrl = `http://${this.options.serviceName}.${this.options.envoyNamespace}.svc:${binding.port}`;
   }
 
   private async requireStoppedSource(binding: ChannelEgressBinding): Promise<void> {

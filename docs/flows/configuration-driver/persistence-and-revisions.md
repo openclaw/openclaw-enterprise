@@ -24,9 +24,10 @@ It rejects conflicting runtime settings and catalog rows without a matching
 Save and deployment report these errors in the same order. A draft can still
 omit a required model or runtime until deployment.
 OCC also applies [the settings rules](../../../packages/occ/src/configuration-settings.ts).
-These rules reject unsupported Codex approval policies, a literal
-`gateway.auth.password` or a password SecretRef OpenClaw cannot read
-(`gatewayPasswordRequirement`), and retired settings such as `security.preset`.
+These reject unsupported Codex approval policies, a literal `gateway.auth.password`
+or unreadable password reference (`gatewayPasswordRequirement`), retired
+settings such as `security.preset`, and startup-invalid `utilityModel` shapes
+(empty strings, aliases, and older stored rows remain allowed).
 OCC also calls the selected Compute Driver's optional
 [`validateConfiguration`](../../reference/drivers/compute-admission.md). On
 Kubernetes, this check refuses unsupported channels, model credentials outside the Harness
@@ -72,21 +73,21 @@ Create calls
 `createNamespacedConfigMap`, read calls `readNamespacedConfigMap`, replace calls
 `replaceNamespacedConfigMap` with the observed `resourceVersion`, and delete
 calls `deleteNamespacedConfigMap` with the observed object identity when
-available. Creation starts at generation `1`; each successful PATCH replaces
-the entire native document and advances the generation exactly once. Metadata
-and ConfigMap updates share OCC's existing transactional/compensating boundary;
-create, update and delete register their compensation before the write, so a write
-that applied but answered an error is undone as well. A failed create deletes only
-the exact Configuration `inspectExact` finds, a failed delete recreates the previous
-one only when it is gone, and a failed update restores the stored generation. When
-that check cannot read the backend, the request fails as a rollback failure (503).
-A Driver without `inspectExact`, such as the filesystem development Driver, compensates
-only a write it saw succeed. Compensations run after the failed transaction released
-its row locks, so delete and update compensations first re-read the metadata row and
-act only while it is unchanged: a Configuration another request deleted or updated
-in the meantime is left as that request committed it. If that re-read fails, the
-compensation proceeds as before. A write still in flight, or
-another change that lands between that re-read and the compensation, is not covered.
+available. Creation starts at generation `1`; PATCH replaces the native document
+and increments its stored generation. A document ahead of OCC metadata after rollback
+makes GET and fresh deployment return `503 DEPENDENCY_UNAVAILABLE`.
+See [PATCH recovery](../../reference/drivers/configuration.md#troubleshooting).
+
+OCC registers compensation before Driver writes, skipping it on unknown PostgreSQL
+commit outcome. After a lost reply, `inspectExact` permits undoing a
+create on exact match or a delete on confirmed absence. Without it (filesystem development Driver), either requires reported success. Update restores
+the prior document only if `read` finds the attempted generation. Failed
+compensation returns `503`.
+
+Rollback releases row locks. Before restoring deleted or updated documents, OCC rereads
+metadata and skips changed or missing records. Restoration can
+proceed if the reread fails and can race with in-flight writes or changes after the reread.
+
 Each Kubernetes call has its own 10-second limit. A Configuration or Secret create,
 update or delete gives all of its Kubernetes calls 12 seconds from the start of its API
 handler (`apps/controller/src/admission/mutation-deadline.ts:withMutationDeadline`;
@@ -194,8 +195,8 @@ PostgreSQL enforces the supported kind, positive generation, exact admitted
 snapshot shape, ownership, and Agent revision immutability. OCC records an
 attributable sanitized admission event and hands the Agent revision to
 Compute-owned reconciliation without resolving credential bytes or starting a
-gateway during HTTP admission. A development worker can subsequently create or
-reuse exactly one gateway for the owning Agent during Agent revision preparation.
+gateway during HTTP admission. During revision preparation, a development worker
+can create or reuse exactly one gateway for the owning Agent.
 When Kubernetes Compute owns that gateway, it creates a distinct immutable,
 Agent-owned ConfigMap from the admitted configuration and mounts it
 read-only at `OPENCLAW_CONFIG_PATH=/etc/openclaw/openclaw.json`. The gateway
@@ -203,9 +204,16 @@ wrapper (`GATEWAY_RUNTIME_ENTRYPOINT` in `kubernetes/runtime-entrypoints.ts`)
 starts OpenClaw with `OPENCLAW_CONFIG_READONLY=1` whenever that file's directory
 is not writable, so OpenClaw skips its last-known-good backup. It never mounts
 the mutable Configuration Driver ConfigMap; each changed admitted generation
-selects a new immutable snapshot and rolls the stable Agent gateway. Previous
-snapshots remain until Namespace deletion because earlier Pods may still mount
-them; safe earlier cleanup is deferred. Production workers also reconcile
+selects a new immutable snapshot and rolls the stable Agent gateway.
+
+During embedded repair or activation, Compute can update the gateway Deployment
+template. It can remove the predecessor revision's gateway ConfigMap only after
+the predecessor's dedicated Harness Deployment, Agent Pods, and Gateway Pods are
+absent. Cleanup can precede successor readiness. Dedicated activation skips this
+early cleanup. Stop and retirement await that revision's Gateway Pod termination.
+The saved Agent revision retains its configuration.
+
+Production workers also reconcile
 embedded OpenClaw and dedicated Codex Agent revisions, connecting each
 Agent-owned gateway only to its own active workload.
 

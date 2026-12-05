@@ -24,7 +24,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:493cfd8a2697534e69b781755d4adbd54cab50eb39f0a564635f865da3cfcc57",
+      "digest": "sha256:b8bdb87b1c01ba8d62a9ff1baa33a58479dc6efdbe87474347c356294c56011a",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -32,7 +32,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:a22db0292463d7bbdbbac0bc16625c1d2fc60a1d86b77638169f9d6c11035920",
+      "digest": "sha256:9bb61496904121175ac50d377fe4dcfed6db8a17c3c5a8c0a9e5efc93c764c5e",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -40,7 +40,7 @@
     "image": {
       "registry": $registry,
       "repository": $repository,
-      "digest": "sha256:e93c39c4afe715ae5409b19d20cea74db767c51ac8cf1f92970d7925efe925e5",
+      "digest": "sha256:fef5d88fb2470540ef803d9e14f0999eee80aa97b7ab7782f165993a6822aa92",
       "pullPolicy": "IfNotPresent"
     }
   },
@@ -84,6 +84,7 @@
   },
   "gatewayConfig": {
     "openshell.gateway": {
+      "enable_gateway_service_routing": true,
       "mutation_admission_limit_per_caller": 5000
     },
     "openshell.drivers.kubernetes": {

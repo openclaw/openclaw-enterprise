@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -361,5 +362,99 @@ broker.close();
 	parse.Dir = state.Repository
 	if out, err := parse.CombinedOutput(); err != nil {
 		t.Fatalf("real startup rejected the generated repository configuration: %v\n%s", err, out)
+	}
+}
+
+func TestValidateDevelopmentRepositoryImageReadsRegistry(t *testing.T) {
+	server := newRegistryTestServer(t)
+	matching := server.serveImage("oce-smoke/repository", "application/vnd.oci.image.manifest.v1+json", registryTestConfig("linux/amd64", registryTestRevision))
+	stale := server.serveImage("oce-smoke/repository-stale", "application/vnd.oci.image.manifest.v1+json", registryTestConfig("linux/amd64", strings.Repeat("f", 40)))
+	missing := server.host + "/oce-smoke/repository-missing@" + profileTestDigest
+	for name, tc := range map[string]struct {
+		image    string
+		registry bool
+		local    bool
+		want     string
+	}{
+		"registry only matching revision":         {image: matching, registry: true},
+		"local copy avoids registry read":         {image: matching, registry: true, local: true},
+		"registry image with mismatched revision": {image: stale, registry: true, want: "repository service image revision does not match checkout"},
+		"missing from engine and registry":        {image: missing, registry: true, want: "must exist locally or in the development image registry"},
+		"no registry requires local image":        {image: matching, want: "selected image must exist locally and expose its source revision"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inspect := ""
+			if tc.local {
+				inspect = `"image inspect --format {{ index .Config.Labels \"org.opencontainers.image.revision\" }} "*) echo ` + registryTestRevision + ` ;;`
+			}
+			fakeProfileCommands(t, map[string]string{
+				"git":    `"rev-parse --verify HEAD") echo ` + registryTestRevision + ` ;;`,
+				"docker": inspect,
+			})
+			r := newRunner(Options{})
+			r.engine = "docker"
+			r.env["OCC_DEVELOPMENT_REPOSITORY_IMAGE"] = tc.image
+			if tc.registry {
+				r.imageRegistry = server.registry()
+			}
+			before := len(server.requests())
+			err := r.validateDevelopmentRepositoryImage(context.Background())
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read := len(server.requests()) - before; (read != 0) == tc.local {
+				t.Fatalf("registry reads %d with local image %v", read, tc.local)
+			}
+		})
+	}
+}
+
+func TestImportDevelopmentRepositoryServiceForwardsBuildCA(t *testing.T) {
+	t.Setenv("OCC_DEVELOPMENT_BUILD_CA_FILE", "")
+	t.Setenv("OCC_DEVELOPMENT_REPOSITORY_IMAGE", "")
+	repository := t.TempDir()
+	certDir := t.TempDir()
+	if err := writeDevelopmentRepositoryTLS(certDir, "test.local"); err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(certDir, "repository-ca.crt")
+	argsFile := filepath.Join(repository, "build-args")
+	fakeProfileCommands(t, map[string]string{
+		"docker": `build*) printf '%s\n' "$@" > ` + shellQuote(argsFile) + `; exit 17 ;;`,
+	})
+	r := newRunner(Options{Repository: repository})
+	r.engine = "docker"
+	r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"] = caFile
+	if _, err := r.importDevelopmentRepositoryService(context.Background(), &developmentState{}); err == nil {
+		t.Fatal("the failed build was reported as success")
+	}
+	arguments, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"build", "-f", "deploy/runtime/Dockerfile",
+		"--target", "repository-credentials-service",
+		"--secret", "id=build-ca,src=" + caFile,
+		"--tag", developmentRepositoryImage, ".",
+	}
+	if got := strings.Split(strings.TrimSpace(string(arguments)), "\n"); !slices.Equal(got, want) {
+		t.Fatalf("repository service build arguments = %q, want %q", got, want)
+	}
+	if err := os.Remove(argsFile); err != nil {
+		t.Fatal(err)
+	}
+	r.env["OCC_DEVELOPMENT_BUILD_CA_FILE"] = filepath.Join(certDir, "repository-tls.key")
+	if _, err := r.importDevelopmentRepositoryService(context.Background(), &developmentState{}); err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_BUILD_CA_FILE") {
+		t.Fatalf("unexpected build CA validation result: %v", err)
+	}
+	if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+		t.Fatal("the engine ran with an invalid build CA")
 	}
 }

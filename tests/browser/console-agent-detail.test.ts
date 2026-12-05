@@ -23,8 +23,9 @@ import {
   IAMAccessBindingListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
+import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   persistedDeploymentError,
   accessBindingPostRequests,
@@ -262,6 +263,8 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const input = page.getByLabel("Network proxy URL");
   await input.waitFor();
+  const help = await accessibleDescription(input);
+  assert.ok(help.includes("Gateway channel traffic"));
 
   // A narrow window and enlarged text must leave the full format example readable.
   const viewport = page.viewportSize();
@@ -304,10 +307,11 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
 
   // A URL can contain a password before server validation runs. The browser must refuse it locally.
   await input.fill(unsafe);
-  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).click();
-  await page
-    .getByText("Use an HTTP or HTTPS proxy endpoint without credentials.", { exact: true })
-    .waitFor();
+  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).press("Enter");
+  const message = "Use an HTTP or HTTPS proxy endpoint without credentials.";
+  const error = page.getByRole("status").filter({ hasText: message });
+  await error.waitFor();
+  assert.equal(await hasFocus(input), true);
   assert.equal(
     requests.some(
       ({ method, path }) =>
@@ -315,6 +319,20 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
     ),
     false,
   );
+  assert.equal(await accessibleDescription(input), `${message} ${help}`);
+  assert.equal(await input.getAttribute("aria-invalid"), "true");
+  const nativeError = () =>
+    input.evaluate((field: HTMLInputElement) => [
+      field.validity.customError,
+      field.validationMessage,
+    ]);
+  assert.deepEqual(await nativeError(), [true, message]);
+
+  await input.fill("https://proxy.example");
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await accessibleDescription(input), help);
+  assert.equal(await input.getAttribute("aria-invalid"), null);
+  assert.deepEqual(await nativeError(), [false, ""]);
 });
 
 test("Agent credentials bind a Secret typed by its exact name without picking the suggestion", async (t) => {
@@ -1320,9 +1338,10 @@ test("A refused harness grant read leaves an administrator's Deploy alone", asyn
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
 });
 
+const configurationFocusApp = fileConsoleApp();
+
 test("Returning from Plugins preserves the reading position of a Configuration selection", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await configurationFocusApp(t);
   const namespace = await fixture.createNamespace("Reading position", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
@@ -1435,6 +1454,96 @@ test("Returning from Plugins preserves the reading position of a Configuration s
   assert.equal(await editor.inputValue(), edited.slice(0, -1) + "Y");
 });
 
+test("Returning from v1 resumes typing at the active end of an unsaved Configuration selection", async (t) => {
+  const fixture = await configurationFocusApp(t);
+  const namespace = await fixture.createNamespace("Draft caret", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Draft caret Agent", nativeValues("v1"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+  const requests = apiRequests(page, fixture.origin);
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const notes = JSON.stringify(Array<string>(60).fill("note"), null, 2);
+  const draft = `{ "notes": ${notes},\n"note": "first draft here" }`;
+  const start = draft.indexOf("draft");
+  await editor.fill(draft);
+  // Moving the selection after the last edit changes where typing should resume.
+  await editor.evaluate((node, offset) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Configuration JSON must be a textarea");
+    }
+    node.setSelectionRange(offset, offset + "draft".length, "backward");
+  }, start);
+
+  const chooser = versionChooser(page);
+  await chooser.selectOption(revision.id);
+  await editor.waitFor({ state: "detached" });
+  await waitForChosenVersion(page, 1);
+  await chooser.selectOption("draft");
+  await editor.waitFor();
+  await nextFrames(page);
+  assert.ok(await hasFocus(page.getByRole("heading", { level: 1 })));
+  for (let i = 0; i < 20 && !(await hasFocus(editor)); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await hasFocus(editor));
+  assert.equal(await editor.inputValue(), draft);
+  const range = await editor.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Configuration JSON must be a textarea");
+    }
+    return [node.selectionStart, node.selectionEnd];
+  });
+  assert.deepEqual(range, [start, start]);
+  await page.keyboard.type("X");
+  assert.equal(await editor.inputValue(), draft.replace("draft", "Xdraft"));
+
+  // Refocusing the rebuilt editor must respect a new, deliberate selection.
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.ok(await hasFocus(editor));
+  await page.keyboard.type("Y");
+  assert.equal(await editor.inputValue(), draft.replace("draft", "Ydraft"));
+
+  // The direct action must reveal the caret before typing scrolls it into view.
+  await chooser.selectOption(revision.id);
+  await editor.waitFor({ state: "detached" });
+  await waitForChosenVersion(page, 1);
+  await page
+    .getByRole("button", { name: "Edit current Configuration", exact: true })
+    .press("Enter");
+  await editor.waitFor();
+  await nextFrames(page);
+  assert.ok(await hasFocus(editor));
+  const returned = await editor.evaluate((node) => {
+    if (!(node instanceof HTMLTextAreaElement)) {
+      throw new Error("Configuration JSON must be a textarea");
+    }
+    // The insertion point is on the last short line, just above the bottom padding.
+    const style = getComputedStyle(node);
+    const top = node.getBoundingClientRect().top + node.clientTop;
+    const lineBottom = top + node.scrollHeight - node.scrollTop - parseFloat(style.paddingBottom);
+    return {
+      selection: [node.selectionStart, node.selectionEnd],
+      lineTop: lineBottom - parseFloat(style.lineHeight),
+      lineBottom,
+      visibleTop: Math.max(top, 0),
+      visibleBottom: Math.min(top + node.clientHeight, window.innerHeight),
+    };
+  });
+  assert.deepEqual(returned.selection, [start + 1, start + 1]);
+  assert.ok(
+    returned.lineTop >= returned.visibleTop && returned.lineBottom <= returned.visibleBottom,
+    `Restored caret line must be visible: ${JSON.stringify(returned)}`,
+  );
+  await page.keyboard.type("Z");
+  assert.equal(await editor.inputValue(), draft.replace("draft", "YZdraft"));
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
 for (const [focus, refocus] of [
   ["status", false],
   ["editor", false],
@@ -1444,9 +1553,8 @@ for (const [focus, refocus] of [
 ] as const) {
   const when = refocus ? " during a tab return" : "";
   test(`Configuration save conflict preserves ${focus} focus${when}`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Conflict focus", { ready: true });
+    const fixture = await configurationFocusApp(t);
+    const namespace = await fixture.createNamespace(`Conflict ${focus}${when}`, { ready: true });
     const agent = await fixture.createAgent(
       namespace.id,
       "Conflict focus Agent",
@@ -1551,6 +1659,114 @@ for (const [focus, refocus] of [
     }
   });
 }
+
+test("Configuration save protects unsaved Network proxy edits", async (t) => {
+  const computeDriver = createReadyComputeDriver("configuration-and-proxy", {
+    async admitGatewayChannelProxy() {
+      return "synthetic-routing-intent";
+    },
+  });
+  const fixture = await createConsoleAppFixture(t, { computeDriver });
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Configuration and proxy drafts", {
+    ready: true,
+  });
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Configuration and proxy Agent",
+    nativeValues("original"),
+  );
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
+
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const save = page.getByRole("button", { name: "Save Configuration", exact: true });
+  const proxy = page.getByLabel("Network proxy URL", { exact: true });
+  const cancelProxy = page.getByRole("button", { name: "Cancel proxy edits", exact: true });
+  const nextValues = nativeValues("edited");
+  const draft = JSON.stringify(nextValues, null, 2);
+  const proxyDraft = "https://saved-proxy.invalid:8443";
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  await openAdvancedSettings(page);
+  await editor.fill(draft);
+  await waitForEnabled(save);
+  await proxy.fill(proxyDraft);
+
+  // Saving Configuration rebuilds the tab. Let the user resolve the proxy edit first.
+  assert.equal(await save.isEnabled(), false, "Configuration save would discard the proxy draft");
+  assert.match(await accessibleDescription(save), /Gateway channel proxy.*Cancel proxy edits/);
+  await save.focus();
+  assert.equal(await hasFocus(save), true);
+  await page.keyboard.press("Enter");
+  await settlePageRequests(page);
+  assert.equal(pathRequests(requests, "PATCH", configurationPath).length, 0);
+  assert.equal(await proxy.inputValue(), proxyDraft);
+  assert.equal(await editor.inputValue(), draft);
+
+  // The server has saved the proxy, but Configuration must wait until the tab knows that.
+  const saveProxy = page.getByRole("button", { name: "Save Network proxy for next deployment" });
+  const proxyPatch = await holdRequests(t, page, `${fixture.origin}${agentPath}`, {
+    method: "PATCH",
+    afterServer: true,
+    once: true,
+  });
+  await saveProxy.dblclick();
+  const proxyResponse = await proxyPatch.requested;
+  assert.ok(proxyResponse);
+  assert.equal(proxyResponse.status(), 200);
+  assert.deepEqual(wireBody(fixture, AgentResponse, await proxyResponse.json()).data.networkProxy, {
+    url: proxyDraft,
+  });
+  assert.equal(await saveProxy.isEnabled(), false);
+  assert.equal(await save.isEnabled(), false);
+  assert.match(await accessibleDescription(save), /Wait for the Network proxy save to finish/);
+  const writes = () => nonAuthWriteRequests(requests).map(({ method, path }) => [method, path]);
+  assert.deepEqual(writes(), [["PATCH", agentPath]]);
+  proxyPatch.release();
+  const savedNotice = page.getByText("Network proxy saved. Deploy a new version to apply it.", {
+    exact: true,
+  });
+  await savedNotice.waitFor();
+  await waitForEnabled(save);
+  assert.equal(await editor.inputValue(), draft);
+
+  await proxy.fill("https://discarded-proxy.invalid:8443");
+  assert.equal(await savedNotice.isVisible(), false);
+  assert.equal(await save.isEnabled(), false);
+  await cancelProxy.click();
+  assert.equal(await proxy.inputValue(), proxyDraft);
+  assert.equal(await editor.inputValue(), draft);
+  const patch = await holdRequests(t, page, `${fixture.origin}${configurationPath}`, {
+    method: "PATCH",
+    afterServer: true,
+    once: true,
+  });
+  await save.click();
+  const response = await patch.requested;
+  assert.ok(response);
+  assert.equal(response.status(), 200);
+  assert.deepEqual(
+    wireBody(fixture, ConfigurationResponse, await response.json()).data.values,
+    nextValues,
+  );
+  assert.equal(await save.evaluate((button: HTMLButtonElement) => button.disabled), true);
+  assert.equal(await save.evaluate((button) => getComputedStyle(button).cursor), "progress");
+  assert.equal(await proxy.isEditable(), false, "Proxy editing waits for the Configuration save");
+  patch.release();
+  await page.getByText("Configuration saved.", { exact: true }).waitFor();
+  await proxy.waitFor();
+  await waitForEnabled(proxy);
+  assert.equal(await proxy.isEditable(), true);
+  assert.equal(await proxy.inputValue(), proxyDraft);
+  await settlePageRequests(page);
+  assert.deepEqual(writes(), [
+    ["PATCH", agentPath],
+    ["PATCH", configurationPath],
+  ]);
+});
 
 test("Agent detail blocks repeat Configuration saves after an uncertain draft update", async (t) => {
   const fixture = await createConsoleAppFixture(t);
@@ -2066,7 +2282,17 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
     `/console/agents/${agent.id}?namespace=${namespace.id}`,
     operator.credentials,
   );
-  await page.getByRole("heading", { name: "Unreadable Stop" }).waitFor();
+  await page.getByText("Operator access", { exact: true }).waitFor();
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  // Agent operate keeps the live workspace and Stop available without AgentRevision read.
+  await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Workspace files"]);
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
+  assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
+  assert.equal(
+    await page.getByText("A version you cannot read", { exact: true }).isVisible(),
+    false,
+  );
   const stopRegion = page.getByRole("region", { name: "Stop Agent", exact: true });
   await stopRegion.getByRole("button", { name: "Stop Agent", exact: true }).click();
   await page
@@ -2368,11 +2594,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
   await page.getByRole("heading", { name: "Read-only Agent" }).waitFor();
-  const openDraft = page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft" });
-  await openDraft.waitFor();
-  await waitForEnabled(openDraft);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   // The answer denies operate and delete, so the page has no danger zone at all (UX spec 3.9):
   // a reader is not offered Stop or Delete, disabled or not.
   await waitForDangerZoneRows(page, { stop: false, delete: false });
@@ -2706,7 +2929,7 @@ for (const viewport of [
     await page.goto(`${fixture.origin}/console/agents/new?namespace=${empty.id}`);
     await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
     await page.getByText(AGENT_CREATE_DENIED).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Start without Preset" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Start over" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "← Agents" }).isVisible(), true);
   });
 }
@@ -2954,95 +3177,32 @@ test("a reader without update views the version draft read-only", async (t) => {
   );
   assert.deepEqual(pathRequests(requests, "GET", `${path}/plugins/capabilities`), []);
 
-  // The current version's Configuration opens the draft to read it; it offers no editor.
+  // A viewer can inspect the admitted version and its deployment independently of draft access.
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  const snapshot = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // The entry to the draft sits in the version's Settings card, below its snapshot summary.
-  const openDraft = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) })
-    .getByRole("button", { name: "Open draft", exact: true });
-  // Draft-only tabs open on this Agent. Back returns to the saved version's shortcut.
-  const snapshotUrl = page.url();
-  for (const name of ["Credentials", "Repositories"]) {
-    await openDraft.waitFor();
-    const link = snapshot.getByRole("link", { name: `Draft ${name.toLowerCase()}` });
-    assert.equal(await link.isVisible(), true);
-    await link.press("Enter");
-    await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
-    const selected = page.getByRole("tab", { name, selected: true });
-    assert.equal(await hasFocus(selected), true);
-    assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-    await page.goBack();
-    await page.waitForURL(snapshotUrl);
-    await link.waitFor();
-    await page.locator(settledView).waitFor();
-    assert.ok(await hasFocus(link), name);
-  }
-  await openDraft.click();
-  await page.getByText(CONFIGURATION_READ_ONLY, { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-  assert.equal(await page.getByRole("button", { name: "Edit current Configuration" }).count(), 0);
-  const draftLinks = snapshot.getByRole("link", { name: /^Draft / });
-  const permissionUrl = `${fixture.origin}${path}/permissions`;
-  await t.test("losing a snapshot shortcut on refocus preserves keyboard position", async () => {
-    const tab = page.getByRole("tab", { name: "Configuration", exact: true });
-    const navigation = page.getByRole("link", { name: "Agents", exact: true });
-    for (const moveFocus of [true, false]) {
-      await page.goto(snapshotUrl);
-      await page.locator(settledView).waitFor();
-      await draftLinks.first().focus();
-      const restore = revokeMemberGrant(fixture, "draft-reader", ["read", "configuration"]);
-      const permissions = await holdRequests(t, page, permissionUrl, {
-        once: true,
-        afterServer: true,
-      });
-      await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-      await permissions.requested;
-      // The sidebar stays active while the Controller rechecks the snapshot.
-      if (moveFocus) {
-        await navigation.focus();
-      }
-      permissions.release();
-      await page.locator(settledView).waitFor();
-      restore();
-      assert.equal(await draftLinks.count(), 0);
-      assert.ok(await hasFocus(moveFocus ? navigation : tab), moveFocus ? "sidebar" : "tab");
-    }
-  });
-
-  // A fresh grant does not clear this tab's 403 on the exact saved Configuration.
-  await page.goto(snapshotUrl);
-  await draftLinks.first().waitFor();
-  const restore = revokeMemberGrant(fixture, "draft-reader", ["read", "configuration"]);
-  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-  const denied = page.waitForResponse(fixture.origin + configurationPath);
-  await draftLinks.first().click();
-  assert.equal((await denied).status(), 403);
-  await page.getByRole("heading", { name: "Configuration unavailable" }).waitFor();
-  restore();
-  const granted = page.waitForResponse(permissionUrl);
-  await page.goBack();
-  assert.equal(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await granted).json()).data
-      .configurationRead,
-    true,
-  );
-  await page.locator(settledView).waitFor();
-  await openDraft.waitFor();
-  assert.equal(await draftLinks.count(), 0);
-  assert.ok(await hasFocus(page.getByRole("heading", { level: 1 })));
+  await page.getByText("View access", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: /^Draft / }).count(), 0);
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Configuration",
+    "Plugins",
+    "Channels",
+    "Workspace files",
+    "Deployment",
+  ]);
+  await tabs.getByRole("tab", { name: "Workspace files" }).click();
+  await page.getByRole("tab", { name: /AGENTS.md/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Save AGENTS.md" }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // The permission answer can land after a version's page or the Plugins tab is drawn. A reader's
-// Edit current Configuration turns into Open draft in place, and the Plugins tab waits
+// Edit current Configuration disappears in place, and the Plugins tab waits
 // for the answer before it reads the policy capabilities, which need Agent update (finding 2436).
-test("a late permission answer relabels a reader's version entry and skips plugin capabilities", async (t) => {
+test("a late permission answer hides a reader's draft entry and skips plugin capabilities", async (t) => {
   const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
   const { fixture, namespace } = await createRuntimeAuthFixture(t, "Late plugin reader");
   const agent = await fixture.createAgent(namespace.id, "Late plugin Agent", nativeValues("v1"), {
@@ -3076,19 +3236,25 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   const snapshot = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // The entry to the draft sits in the version's Settings card, below its snapshot summary.
-  const settingsCard = page
+  const settings = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) });
-  // Until the answer lands the page assumes an editor.
-  await settingsCard
-    .getByRole("button", { name: "Edit current Configuration", exact: true })
-    .waitFor();
+  // While permissions are pending, the snapshot is readable without exposing draft actions.
+  await snapshot.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
   const draftLinks = snapshot.getByRole("link", { name: /^Draft (credentials|repositories)$/ });
   assert.equal(await draftLinks.count(), 0);
   firstAnswer.release();
-  await settingsCard.getByRole("button", { name: "Open draft", exact: true }).waitFor();
-  assert.equal(await draftLinks.count(), 2);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await settings.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
+  assert.equal(await draftLinks.count(), 0);
 
   const secondAnswer = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
     afterServer: true,
@@ -3102,6 +3268,40 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
   assert.deepEqual(capabilities(), []);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("Agent Refresh restores draft navigation after Configuration read is regranted", async (t) => {
+  const { fixture, namespace } = await createRuntimeAuthFixture(t, "Restored draft read");
+  const agent = await fixture.createAgent(namespace.id, "Draft read Agent", nativeValues("draft"), {
+    harnessAuth: { method: "runtime" },
+  });
+  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const member = await fixture.createNamespaceMember("restored-draft-read", namespace.id, [
+    ...AGENT_READ,
+    ["update", "configuration"],
+  ]);
+  const restore = revokeMemberGrant(fixture, "restored-draft-read", ["read", "configuration"]);
+  const { page } = await newPage(t, fixture);
+  const draft = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
+  await login(page, fixture, draft, member.credentials);
+  await page.getByRole("heading", { name: "Configuration unavailable" }).waitFor();
+
+  // Regrant read while this browser tab still remembers the refusal.
+  restore();
+  await page.goto(
+    detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
+  );
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  const openDraft = page.getByRole("button", { name: "Open draft", exact: true });
+  assert.equal(await openDraft.count(), 0);
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await openDraft.waitFor();
+  const configUrl = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const read = responseTo(page, "GET", configUrl);
+  await openDraft.click();
+  assert.equal((await read).status(), 200);
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).waitFor();
 });
 
 // Agent update and Configuration update are separate grants. A member with only Agent update
@@ -3229,14 +3429,12 @@ test("an editor without operate on a bound Secret views the version draft read-o
     .getByRole("heading", { name: "Version draft", exact: true, includeHidden: true })
     .waitFor({ state: "attached" });
   assert.equal(await page.getByRole("heading", { name: "Prepare this version" }).count(), 0);
-  // The current version's header opens the draft rather than offering to create a version.
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  await page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft", exact: true })
-    .waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByText("View access", { exact: true }).isVisible(), false);
+  assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
@@ -3502,6 +3700,9 @@ for (const heldMetadata of [false, true]) {
     );
     if (held) {
       await held.requested;
+      const view = page.locator(settledView);
+      await view.getByRole("tab", { name: "Plugins", exact: true, selected: true }).waitFor();
+      await view.getByRole("tabpanel", { name: "Plugins", exact: true }).waitFor();
     } else {
       await page
         .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin plugin B.`, {

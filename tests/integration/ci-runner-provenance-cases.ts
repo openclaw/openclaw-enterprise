@@ -279,7 +279,45 @@ test("failed checkout builds", async () => {
           (typeof expected === "string" ? actual === expected : expected.test(actual)),
         "Unexpected Skipper failure summary",
       );
+    const helper = new URL("../../scripts/ci/skipper-release.ts", import.meta.url).href;
+    function childFailureLines(child: {
+      call: string;
+      terminate: string;
+      corrupt?: "operation" | "outcome";
+    }) {
+      // Match withdrawal's settled promise: a child callback rejects before the test rethrows it.
+      // Such an Error has no test-file stack frame; the operation must survive the real reporter.
+      const lines = [
+        `  const { runSkipperOperation } = await import(${JSON.stringify(helper)});`,
+        '  const { execFile } = await import("node:child_process");',
+        '  const { promisify } = await import("node:util");',
+        `  const child = () => promisify(execFile)(process.execPath, ["-e", ${JSON.stringify(
+          "console.error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL); " + child.terminate,
+        )}]);`,
+        `  const outcome = runSkipperOperation("gateway-chat", () => ${child.call}).then(() => ({}), (error) => ({ error }));`,
+        "  const settled = await outcome;",
+        "  await new Promise((resolve) => setImmediate(resolve));",
+        "  Object.assign(settled.error.openclawCiDiagnostic, { command: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, stderr: process.env.CI_RUNNER_FIXTURE_CREDENTIAL });",
+      ];
+      if (child.corrupt === "operation") {
+        lines.push(
+          "  settled.error.openclawCiDiagnostic.operation = process.env.CI_RUNNER_FIXTURE_CREDENTIAL;",
+        );
+      }
+      if (child.corrupt === "outcome") {
+        lines.push(
+          "  Object.assign(settled.error.openclawCiDiagnostic, { exitCode: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, signal: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, code: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, gatewayCategory: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, httpStatus: process.env.CI_RUNNER_FIXTURE_CREDENTIAL });",
+        );
+      }
+      lines.push("  throw settled.error;");
+      return lines;
+    }
+
     const unavailable = "location unavailable, ERR_TEST_FAILURE";
+    const chatSummary = unavailable + ", operation=gateway-chat";
+    const invalidFrames = ["0:2", "5:0", "1000001:2", "5:1000001", "5:999999999999999999999"].map(
+      (coordinates) => `at skipper-prepared-git-installed.test.mjs:${coordinates}`,
+    );
     const operationKind = "skipper-operation";
     const directExit = { call: "child()", terminate: "process.exit(7)" } as const;
     const nestedCall = 'runSkipperOperation("gateway-exec", child)';
@@ -289,19 +327,22 @@ test("failed checkout builds", async () => {
       { title: "file failure", setup: "file", category: "post-test-async-activity" },
       {
         title: "captured subprocess rejection",
+        setup: "child",
         child: directExit,
-        expectedSummary: unavailable + ", operation=gateway-chat, child-exit=7",
+        expectedSummary: chatSummary + ", child-exit=7",
         expectedDiagnostic: { kind: operationKind, operation: "gateway-chat", exitCode: 7 },
         checkDamagedRecords: true,
       },
       {
         title: "nested subprocess rejection",
+        setup: "child",
         child: { call: nestedCall, terminate: "process.exit(7)" },
         expectedSummary: unavailable + ", operation=gateway-exec, child-exit=7",
         expectedDiagnostic: { kind: operationKind, operation: "gateway-exec", exitCode: 7 },
       },
       {
         title: "nested subprocess signal",
+        setup: "child",
         child: { call: nestedCall, terminate: 'process.kill(process.pid, "SIGTERM")' },
         expectedSummary: unavailable + ", operation=gateway-exec, signal=SIGTERM",
         expectedDiagnostic: { kind: operationKind, operation: "gateway-exec", signal: "SIGTERM" },
@@ -309,19 +350,20 @@ test("failed checkout builds", async () => {
       { title: "receiver failure", setup: "receiver" },
       {
         title: "unrecognized operation",
+        setup: "child",
         child: { ...directExit, corrupt: "operation" },
         expectedSummary: unavailable,
         expectedDiagnostic: undefined,
       },
       {
         title: "unrecognized outcome",
+        setup: "child",
         child: { ...directExit, corrupt: "outcome" },
-        expectedSummary: unavailable + ", operation=gateway-chat",
+        expectedSummary: chatSummary,
         expectedDiagnostic: { kind: operationKind, operation: "gateway-chat" },
       },
     ] as const;
     for (const scenario of cases) {
-      const setup = "setup" in scenario ? scenario.setup : undefined;
       await t.test(scenario.title, async (t) => {
         const runnerRoot = join(await fixture(t), "private-source-canary");
         await mkdir(join(runnerRoot, "tests/integration"), { recursive: true });
@@ -345,49 +387,22 @@ test("failed checkout builds", async () => {
             "}",
           ].join("\n"),
         );
-        if (setup === "receiver") {
-          const helper = new URL("../../scripts/ci/skipper-release.ts", import.meta.url).href;
+        if (scenario.setup === "receiver") {
           lines.push(
             `  const { runSkipperOperation, skipperOperationDiagnostic } = await import(${JSON.stringify(helper)});`,
             '  const failure = Object.assign(new Error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL), { openclawCiDiagnostic: skipperOperationDiagnostic({ kind: "skipper-operation", operation: "gateway-chat", httpStatus: 200, gatewayCategory: "response-json" }) });',
             // Losing the optional ledger must not remove the receiver's structured failure.
             '  await runSkipperOperation("gateway-chat", async () => { throw failure; });',
           );
-        } else if (setup === "assertion") {
+        } else if (scenario.setup === "assertion") {
           lines.push('  assert.equal(process.env.CI_RUNNER_FIXTURE_CREDENTIAL, "expected");');
-        } else if (setup === "rejection") {
+        } else if (scenario.setup === "rejection") {
           lines.push("  await fail();");
-        } else if ("child" in scenario) {
-          const { child } = scenario;
-          // Match withdrawal's settled promise: a child callback rejects before the test rethrows it.
-          // Such an Error has no test-file stack frame; the operation must survive the real reporter.
-          const helper = new URL("../../scripts/ci/skipper-release.ts", import.meta.url).href;
-          lines.push(
-            `  const { runSkipperOperation } = await import(${JSON.stringify(helper)});`,
-            '  const { execFile } = await import("node:child_process");',
-            '  const { promisify } = await import("node:util");',
-            `  const child = () => promisify(execFile)(process.execPath, ["-e", ${JSON.stringify(
-              "console.error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL); " + child.terminate,
-            )}]);`,
-            `  const outcome = runSkipperOperation("gateway-chat", () => ${child.call}).then(() => ({}), (error) => ({ error }));`,
-            "  const settled = await outcome;",
-            "  await new Promise((resolve) => setImmediate(resolve));",
-            "  Object.assign(settled.error.openclawCiDiagnostic, { command: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, stderr: process.env.CI_RUNNER_FIXTURE_CREDENTIAL });",
-          );
-          if ("corrupt" in child && child.corrupt === "operation") {
-            lines.push(
-              "  settled.error.openclawCiDiagnostic.operation = process.env.CI_RUNNER_FIXTURE_CREDENTIAL;",
-            );
-          }
-          if ("corrupt" in child && child.corrupt === "outcome") {
-            lines.push(
-              "  Object.assign(settled.error.openclawCiDiagnostic, { exitCode: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, signal: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, code: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, gatewayCategory: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, httpStatus: process.env.CI_RUNNER_FIXTURE_CREDENTIAL });",
-            );
-          }
-          lines.push("  throw settled.error;");
+        } else if (scenario.setup === "child") {
+          lines.push(...childFailureLines(scenario.child));
         }
         lines.push("});");
-        if (setup === "file") {
+        if (scenario.setup === "file") {
           // A failing file after a passing case has no failed test to select.
           lines.push(
             "setImmediate(() => { throw new Error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL); });",
@@ -413,10 +428,10 @@ test("failed checkout builds", async () => {
         const fallback = result.stderr + result.stdout + raw;
         const diagnostic = skipperFailureSummary(raw, root, fallback);
         const category = "category" in scenario ? scenario.category : "ERR_TEST_FAILURE";
-        if ("child" in scenario) {
+        if (scenario.setup === "child") {
           assertSummary(diagnostic, scenario.expectedSummary);
           assertInstalledDiagnostic(scenario.expectedDiagnostic);
-        } else if (setup === "receiver") {
+        } else if (scenario.setup === "receiver") {
           assert.ok(
             diagnostic.endsWith(
               "ERR_TEST_FAILURE, operation=gateway-chat, gateway-status=200, gateway-category=response-json",
@@ -431,14 +446,14 @@ test("failed checkout builds", async () => {
         } else {
           assert.ok(diagnostic.endsWith(`, ${category}`));
         }
-        if (setup === "assertion" || setup === "rejection") {
+        if (scenario.setup === "assertion" || scenario.setup === "rejection") {
           assertSummary(diagnostic, /^skipper-prepared-git-installed\.test\.mjs:5:\d+, /);
           assert.ok(
             runnerRecords(summary.issues, "Skipper result issues").some(
               (entry) => entry.code === "expected-test-not-passed",
             ),
           );
-        } else if (setup === "file") {
+        } else if (scenario.setup === "file") {
           assert.equal(installed.status, "passed");
           assert.ok(file.fileFailure);
         }
@@ -459,16 +474,13 @@ test("failed checkout builds", async () => {
           const privateValue = "private-diagnostic-must-not-be-published";
           for (const [fields, expected] of [
             [{ operation: privateValue }, unavailable],
-            [
-              { exitCode: privateValue, signal: privateValue, code: privateValue },
-              unavailable + ", operation=gateway-chat",
-            ],
+            [{ exitCode: privateValue, signal: privateValue, code: privateValue }, chatSummary],
             [
               { exitCode: -1, signal: "SIGTERM", code: "ENOENT" },
-              unavailable + ", operation=gateway-chat, signal=SIGTERM, code=ENOENT",
+              chatSummary + ", signal=SIGTERM, code=ENOENT",
             ],
-            [{ exitCode: 256 }, unavailable + ", operation=gateway-chat"],
-            [{ exitCode: 1.5 }, unavailable + ", operation=gateway-chat"],
+            [{ exitCode: 256 }, chatSummary],
+            [{ exitCode: 1.5 }, chatSummary],
           ] as const) {
             error.diagnostic = {
               kind: "skipper-operation",
@@ -483,7 +495,7 @@ test("failed checkout builds", async () => {
         }
         // The remaining cases exercise location/category fallback without an operation receipt.
         delete error.diagnostic;
-        if (setup === "rejection") {
+        if (scenario.setup === "rejection") {
           const malformed = structuredClone(summary);
           const selected = recordedSkipperTestError(malformed);
           delete selected.message;
@@ -513,19 +525,9 @@ test("failed checkout builds", async () => {
           assertSummary(currentSummary(), `location unavailable, ${category}`);
         }
         // The text fallback must not undo the structured coordinate boundary.
-        for (const coordinates of [
-          "0:2",
-          "5:0",
-          "1000001:2",
-          "5:1000001",
-          "5:999999999999999999999",
-        ]) {
-          error.frame = `at skipper-prepared-git-installed.test.mjs:${coordinates}`;
+        for (const frame of invalidFrames) {
+          error.frame = frame;
           assertSummary(currentSummary(), `location unavailable, ${category}`);
-          assertSummary(
-            skipperFailureSummary("not JSON", root, `${error.frame} bwrap`),
-            "location unavailable, bwrap",
-          );
         }
         error.frame = "at skipper-prepared-git-installed.test.mjs:1000000:1";
         assertSummary(
@@ -541,6 +543,12 @@ test("failed checkout builds", async () => {
         error.cause = { code: "secretauthvalue-cause" };
         assertSummary(currentSummary(), "location unavailable, unclassified");
       });
+    }
+    for (const frame of invalidFrames) {
+      assertSummary(
+        skipperFailureSummary("not JSON", "/unused", `${frame} bwrap`),
+        "location unavailable, bwrap",
+      );
     }
     assertSummary(
       skipperFailureSummary("not JSON", "/unused", "bwrap"),

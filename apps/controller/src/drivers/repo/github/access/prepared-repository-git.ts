@@ -18,8 +18,10 @@ import type {
   ProtectedRepositoryGitMaterial,
   RepositoryGitInstallationFence,
   RepositoryGitSendDecision,
+  RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
+  type appendReceiptAuthorization,
   CredentialDeliveries,
   type PostgresClient,
   type PostgresPool,
@@ -107,6 +109,7 @@ export interface PreparedRepositorySession {
   readonly standingApprovalId?: string;
   readonly standingApprovalGeneration?: number;
   readonly standingApprovalScopeFingerprint?: string;
+  readonly installationId: string;
   readonly agentId: string;
   readonly namespaceId: string;
   readonly revisionId: string;
@@ -178,7 +181,12 @@ function sessionQuery(proxy: Recipient): string {
       'standingApprovalScopeFingerprint',rev.admitted_spec #> '{repository_credentials,standingApprovalScopeFingerprint}')
       ELSE '{}'::jsonb END AS session,
   ${proxy ? "s.deadline_wall_ms" : "least(b.deadline_wall_ms, s.deadline_wall_ms)"} AS end_ms,
-  ${proxy ? "p.installation #>> '{plan,repositoryGitAuthorization}'" : "NULL"} AS authorization
+  ${proxy ? "p.installation #>> '{plan,repositoryGitAuthorization}'" : "NULL"} AS authorization,
+  CASE WHEN s.cleanup_context#>>'{binding,profile}'='github-repository'
+    AND rev.admitted_spec #>> '{egress_plan,repositoryGitAuthorization}' = 'network-policy'
+    AND rev.admitted_spec->'sandbox_policy' ? 'repositoryNetworkPolicy' THEN
+      rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}'
+    ELSE NULL END AS repository_network_grants
   FROM occ.repository_session_attempts s
   ${
     proxy
@@ -336,6 +344,7 @@ type LockedSession = {
   session: PreparedRepositorySession;
   end_ms: string;
   authorization: "online-request" | "request-hook-observed" | "network-policy" | null;
+  repository_network_grants: readonly RepositoryNetworkGrant[] | null;
 };
 type Authorization = LockedSession["authorization"];
 type GitUse = Pick<
@@ -363,7 +372,10 @@ export interface PreparedRepositoryGitSource {
   /** The registry's opt-out of the one-draft limit; honored by the protected sender only. */
   readonly draftPullLimit?: "none";
 }
-type Policy = (session: PreparedRepositorySession) => PreparedRepositoryGitSource | undefined;
+type Policy = (
+  session: PreparedRepositorySession,
+  repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
+) => PreparedRepositoryGitSource | undefined;
 
 /** A native revision's token state; `quarantined` is terminal for that revision. */
 export type PreparedRepositoryGitMaterialState = "ready" | "pending" | "quarantined";
@@ -389,6 +401,7 @@ export interface PreparedRepositoryGitForeignRetirement {
 }
 
 export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
+  private readonly auditAuthorization: typeof appendReceiptAuthorization | undefined;
   private readonly deliveryWorker = randomUUID();
   private readonly authority: string;
   private readonly policy: Policy;
@@ -401,6 +414,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     authority: string,
     policy: Policy,
     custody: RepositoryGitCustody,
+    auditAuthorization?: typeof appendReceiptAuthorization,
   ) {
     if (custody === undefined) {
       throw new Error("REPOSITORY_GIT_CUSTODY_REQUIRED");
@@ -427,9 +441,43 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       ...(driver && { driver }),
     });
     this.proxy = proxy;
+    this.auditAuthorization = auditAuthorization;
     this.adoption = adoption;
     this.authority = authority;
     this.policy = policy;
+  }
+
+  /** Monotonically narrow an active pre-narrowing selected-repository family to match live policy. */
+  private async narrowExistingFamily(
+    c: PostgresClient,
+    source: PreparedRepositoryGitSource,
+    live: string,
+  ): Promise<void> {
+    if (source.adoption !== selectedGitAdoption) {
+      return;
+    }
+    const familyId = source.key.source.id;
+    const { rows } = await c.query(
+      `SELECT f.admission
+       FROM ${families} f
+       WHERE f.source_id=$1 AND f.enabled AND f.source->>'adoption'=$2
+         AND f.admission->>'issuerAuthority'=$3
+         AND f.source IS DISTINCT FROM $4::jsonb AND ${live}`,
+      [familyId, selectedGitAdoption, this.authority, source],
+    );
+    const existing = rows[0] as { admission: GitHubPreparationAdmission } | undefined;
+    if (!existing) {
+      return;
+    }
+    const narrowedAdmission: GitHubPreparationAdmission = {
+      ...existing.admission,
+      grant: source.grant,
+    };
+    await c.query("SELECT occ.narrow_prepared_github_family($1, $2::jsonb, $3::jsonb)", [
+      familyId,
+      source,
+      narrowedAdmission,
+    ]);
   }
 
   /** Background discovery only. Admission and key lookup are not reachable from use().
@@ -461,10 +509,19 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         [this.adoption, this.authority],
       );
       const { rows } = await c.query(sessions);
+      const discovered: PreparedRepositoryGitSource[] = [];
+      for (const { session, repository_network_grants } of rows as {
+        session: PreparedRepositorySession;
+        repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
+      }[]) {
+        const source = this.policy(session, repository_network_grants ?? undefined);
+        if (source) {
+          await this.narrowExistingFamily(c, source, live);
+          discovered.push(source);
+        }
+      }
       return {
-        sources: (rows as { session: PreparedRepositorySession }[]).flatMap(
-          ({ session }) => this.policy(session) ?? [],
-        ),
+        sources: discovered,
         foreign: retired as { session: PreparedRepositorySession; provider_expires_at: Date }[],
       };
     });
@@ -507,6 +564,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         ON CONFLICT (source_id) DO NOTHING`,
         [familyId, source, admission],
       );
+      await this.narrowExistingFamily(c, source, live);
       // A rotated App key fences the old material. It never clears an uncertain preparation attempt.
       await c.query(
         `WITH rotated AS (
@@ -819,7 +877,8 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return this.transaction(async (c) => {
         const { revisionId, observed } = route;
         const current = await lockLiveSession(c, "live_revision_id", revisionId, this.proxy);
-        const source = current && this.policy(current.session);
+        const source =
+          current && this.policy(current.session, current.repository_network_grants ?? undefined);
         const version = { preparationAttemptId, materialVersion };
         if (!source || !(await this.tokens.current(c, source, version))) {
           return;
@@ -929,7 +988,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
             return unprepared;
           }
         }
-        const source = this.policy(current.session);
+        const source = this.policy(current.session, current.repository_network_grants ?? undefined);
         if (!source) {
           // The registry no longer admits this binding.
           return withdrawn;
@@ -1111,7 +1170,8 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return fail(); // This admission never serves the native token-returning operation.
     }
     const current = await lockLiveSession(c, "session_id", q.sessionId, this.proxy);
-    const source = current && this.policy(current.session);
+    const source =
+      current && this.policy(current.session, current.repository_network_grants ?? undefined);
     if (installed && current !== undefined && (!current || !source)) {
       // The session ended or the registry no longer admits it. Missing recipient evidence just denies.
       throw new SessionClosed();
@@ -1278,6 +1338,16 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         decisionBy,
         installation ? installed!.route!.fence : null,
       ],
+    );
+    const { namespaceId, agentId, revisionId, installationId } = current.session;
+    await this.auditAuthorization?.(
+      c,
+      { namespaceId, agentId, revisionId, installationId },
+      {
+        policy: "repository_send",
+        receiptId: exchangeId,
+        ...(scope && { operationId: scope.operationId }),
+      },
     );
     if (!valid(until)) {
       return fail();

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { ChildProcessEventMap, ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import vm from "node:vm";
 
 import { NATIVE_WORKER_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { importedMcpInstall } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPENCLAW_STATE_DATABASE_SCHEMA_VERSION as STATE_CURRENT } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
 import {
   finishDoctor,
@@ -202,6 +204,58 @@ async function runNativeWorker(
   }
   return { spawned, synchronous, identities, errors, holds, ready, servers };
 }
+
+test("Native worker enables an imported MCP server only with its own credential placeholder", async (t) => {
+  const directory = await workspaceNodeDirectory(t, STATE_CURRENT);
+  const server = { name: "inventory", url: "https://inventory.example.test:8443/api/mcp" };
+  const install = importedMcpInstall({ digest: "a".repeat(64) }, server);
+  const environment = install.credentialEnvironment;
+  const marker = "openshell:resolve:env:s" + "b".repeat(64) + "_" + environment;
+  const descriptor = {
+    kind: "imported-mcp",
+    releaseSha256: install.releaseSha256,
+    server: install.server,
+    manifestName: server.name,
+    url: server.url,
+    environment,
+    toolNames: ["inventory_read"],
+  };
+  const activate = async (value?: string, endpoint = server.url) => {
+    const result = await runNativeWorker(directory, undefined, {
+      env: {
+        ...COMPUTE_STATUS_ENV,
+        OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify([{ ...descriptor, url: endpoint }]),
+        ...(value !== undefined && { [environment]: value }),
+      },
+    });
+    const child = result.spawned.find(({ name }) => name === "connect");
+    assert.ok(child?.env.OPENCLAW_CONFIG_PATH);
+    const config = JSON.parse(await readFile(child.env.OPENCLAW_CONFIG_PATH, "utf8"));
+    return { server: config.nodeHost.mcp.servers.oce_mcp_inventory, env: child.env[environment] };
+  };
+  const base = { transport: "streamable-http", url: server.url };
+  assert.deepEqual(await activate(marker), {
+    env: marker,
+    server: {
+      ...base,
+      enabled: true,
+      headers: { Authorization: "Bearer " + marker },
+      toolFilter: { include: ["inventory_read"] },
+    },
+  });
+  // Restart on the same state directory. Revocation or a misbound credential must
+  // remove the prior headers and tool filter before the node reconnects.
+  for (const invalid of [undefined, "raw-secret", marker.replace(environment, "WRONG_TOKEN")]) {
+    assert.deepEqual(await activate(invalid), {
+      env: undefined,
+      server: { ...base, enabled: false },
+    });
+  }
+  await assert.rejects(
+    activate(marker, "https://elsewhere.example.test:8443/api/mcp"),
+    /Invalid revision-owned MCP connection/,
+  );
+});
 
 test("Native worker connects current and fresh node state without Doctor", async (t) => {
   for (const version of [undefined, STATE_CURRENT]) {

@@ -14,7 +14,7 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { CredentialSourceRevisionError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { withNativeAdminGateway } from "../helpers/harness-configuration.mjs";
+import { withNativeAdminGateway } from "../helpers/harness-configuration.ts";
 import {
   admitRevisionHarness,
   apiKeyAuth,
