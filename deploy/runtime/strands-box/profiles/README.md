@@ -11,9 +11,14 @@ target node. These configurations produced the reviewed policies.
 - Linux amd64, K3s 1.35.9, containerd 2.2.7-k3s1.
 - Linux amd64, containerd 2.3.8 with runc 1.5.3. The generated profile retains
   the tighter direct socket rules in this baseline.
+- Ubuntu amd64, containerd 2.2.1 with runc 1.3.4. For this exact input only,
+  the generator replaces the broad direct `socket` rule with the seven 2.3.8
+  rules. It checks the entire result against the reviewed 2.3.8 policy before
+  adding the Box rules. Only the generated Localhost profile changes. Containers
+  that use the vendor RuntimeDefault can retain its broader direct `socket`
+  rule. The compatibility `socketcall` rule is unchanged.
 
-A version match alone is insufficient. For example, the generator still rejects
-the broader amd64 socket policy observed with Ubuntu containerd 2.2.1.
+A version match alone is insufficient.
 Use an isolated node for qualification. Do not change RuntimeDefault or disable
 Pod Security. These profiles provide no admission policy.
 

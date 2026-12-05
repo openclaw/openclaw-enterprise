@@ -10,6 +10,9 @@ AMD64_ARCHITECTURES = {
     "allowed": {"SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"},
 }
 
+UBUNTU_221_AMD64 = "f1caea254f543990ecb22750bef2b0c55d31e5c120583fe4788fca4271473f7f"
+CONTAINERD_238_AMD64 = "8df67ae0ca210c03eb7b1229d80dfa78b97827fd7412302bed8c3ac713a2eaba"
+
 BASELINES = {
     # Linux arm64, containerd 2.2.10-k3s1, nonroot user namespaces, drop ALL.
     "e3ac895975aa081e0425db9a5144c6f04d916eecd29c24b2eef5af0b5fd01b12": {
@@ -19,7 +22,7 @@ BASELINES = {
     # Linux amd64, containerd 2.2.7-k3s1 (K3s v1.35.9+k3s1), nonroot user namespaces, drop ALL.
     "78ff78a367b4eb58d9520e1e742bed04daf6ca9cd05260162b6e4d4393c99114": AMD64_ARCHITECTURES,
     # Linux amd64, containerd 2.3.8, nonroot user namespaces, drop ALL.
-    "8df67ae0ca210c03eb7b1229d80dfa78b97827fd7412302bed8c3ac713a2eaba": AMD64_ARCHITECTURES,
+    CONTAINERD_238_AMD64: AMD64_ARCHITECTURES,
 }
 
 
@@ -45,7 +48,26 @@ def generate(linux, baselines=BASELINES):
         raise ValueError("unreviewed containerd kernel paths")
     profile = copy.deepcopy(linux["seccomp"])
     canonical = json.dumps(profile, sort_keys=True, separators=(",", ":"))
-    expected = baselines.get(hashlib.sha256(canonical.encode()).hexdigest())
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    if digest == UBUNTU_221_AMD64:
+        # Only this exact input has the single socket != 40 rule at index 1.
+        # Replace it entirely and require the complete reviewed target before
+        # adding any Box rules.
+        profile["syscalls"][1:2] = [
+            {
+                "action": "SCMP_ACT_ALLOW",
+                "args": [{"index": 0, "op": "SCMP_CMP_" + op, "value": value}],
+                "names": ["socket"],
+            }
+            for op, value in [("LT", 38), ("EQ", 39)] + [("EQ", n) for n in range(41, 46)]
+        ]
+        canonical = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        if digest != CONTAINERD_238_AMD64:
+            raise ValueError("unexpected tightened RuntimeDefault")
+        # Keep the output stable for this input regardless of the CRI object key order.
+        profile = json.loads(canonical)
+    expected = baselines.get(digest)
     if expected is None:
         raise ValueError("unreviewed RuntimeDefault")
     architectures = profile.get("architectures")
