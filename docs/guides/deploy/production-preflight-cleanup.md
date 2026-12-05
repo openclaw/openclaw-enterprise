@@ -77,12 +77,16 @@ directory names before and after this invocation. Interpret the result only when
 you can match one new directory to the invocation's confirmed exit status. If
 the match is uncertain, preserve the evidence and reconcile with the release owner.
 
-| Result                                       | Meaning                                                                                  | Next action                                                                                                                                     |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Exit `0`, `complete: true`                   | Every recorded resource requiring cleanup is confirmed absent, with no uncertain create. | Return to the [upgrade recovery procedure](production-upgrade-recovery.md).                                                                     |
-| Exit `1`, `complete: false`                  | A create is uncertain or resource cleanup could not be confirmed.                        | Inspect `unknown` and `preflight-cleanup.err` in this invocation's directory; reconcile before proceeding.                                      |
-| Exit `2`                                     | Input, lock or evidence validation failed, or the result write failed after cleanup ran. | Inspect this invocation's evidence to determine which operations ran. Treat JSON from a failed write as incomplete evidence, even if it parses. |
-| Interrupted invocation or no complete result | Cleanup has not been established.                                                        | Settle its processes and remote operations before any new attempt.                                                                              |
+| Result                                                                           | Meaning                                                                                  | Next action                                                                                                                     |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Exit `0` with a written result of `complete: true`                               | Every recorded resource requiring cleanup is confirmed absent, with no uncertain create. | Return to the [upgrade recovery procedure](production-upgrade-recovery.md).                                                     |
+| Exit `1` with a successfully written result of `complete: false`                 | A create is uncertain or resource cleanup could not be confirmed.                        | Inspect `unknown` and any `preflight-cleanup.err` in this invocation's directory. Reconcile before proceeding.                  |
+| Exit `2` with an input, lock or evidence validation error                        | The command stopped before Kubernetes cleanup.                                           | Resolve the reported validation error and confirm prior work is settled before retrying.                                        |
+| Any nonzero exit with a missing or unconfirmed result, including exit `1` or `2` | Cleanup may have run. The result is unconfirmed.                                         | Preserve the original evidence and the invocation's observations. Reconcile which operations ran before retrying or proceeding. |
+| Interrupted invocation                                                           | Cleanup has not been established.                                                        | Settle its processes and remote operations before any new attempt.                                                              |
+
+A failed write can leave parseable JSON with `complete: true`. Do not use that
+file as proof of cleanup.
 
 `complete: true` covers only temporary preflight Kubernetes resources. It does
 not remove `.upgrade-lock`, resume an upgrade, prove release health, establish

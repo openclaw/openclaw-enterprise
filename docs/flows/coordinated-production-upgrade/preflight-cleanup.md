@@ -124,11 +124,13 @@ Readbacks retain resource identity rather than Secret or Job contents.
 The `--cleanup-preflight` branch in `scripts/upgrade-production-images` calls
 `scripts/lib/upgrade-preflight-cleanup.sh:cleanup_preflight`. The branch then writes
 a version `1` `preflight-cleanup-result.json` containing `complete` and `unknown`
-in the new invocation directory. Any uncertain create or unconfirmed deletion makes
-`complete` false and exits `1`; confirmed cleanup exits `0`. Invalid evidence
-exits `2` before this directory or Kubernetes operations are created. A failed result
-write is fatal even if the remaining bytes parse as JSON. After a successful
-write, an unavailable stderr stream cannot change the exit status.
+in the new invocation directory. After a successful write, confirmed cleanup
+exits `0` with `complete: true`. An uncertain create or unconfirmed deletion
+exits `1` with `complete: false`. An unavailable stderr stream cannot change
+that status. Invalid original evidence exits `2` before Kubernetes cleanup.
+If Bash cannot open the result file, it exits `1` before starting `jq`. If
+`jq` fails while writing, the command returns its failure status even if the
+remaining bytes parse as JSON.
 
 The command preserves `.upgrade-lock`, original acknowledgements and prior
 cleanup results. Repeated authorized cleanup verifies already-absent resources
