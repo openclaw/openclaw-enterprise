@@ -8,9 +8,12 @@ author: stevenlee-oai
 
 ## Decision
 
-Require the Installation operator to opt in before Agent tools can receive
-a real model key in any of the three deployments below. Add one Boolean,
-`occ.development`, to `installation.yaml`. It defaults to `false`. Reject non-Boolean values.
+The operator sets **`occ.development`** once for the Installation in
+`installation.yaml`. The OpenClaw Control Plane (OCC) API and Worker read it
+at startup. It defaults to `false`. Reject non-Boolean values.
+
+Set it to `true` on a test Installation to allow the three deployments
+below. In each one, Agent tools can read and copy the real model credential.
 
 ```yaml
 occ:
@@ -18,10 +21,10 @@ occ:
   development: true
 ```
 
-For example, a developer can enable this setting to test chat with Dedicated
-Codex on plain Kubernetes. Codex and its tools can copy the key. With the
-default setting, OpenClaw Control Plane (OCC) refuses the deployment and
-points the operator to a supported Credential Proxy.
+For example, an operator can enable direct delivery to test Dedicated
+Codex on plain Kubernetes. On a shared Installation, leave the setting
+off and use a supported Credential Proxy. An Agent owner cannot override
+the setting when deploying.
 
 ## Which deployments require development mode?
 
@@ -87,59 +90,47 @@ Dedicated Codex. We plan to retire both named profiles separately and keep
 the shared renderer. The same rule applies to workloads selected through
 custom inputs or Presets.
 
-### Upgrade an existing installation
-
-Controllers that predate this setting reject the field. Keep the
-installed file and mounted Secret valid for restart and recovery. To keep
-direct delivery, set
-`occ.development: true` in the [candidate Installation](../../docs/guides/deploy/production-upgrade.md#include-reviewed-settings)
-for the **same upgrade** that installs the new controller.
-
-- Both upgrade checks (`upgrade-production` and `upgrade-production-images`)
-  must allow this Boolean change. Keep every other protected setting check.
-- Check each revision the upgrade keeps running and each saved draft it
-  will deploy. Use the candidate setting. Omission means off.
-- If a placement is blocked or cannot be checked, refuse the upgrade before
-  stopping any Agent. Name the affected Agents and workloads. Resolve missing
-  information, move to a supported proxy, stop those Agents or opt in.
-- Switch to the candidate settings only after the old API and Workers stop.
-  Keep the original settings with the old image for recovery.
-
 ### Turn development mode off
 
-Use exclusive maintenance even for a [settings-only change](../../docs/guides/deploy/production-installation-changes.md).
-An old Worker can claim work during a rolling update. It keeps the setting
-it read at startup.
+On releases that support this setting, omission also means off. Follow
+these steps if running Agents received keys directly, including on an
+older Installation.
 
-1. Block new deployments and provisioning. Check queued and claimed work.
-   Wait for pending direct launches to finish or fail under the old policy.
-   Keep maintenance in effect while any can still start.
-2. Stop affected Agents. Keep cleanup running until their workloads and
-   staged keys are gone. An accepted Stop only queues work.
-3. Retire all old API and Worker processes. Verify their replacements
-   have development mode disabled. Only then resume admission.
+Changing the file cannot withdraw a key from a running Agent. Old Workers
+also keep their startup setting and can still claim work. Use the existing
+[maintenance procedure](../../docs/guides/deploy/production-installation-changes.md).
 
-Rotate any key that tools might have copied.
+1. Pause deployments and provisioning. Let pending direct launches finish
+   or fail. Keep Stop and cleanup available.
+2. Stop affected Agents. Confirm their workloads and staged keys are gone.
+   Rotate any key that tools might have copied.
+3. Leave the setting absent or set it to `false` on a release that supports
+   it. Reopen deployment only after every API and Worker runs with the
+   restriction in effect.
+
+Apply the current setting to every launch, including saved revisions. Refuse
+unsupported configurations. When an input switches to Sources, operators
+recreate old credentials. OCC does not import them.
 
 ## Interface changes
 
 ### APIs
 
-Use one placement decision for the running Installation. Apply it to
-existing Namespace Secret inputs and to Credential Source bindings.
-Callers cannot override it.
+The API and Worker enforce the same rule for the selected workload and
+credential delivery method.
 
-- **First Agent.** Return the effective decision for each supported model
-  placement in the existing authenticated `GET /installation` capabilities.
-  Before prompting, reading a key or writing a credential, First Agent checks
-  its selected placement. If it is blocked or unknown, stop and explain why.
-- **Deployment admission.** Check the actual placement again, including
-  guided provisioning. On refusal, name the workload, risk and setting.
-  Create no revision or deploy work.
-- **Worker.** Check the saved placement against the current Installation
-  before stopping a predecessor or fetching a model key. Cover queued
-  launches, retries and repair. Keep drafts, Stop, withdrawal and cleanup
-  available.
+- **API.** Check deployment requests, including guided provisioning. If
+  blocked, name the workload, risk and setting. Create no revision or job.
+- **Worker.** Check again before stopping a predecessor or fetching a key.
+  This covers queued launches, retries and repair after the setting changes.
+  Keep drafts, Stop, withdrawal and cleanup available.
+
+A setup command can avoid asking for a key that OCC will refuse to use.
+For example, the local [`first-agent` command](../../scripts/first-agent.ts)
+saves or replaces a key before requesting deployment. It already calls
+`GET /installation`. Report the available deployments in that response.
+If the command cannot confirm its selection, stop before asking for or
+writing the key. The command cannot change the setting.
 
 ### IAM
 
@@ -183,26 +174,21 @@ A preview label alone imposes no restriction.
 - **AC1.** On Helm, try each listed deployment with an authorized user.
   Verify refusal by default, including when a Preset selects the same
   workload. Opt in, complete a model request and check where the key is
-  available. Revoke exact Source use and verify refusal
-  even with development mode on.
-- **AC2.** Complete First Agent on a new local cluster with Helm's production
-  checks intact. With direct delivery disabled, verify no key prompt,
-  enrollment or replacement on first use or `--replace-key`.
+  available. Revoke exact Source use and verify refusal with the setting on.
+- **AC2.** Deploy a test Agent with Local Setup and the normal Helm startup
+  checks. On an Installation that blocks that deployment, verify the
+  `first-agent` command stops before requesting or writing a key. Check
+  both initial setup and replacement.
 - **AC3.** Disable the setting through Helm with a launch pending. Verify
   admission stays closed through Stop completion and old Worker retirement.
   Separately, give a new Worker a retry queued under the old settings.
   Verify it refuses the launch before fetching a key.
 - **AC4.** With the flag off, exercise a proxied model and a Gateway
   credential. Deny proxy authorization and verify no direct fallback.
-- **AC5.** Upgrade an older release where the running revision and saved
-  draft use different placements. Check the one the upgrade will use.
-  Verify refusal leaves the Agent running and the old controller restartable.
-  Retry with the candidate opt-in and verify redeployment. An unrelated
-  protected change must still fail.
 
 ## Delivery and verification
 
-No acceptance case has run. Implement the setting with Local Setup, deployment
-and upgrade checks. Track the caller conversions in the
+No acceptance case has run. Implement the setting in OCC and Local Setup.
+Track the caller conversions in the
 [Source consolidation plan](../plans/20261126-credential-source-consolidation.md).
 Verify each recipient with its real runtime before claiming support.
