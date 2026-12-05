@@ -17,7 +17,7 @@ import type {
   GitHubAppClient,
   GitHubAppInstallationCredentialSource,
   PrivateSecretRef,
-  PrivateSecretStore,
+  SecretDriver,
   JSONSchema,
   ResolvedCredential,
   SourceLifecycleConfig,
@@ -32,6 +32,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   ResourceStateConflictError,
+  SecretBackendMissingError,
   PostgresCommitOutcomeUnknownError,
   CredentialDeliveryFailedError,
   ScopeViolationError,
@@ -207,7 +208,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   });
   readonly id: string;
   private readonly installationId: string;
-  private readonly store: PrivateSecretStore;
+  private readonly store: SecretDriver;
   private readonly tokenServiceInstanceId: string;
   private readonly state: PlatformStateStore;
   private readonly oauth: OAuthAccountTokens | undefined;
@@ -222,7 +223,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   constructor(
     id: string,
     installationId: string,
-    store: PrivateSecretStore,
+    store: SecretDriver,
     tokenServiceInstanceId: string,
     state: PlatformStateStore,
     credentialProxy?: Pick<CredentialProxyDriver, "notifyCredentialUpdated">,
@@ -1278,12 +1279,11 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
             }
             try {
               await this.store.update(stored, removedCredential);
-            } catch (updateError) {
-              signal.throwIfAborted();
-              try {
-                await this.store.create(stored, removedCredential);
-              } catch {
-                throw updateError;
+            } catch (error) {
+              // A retry can follow a completed backend delete. Never recreate a retired
+              // Source just to erase it again. Only confirmed absence permits cleanup.
+              if (!(error instanceof SecretBackendMissingError)) {
+                throw error;
               }
             }
             signal.throwIfAborted();
