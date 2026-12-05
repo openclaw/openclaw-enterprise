@@ -111,7 +111,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   Use a Namespace with no Agents. Supply its ID, a disposable Source ID and an authorized model in the manifest variables. **Both cases delete the Source during cleanup, even if deployment fails.**
 
-  - **OpenClaw (default)** uses a static OpenAI Source. The test replaces the Source key with synthetic material after a live turn.
+  - **OpenClaw (default)** uses a static OpenAI Source. In the Installation network ceiling, admit `api.openai.com:443` for the runtime Node.js executable: the test saves that network rule. The test replaces the Source key with synthetic material after a live turn.
   - **Codex** uses a disposable account enrolled through device login. Grant the service key access to Sandbox logs. Set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_HARNESS=codex`. Put the expected Source owner’s principal ID in `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_DISPOSABLE_OWNER_PRINCIPAL_ID`. After a live turn, the test forces renewal, checks the updated Provider version on the same Sandbox and verifies another turn with a fresh model request.
 
   The original Codex token may still be valid. To wait for its expiry before the second turn, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_AGENT_WAIT_FOR_EXPIRY=1` and start within 20 minutes of the first token’s expiry, before automatic renewal.
