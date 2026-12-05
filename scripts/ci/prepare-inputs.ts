@@ -140,13 +140,6 @@ export function laneDefinition(name: string) {
   return lanes.get(name) ?? emptyLane;
 }
 
-export function repositoryCredentialsFileNeedsBinary(file: string) {
-  const registered = laneDefinition("repository-credentials-container").files.find(
-    ({ path }) => path === file,
-  );
-  return registered?.requiredEnv.includes("REPOSITORY_CREDENTIALS_GH_BINARY") ?? true;
-}
-
 export function lanePrepare(name: string) {
   return laneDefinition(name).prepare;
 }
@@ -243,11 +236,12 @@ export function validateLaneInputsBeforeSideEffects(
     modelSelectors,
   }: { file?: string | undefined; modelSelectors?: Environment | undefined } = {},
 ) {
-  const prepare = lanePrepare(name);
+  const lane = laneDefinition(name);
+  const { prepare } = lane;
   const effectiveEnv = effectiveLaneEnv(name);
   const modelEnv = modelSelectors ?? {
     ...effectiveEnv,
-    ...laneDefinition(name).files.find((entry) => entry.path === file)?.env,
+    ...lane.files.find((entry) => entry.path === file)?.env,
   };
   const harnessError = openShellHarnessError(name, file, modelEnv);
   if (harnessError) {
@@ -265,14 +259,8 @@ export function validateLaneInputsBeforeSideEffects(
     }
     const customEndpoint =
       parsedEndpoint && parsedEndpoint.href.replace(/\/$/u, "") !== "https://api.openai.com/v1";
-    if (
-      customEndpoint &&
-      file !== "tests/integration/openshell-upstream-real.test.ts" &&
-      file !== "tests/integration/openshell-refresh-real.test.ts"
-    ) {
-      throw new Error(
-        "Custom OpenShell model endpoints require a focused upstream or refresh workflow file.",
-      );
+    if (customEndpoint && file !== "tests/integration/openshell-upstream-real.test.ts") {
+      throw new Error("Custom OpenShell model endpoints require a focused upstream workflow file.");
     }
     if (effectiveEnv.OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE) {
       if (
@@ -290,9 +278,11 @@ export function validateLaneInputsBeforeSideEffects(
     isOpenShellLane(name) && file === undefined
       ? [
           ...new Set(
-            laneDefinition(name).files.flatMap((entry) =>
+            // Whole-lane execution clears inherited focused selectors. Use the
+            // declared harness for each file so scratch still requires its PAT.
+            lane.files.flatMap((entry) =>
               openShellRequiredEnv(name, entry.path, prepare.requireEnv, {
-                ...modelEnv,
+                ...lane.env,
                 ...entry.env,
               }),
             ),

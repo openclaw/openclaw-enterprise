@@ -22,6 +22,10 @@ test(
     const agent = process.env.OCC_TEST_PROVIDER_AGENT ?? "";
     assert.match(namespace, /^ns_[a-f0-9-]{36}$/);
     assert.match(agent, /^agt_[a-f0-9-]{36}$/);
+    const sourceId = process.env.OCC_TEST_STRANDS_STOCK_SOURCE_ID;
+    if (sourceId !== undefined) {
+      assert.match(sourceId, /^cs_[a-f0-9-]{36}$/);
+    }
     const keyFile = process.env.OCC_SERVICE_KEY_FILE;
     assert.ok(keyFile);
     let key: string;
@@ -85,10 +89,18 @@ test(
       revision.id === id && revision.agentId === agent && revision.namespaceId === namespace,
       "Expected the requested Agent revision.",
     );
-    assert.equal(revision.sandboxDriverId, "strands-box-sandbox-stock-model-credential-preview-v1");
     assert.equal(revision.harness.id, "codex");
     assert.equal(revision.harness.mode, "dedicated");
-    assert.equal(revision.harnessAuth.method, "api_key");
+    if (sourceId === undefined) {
+      assert.equal(
+        revision.sandboxDriverId,
+        "strands-box-sandbox-stock-model-credential-preview-v1",
+      );
+      assert.equal(revision.harnessAuth.method, "api_key");
+    } else {
+      assert.equal(revision.sandboxDriverId, "strands-box-sandbox-stock-model-source-v1");
+      assert.deepEqual(revision.harnessAuth, { method: "credential_source", sourceId });
+    }
 
     // The active revision can stay selected after its pinned Harness Pod is lost.
     async function assertRunningHarness() {
@@ -104,7 +116,7 @@ test(
     const nonce = `BOX_LAB_CHALLENGE_${randomBytes(12).toString("hex")}`;
     t.diagnostic(`Challenge SHA-256 ${createHash("sha256").update(nonce).digest("hex")}`);
     const reply = await request(`/agents/${agent}/chat`, {
-      user: nonce,
+      user: `BOX_LAB_SESSION_${randomBytes(12).toString("hex")}`,
       messages: [{ role: "user", content: `Reply with exactly ${nonce}.` }],
       stream: false,
     });

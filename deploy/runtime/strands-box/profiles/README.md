@@ -3,10 +3,11 @@
 The profile names retain the version for which they were first reviewed.
 Repeat these checks for the Box release you plan to deploy.
 
-Experimental scope is Ubuntu ARM64 with AppArmor ABI 4, Linux 6.8.0-147-generic,
-K3s 1.35.10 and containerd 2.2.10-k3s1 using runc. Use an isolated node for
-qualification. Do not change RuntimeDefault or disable Pod Security. These
-profiles provide no admission policy.
+Experimental scope covers two reviewed node baselines using runc and AppArmor
+ABI 4: Ubuntu ARM64 (Linux 6.8.0-147-generic, K3s 1.35.10, containerd
+2.2.10-k3s1) and Linux x86-64 (`amd64`, K3s 1.35.9, containerd 2.2.7-k3s1). Use
+an isolated node for qualification. Do not change RuntimeDefault or disable Pod
+Security. These profiles provide no admission policy.
 
 The two diagnostic fixtures run as UID/GID 1000. OCE Pods run as UID/GID 1000
 and need a separate installed check. Run the Restricted control with private user and PID namespaces,
@@ -20,9 +21,12 @@ python3 seccomp.py <linux.json >oce-strands-box-v0.3.1.json
 jq '{maskedPaths,readonlyPaths}' linux.json >defaults.json
 ```
 
-The generator rejects changes to the observed path sets and ARM64 syscall
-policy. Review the generated file and the AppArmor policy before installing
-them. Install the JSON at the root of the kubelet seccomp directory. Load
+The generator rejects changes to the observed path sets, reviewed RuntimeDefault
+syscall policies, and expected architecture entries for each baseline. It also
+permits `mount` remount flags `0x1026` (`4134`, `MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NODEV`)
+needed by `LeafBox` `shell:spawn` for admitted tools (`git`, `gh`, `curl`). Review
+the generated file and the AppArmor policy before installing them. Install the
+JSON at the root of the kubelet seccomp directory. Load
 `oce-strands-box-v0.3.1.apparmor` in enforce mode. Restrict these Localhost
 profiles to the approved stock launcher. A profile name and enforcement mode
 cannot attest the loaded policy's contents. Node operators own that check and
@@ -65,3 +69,19 @@ each configured root, including whether a mask still exposes the underlying
 filesystem device. It does not enumerate descendants, test every access
 method, prove supervisor credential isolation or exercise OCE admission.
 An installed Agent and its application traffic need separate validation.
+
+## Check native Git before the first push
+
+If the Agent will write to a repository, make a local test commit from the
+Agent's shell on the target node and image. Use a disposable repository and
+test identity. Leave Git's dates unset.
+
+Check the raw author and committer headers with `git cat-file commit HEAD`.
+Both timestamps should fall within the commit's time window and have valid
+numeric time zone offsets. Run `git fsck --strict` before pushing. Stop if
+either check fails.
+
+Git can exit successfully with malformed dates if its clock read fails.
+Box 0.3.3 blocks the Linux `gettimeofday` syscall. The same call can succeed
+entirely in userspace on another node, and Git versions differ in how they
+read the clock. A successful commit on the host doesn't test the Agent's path.

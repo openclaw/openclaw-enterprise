@@ -99,6 +99,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   candidateSelected?: boolean;
   agentId?: string;
   agentName?: string;
+  agentExecutionMode?: "embedded";
   deleting?: boolean;
   stopped?: boolean;
   deployed?: boolean;
@@ -107,6 +108,17 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   firstDeploymentFailed?: boolean;
   firstDeploymentQueued?: boolean;
   credentialSources?: AgentWire["credentialSources"];
+  activeRevisionCredentialSources?: AgentWire["credentialSources"];
+  credentialWithdrawals?: Readonly<
+    Record<
+      string,
+      {
+        state: "pending" | "revoked";
+        reason?: string;
+        withdrawalInProgress?: boolean;
+      }
+    >
+  >;
   agentPlugins?: AgentWire["plugins"];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
@@ -136,6 +148,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   latestDeploymentReadStatus?: number;
   latestDeploymentReadDelay?: number;
   revisionPageSize?: number;
+  hideAgentRevisions?: boolean;
   cleanupCompletes?: boolean;
 };
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -213,6 +226,14 @@ export function createAgentLifecycle(
   const agents = new Map<string, StoredAgent>();
   const revisions = new Map<string, StoredRevision>();
   const deployments = new Map<string, StoredDeployment>();
+  const withdrawals = new Map<
+    string,
+    {
+      state: "pending" | "revoked";
+      reason?: string;
+      withdrawalInProgress?: boolean;
+    }
+  >(Object.entries(scenario.credentialWithdrawals ?? {}));
   const files = new Map<string, unknown>();
   const stagedWorkspaceFiles = new Map<string, Record<string, string>>();
   const deleted = new Set<string>();
@@ -244,7 +265,7 @@ export function createAgentLifecycle(
     status: scenario.deleting ? "deleting" : "active",
     desiredRuntimeState: scenario.stopped ? "stopped" : scenario.deployed ? "running" : "stopped",
     configurationId: config.id,
-    executionMode: "dedicated",
+    executionMode: scenario.agentExecutionMode ?? "dedicated",
     gatewayManagedMode: true,
     ...(scenario.agentNetworkProxy === undefined
       ? {}
@@ -304,7 +325,11 @@ export function createAgentLifecycle(
       configuration: structuredClone(configuration.values),
       secretBindings: structuredClone(configuration.secretBindings),
       harnessAuth: structuredClone(owner.harnessAuth),
-      credentialSources: structuredClone(owner.credentialSources),
+      credentialSources: structuredClone(
+        id === activeRevisionId && scenario.activeRevisionCredentialSources !== undefined
+          ? scenario.activeRevisionCredentialSources
+          : owner.credentialSources,
+      ),
       ...(owner.pluginApprovers !== undefined
         ? { pluginApprovers: structuredClone(owner.pluginApprovers) }
         : {}),
@@ -688,7 +713,7 @@ export function createAgentLifecycle(
       const limit = Number(url.searchParams.get("limit") ?? scenario.revisionPageSize ?? 50);
       const cursor = url.searchParams.get("cursor");
       const before = cursor ? Number(cursor.slice("v1.".length)) : Infinity;
-      const remaining = [...revisions.values()]
+      const remaining = (scenario.hideAgentRevisions ? [] : [...revisions.values()])
         .filter((item) => item.agentId === id && item.revision < before)
         .sort((left, right) => right.revision - left.revision);
       const page = remaining.slice(0, limit);
@@ -742,7 +767,7 @@ export function createAgentLifecycle(
           },
         });
       }
-      return response(revision);
+      return scenario.hideAgentRevisions ? error(403, "FORBIDDEN") : response(revision);
     }
     if (
       suffix.startsWith("/deployments/") &&
@@ -753,6 +778,9 @@ export function createAgentLifecycle(
       const deployment = deployments.get(suffix.split("/")[2] ?? "");
       if (!deployment || deployment.agentId !== id) {
         return error(404, "NOT_FOUND", "The requested platform resource was not found.");
+      }
+      if (scenario.hideAgentRevisions) {
+        return error(403, "FORBIDDEN");
       }
       if (scenario.cleanupCompletes && deployment.cleanup) {
         deployment.cleanupReads = (deployment.cleanupReads ?? 0) + 1;
@@ -777,6 +805,50 @@ export function createAgentLifecycle(
       const { reads: _reads, cleanupReads: _cleanupReads, ...status } = deployment;
       return response(status);
     }
+    const withdrawalMatch = /^\/credential-sources\/([^/]+)\/(withdrawal|withdraw)$/.exec(suffix);
+    if (withdrawalMatch) {
+      const sourceId = decodeURIComponent(withdrawalMatch[1] ?? "");
+      const action = withdrawalMatch[2];
+      const revisionId =
+        typeof saved.activeRevisionId === "string"
+          ? saved.activeRevisionId
+          : (selectedRevisionId ?? "rev_00000000-0000-4000-8000-000000000001");
+      if (action === "withdrawal" && method === "GET") {
+        const record = withdrawals.get(sourceId);
+        if (!record) {
+          return error(404, "NOT_FOUND", "No credential withdrawal record exists for this source.");
+        }
+        return response({
+          namespaceId,
+          agentId: id,
+          revisionId,
+          credentialSourceId: sourceId,
+          state: record.state,
+          requestedBy: "storybook-operator",
+          requestedAt: createdAt,
+          ...(record.state === "revoked" ? { completedAt: createdAt } : {}),
+          ...(record.reason ? { reason: record.reason } : {}),
+          withdrawalInProgress: record.withdrawalInProgress ?? false,
+        });
+      }
+      if (action === "withdraw" && method === "POST") {
+        const next = { state: "pending" as const, withdrawalInProgress: true };
+        withdrawals.set(sourceId, next);
+        return response(
+          {
+            namespaceId,
+            agentId: id,
+            revisionId,
+            credentialSourceId: sourceId,
+            state: next.state,
+            requestedBy: "storybook-operator",
+            requestedAt: createdAt,
+            withdrawalInProgress: true,
+          },
+          202,
+        );
+      }
+    }
     if (suffix.startsWith("/workspace/files/")) {
       const filename = decodeURIComponent(suffix.split("/").at(-1) ?? "undefined");
       const key = `${id}/${filename}`;
@@ -798,9 +870,13 @@ export function createAgentLifecycle(
   return {
     serve,
     seedAgent: (): Readonly<StoredAgent> => ({ ...agent }),
-    lookupAgent: (id: string): Readonly<{ activeRevisionId: unknown }> | undefined => {
+    lookupAgent: (
+      id: string,
+    ): Readonly<Pick<StoredAgent, "activeRevisionId" | "credentialSources">> | undefined => {
       const saved = agents.get(id);
-      return saved === undefined ? undefined : { activeRevisionId: saved.activeRevisionId };
+      return saved === undefined
+        ? undefined
+        : { activeRevisionId: saved.activeRevisionId, credentialSources: saved.credentialSources };
     },
     hasAgentRevision: (agentId: string, revisionId: string) =>
       revisions.get(revisionId)?.agentId === agentId,

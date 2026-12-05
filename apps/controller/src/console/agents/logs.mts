@@ -52,6 +52,7 @@ interface AgentLogsOptions {
   agent: { id: string };
   revisionId: string;
   shown?: Promise<void>;
+  runtimeOnly?(): boolean;
   permissions?(options?: {
     fresh: boolean;
   }): Promise<{ operate: boolean; readLogs?: boolean } | null>;
@@ -323,6 +324,7 @@ export function renderAgentLogs(
     agent,
     revisionId,
     shown = Promise.resolve(),
+    runtimeOnly = () => false,
     // Returns the caller's newest permission answer; `{ fresh: true }` reads it again.
     permissions = () => Promise.resolve(null),
     versionRead = Promise.resolve(undefined),
@@ -498,6 +500,7 @@ export function renderAgentLogs(
   // Status refreshes rebuild the picker enabled-state. A download still in flight
   // must stay disabled across those refreshes (issue 3387).
   let downloadPending = false;
+  let downloadAccessGeneration = 0;
   // Whether each log control is unavailable; describeDeniedControls applies it.
   const unavailable = new Map<HTMLButtonElement | HTMLInputElement | HTMLSelectElement, boolean>(
     [sourceSelect, previous, includeDebug, followButton, refreshButton, downloadButton].map(
@@ -599,6 +602,9 @@ export function renderAgentLogs(
     () => {
       if (pane.isConnected) {
         paneScrollTop = pane.scrollTop;
+        if (paneScrollTop !== deferredTailTop) {
+          deferredTailTop = undefined;
+        }
         paneAtBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
         if (paneAtBottom) {
           showFollowPause(false);
@@ -612,6 +618,7 @@ export function renderAgentLogs(
   let cursor: string | null = null;
   let following = false;
   let followTimer: number | undefined;
+  let deferredTailTop: number | undefined;
   let statusTimer: number | undefined;
   let reading = false;
   // Counts status reads. A newer read supersedes one in flight: its answer, success or
@@ -701,6 +708,7 @@ export function renderAgentLogs(
 
   function clearShownLines() {
     cursor = null;
+    deferredTailTop = undefined;
     pane.replaceChildren();
     rows = 0;
     shownSelection = null;
@@ -1061,11 +1069,8 @@ export function renderAgentLogs(
           // A restart normally clears the old view. Do that now if it must wait for an
           // in-flight read (whose denial still wins), or there is no readable replacement.
           if (reading || !readableSelection()) {
-            cursor = null;
-            pane.replaceChildren();
-            rows = 0;
+            clearShownLines();
             logStatus.textContent = "";
-            applyFilters();
           }
           showLogError(null);
           void readLogs({ restart: true });
@@ -1157,11 +1162,27 @@ export function renderAgentLogs(
     );
   }
 
+  const filterMinHeight = "--log-filter-min-height";
+
+  function hasActiveFilters() {
+    return hiddenLevels.size > 0 || filterInput.value.trim() !== "";
+  }
+
+  function retainPaneHeight() {
+    pane.style.setProperty(filterMinHeight, `${pane.getBoundingClientRect().height}px`);
+  }
+
   // Client-side only: filters narrow the rows already loaded, never the server read.
   function applyFilters() {
     // Check before changing row visibility, while the scroll position still reflects where the reader was.
     const keepAtBottom =
       following && rows > 0 && pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    // Keep Filter in place when hiding rows shortens the document below it.
+    if (rows > 0 && hasActiveFilters()) {
+      retainPaneHeight();
+    } else {
+      pane.style.removeProperty(filterMinHeight);
+    }
     for (const row of pane.children as HTMLCollectionOf<HTMLElement>) {
       row.hidden = !rowVisible(row);
     }
@@ -1174,15 +1195,16 @@ export function renderAgentLogs(
   // The status is a live region: unchanged text is not written again, so a Follow poll that
   // appends lines with no filter active does not re-announce it.
   function updateFilterStatus() {
-    let text = "Filters search only the lines loaded in this view, not the whole container log.";
-    if (hiddenLevels.size > 0 || filterInput.value.trim() !== "") {
+    const scope = "Filters search only the lines loaded in this view, not the whole container log.";
+    let count = "";
+    if (hasActiveFilters()) {
       // Gap and withheld notices have no level and are not counted.
       const lines = pane.querySelectorAll(":scope > [data-level]").length;
       const shown = pane.querySelectorAll(":scope > [data-level]:not([hidden])").length;
-      text = `Showing ${shown} of ${lines} loaded lines. ${text}`;
+      count = `Showing ${shown} of ${lines} loaded lines. `;
     }
-    if (filterStatus.textContent !== text) {
-      filterStatus.textContent = text;
+    if (filterStatus.textContent !== count + scope) {
+      filterStatus.replaceChildren(count, element("span", {}, scope));
     }
   }
 
@@ -1193,6 +1215,11 @@ export function renderAgentLogs(
       return;
     }
     const atBottom = pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 24;
+    const keepTextStill = atBottom && following && rows > 0 && pane.matches(":active");
+    // Following can grow a filtered pane until later lines evict visible rows.
+    if (rows + records.length > MAX_ROWS && hasActiveFilters()) {
+      retainPaneHeight();
+    }
     for (const row of records) {
       row.hidden = !rowVisible(row);
       pane.append(row);
@@ -1204,7 +1231,10 @@ export function renderAgentLogs(
     }
     // New rows were filtered as they were added; the rows already shown keep their state.
     updateFilterStatus();
-    if (atBottom) {
+    if (keepTextStill) {
+      // Catch up after release unless the reader scrolls away.
+      deferredTailTop = pane.scrollTop;
+    } else if (atBottom) {
       pane.scrollTop = pane.scrollHeight;
     }
   }
@@ -1240,17 +1270,25 @@ export function renderAgentLogs(
   async function download() {
     const source = selectedSource();
     const pod = selectedPod();
-    if (downloadPending || !current() || logsDenied || !source || !readableSelection(source)) {
+    if (
+      downloadPending ||
+      !current() ||
+      logsDenied ||
+      runtimeOnly() ||
+      !source ||
+      !readableSelection(source)
+    ) {
       return;
     }
     const query = logQuery(source, pod);
     query.set("download", "true");
+    const accessGeneration = downloadAccessGeneration;
     downloadPending = true;
     unavailable.set(downloadButton, true);
     describeDeniedControls();
     try {
       const text = await read(`${base}/logs?${query}`, { responseType: "text" });
-      if (!current() || logsDenied) {
+      if (!current() || logsDenied || accessGeneration !== downloadAccessGeneration) {
         return;
       }
       if (typeof text !== "string") {
@@ -1284,7 +1322,9 @@ export function renderAgentLogs(
         context.onExpired();
         return;
       }
-      showLogReadError(error, source, { manualRead: true });
+      if (accessGeneration === downloadAccessGeneration) {
+        showLogReadError(error, source, { manualRead: true });
+      }
     } finally {
       downloadPending = false;
       unavailable.set(downloadButton, logsDenied || !readableSelection());
@@ -1293,6 +1333,7 @@ export function renderAgentLogs(
   }
 
   function setFollow(next: boolean) {
+    deferredTailTop = undefined;
     following = next && !logsDenied && !previous.checked;
     showFollowPause(false);
     followButton.setAttribute("aria-pressed", String(following));
@@ -1309,6 +1350,18 @@ export function renderAgentLogs(
       if (!current() || !following) {
         return;
       }
+      if (
+        deferredTailTop !== undefined &&
+        !reading &&
+        !document.hidden &&
+        !pane.matches(":active")
+      ) {
+        // A reader who scrolled away during the drag keeps their place.
+        if (pane.scrollTop === deferredTailTop) {
+          pane.scrollTop = pane.scrollHeight;
+        }
+        deferredTailTop = undefined;
+      }
       // Pause while hidden or while the reader scrolled up; resume on the next tick.
       const scrolledUp = pane.scrollTop + pane.clientHeight < pane.scrollHeight - 24;
       // The preference stays on while the reader looks at earlier lines.
@@ -1324,6 +1377,9 @@ export function renderAgentLogs(
   }
 
   async function readLogs({ restart }: { restart: boolean }) {
+    if (runtimeOnly()) {
+      return;
+    }
     const source = selectedSource();
     const pod = selectedPod();
     if (reading && restart) {
@@ -1353,7 +1409,8 @@ export function renderAgentLogs(
     // Refreshing the lines shown keeps them until the new page arrives, so a failed or
     // rate-limited refresh leaves them in place (finding 1715). A refusal still clears them in
     // showLogReadError, and another selection clears them here: they belong to the old one. So
-    // do lines without a cursor (rejected, say): nothing could read on from them.
+    // do lines without a cursor (rejected, say): nothing could read on from them. A pending
+    // tail scroll belongs to the retained rows until those rows are cleared or replaced.
     const keepShown = restart && cursor !== null && selection === shownSelection;
     // A refresh that ends without a page puts back the status line of the lines still shown.
     const restoreShownStatus = () => {
@@ -1377,14 +1434,14 @@ export function renderAgentLogs(
       // a read was allowed, a later refusal is the API's own, which says access changed. An
       // unknown answer still reads.
       if (!logsAllowed && (await permissions())?.readLogs === false) {
-        if (current() && !logsDenied) {
+        if (current() && !logsDenied && !runtimeOnly()) {
           showLogError(LOG_TEXT_DENIED);
           disableLogText();
         }
         return;
       }
       const response: unknown = await read(`${base}/logs?${query}`);
-      if (!current() || restartPending || logsDenied) {
+      if (!current() || restartPending || logsDenied || runtimeOnly()) {
         restoreShownStatus();
         return;
       }
@@ -1392,10 +1449,8 @@ export function renderAgentLogs(
       showLogError(null);
       logsAllowed = true;
       if (restart) {
-        pane.replaceChildren();
-        rows = 0;
+        clearShownLines();
         shownSelection = selection;
-        updateFilterStatus();
       }
       cursor = page.cursor;
       appendRecords(page.rows);
@@ -1484,6 +1539,67 @@ export function renderAgentLogs(
     void readLogs({ restart: true });
   });
 
+  const logViewer = element(
+    "div",
+    { className: "log-viewer", hidden: runtimeOnly() },
+    element(
+      "div",
+      { className: "log-viewer-header" },
+      element("h3", {}, "Logs"),
+      element(
+        "p",
+        { className: "log-safety" },
+        "Only operational output and sandbox policy decisions. Credential-shaped text is masked; structured payloads, prompts and protocol traffic are withheld. Nothing here is stored.",
+      ),
+    ),
+    element(
+      "div",
+      { className: "log-controls" },
+      element(
+        "div",
+        { className: "log-toolbar" },
+        element(
+          "div",
+          { className: "log-picker" },
+          element("label", { for: "runtime-log-source" }, "Source"),
+          sourceSelect,
+        ),
+        podPicker,
+        element(
+          "div",
+          { className: "log-options" },
+          element("label", { className: "log-option" }, previous, " Previous instance"),
+          element("label", { className: "log-option" }, includeDebug, " Include debug"),
+        ),
+        element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
+      ),
+      previousHint,
+      element(
+        "div",
+        { className: "log-filters", role: "group", "aria-label": "Log filters" },
+        element(
+          "div",
+          { className: "log-levels" },
+          element("span", { className: "log-filter-label" }, "Levels"),
+          ...levelChips,
+        ),
+        followHintRow,
+        previousHint,
+        element(
+          "div",
+          { className: "log-search" },
+          element("label", { for: "runtime-log-filter" }, "Filter"),
+          filterInput,
+        ),
+      ),
+      filterStatus,
+    ),
+    sourceHint,
+    logError,
+    logStatus,
+    pane,
+    retention,
+  );
   section.append(
     element("h3", {}, "Runtime"),
     stripLine,
@@ -1491,66 +1607,7 @@ export function renderAgentLogs(
     deploymentFailureNotice,
     servingChangeNotice,
     runningVersionNotice,
-    element(
-      "div",
-      { className: "log-viewer" },
-      element(
-        "div",
-        { className: "log-viewer-header" },
-        element("h3", {}, "Logs"),
-        element(
-          "p",
-          { className: "log-safety" },
-          "Only operational output and sandbox policy decisions. Credential-shaped text is masked; structured payloads, prompts and protocol traffic are withheld. Nothing here is stored.",
-        ),
-      ),
-      element(
-        "div",
-        { className: "log-controls" },
-        element(
-          "div",
-          { className: "log-toolbar" },
-          element(
-            "div",
-            { className: "log-picker" },
-            element("label", { for: "runtime-log-source" }, "Source"),
-            sourceSelect,
-          ),
-          podPicker,
-          element(
-            "div",
-            { className: "log-options" },
-            element("label", { className: "log-option" }, previous, " Previous instance"),
-            element("label", { className: "log-option" }, includeDebug, " Include debug"),
-          ),
-          element("div", { className: "log-actions" }, followButton, refreshButton, downloadButton),
-        ),
-        followHintRow,
-        previousHint,
-        element(
-          "div",
-          { className: "log-filters", role: "group", "aria-label": "Log filters" },
-          element(
-            "div",
-            { className: "log-levels" },
-            element("span", { className: "log-filter-label" }, "Levels"),
-            ...levelChips,
-          ),
-          element(
-            "div",
-            { className: "log-search" },
-            element("label", { for: "runtime-log-filter" }, "Filter"),
-            filterInput,
-          ),
-        ),
-        filterStatus,
-      ),
-      sourceHint,
-      logError,
-      logStatus,
-      pane,
-      retention,
-    ),
+    logViewer,
   );
   if (logsDenied) {
     showLogError(
@@ -1625,5 +1682,27 @@ export function renderAgentLogs(
     .then(() => firstLogRead)
     .catch(() => {})
     .finally(showFirstView);
-  return { section, firstView, showDeploymentFailure, showServingChange, clearRunningVersion };
+  function applyLogVisibility() {
+    const hidden = runtimeOnly();
+    if (hidden === logViewer.hidden) {
+      return;
+    }
+    setHidden(logViewer, hidden);
+    if (hidden) {
+      // A response admitted under the old grant must not create a download after revocation.
+      downloadAccessGeneration += 1;
+      setFollow(false);
+      clearShownLines();
+    } else {
+      void readLogs({ restart: true });
+    }
+  }
+  return {
+    section,
+    firstView,
+    showDeploymentFailure,
+    showServingChange,
+    clearRunningVersion,
+    applyLogVisibility,
+  };
 }

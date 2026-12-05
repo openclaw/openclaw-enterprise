@@ -11,8 +11,12 @@ import {
   runSkipperOperation,
   skipperOperationDiagnostic,
 } from "../../scripts/ci/skipper-release.ts";
+import {
+  observeAgentStop,
+  STOP_PHASE_TIMEOUT_MS,
+} from "../../scripts/ci/first-agent-smoke/process.ts";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import {
   assertConnectedResponse,
   assertSecretReference,
@@ -56,7 +60,7 @@ export async function configureSkipperTransport(api, agentPath) {
 }
 
 /** Operate only the supplied fresh, local Compute installation and its synthetic model. */
-export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
+export async function prepareComputeSkipper(t, inputPath, repositoryRef, lifecycle) {
   // Keep the controller key in this client, never in the environment inherited by Git or kubectl.
   const serviceKey = process.env.OCC_TEST_SKIPPER_COMPUTE_SERVICE_KEY;
   delete process.env.OCC_TEST_SKIPPER_COMPUTE_SERVICE_KEY;
@@ -99,7 +103,7 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
   assert.equal(await uid(), clusterUID);
   const nodes = (await resource("nodes")).items.map((n) => n.metadata.name);
   assert.deepEqual(nodes, [context + "-server-0"]);
-  const api = async (method, path, body, status = 200) => {
+  const requestApi = async (method, path, body, status = 200) => {
     const wire = serializeConnectedRequest(method, path, body);
     const response = await sendConnectedRequest(
       { apiOrigin, serviceKey },
@@ -110,6 +114,12 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
       { status: response.status, body: await response.json() },
       status,
     );
+  };
+  const api = (method, ...args) => {
+    if (method !== "GET") {
+      lifecycle?.admit();
+    }
+    return requestApi(method, ...args);
   };
   const pool = new pg.Pool({
     connectionString: validateConnectedDatabaseUrl(process.env.OCC_TEST_DATABASE_URL),
@@ -186,9 +196,13 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
   const query = (text, params) => pool.query(text, params);
   const pods = () => resource("pods", "-A", "-l", "openclaw.dev/agent=" + agent.id);
   t.after(async () => {
+    if (lifecycle && !lifecycle.close()) {
+      await checkpoint("cold-agent-teardown-held-for-reconciliation");
+      return;
+    }
     assert.equal(await uid(), clusterUID);
     await checkpoint("owned-agent-delete-started", { agentId: agent.id });
-    await api("DELETE", agentPath, undefined, 202);
+    await requestApi("DELETE", agentPath, undefined, 202);
     await waitFor(
       "owned Agent pods and open repository sessions retired",
       async () => {
@@ -231,23 +245,24 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
   assert.deepEqual(record(revision.repositoryCredentials).bindings, [
     { repositoryRef, profile: "git-write" },
   ]);
-  const deploymentPath = agentPath + "/deployments/" + revision.id;
-  await waitFor(
-    "the admitted Compute-owned deployment to succeed with its revision active",
-    async () => {
-      const deployment = record(await api("GET", deploymentPath));
-      assert.notEqual(deployment.status, "failed", "Compute deployment failed");
-      if (deployment.status !== "succeeded") {
-        return false;
-      }
-      const current = record(await api("GET", agentPath));
-      return current.activeRevisionId === revision.id && current.desiredRuntimeState === "running";
-    },
-    720_000,
-  );
+  const waitForDeployment = (revisionId) =>
+    waitFor(
+      "the admitted Compute-owned deployment to succeed with its revision active",
+      async () => {
+        const deployment = record(await api("GET", agentPath + "/deployments/" + revisionId));
+        assert.notEqual(deployment.status, "failed", "Compute deployment failed");
+        if (deployment.status !== "succeeded") {
+          return false;
+        }
+        const current = record(await api("GET", agentPath));
+        return current.activeRevisionId === revisionId && current.desiredRuntimeState === "running";
+      },
+      720_000,
+    );
+  await waitForDeployment(revision.id);
   const hash = (id) => createHash("sha256").update(id).digest("hex").slice(0, 12);
-  const configMap = "gateway-" + hash(agent.id) + "-rev-" + hash(revision.id);
-  const select = async () => {
+  const select = async (revisionId = revision.id) => {
+    const configMap = "gateway-" + hash(agent.id) + "-rev-" + hash(revisionId);
     const entries = (await pods()).items;
     const p = (role) => {
       const found = entries.filter(
@@ -264,7 +279,11 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
           input.runtimeImage,
         );
       } else {
-        assert.equal(pod.metadata.labels["openclaw.dev/revision"], revision.id);
+        assert.equal(pod.metadata.labels["openclaw.dev/revision"], revisionId);
+        assert.equal(
+          pod.spec.containers.find((c) => c.name === "agent")?.image,
+          input.runtimeImage,
+        );
       }
       return pod;
     };
@@ -276,7 +295,6 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
     "the Agent belongs to the bound tenant placement",
   );
   const hc = harness.spec.containers.find((c) => c.name === "agent");
-  assert.equal(hc.image, input.runtimeImage);
   for (const name of ["prepare-repository-material", "prepare-repository-native-git"]) {
     assert.equal(harness.spec.initContainers.find((c) => c.name === name)?.image, hc.image, name);
   }
@@ -352,6 +370,7 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
   async function execWithdrawalProbe(...command) {
     const { name, namespace, uid } = harness.metadata;
     assert.equal((await resource("pod", name, "-n", namespace)).metadata.uid, uid);
+    lifecycle?.admit();
     const { stdout } = await kubectlWithTimeout(
       10_000,
       "exec",
@@ -401,15 +420,43 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
     );
     return stdout === "ready\n";
   }
-  const gatewayTarget = [
-    gateway.metadata.name,
+  const gatewayTarget = (target) => [
+    target.metadata.name,
     "-n",
-    gateway.metadata.namespace,
+    target.metadata.namespace,
     "-c",
     "gateway",
     "--",
   ];
-  const enter = (...args) => kc("exec", ...gatewayTarget, ...args);
+  const enter = (target, ...args) => {
+    lifecycle?.admit();
+    return kc("exec", ...gatewayTarget(target), ...args);
+  };
+  const sessionKey = "agent:main:skipper-acceptance-" + id;
+  // JSON DeleteOptions makes the UID a server-side precondition. A concurrent
+  // replacement between the read and the DELETE cannot be deleted by name.
+  const assertCluster = async () => assert.equal(await uid(), clusterUID);
+  async function deleteOwnedPod(pod) {
+    await assertCluster();
+    const { name, namespace, uid: podUID } = pod.metadata;
+    for (const value of [name, namespace]) {
+      assert.match(value, /^[a-z0-9][a-z0-9.-]{0,252}$/u);
+    }
+    assert.match(podUID, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u);
+    lifecycle?.admit();
+    const deletion = kubectlWithTimeout(
+      20_000,
+      "delete",
+      "--raw=/api/v1/namespaces/" + namespace + "/pods/" + name,
+      "-f",
+      "-",
+    );
+    deletion.child.stdin.on("error", () => {});
+    deletion.child.stdin.end(
+      JSON.stringify({ apiVersion: "v1", kind: "DeleteOptions", preconditions: { uid: podUID } }),
+    );
+    await deletion;
+  }
   // The prepared-repository thread profile includes these two read-only paths even when no
   // plugins are selected. Observe the actual Agent as its normal UID, without reading any file.
   await checkpoint("observe-installed-agent-readonly-skill-directories");
@@ -440,19 +487,20 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
     revisionId: revision.id,
     seccomp,
   });
-  const chat = (marker, gatewayChatPhase) =>
+  const originalPods = { gateway, harness };
+  const chat = (marker, gatewayChatPhase, target = originalPods) =>
     sendSkipperChat({
       gatewayChatPhase,
       marker,
-      sessionKey: "agent:main:skipper-acceptance-" + id,
-      enter,
+      sessionKey,
+      enter: (...args) => enter(target.gateway, ...args),
       modelEvents,
       checkpoint,
       runtimeLogs: (since) =>
         Promise.all(
           [
-            [gateway, "gateway"],
-            [harness, "agent"],
+            [target.gateway, "gateway"],
+            [target.harness, "agent"],
           ].map(([pod, container]) =>
             kubectlWithTimeout(
               10_000,
@@ -469,13 +517,33 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
           ),
         ),
     });
-  const native = async (marker) => {
+  const requestChat = async (targets, prompt, key, peer = "") => {
+    const { name, namespace, uid: targetUID } = targets.gateway.metadata;
+    assert.equal((await resource("pod", name, "-n", namespace)).metadata.uid, targetUID);
+    const snapshot = () => modelEvents(AbortSignal.timeout(10_000));
+    const before = await snapshot();
+    const reply = await runSkipperOperation("gateway-exec", () =>
+      enter(
+        targets.gateway,
+        "node",
+        "-e",
+        `(${inGateway.toString()})(process.argv[1], process.argv[2], undefined, false, process.argv[3])`,
+        prompt,
+        key,
+        peer,
+      ),
+    );
+    const events = modelEventWindow(before, await snapshot());
+    assert.ok(events, "a stable model event window is required");
+    return { ...JSON.parse(reply), events };
+  };
+  const native = async (marker, targetGateway) => {
     // The observer can exceed Linux's per-argument limit. Send its source over stdin
     // and keep the marker and expected commands in their normal node -e positions.
     const observation = kubectl(
       "exec",
       "-i",
-      ...gatewayTarget,
+      ...gatewayTarget(targetGateway),
       "node",
       "-e",
       'require("node:vm").runInThisContext(require("node:fs").readFileSync(0, "utf8"))',
@@ -511,16 +579,20 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
         return event;
       });
   const controlFile = join(modelDirectory, "skipper-command.json");
-  const sendScript = async (cmd, label) => {
+  const sendScript = async (cmd, label, target = originalPods) => {
     const marker = "skipper-" + randomUUID();
     const text = JSON.stringify({ cmd, id: marker, expiresAt: Date.now() + 170_000 });
     await runSkipperOperation("command-input", async () => {
+      lifecycle?.admit();
       await writeFile(controlFile + ".next", text, { mode: 0o644 });
       await chmod(controlFile + ".next", 0o644);
+      lifecycle?.admit();
       await rename(controlFile + ".next", controlFile);
     });
     await checkpoint("native-command-started", { label });
-    const reply = await runSkipperOperation("gateway-chat", () => chat(marker, "native-git"));
+    const reply = await runSkipperOperation("gateway-chat", () =>
+      chat(marker, "native-git", target),
+    );
     const expected = "SKIPPER_COMPUTE_DONE_" + marker;
     if (reply !== expected) {
       // Only counts and booleans leave the private journey log. Diagnostics must not
@@ -547,7 +619,9 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
       }).catch(() => {});
     }
     assert.equal(reply, expected);
-    const completed = await runSkipperOperation("native-observation", () => native(marker));
+    const completed = await runSkipperOperation("native-observation", () =>
+      native(marker, target.gateway),
+    );
     const observations = (
       await runSkipperOperation("model-observation", () => modelEvents())
     ).filter((e) => e.id === marker);
@@ -562,7 +636,10 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
       threadId: completed.threadId,
       turnId: completed.turnId,
     });
-    await runSkipperOperation("command-cleanup", () => unlink(controlFile));
+    await runSkipperOperation("command-cleanup", () => {
+      lifecycle?.admit();
+      return unlink(controlFile);
+    });
     return completed;
   };
   async function ordinaryChat(label, gatewayChatPhase) {
@@ -593,12 +670,32 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef) {
     ordinaryChat,
     withdrawalBarrier,
     withdrawalBarrierPath,
+    coldRecovery: {
+      system,
+      stopTimeoutMs: STOP_PHASE_TIMEOUT_MS / 2,
+      observeAgentStop,
+      originalPods,
+      sessionKey,
+      resource,
+      pods,
+      kc,
+      deleteOwnedPod,
+      assertCluster,
+      mutateKubectl: (...args) => {
+        lifecycle?.admit();
+        return kc(...args);
+      },
+      requestChat,
+      waitForDeployment,
+      select,
+      brokerIngress,
+    },
   };
 }
 
 // A complete prefix from the same model process bounds this single chat. A generic
 // turn alone cannot distinguish its request from another turn in the same window.
-function modelRequestObservation(before, after, gatewayChatPhase, marker) {
+function modelEventWindow(before, after) {
   const valid = (events) =>
     Array.isArray(events) &&
     events.every(
@@ -606,22 +703,25 @@ function modelRequestObservation(before, after, gatewayChatPhase, marker) {
         typeof event?.event === "string" &&
         (event.event !== "request" || typeof event.turn === "boolean"),
     );
+  if (
+    !valid(before) ||
+    !valid(after) ||
+    !before.some((event) => event.event === "listening") ||
+    !isDeepStrictEqual(after.slice(0, before.length), before)
+  ) {
+    return undefined;
+  }
+  const window = after.slice(before.length);
+  return window.some((event) => event.event === "listening") ? undefined : window;
+}
+
+function modelRequestObservation(before, after, gatewayChatPhase, marker) {
   const matches = (event) =>
     gatewayChatPhase === "native-git"
       ? event.event === "skipper-native-request" && event.id === marker
       : event.event === "turn-answered" && event.status === 200 && event.text === marker;
-  if (
-    !marker ||
-    !valid(before) ||
-    !valid(after) ||
-    !before.some((event) => event.event === "listening") ||
-    !isDeepStrictEqual(after.slice(0, before.length), before) ||
-    before.some(matches)
-  ) {
-    return "unavailable";
-  }
-  const window = after.slice(before.length);
-  if (window.some((event) => event.event === "listening")) {
+  const window = modelEventWindow(before, after);
+  if (!marker || !window || before.some(matches)) {
     return "unavailable";
   }
   if (window.some(matches)) {
@@ -775,7 +875,13 @@ export async function sendSkipperChat({
 }
 
 // Use the installed Agent Gateway, as a user of that Agent would. Never exec Git on the host.
-export async function inGateway(prompt, sessionKey, invocationId, measureNativeGit = false) {
+export async function inGateway(
+  prompt,
+  sessionKey,
+  invocationId,
+  measureNativeGit = false,
+  peerInput = "",
+) {
   if (invocationId) {
     // Build the frame here so an error echoing the exec arguments cannot supply it.
     process.stderr.write("\nskipper-gateway-entry:" + invocationId + "\n");
@@ -784,28 +890,62 @@ export async function inGateway(prompt, sessionKey, invocationId, measureNativeG
     process.stdout.write(JSON.stringify({ status: 0, category: "gateway-credential-unavailable" }));
     return;
   }
+  const origin = "http://127.0.0.1:" + (process.env.OPENCLAW_GATEWAY_PORT || 8080);
+  const live = () =>
+    fetch(origin + "/healthz", {
+      redirect: "error",
+      signal: AbortSignal.timeout(3_000),
+    }).then(
+      async (response) => {
+        await response.body?.cancel();
+        return response.status === 200;
+      },
+      () => false,
+    );
+  const peer = peerInput ? JSON.parse(peerInput) : undefined;
+  async function appServer() {
+    if (process.env.APP_SERVER_URL !== peer.url) {
+      return "wrong-peer";
+    }
+    const { connect } = await import("node:net");
+    const url = new URL(peer.url);
+    return new Promise((resolve) => {
+      const socket = connect({ host: url.hostname, port: Number(url.port), family: 4 });
+      let matched = false;
+      socket.once("lookup", (error, address) => {
+        matched = !error && address === peer.ip;
+      });
+      const done = (status) => {
+        socket.destroy();
+        resolve(matched ? status : "wrong-address");
+      };
+      socket.once("connect", () => done("connected"));
+      socket.once("error", (error) =>
+        done(error.code === "ECONNREFUSED" || error.code === "ETIMEDOUT" ? error.code : "other"),
+      );
+      socket.setTimeout(3_000, () => done("timeout"));
+    });
+  }
+  const before = peer ? await Promise.all([live(), appServer()]) : undefined;
   const fetchStartedMs = measureNativeGit ? performance.now() : undefined;
   const signal = AbortSignal.timeout(170_000);
   let res;
   try {
-    res = await fetch(
-      "http://127.0.0.1:" + (process.env.OPENCLAW_GATEWAY_PORT || 8080) + "/v1/chat/completions",
-      {
-        method: "POST",
-        redirect: "error",
-        signal,
-        headers: {
-          authorization: "Bearer " + process.env.OPENCLAW_GATEWAY_PASSWORD,
-          "content-type": "application/json",
-          "x-openclaw-session-key": sessionKey,
-        },
-        body: JSON.stringify({
-          model: "openclaw/default",
-          stream: false,
-          messages: [{ role: "user", content: prompt }],
-        }),
+    res = await fetch(origin + "/v1/chat/completions", {
+      method: "POST",
+      redirect: "error",
+      signal,
+      headers: {
+        authorization: "Bearer " + process.env.OPENCLAW_GATEWAY_PASSWORD,
+        "content-type": "application/json",
+        "x-openclaw-session-key": sessionKey,
       },
-    );
+      body: JSON.stringify({
+        model: "openclaw/default",
+        stream: false,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    });
   } catch (error) {
     const elapsedMs =
       fetchStartedMs === undefined ? undefined : Math.floor(performance.now() - fetchStartedMs);
@@ -870,6 +1010,33 @@ export async function inGateway(prompt, sessionKey, invocationId, measureNativeG
     process.stdout.write(JSON.stringify({ status: res.status, category: "response-body" }));
     return;
   }
+  if (peer) {
+    let errorEnvelope = false;
+    let content;
+    try {
+      const body = JSON.parse(raw);
+      errorEnvelope =
+        res.headers.get("content-type")?.startsWith("application/json") === true &&
+        typeof body?.error?.type === "string" &&
+        typeof body?.error?.message === "string";
+      if (res.ok && typeof body?.choices?.[0]?.message?.content === "string") {
+        content = body.choices[0].message.content;
+      }
+    } catch {
+      // A decoder failure cannot satisfy this cold observation.
+    }
+    process.stdout.write(
+      JSON.stringify({
+        status: res.status,
+        errorEnvelope,
+        content,
+        before,
+        after: await Promise.all([live(), appServer()]),
+      }),
+    );
+    return;
+  }
+
   // Only allowlisted categories can leave the receiver on failure; bodies may carry secrets.
   if (!res.ok) {
     const category =

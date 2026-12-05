@@ -8,9 +8,9 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-11-30
+- **Last updated:** 2026-12-01
 - **RFC PR:** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
-- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373)
+- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721)
 - **Implementation plan:** [Strands Box #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
 
 ## Summary
@@ -103,6 +103,20 @@ Secrets, mutate Pods at admission, or use exec and debug access. Chat users
 must have none of these privileges. The guard checks the ReplicaSet
 controller’s identity. That check cannot establish who wrote its template.
 
+### Supported architectures
+
+The stock launcher admits Linux ARM64 (`kubernetes.io/arch: arm64`) and Linux
+x86-64 (`kubernetes.io/arch: amd64`) under the same confinement contract. Each
+architecture uses its verified unmodified Box `v0.3.3` release archive
+(`box-v0.3.3-linux-arm64.tar.gz` or `box-v0.3.3-linux-x86_64.tar.gz`), the
+enforced `oce-strands-box-v0.3.1` AppArmor profile, and a seccomp profile
+generated from a reviewed containerd `RuntimeDefault` baseline for that
+architecture. On `amd64`, the Driver grants execution on
+`/usr/lib/x86_64-linux-gnu` and omits `/usr/lib64`, which Box `v0.3.3` reserves
+as a read-only loader directory and refuses to grant as executable. Omitting
+`stockLauncher` keeps the container-agent receiver path Linux ARM64-only:
+validation and rendering refuse `amd64` without `stockLauncher`.
+
 ### Rotation and retirement
 
 To stop one Agent's access, stop it under its original Driver registrations,
@@ -131,8 +145,12 @@ No changes.
 
 ### Driver contracts
 
-Pin the opt-in launcher and dedicated-key mode to the revision. Preserve
-existing receiver identities. Keep listener and workspace credentials separate.
+Pin the opt-in launcher and dedicated-key mode to the revision. Admit
+`kubernetes.io/arch: amd64` only when `kubernetes.stockLauncher` is configured;
+render `/usr/lib/x86_64-linux-gnu` (without `/usr/lib64`) as the Box executable
+library grant on `amd64`, and keep the container-agent receiver path ARM64-only.
+Preserve existing receiver identities. Keep listener and workspace credentials
+separate.
 
 ## Simplifications
 
@@ -142,8 +160,9 @@ and Git require separate decisions.
 
 ## Acceptance Criteria
 
-On an isolated ARM64 Helm installation with a saved Agent and a synthetic key,
-verify the following before enabling a real key.
+On an isolated ARM64 or AMD64 Helm installation with a saved Agent, a synthetic
+key, and that architecture's reviewed node profiles, verify the following before
+enabling a real key on that architecture.
 
 - **AC-1 · Inference.** Complete a turn with Worker offline. Confirm upstream
   authentication only on the approved route.
@@ -165,5 +184,6 @@ verify the following before enabling a real key.
 Earlier [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373)
 builds on **0.3.1** completed a controlled turn, blocked replacement, checked
 17 kernel paths and denied 13 altered Pod requests. Receiver adoption used
-in-memory transport. Repeat AC-1–4 on **0.3.3**. Live OpenAI inference,
+in-memory transport. Repeat AC-1–4 on **0.3.3** for each target architecture
+(`arm64` and `amd64`) against its reviewed node profiles. Live OpenAI inference,
 production upgrades and other node images remain unverified.

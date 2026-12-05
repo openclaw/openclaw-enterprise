@@ -76,7 +76,7 @@ test(
   "Helm defaults expose private OCC metrics and operational logs through real collection",
   observabilitySelection,
   async (t) => {
-    const f = await installObservabilityControlPlane(t);
+    const f = await installObservabilityControlPlane(t, { monitoring: "metrics-and-logs" });
     const assertScrapes = async (checks: [string, string, string, number][]) => {
       const results = await Promise.allSettled(
         checks.map(async ([pod, namespace, url, status]) => {
@@ -214,7 +214,10 @@ test(
   "worker observer retains two real restartable-init worker exits",
   observabilitySelection,
   async (t) => {
-    const f = await installObservabilityControlPlane(t, { nativeRepository: true });
+    const f = await installObservabilityControlPlane(t, {
+      nativeRepository: true,
+      monitoring: "logs",
+    });
     const readLogs = await f.installLogReceiver();
     await verifyInstalledWorkerRestarts(f, readLogs, "restartable-init", getCollectorBinary);
     assert.ok(object(await f.api("GET", "/installation")).id);

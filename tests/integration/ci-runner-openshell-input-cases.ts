@@ -96,7 +96,7 @@ async function copyBrowserFixture(root: string) {
 }
 
 export function registerOpenShellAdmissionCases() {
-  const apiKeyWorkflows = ["upstream", "refresh", "withdrawal", "gateway-tool-policy"];
+  const apiKeyWorkflows = ["upstream", "withdrawal", "gateway-tool-policy"];
 
   for (const workflow of apiKeyWorkflows) {
     test(`OpenShell ${workflow} discovery is opt-in and enabled cases require an API key`, () => {
@@ -221,7 +221,7 @@ export function registerOpenShellAdmissionCases() {
           "--github-env",
           githubEnv,
           selection,
-          "tests/integration/openshell-refresh-real.test.ts",
+          "tests/integration/openshell-withdrawal-real.test.ts",
         ],
         {
           encoding: "utf8",
@@ -243,9 +243,9 @@ export function registerOpenShellAdmissionCases() {
     }
   });
 
-  test("direct OpenShell refresh refuses a blank provider model before fixture setup", async (t) => {
+  test("direct OpenShell withdrawal refuses a blank provider model before fixture setup", async (t) => {
     const root = await fixture(t);
-    const file = join(repositoryRoot, "tests/integration/openshell-refresh-real.test.ts");
+    const file = join(repositoryRoot, "tests/integration/openshell-withdrawal-real.test.ts");
     const result = spawnSync(process.execPath, ["--test", file], {
       encoding: "utf8",
       env: {
@@ -271,8 +271,7 @@ export function registerOpenShellAdmissionCases() {
     {
       name: "custom destination",
       endpoint: "https://custom-model.example.test/v1",
-      error:
-        /Custom OpenShell model endpoints require a focused upstream or refresh workflow file/u,
+      error: /Custom OpenShell model endpoints require a focused upstream workflow file/u,
     },
   ]) {
     for (const focused of [false, true]) {
@@ -631,12 +630,9 @@ export function registerOpenShellSelectionCases() {
     const lane = await readOpenShellLane();
     const scratch = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const gatewayPolicy = "tests/integration/openshell-gateway-tool-policy-real.test.ts";
-    const credentials = "tests/integration/openshell-credentials-real.test.ts";
     const sibling = "tests/integration/local-first-agent-openshell-real.test.mjs";
     const scratchFile = lane.files.find(({ path }) => path === scratch);
     assert.ok(scratchFile?.requiredEnv);
-    const credentialsFile = lane.files.find(({ path }) => path === credentials);
-    assert.ok(credentialsFile?.requiredEnv);
     const inputs = {
       ...Object.fromEntries(scratchFile.requiredEnv.map((name) => [name, "fixture-input"])),
       OPENAI_API_KEY: "synthetic-model-key",
@@ -673,18 +669,6 @@ test("receives selected model inputs", () => {
 });
 `,
     );
-    // A missing credentials guard must admit a harmless input consumer, rather than
-    // fail on an unrelated prerequisite or invoke the real credential replacement test.
-    await writeFile(
-      join(root, credentials),
-      `import assert from "node:assert/strict";
-import test from "node:test";
-test("receives selected model inputs", () => {
-  assert.equal(process.env.OCC_TEST_OPENSHELL_HARNESS, "openclaw");
-  assert.equal(process.env.CODEX_ACCESS_TOKEN, "synthetic-model-token");
-});
-`,
-    );
     await writeFile(join(root, sibling), 'throw new Error("unselected sibling ran");\n');
     const selections: FocusedSelection[] = [
       { lane: "openshell", outcome: "accepted" },
@@ -695,15 +679,6 @@ test("receives selected model inputs", () => {
         env: { OCC_TEST_OPENSHELL_HARNESS: "openclaw", OCC_TEST_OPENSHELL_MODEL_BASE_URL: "" },
       },
       { env: { OCC_TEST_OPENSHELL_HARNESS: "openclaw" }, outcome: "unsupported-harness" },
-      {
-        file: credentials,
-        env: {
-          ...Object.fromEntries(credentialsFile.requiredEnv.map((name) => [name, "fixture-input"])),
-          CODEX_ACCESS_TOKEN: "synthetic-model-token",
-          OCC_TEST_OPENSHELL_HARNESS: "openclaw",
-        },
-        outcome: "unsupported-harness",
-      },
       {
         env: { OCC_TEST_OPENSHELL_MODEL_BASE_URL: "", CODEX_ACCESS_TOKEN: "synthetic-model-token" },
         outcome: "accepted",
@@ -739,7 +714,7 @@ test("receives selected model inputs", () => {
           [name]: {
             ...lane,
             files: lane.files
-              .filter(({ path }) => [scratch, sibling, gatewayPolicy, credentials].includes(path))
+              .filter(({ path }) => [scratch, sibling, gatewayPolicy].includes(path))
               .map((file) => ({
                 ...file,
                 expectedTests: ["receives selected model inputs"],
@@ -785,7 +760,7 @@ test("receives selected model inputs", () => {
   test("full OpenShell lanes ignore inherited focused model selectors and retain explicit harness settings", async (t) => {
     const root = await fixture(t);
     const lane = await readOpenShellLane();
-    const path = "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs";
+    const path = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const file = lane.files.find((entry) => entry.path === path);
     assert.ok(file?.requiredEnv);
     const resultsPath = join(root, "results/full.json");

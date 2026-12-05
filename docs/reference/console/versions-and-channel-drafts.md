@@ -47,6 +47,10 @@ expand it. Later routine polls preserve your expanded or folded choice through
 queued/running updates and transient read failures, including recovery. A final
 refusal reveals its error; an explicit refresh of a failed read also reveals the
 error, even if unchanged. Refreshing unchanged healthy evidence keeps your choice.
+If the version list reports that a completed deployment failed, the Console clears the earlier
+success and reads the record again. If the two still disagree, use **Refresh deployment**
+or **Refresh record** to check again.
+
 The viewed version retains its own result. A failed shared read clears that
 version's older result and shows the error outside the fold, with one visible
 alert for the same failure. An older in-flight success cannot restore that result.
@@ -76,15 +80,10 @@ deployment while that grant is missing. A refused or failed grant request offers
 without repeating the Agent update. Partial saves survive navigation. Grants do not prove runtime or
 provider readiness.
 
-Configuration summaries show bound Secret names and IDs for the viewed
-draft or version. Slack credential summaries show bound Source references. Names require exact same-Namespace Secret `read`; a denied
-read says a Secret is bound and its name is hidden, with the ID in the tooltip, and
-missing or failed reads show the ID with **Metadata unavailable**. For a caller
-who is not an Installation administrator, a Secret that the readable Secret list
-leaves out is not read: it shows as unavailable, because the caller cannot read
-it or it was deleted, with the ID in the tooltip. **No Secret
-bound** means no binding. Values are never read, and metadata does not prove
-credential validity.
+Configuration and Slack credential summaries show Source references for the viewed draft or
+version. Direct Harness Secret names require exact same-Namespace Secret `read`; an unlisted
+Secret is not read and appears unavailable with its ID. **No Secret bound** applies only to a
+direct Harness Secret. Console does not read credential values, and metadata does not prove validity.
 
 AgentRevision snapshots cannot be edited, rolled back, or redeployed.
 **Draft credentials** and **Draft repositories** link to the saved draft when the Console
