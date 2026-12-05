@@ -101,7 +101,7 @@ function verifySelection(access: RepositoryAccess, current: LiveRepositoryPolicy
       option.access !== "write"
     ) {
       throw new ResourceStateConflictError(
-        "GitHub now allows only Read access to a repository this Agent selects with Write. Select Read for it, or restore Write in the Installation limit or the GitHub App permissions, then review the repositories.",
+        "GitHub now allows only Read access to a repository this Agent selects with Write. Select Read for it, or restore Write in the Installation limit, the Namespace grant or the GitHub App permissions, then review the repositories.",
       );
     }
     if (
