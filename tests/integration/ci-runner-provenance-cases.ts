@@ -281,8 +281,8 @@ test("failed checkout builds", async () => {
       );
     const helper = new URL("../../scripts/ci/skipper-release.ts", import.meta.url).href;
     function childFailureLines(child: {
-      call: string;
-      terminate: string;
+      call: "direct" | "nested";
+      terminate: "exit-7" | "SIGTERM";
       corrupt?: "operation" | "outcome";
     }) {
       // Match withdrawal's settled promise: a child callback rejects before the test rethrows it.
@@ -291,10 +291,12 @@ test("failed checkout builds", async () => {
         `  const { runSkipperOperation } = await import(${JSON.stringify(helper)});`,
         '  const { execFile } = await import("node:child_process");',
         '  const { promisify } = await import("node:util");',
-        `  const child = () => promisify(execFile)(process.execPath, ["-e", ${JSON.stringify(
-          "console.error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL); " + child.terminate,
-        )}]);`,
-        `  const outcome = runSkipperOperation("gateway-chat", () => ${child.call}).then(() => ({}), (error) => ({ error }));`,
+        child.terminate === "SIGTERM"
+          ? String.raw`  const child = () => promisify(execFile)(process.execPath, ["-e", "console.error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL); process.kill(process.pid, \"SIGTERM\")"]);`
+          : '  const child = () => promisify(execFile)(process.execPath, ["-e", "console.error(process.env.CI_RUNNER_FIXTURE_CREDENTIAL); process.exit(7)"]);',
+        child.call === "nested"
+          ? '  const outcome = runSkipperOperation("gateway-chat", () => runSkipperOperation("gateway-exec", child)).then(() => ({}), (error) => ({ error }));'
+          : '  const outcome = runSkipperOperation("gateway-chat", () => child()).then(() => ({}), (error) => ({ error }));',
         "  const settled = await outcome;",
         "  await new Promise((resolve) => setImmediate(resolve));",
         "  Object.assign(settled.error.openclawCiDiagnostic, { command: process.env.CI_RUNNER_FIXTURE_CREDENTIAL, stderr: process.env.CI_RUNNER_FIXTURE_CREDENTIAL });",
@@ -319,8 +321,7 @@ test("failed checkout builds", async () => {
       (coordinates) => `at skipper-prepared-git-installed.test.mjs:${coordinates}`,
     );
     const operationKind = "skipper-operation";
-    const directExit = { call: "child()", terminate: "process.exit(7)" } as const;
-    const nestedCall = 'runSkipperOperation("gateway-exec", child)';
+    const directExit = { call: "direct", terminate: "exit-7" } as const;
     const cases = [
       { title: "assertion", setup: "assertion", category: "ERR_ASSERTION" },
       { title: "rejection", setup: "rejection" },
@@ -336,14 +337,14 @@ test("failed checkout builds", async () => {
       {
         title: "nested subprocess rejection",
         setup: "child",
-        child: { call: nestedCall, terminate: "process.exit(7)" },
+        child: { call: "nested", terminate: "exit-7" },
         expectedSummary: unavailable + ", operation=gateway-exec, child-exit=7",
         expectedDiagnostic: { kind: operationKind, operation: "gateway-exec", exitCode: 7 },
       },
       {
         title: "nested subprocess signal",
         setup: "child",
-        child: { call: nestedCall, terminate: 'process.kill(process.pid, "SIGTERM")' },
+        child: { call: "nested", terminate: "SIGTERM" },
         expectedSummary: unavailable + ", operation=gateway-exec, signal=SIGTERM",
         expectedDiagnostic: { kind: operationKind, operation: "gateway-exec", signal: "SIGTERM" },
       },
