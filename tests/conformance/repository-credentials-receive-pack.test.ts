@@ -9,7 +9,7 @@ import {
   readPushedBranchRef,
 } from "../../apps/controller/src/drivers/repo/access/client-contracts.ts";
 
-// The development token authority enforces its push allowlist at the gateway by
+// The prepared Git broker enforces the selected branch at the gateway by
 // reading receive-pack commands before any byte goes upstream. These vectors use
 // Git's wire format: 4-hex-digit pkt-line lengths, a flush-pkt, then the pack.
 type PacketLine = string | Buffer;

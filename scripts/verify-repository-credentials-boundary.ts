@@ -42,7 +42,6 @@ const requiredEntrypoints = [
   "drivers/repo/github/access/client/git-helper.ts",
   "drivers/repo/github/access/client/native-git.ts",
   "drivers/repo/github/access/client/hook-dispatch.ts",
-  "drivers/repo/github/access/client/router.ts",
   "drivers/repo/github/access/client/draft-pr.ts",
 ];
 const clientDirectory = "drivers/repo/github/access/client/";
@@ -94,7 +93,6 @@ const reviewedImports: ReviewedModules = {
     "node:https": ["Agent", "request"],
     "node:util": ["parseArgs"],
   },
-  "drivers/repo/github/access/client/commands.ts": { "node:child_process": ["spawnSync"] },
   // chmod restores 0700/0600 after umask. It does not read credential material.
   "drivers/repo/github/access/client/config.ts": {
     "node:fs/promises": ["chmod", "lstat", "mkdir", "mkdtemp", "open", "rename", "rm"],
@@ -116,9 +114,6 @@ const reviewedImports: ReviewedModules = {
   "drivers/repo/github/access/client/native-git.ts": {
     "node:fs": ["constants"],
     "node:fs/promises": ["open"],
-  },
-  "drivers/repo/github/access/client/targets.ts": {
-    "node:child_process": ["spawnSync"],
   },
   "drivers/repo/github/access/client/operator.ts": {
     "node:crypto": ["randomUUID"],
@@ -220,11 +215,8 @@ const reviewedImports: ReviewedModules = {
     "node:http": ["request"],
   },
   // Standalone grants hash only nonsecret configuration/profile policy, never key material.
-  "drivers/repo/github/access/grants.ts": { "node:crypto": ["createHash"] },
   // Hash the canonical public CA bundle for issuer trust identity.
   "drivers/repo/github/access/origin.ts": { "node:crypto": ["createHash"] },
-  // The exchange ID of each possible use the shared GitHub request decision records.
-  "drivers/repo/github/access/protected-requests.ts": { "node:crypto": ["randomUUID"] },
   "drivers/repo/github/policy.ts": {
     "@openclaw-enterprise/occ": ["ScopeViolationError"],
   },
@@ -342,7 +334,6 @@ const rawGlobals = new Set([
 ]);
 const reviewedProcessMembers: ReviewedMembers = {
   "composition/repository-credentials/check-config.ts": ["argv", "exitCode", "stderr", "stdout"],
-  "drivers/repo/github/access/client/environment.ts": ["env"],
   "drivers/repo/github/access/client/git-helper.ts": [
     "argv",
     "env",
@@ -352,7 +343,7 @@ const reviewedProcessMembers: ReviewedMembers = {
     "stdin",
     "stdout",
   ],
-  "drivers/repo/github/access/client/launch.ts": ["argv", "env", "exitCode", "off", "on", "stderr"],
+  "drivers/repo/github/access/client/launch.ts": ["argv", "exitCode", "off", "on", "stderr"],
   "drivers/repo/github/access/client/manifest.ts": ["getuid"],
   "drivers/repo/github/access/client/hook-dispatch.ts": [
     "argv",
@@ -363,7 +354,6 @@ const reviewedProcessMembers: ReviewedMembers = {
   ],
   "drivers/repo/github/access/client/native-git.ts": ["argv", "execPath", "exitCode", "stderr"],
   "drivers/repo/github/access/client/draft-pr.ts": ["argv", "env", "exitCode", "stderr", "stdout"],
-  "drivers/repo/github/access/client/router.ts": ["argv", "env", "exitCode", "stderr"],
   "drivers/repo/github/access/client/operator.ts": ["argv", "exitCode", "stderr", "stdout"],
   "drivers/repo/github/access/admission-probe.ts": ["argv", "exitCode", "stderr", "stdout"],
   "drivers/repo/github/access/client/private-files.ts": ["getuid"],
