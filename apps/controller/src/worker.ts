@@ -84,10 +84,8 @@ import type {
   BackendDefinition,
   SandboxDriver,
   SandboxHarnessObservation,
-  SecretBindings,
   SecretDriver,
   RuntimeFailureEvidence,
-  SecretReference,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -989,11 +987,7 @@ function revisionCredentialSourceIds(revision: Readonly<AgentRevision>): readonl
 }
 
 function gatewaySourceIds(revision: Readonly<AgentRevision>): Set<string> {
-  const ids = new Set(
-    Object.values(revision.secretBindings ?? {}).flatMap(({ source }) =>
-      source.kind === "credential_source" ? [source.id] : [],
-    ),
-  );
+  const ids = new Set(Object.values(revision.secretBindings ?? {}).map(({ source }) => source.id));
   const model = embeddedModelSourceAuth(revision.harness, revision.harnessAuth);
   if (model) {
     ids.add(model.sourceId);
@@ -1400,16 +1394,6 @@ function convergenceDeadlineResultData(
     timeoutMs,
     ...(runtimeFailure === undefined ? {} : { runtimeFailure: evidence }),
   });
-}
-
-function uniqueSecretRefs(bindings: SecretBindings): SecretReference[] {
-  const refs = new Map<string, SecretReference>();
-  for (const { source } of Object.values(bindings)) {
-    if (source.kind === "secret") {
-      refs.set(`${source.namespaceId}\u0000${source.id}`, source);
-    }
-  }
-  return [...refs.values()];
 }
 
 function expectedNamespaceStatus(target: NonNullable<ClaimedWork["namespaceTarget"]>) {
@@ -6385,18 +6369,10 @@ export class ControllerWorker {
     if ("result" in secretBindings) {
       return secretBindings.result;
     }
-    const refs = uniqueSecretRefs(secretBindings.bindings);
     const auth = revision.harnessAuth;
     if (isSecretHarnessAuth(auth)) {
       if (auth.source?.kind !== "secret" || auth.source.namespaceId !== revision.namespaceId) {
         return { outcome: "permanent", code: "INVALID_HARNESS_AUTH" };
-      }
-      if (
-        !refs.some(
-          (ref) => ref.id === auth.source.id && ref.namespaceId === auth.source.namespaceId,
-        )
-      ) {
-        refs.push(auth.source);
       }
     } else if (
       !isServiceAccountHarnessAuth(auth) &&
@@ -6424,22 +6400,22 @@ export class ControllerWorker {
     ) {
       throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
     }
-    const sources: ResourceRef[] = revisionCredentialSourceIds(revision)
-      .filter((id) => !withdrawnSourceIds.has(id))
-      .map((id) => ({ kind: "credential_source", id, namespaceId: revision.namespaceId }));
+    const sourceIds = new Set(revisionCredentialSourceIds(revision));
     if (operation === "reconcile") {
       for (const id of revisionStartupSourceIds(revision)) {
-        if (
-          !withdrawnSourceIds.has(id) &&
-          !sources.some(
-            (candidate) => candidate.id === id && candidate.namespaceId === revision.namespaceId,
-          )
-        ) {
-          sources.push({ kind: "credential_source", namespaceId: revision.namespaceId, id });
-        }
+        sourceIds.add(id);
       }
     }
-    for (const resource of [...sources, ...refs]) {
+    const resources: ResourceRef[] = [];
+    for (const id of sourceIds) {
+      if (!withdrawnSourceIds.has(id)) {
+        resources.push({ kind: "credential_source", namespaceId: revision.namespaceId, id });
+      }
+    }
+    if (isSecretHarnessAuth(auth)) {
+      resources.push(auth.source);
+    }
+    for (const resource of resources) {
       for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
         const refusal = await this.checkGrant(driver, { principalId, action: "operate", resource });
         if (refusal !== undefined) {
@@ -6588,8 +6564,8 @@ export class ControllerWorker {
     if ("result" in bindings) {
       throw new DependencyUnavailableError("The Gateway credential bindings are unavailable.");
     }
-    const exported = Object.entries(bindings.bindings).flatMap(([name, { source }]) =>
-      source.kind === "credential_source" ? [[name, source] as const] : [],
+    const exported = Object.entries(bindings.bindings).map(
+      ([name, { source }]) => [name, source] as const,
     );
     const model = embeddedModelSourceAuth(revision.harness, revision.harnessAuth);
     if (exported.length === 0 && model === undefined) {
@@ -6608,7 +6584,6 @@ export class ControllerWorker {
     const authorize = (signal: AbortSignal, exactSource?: CredentialSourceReference) =>
       this.authorizeStartupDelivery(claim, revision, signal, {
         kind: "gateway",
-        context,
         source: exactSource,
       });
     return {
@@ -6673,7 +6648,6 @@ export class ControllerWorker {
     target:
       | {
           readonly kind: "gateway";
-          readonly context: ComputeRevisionContext;
           readonly source: CredentialSourceReference | undefined;
         }
       | { readonly kind: "network_proxy"; readonly source: CredentialSourceReference },
@@ -6762,24 +6736,12 @@ export class ControllerWorker {
       ) {
         return undefined;
       }
-      for (const [name, { source }] of Object.entries(revision.secretBindings ?? {})) {
-        if (source.namespaceId !== revision.namespaceId) {
-          return undefined;
-        }
-        if (source.kind === "credential_source" || exactSource !== undefined) {
-          continue;
-        }
-        const value = await view.secrets.findSecret(source.namespaceId, source.id);
-        const projection = target.context.secretEnvironment.find((entry) => entry.name === name);
-        if (
-          value === undefined ||
-          value.driverId !== revision.secretDriverId ||
-          revision.secretDriverId !== this.secretDriverId ||
-          projection?.secretId !== source.id ||
-          !isDeepStrictEqual(projection.backendRef, value.backendRef)
-        ) {
-          return undefined;
-        }
+      if (
+        Object.values(revision.secretBindings ?? {}).some(
+          ({ source }) => source.namespaceId !== revision.namespaceId,
+        )
+      ) {
+        return undefined;
       }
       // Include the embedded model and each explicit Gateway Source once, excluding Envoy.
       const sourceIds = gatewaySourceIds(revision);
@@ -7636,9 +7598,8 @@ export class ControllerWorker {
       }
     }
     const outcome = this.outcomeWithAttemptLimit(claim, resolved.outcome);
-    // An abandoned candidate may own a Gateway or Envoy copy even if its Deployment
-    // never started. Stop it before publishing terminal failure so Compute retires the copy.
-    let abandonedGatewaySource = false;
+    // Stop a failed candidate before publishing failure if it could have staged a Gateway or Envoy copy.
+    let abandonedStartupCredential = false;
     if (
       outcome === "permanent" &&
       heldFailureCode === undefined &&
@@ -7646,7 +7607,7 @@ export class ControllerWorker {
       isCandidateDeployment(claim)
     ) {
       try {
-        abandonedGatewaySource = await this.state.read(async (view) => {
+        abandonedStartupCredential = await this.state.read(async (view) => {
           const revision = await view.revisions.findRevision(
             claim.namespaceId,
             claim.agentId!,
@@ -7670,7 +7631,7 @@ export class ControllerWorker {
     // A permanent activation failure also lands here, but no bundled Driver activates before
     // commit, so it only reaches a published (active) revision, which the stop skips.
     if (
-      ((resolved.outcome === "permanent" && !expired) || abandonedGatewaySource) &&
+      ((resolved.outcome === "permanent" && !expired) || abandonedStartupCredential) &&
       heldFailureCode === undefined &&
       resolved.cleanupFailedPreparation !== true &&
       resolved.candidateNotStarted !== true &&

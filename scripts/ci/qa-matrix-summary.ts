@@ -150,7 +150,10 @@ const stages = new Map([
   ["preset deployment and supported authentication", "deployment"],
   ["human and service HTTP turns and isolated conversations", "HTTP chat"],
   ["authorized Agent reads and linked deployment audit records", "audit"],
-  ["console Secret lifecycle, Agent references and Namespace deletion blockers", "Console Secrets"],
+  [
+    "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
+    "Console credentials",
+  ],
   ["real model nonce, unauthenticated denial and exact identity", "model turn"],
   ["embedded configured-provider Source and real model turn", "configured provider"],
   ["trusted native UI and live WebSocket model response", "native UI"],

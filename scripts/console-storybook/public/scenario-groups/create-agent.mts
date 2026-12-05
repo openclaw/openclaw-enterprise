@@ -1625,6 +1625,54 @@ export const createAgentProvisioningScenarios = {
       "Create the Agent and inspect its draft. Open Configuration and confirm Dedicated execution and the OpenClaw Harness.",
     ],
   },
+  createGatewayConfigurationCredentialBinding: {
+    group: "Pages/Create Agent",
+    name: "Gateway Configuration credential binding",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewTemplateSource],
+    actions: [
+      ...managedOpenclawForm,
+      tab("configuration"),
+      { selector: "#configuration-binding-environment", value: "WEB_FETCH_TOKEN" },
+      click("Add binding"),
+      { selector: "#configuration-credential-WEB_FETCH_TOKEN", focus: true },
+      {
+        selector: "#configuration-credential-WEB_FETCH_TOKEN",
+        value: previewTemplateSource.id,
+      },
+    ],
+    description:
+      "Stage a ready static Source for a dedicated OpenClaw Gateway environment binding. The Gateway receives the usable credential directly; a Source update requires a new deployment. This preview simulates the Source inventory and draft save.",
+    steps: [
+      "Apply Slack settings on Channels. Return to Configuration and check that WEB_FETCH_TOKEN still has the selected Source.",
+      "Reference ${WEB_FETCH_TOKEN} in Configuration JSON, then save the Agent draft. The binding stores only the Source reference.",
+      "Choose Remove WEB_FETCH_TOKEN binding to remove this staged binding without affecting other Configuration settings or Sources.",
+    ],
+  },
+  createGatewayBindingEmbedded: {
+    group: "Pages/Create Agent",
+    name: "Gateway binding in Embedded mode",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    actions: [
+      ...dedicatedOpenclawForm,
+      tab("configuration"),
+      { selector: "#configuration-binding-environment", value: "WEB_FETCH_TOKEN" },
+      click("Add binding"),
+      { selector: "#configuration-credential-WEB_FETCH_TOKEN", value: "new" },
+      tab("basics"),
+      { selector: "#execution-mode", value: "embedded" },
+      tab("configuration"),
+    ],
+    description:
+      "Embedded keeps the Gateway binding editable. The Harness and its tools share the Gateway Pod and can read a bound value. This preview simulates enrollment.",
+    steps: [
+      "Check that the Source name and masked value fields remain available after switching from Dedicated.",
+      "Enter a sample name and value. Select Create credential and check that the new Source is selected.",
+      "Select Remove WEB_FETCH_TOKEN binding to discard the draft binding. The Source stays available.",
+    ],
+  },
   createDedicatedCodexCredentialSource: {
     group: "Pages/Create Agent",
     name: "Codex with model Credential Source",

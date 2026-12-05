@@ -211,7 +211,6 @@ export {
   RepositorySessionWithdrawnError,
   ScopeViolationError,
   TokenServiceSourceInputError,
-  SecretBindingDriverError,
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,

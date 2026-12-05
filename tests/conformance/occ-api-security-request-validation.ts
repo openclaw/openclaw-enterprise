@@ -272,7 +272,11 @@ export function registerDiagnosticLimitCase() {
     const namespace = await createNamespace(fixture, "Contract detail tenant");
     const configurations = `/namespaces/${namespace.id}/configurations`;
     const configuration = { kind: "agent", values: {} };
-    const source = { kind: "secret", namespaceId: namespace.id, id: `sec_${randomUUID()}` };
+    const source = {
+      kind: "credential_source",
+      namespaceId: namespace.id,
+      id: `cs_${randomUUID()}`,
+    };
     const longBinding = "K".repeat(600);
     let deepValues: Record<string, unknown> = {};
     for (let depth = 0; depth < 26; depth += 1) {
@@ -348,7 +352,7 @@ export function registerDiagnosticLimitCase() {
           ...configuration,
           secretBindings: { [longBinding]: { source: { ...source, kind: "x" } } },
         },
-        "/secretBindings contains a field that has an unsupported value.",
+        '/secretBindings contains a field that has an unsupported value (expected "credential_source").',
       ],
       [
         agents,

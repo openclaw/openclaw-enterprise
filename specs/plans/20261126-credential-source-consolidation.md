@@ -25,6 +25,11 @@ until the last workload stops using public Secrets.
 uses a static model Source ([#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)).
 The shared test Pod can read the key. Verify a native model turn and restart separately.
 
+[Gateway Configuration bindings](../../docs/reference/configuration/secrets.md#secret-bindings)
+now select Sources in the [API contract](https://github.com/openclaw/openclaw-enterprise/pull/8194)
+and [Console, provisioning and deployment](https://github.com/openclaw/openclaw-enterprise/pull/8195).
+Keep ordinary Slack user and channel IDs in Configuration.
+
 [ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
 [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
 
@@ -37,9 +42,6 @@ Retire the public resource after the last caller moves.
       covers managed stock Strands Box. Its default receiver still needs a
       replacement. Verify startup, denial and renewal. Refuse unsupported placements
       before deployment.
-- [ ] **Configuration and provisioning.** Move remaining environment bindings
-      and their Console, CLI, Preset and Worker callers to Sources. Check saved
-      drafts and resumed provisioning.
 - [ ] **Retirement.** Once no caller needs a public Secret, settle affected
       revisions and remove obsolete values through their original Driver. Confirm
       deletion before dropping ownership records. Retain enough state to retry if
