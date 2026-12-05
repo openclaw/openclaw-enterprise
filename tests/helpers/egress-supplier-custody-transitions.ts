@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import {
   openShellSandboxLogReader,
   type OpenShellSandboxLogReader,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 import { isArray, isRecord, readString, record } from "./egress-observation-values.ts";
 import { observeConnectedOperation, rememberCustodyOutcome } from "./egress-connected-failure.ts";

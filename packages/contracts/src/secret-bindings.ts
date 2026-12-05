@@ -1,4 +1,15 @@
 import type { SecretBindings } from "./index.ts";
+import { isOpenClawBlockedEnvironmentVariable } from "./openclaw-host-env-policy.ts";
+
+export const DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+export const DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH = 128;
+
+const directCredentialBlockedPrefix = /^(?:OCE_|CREDSD_|GIT_|GH_)/;
+const directCredentialBlockedNames = new Set([
+  "GITHUB_TOKEN",
+  "EXPERIMENTAL_LINUX_SUPPORT",
+  "APP_TOKEN_SHA",
+]);
 
 const reserved =
   /^(?:OPENCLAW_|CODEX_|OCC_|KUBERNETES_|KUBECONFIG$|APP_SERVER_|NODE_|LD_|DYLD_|PYTHON|SSL_|TLS_|NPM_|PNPM_|OTEL_)/i;
@@ -42,6 +53,20 @@ function destinationRule(name: string): SecretBindingDestinationRule | undefined
 
 export function isAllowedSecretBindingDestination(name: string): boolean {
   return destinationRule(name) === undefined;
+}
+
+/** Direct placeholders must also avoid host and runtime-owned environment names. */
+export function isAllowedDirectCredentialEnvironment(name: string): boolean {
+  return (
+    typeof name === "string" &&
+    name.length >= 1 &&
+    name.length <= DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH &&
+    DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(name) &&
+    isAllowedSecretBindingDestination(name) &&
+    !isOpenClawBlockedEnvironmentVariable(name) &&
+    !directCredentialBlockedPrefix.test(name) &&
+    !directCredentialBlockedNames.has(name)
+  );
 }
 
 // Names the rule a destination broke and, when well-formed, the destination: the caller's own

@@ -196,7 +196,44 @@ func TestCheckLegacyNATTable(t *testing.T) {
 			},
 			wantError: []string{"kernel " + legacyNATTestRelease + " provides no legacy iptables nat table", "IPTABLES_MODE=legacy", "troubleshooting.md"},
 		},
-		{name: "nat loads on demand", hostOS: "linux", engine: "docker", script: dockerHost, files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{"sys/module/ip_tables/refcnt": "1\n"})},
+		{name: "nat loads on demand", hostOS: "linux", engine: "docker", script: dockerHost, files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{"sys/module/ip_tables/refcnt": "1\n", "sys/module/br_netfilter/refcnt": "1\n"})},
+		{
+			name: "br_netfilter unloaded fails fast", hostOS: "linux", engine: "docker", script: dockerHost,
+			files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{
+				"sys/module/ip_tables/refcnt":        "1\n",
+				legacyNATTestModules + "modules.dep": legacyNATTestDep + "kernel/net/bridge/br_netfilter.ko.zst: kernel/net/bridge/bridge.ko.zst\n",
+			}),
+			wantError: []string{"has not loaded the bridge netfilter module (br_netfilter)", "sudo modprobe br_netfilter", "troubleshooting.md"},
+		},
+		{
+			name: "br_netfilter unloaded on Podman fails fast", hostOS: "linux", engine: "podman", script: podmanHost,
+			files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{
+				"sys/module/ip_tables/refcnt":        "1\n",
+				legacyNATTestModules + "modules.dep": legacyNATTestDep + "kernel/net/bridge/br_netfilter.ko.zst: kernel/net/bridge/bridge.ko.zst\n",
+			}),
+			wantError: []string{"sudo modprobe br_netfilter"},
+		},
+		{
+			name: "br_netfilter missing fails fast", hostOS: "linux", engine: "docker", script: dockerHost,
+			files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{
+				"sys/module/ip_tables/refcnt": "1\n",
+			}),
+			wantError: []string{"kernel " + legacyNATTestRelease + " provides no bridge netfilter module (br_netfilter)", "troubleshooting.md"},
+		},
+		{
+			name: "br_netfilter built in succeeds", hostOS: "linux", engine: "docker", script: dockerHost,
+			files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{
+				"sys/module/ip_tables/refcnt":            "1\n",
+				legacyNATTestModules + "modules.builtin": legacyNATTestBuiltin + "kernel/net/bridge/br_netfilter.ko\n",
+			}),
+		},
+		{
+			name: "br_netfilter sysctl present succeeds", hostOS: "linux", engine: "docker", script: dockerHost,
+			files: withLegacyNATFiles(legacyNATUnloadableHost, map[string]string{
+				"sys/module/ip_tables/refcnt":                 "1\n",
+				"proc/sys/net/bridge/bridge-nf-call-iptables": "1\n",
+			}),
+		},
 		{
 			name: "undecidable host only warns", hostOS: "linux", engine: "docker", script: dockerHost,
 			wantWarning: []string{"Warning: could not confirm", "sudo modprobe --all iptable_nat", "troubleshooting.md"},
@@ -273,6 +310,8 @@ func TestK3dStartupChecksLegacyNATTableBeforeClusterCreation(t *testing.T) {
 		"k3d":     "",
 		"kubectl": "",
 		"helm":    "",
+		"python3": "",
+		"yq":      `"-o=json .") echo '{}' ;;`,
 		"node":    "",
 		"git":     "",
 	})
@@ -305,4 +344,65 @@ func TestK3dCreateFailureNamesAnUnconfirmedLegacyNATTable(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "k3d failed: exit status 1\n") || !strings.Contains(err.Error(), "could not confirm that the host loaded iptable_nat") || !strings.Contains(err.Error(), "sudo modprobe --all iptable_nat") || !errors.As(err, &exitErr) {
 		t.Fatalf("expected the nat hint on the k3d failure, got %v", err)
 	}
+}
+
+func TestBridgeNetfilterState(t *testing.T) {
+	const bridgeDep = "kernel/net/bridge/br_netfilter.ko.zst: kernel/net/bridge/bridge.ko.zst\n"
+	for _, test := range []struct {
+		name    string
+		files   map[string]string
+		release string
+		want    legacyNATState
+	}{
+		{"module in sysfs", map[string]string{"sys/module/br_netfilter/refcnt": "0\n"}, legacyNATTestRelease, legacyNATAvailable},
+		{"module in proc", map[string]string{"proc/modules": "bridge 466944 0 - Live 0x0\nbr_netfilter 36864 0 - Live 0x0\n"}, legacyNATTestRelease, legacyNATAvailable},
+		{"bridge sysctl present", map[string]string{"proc/sys/net/bridge/bridge-nf-call-iptables": "0\n"}, legacyNATTestRelease, legacyNATAvailable},
+		{"built into kernel", map[string]string{
+			legacyNATTestModules + "modules.builtin": "kernel/net/bridge/br_netfilter.ko\n",
+			legacyNATTestModules + "modules.dep":     "",
+		}, legacyNATTestRelease, legacyNATAvailable},
+		{"unloaded compressed module", map[string]string{
+			"proc/modules":                           "bridge 466944 0 - Live 0x0\n",
+			legacyNATTestModules + "modules.builtin": legacyNATTestBuiltin,
+			legacyNATTestModules + "modules.dep":     bridgeDep,
+		}, legacyNATTestRelease, legacyNATUnloadable},
+		{"unloaded uncompressed module", map[string]string{
+			legacyNATTestModules + "modules.builtin": legacyNATTestBuiltin,
+			legacyNATTestModules + "modules.dep":     "kernel/net/bridge/br_netfilter.ko: kernel/net/bridge/bridge.ko\n",
+		}, legacyNATTestRelease, legacyNATUnloadable},
+		{"similar names ignored", map[string]string{
+			"proc/modules":                           "br_netfilter_extra 12288 0 - Live 0x0\n",
+			legacyNATTestModules + "modules.builtin": "kernel/net/bridge/xbr_netfilter.ko\n",
+			legacyNATTestModules + "modules.dep":     bridgeDep,
+		}, legacyNATTestRelease, legacyNATUnloadable},
+		{"kernel ships no module", map[string]string{
+			legacyNATTestModules + "modules.builtin": legacyNATTestBuiltin,
+			legacyNATTestModules + "modules.dep":     "kernel/net/bridge/bridge.ko.zst:\n",
+		}, legacyNATTestRelease, legacyNATMissing},
+		{"no module index", map[string]string{"proc/modules": "bridge 466944 0 - Live 0x0\n"}, legacyNATTestRelease, legacyNATUnknown},
+		{"no builtin list with module shipped", map[string]string{
+			legacyNATTestModules + "modules.dep": bridgeDep,
+		}, legacyNATTestRelease, legacyNATUnknown},
+		{"no builtin list without module", map[string]string{
+			legacyNATTestModules + "modules.dep": "kernel/net/bridge/bridge.ko.zst:\n",
+		}, legacyNATTestRelease, legacyNATUnknown},
+		{"unusable release", map[string]string{"lib/modules/x/modules.dep": bridgeDep}, "../x", legacyNATUnknown},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := bridgeNetfilterState(legacyNATTestFiles(test.files), test.release); got != test.want {
+				t.Fatalf("got %v, want %v", got, test.want)
+			}
+		})
+	}
+	t.Run("root-only bridge sysctl counts as present", func(t *testing.T) {
+		files := legacyNATTestFiles(map[string]string{
+			"proc/sys/net/bridge/bridge-nf-call-iptables": "1\n",
+			legacyNATTestModules + "modules.builtin":      legacyNATTestBuiltin,
+			legacyNATTestModules + "modules.dep":          bridgeDep,
+		})
+		fsys := rootOnlyFS{MapFS: files, name: "proc/sys/net/bridge/bridge-nf-call-iptables"}
+		if got := bridgeNetfilterState(fsys, legacyNATTestRelease); got != legacyNATAvailable {
+			t.Fatalf("got %v, want available", got)
+		}
+	})
 }

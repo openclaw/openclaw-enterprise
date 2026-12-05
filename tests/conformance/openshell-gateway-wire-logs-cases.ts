@@ -10,7 +10,7 @@ import {
   type WireRequest,
   type WireSandboxLogLine,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 export function registerLogsCases(): void {
   test("OpenShell client reads v0.1.5 sandbox logs with nanosecond times", async () => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   AgentResponse,
   ChannelDirectoryLookupResponse,
@@ -375,7 +375,11 @@ test("Channel directory lookup checks the exact edit target and Source before an
   const obsoleteBody = await controller.request("POST", path, {
     body: { secretId: source.id, kind: "users", query: "mem" },
   });
-  assert.equal(obsoleteBody.status, 400, "the cutover contract accepts sourceId, not secretId");
+  assert.equal(obsoleteBody.status, 400);
+  const secretId = await controller.request("POST", path, {
+    body: { ...body, sourceId: "sec_00000000-0000-4000-8000-000000000000" },
+  });
+  assert.equal(secretId.status, 400, "sourceId accepts only Credential Source IDs");
   const unavailable = await controller.request("POST", path, { body });
   assert.equal(checkedInjectedBody(unavailable, 501, ErrorResponse).error.code, "NOT_IMPLEMENTED");
 

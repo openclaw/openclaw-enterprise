@@ -206,7 +206,7 @@ function createMarkerReader(read: ReadGithub, currentRunId: number): ReadMarkers
 async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json | null> {
   const run = record(await read(`/actions/runs/${marker.runId}/attempts/1`));
   requireValid(run.id === marker.runId && run.run_attempt === 1);
-  if (run.workflow_id !== workflowId) {
+  if (id(run.workflow_id) !== workflowId) {
     return null;
   }
   requireValid(
@@ -224,6 +224,7 @@ async function attemptJobs(read: ReadGithub, marker: Marker): Promise<Json[]> {
     await read(`/actions/runs/${marker.runId}/attempts/1/jobs?per_page=${pageSize}`),
     "jobs",
   );
+  requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
   requireValid(
     jobs.every(
       (job) => job.run_id === marker.runId && job.run_attempt === 1 && job.head_sha === marker.sha,
@@ -461,7 +462,6 @@ async function readSkipFromShortPages(
     throw new HistoryError("incomplete-artifact-list");
   }
   const jobs = await attemptJobs(request, marker);
-  requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
   const { job: admissionJob, completedAt: admittedAt } = requireMarkerStep(
     jobs,
     preflight,

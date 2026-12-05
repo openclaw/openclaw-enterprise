@@ -10,7 +10,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import {
@@ -45,6 +45,7 @@ import { createPluginRevisionCases } from "./postgres-worker-agent-revision-plug
 import {
   assertFailedReplacementStaysActive,
   assertGatewayLabelRefusal,
+  assertGatewayPolicyRefusal,
   assertSecretWriteRefusal,
   assertUnsupportedSandboxRefusal,
   maintenanceRefusalCases,
@@ -764,11 +765,19 @@ test(
         },
         { method, grpcStatus: status, validationCategory: category },
       );
-      // A one-attempt fixture becomes terminal by exhaustion; the classification itself
-      // still asks the queue to retry and never makes all INVALID_ARGUMENT errors permanent.
-      assert.equal(line.outcome, "retry");
-      assert.equal(line.code, "DEPENDENCY_UNAVAILABLE");
-      assert.equal(line.cause, "DependencyUnavailableError");
+      const permanentPolicy =
+        category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION";
+      // Permanent policy safety/middleware rejections fail immediately without retrying;
+      // other validation errors stay retryable and never make all INVALID_ARGUMENT errors permanent.
+      assert.equal(line.outcome, permanentPolicy ? "permanent" : "retry");
+      assert.equal(
+        line.code,
+        permanentPolicy ? "SANDBOX_POLICY_REJECTED" : "DEPENDENCY_UNAVAILABLE",
+      );
+      assert.equal(
+        line.cause,
+        permanentPolicy ? "SandboxRevisionUnsupportedError" : "DependencyUnavailableError",
+      );
       assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
       assert.equal((await fixture.deploymentStatus(owner, candidate)).status, "failed");
     }
@@ -783,7 +792,11 @@ test(
     assert.deepEqual(
       requestFailures.map(({ message }) => message).sort(),
       cases
-        .map(({ method, status }) => `OpenShell ${method} failed with gRPC status ${status}.`)
+        .map(({ method, status, category }) =>
+          category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION"
+            ? `OpenShell ${method} rejected the sandbox policy with gRPC status ${status} (${category}).`
+            : `OpenShell ${method} failed with gRPC status ${status}.`,
+        )
         .sort(),
     );
     for (const output of [JSON.stringify(events), JSON.stringify(lines)]) {
@@ -1235,6 +1248,11 @@ revisionTest(
 revisionTest(
   "a Sandbox gateway that refuses the Harness Pod labels fails deployment without retrying",
   assertGatewayLabelRefusal,
+);
+
+revisionTest(
+  "a Sandbox gateway that rejects the sandbox policy fails deployment without retrying",
+  assertGatewayPolicyRefusal,
 );
 
 revisionTest(

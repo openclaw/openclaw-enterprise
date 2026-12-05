@@ -61,11 +61,10 @@ export const platformReadMethods = deepFreeze({
   connectionTemplates: [
     "findConnectionTemplate",
     "listConnectionTemplates",
-    "hasOtherConnectionIssuer",
     "countNamespaceConnectionTemplates",
     "findOAuthConnectionTemplateVersion",
   ],
-  credentialClients: ["list", "countNamespace", "find", "listCleanups"],
+  credentialClients: ["githubPolicy", "list", "countNamespace", "find", "listCleanups"],
   oauthCredentials: ["findTokenCustody", "listDueOAuthSources", "listRevokingOAuthSources"],
   authenticationStates: ["findDevice"],
   secrets: ["findSecret", "listSecrets", "listReferences"],

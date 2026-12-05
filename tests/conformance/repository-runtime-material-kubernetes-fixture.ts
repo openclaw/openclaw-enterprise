@@ -159,6 +159,7 @@ export interface KubernetesMaterialClients {
   };
   objects: {
     read: (request: FixtureObject) => Promise<FixtureObject>;
+    create: (request: FixtureObject) => Promise<FixtureObject>;
     patch: (request: FixtureObject) => Promise<FixtureObject>;
     delete: (
       request: FixtureObject,
@@ -211,6 +212,7 @@ export function createKubernetesMaterialFixture(namespace: string, repositoryBro
       }
       return structuredClone(object);
     },
+    create: async (object) => objectsApi.patch(object),
     patch: async (object) => {
       const previous = objects.get(key(object.kind, object.metadata.name));
       const stored = structuredClone(object);

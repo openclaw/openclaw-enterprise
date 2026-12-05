@@ -63,7 +63,6 @@ type ChartValues = Record<string, unknown> & {
 
 type ComputeConfiguration = Record<string, unknown> & {
   network: Record<string, unknown>;
-  gatewayRouting: Record<string, unknown> & { gatewayName: string };
   runtime: Record<string, unknown>;
 };
 
@@ -183,12 +182,8 @@ function assertChartValues(value: unknown): asserts value is ChartValues {
 function assertChartInstallation(value: unknown): asserts value is ChartInstallation {
   const drivers = asRecord(asRecord(value)?.drivers);
   const configuration = asRecord(asRecord(drivers?.compute)?.configuration);
-  const routing = asRecord(configuration?.gatewayRouting);
   assert.ok(
-    configuration &&
-      asRecord(configuration.network) &&
-      asRecord(configuration.runtime) &&
-      typeof routing?.gatewayName === "string",
+    configuration && asRecord(configuration.network) && asRecord(configuration.runtime),
     "expected the production example Installation Compute configuration",
   );
 }
@@ -675,9 +670,6 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         kubernetesNetworkPolicies,
         executionCluster,
       );
-      // The example's Gateway namespace must follow this fixture's Helm release.
-      compute.gatewayRouting.gatewayNamespace = "system";
-      exampleValues.gatewayRouting.gatewayName = compute.gatewayRouting.gatewayName;
       compute.authentication = {
         mode: "kubeconfig",
         kubeconfigPath: api.kubeconfig,
@@ -686,15 +678,22 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       if (executionCluster) {
         // The experimental two-cluster profile: the same kubeconfig selects the
         // execution stand-in, with documentation-range endpoint CIDRs.
-        compute.gatewayRouting.hostname = "gateway.example.test";
-        exampleValues.gatewayRouting.hostname = compute.gatewayRouting.hostname;
+        exampleValues.gatewayRouting.private = {
+          ...asRecord(exampleValues.gatewayRouting.private),
+          hostname: "gateway.example.test",
+        };
         compute.executionCluster = {
           authentication: {
             mode: "kubeconfig",
             kubeconfigPath: api.kubeconfig,
             context: "execution",
           },
-          harnessRouting: { ...compute.gatewayRouting, hostname: "harness.example.test" },
+          harnessRouting: {
+            gatewayName: "oce-agent-gateways",
+            gatewayNamespace: "system",
+            envoyNamespace: "envoy-gateway-system",
+            hostname: "harness.example.test",
+          },
           network: {
             dns: compute.network.dns,
             harnessEndpointCidrs: ["192.0.2.2/32"],
