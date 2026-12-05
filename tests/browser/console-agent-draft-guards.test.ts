@@ -1664,32 +1664,48 @@ test("Agent PATCH checks first GitHub assignment expectations without starting d
     repositories: [],
   };
   const accountOnly = { configurationId, repositoryAccess: assignment };
-  const initial = await fixture.request("PATCH", agentPath, {
-    body: {
-      ...accountOnly,
-      expectedRepositoryAssignmentVersion: null,
-      repositoryAccess: {
-        ...assignment,
-        repositories: [
-          {
-            repositoryRef: site.repositoryRef,
-            repository: site.githubSelection.repository,
-            review: site.githubSelection.review,
-            access: "read",
-          },
-        ],
-      },
+  const selectedRepository = {
+    configurationId,
+    repositoryAccess: {
+      ...assignment,
+      repositories: [
+        {
+          repositoryRef: site.repositoryRef,
+          repository: site.githubSelection.repository,
+          review: site.githubSelection.review,
+          access: "read",
+        },
+      ],
     },
+  };
+  const initial = await fixture.request("PATCH", agentPath, {
+    body: { ...selectedRepository, expectedRepositoryAssignmentVersion: null },
   });
   assert.equal(initial.status, 200);
   assert.match(initial.data.repositoryAssignmentVersion, /^[a-f0-9]{32}$/);
   const selected = await fixture.request("GET", agentPath);
   assert.equal(selected.status, 200);
   assert.deepEqual(selected.data.repositoryAccess, initial.data.repositoryAccess);
+  // Re-saving the same selection still checks live policy. A removal would skip discovery.
+  const beforeReview = github.issuesOfTokens.length;
+  const reviewed = await fixture.request("PATCH", agentPath, {
+    body: {
+      ...selectedRepository,
+      expectedRepositoryAssignmentVersion: selected.data.repositoryAssignmentVersion,
+    },
+  });
+  assert.equal(reviewed.status, 200);
+  assert.deepEqual(reviewed.data.repositoryAccess, selected.data.repositoryAccess);
+  assert.equal(
+    reviewed.data.repositoryAssignmentVersion,
+    selected.data.repositoryAssignmentVersion,
+  );
   const tokenIssues = github.issuesOfTokens.length;
+  assert.ok(tokenIssues > beforeReview, "a valid non-shrinking edit must start discovery");
+
   for (const malformed of [false, 42, "0".repeat(31), {}]) {
     const refused = await fixture.request("PATCH", agentPath, {
-      body: { ...accountOnly, expectedRepositoryAssignmentVersion: malformed },
+      body: { ...selectedRepository, expectedRepositoryAssignmentVersion: malformed },
     });
     assert.equal(refused.status, 400);
     assert.equal(refused.body.error.code, "INVALID_REQUEST");
@@ -1762,7 +1778,7 @@ test("Agent PATCH checks first GitHub assignment expectations without starting d
   assert.equal(legacyAssignment.status, 200);
   assert.deepEqual(legacyAssignment.data.repositoryAccess, assignment);
   t.diagnostic(
-    "initial-assignment API malformed=400; no-authority=403; no discovery issued; legacy and versioned Clear preserved",
+    `initial-assignment API valid edit=200 with discovery (+${tokenIssues - beforeReview}); malformed=400 and no-authority=403 with zero discovery; legacy and versioned Clear preserved`,
   );
 });
 
