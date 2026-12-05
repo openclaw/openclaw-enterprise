@@ -77,6 +77,8 @@ or the [OpenShell prerequisites](../../reference/credential-sources/managed-stat
    with `credential_source:update` and `{"secret":"<replacement>"}`.
    Omit `config` to preserve the preset.
 3. **Deliver the replacement.**
+   - **Embedded OpenClaw.** Deploy a new revision. A Pod restart on the
+     same revision reuses the [staged key](../../reference/drivers/kubernetes-compute/gateway-credentials.md#revision-copy).
    - **Box.** Review the draft, Configuration and
      [Harness overrides](../topics/agent-revisions.md#choose-a-harness-destination).
      Deploy a new revision under the same registration.

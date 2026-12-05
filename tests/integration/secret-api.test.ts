@@ -1359,8 +1359,13 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     source.ref,
   );
   fixture.state.bindings.push(sourceGrant);
+  // The binding is valid for Embedded, but this Configuration selects Dedicated Codex.
   const embedded = await active.createAgent(configurationId as string, member.app, "embedded");
-  assert.equal(embedded.status, 409, JSON.stringify(embedded.body));
+  assertApiError(embedded, 400, "INVALID_REQUEST");
+  assert.match(
+    String(asRecord(asRecord(embedded.body)?.error)?.message),
+    /Codex Harness.*dedicated execution/,
+  );
   const createdAgent = await active.createAgent(configurationId as string, member.app);
   assert.equal(createdAgent.status, 201, JSON.stringify(createdAgent.body));
   const agentId = asRecord(createdAgent.data)?.id;

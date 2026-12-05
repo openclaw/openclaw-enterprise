@@ -137,6 +137,7 @@ import {
   normalizeHarnessAuthBinding,
   isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
+  embeddedModelSourceAuth,
   harnessAuthBindingFromSnapshot,
   normalizeSecretBindings,
   validPluginRevisionState,
@@ -456,7 +457,11 @@ export async function assertRevisionAuthAvailable(
       );
     }
   }
-  if (revision.harnessAuth?.method !== "credential_source") {
+  // Only proxied model requests use a pinned Connection Template route.
+  if (
+    revision.harnessAuth?.method !== "credential_source" ||
+    embeddedModelSourceAuth(revision.harness, revision.harnessAuth)
+  ) {
     return;
   }
   const { sourceId } = revision.harnessAuth;

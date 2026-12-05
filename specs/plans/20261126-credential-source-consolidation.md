@@ -21,6 +21,10 @@ directly for Source and Client values ([#8190](https://github.com/openclaw/openc
 The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
 until the last workload stops using public Secrets.
 
+[Embedded OpenClaw](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+uses a static model Source ([#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)).
+The shared test Pod can read the key. Verify a native model turn and restart separately.
+
 [ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
 [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
 
@@ -28,11 +32,11 @@ until the last workload stops using public Secrets.
 
 Retire the public resource after the last caller moves.
 
-- [ ] **Models.** [#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)
-      covers direct delivery of static keys to Embedded OpenClaw. Require a
-      Credential Proxy for Dedicated models. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-      proposes how Strands Box can enforce the Agent's approved requests. Verify
-      startup, denial and renewal. Reject unsupported placements before deployment.
+- [ ] **Dedicated models.** Require a Credential Proxy. Plain Kubernetes
+      Codex still uses a direct key. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+      covers managed stock Strands Box. Its default receiver still needs a
+      replacement. Verify startup, denial and renewal. Refuse unsupported placements
+      before deployment.
 - [ ] **Configuration and provisioning.** Move remaining environment bindings
       and their Console, CLI, Preset and Worker callers to Sources. Check saved
       drafts and resumed provisioning.

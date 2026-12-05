@@ -936,8 +936,23 @@ export const agentRevisions = occSchema.table(
         )
         AND (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone' OR (
           NOT (${table.admittedSpec} ? 'credential_deployment')
-          AND NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
-          AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false)
+          AND (
+            (NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
+              AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false))
+            OR (${table.admittedSpec} #>> '{execution_admission,mode}' = 'unprotected'
+              AND ${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
+              AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+              AND ${table.admittedSpec} #>> '{harness_auth,method}' = 'credential_source'
+              AND ${table.admittedSpec} #>> '{harness_auth,sourceType}' = 'static'
+              AND jsonb_typeof(${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}') = 'string'
+              AND COALESCE(jsonb_path_query_array(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), '[]'::jsonb) IN (
+                '[]'::jsonb,
+                jsonb_build_array(jsonb_build_object(
+                  'sourceId', ${table.admittedSpec} #> '{harness_auth,sourceId}',
+                  'sourceType', 'static',
+                  'tokenServiceInstanceId', ${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}'
+                ))))
+          )
         )), false)`,
     ),
     check(

@@ -39,6 +39,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { inlineProbeCommand } from "../helpers/kubernetes-real.ts";
+import { topologyModelBindings } from "../helpers/topology-launch-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
 import {
   kubeconfigPath,
@@ -101,7 +102,8 @@ type ResourceByKind = {
 };
 type ResourcesByKind = { pods: Pod; deployments: Deployment };
 type AgentWithSecrets = AgentResponse["data"] & {
-  modelSecretId: string;
+  modelRef: SecretResponse["data"]["ref"] | CredentialSourceResponse["data"]["ref"];
+  modelDigest: string;
   boundSecretId?: string;
   boundSecretValue?: string | undefined;
   gatewaySource?: CredentialSourceResponse["data"];
@@ -112,7 +114,9 @@ type RuntimeImagesResponse = Static<typeof AgentRuntimeImagesResponse>;
 type CreateNamespaceBody = Static<typeof CreateNamespaceBodySchema>;
 type ApiEnvelope<T extends { data: unknown }> =
   (T & { error?: never }) | (ErrorResponse & { data?: never });
-type ApiResult<T extends { data: unknown }> = { status: number } & ApiEnvelope<T>;
+type ApiResult<T extends { data: unknown }> = { status: number } & (
+  ApiEnvelope<T> | { data?: never; error?: never; meta?: never }
+);
 type RequestOptions = {
   session?: false | string | { cookie: string; origin: string };
   headers?: Record<string, string>;
@@ -314,6 +318,7 @@ test(
       worker?: ReturnType<typeof createControllerWorker>;
       workerPool?: InstanceType<typeof pg.Pool>;
     } = {};
+    let sourcesRetired = true;
     context.after(async () => {
       if (lifecycle.worker !== undefined) {
         await lifecycle.worker.stop();
@@ -327,11 +332,16 @@ test(
       await deleteNamespaces(
         ...new Set([
           existingName,
-          installationSecretNamespace,
+          ...(sourcesRetired ? [installationSecretNamespace] : []),
           ...placements.values(),
           ...namespaceIds.map(kubernetesNamespaceName),
         ]),
       );
+      if (!sourcesRetired) {
+        throw new Error(
+          `Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
+        );
+      }
     });
 
     const authSecret = "kubernetes-integration-auth-secret-32-bytes";
@@ -428,7 +438,8 @@ test(
         },
         ...(payload === undefined ? {} : { payload }),
       });
-      return { status: response.statusCode, ...response.json<ApiEnvelope<T>>() };
+      const envelope = response.body.length === 0 ? {} : response.json<ApiEnvelope<T>>();
+      return { status: response.statusCode, ...envelope };
     }
 
     async function startWorker({ convergenceTimeoutMs }: { convergenceTimeoutMs?: number } = {}) {
@@ -618,6 +629,7 @@ test(
 
     // Static retirement must erase the usable value even while Kubernetes holds the object.
     const sourceCollection = `/namespaces/${primaryNamespaceId}/credential-sources`;
+    sourcesRetired = false;
     const registered = await request<CredentialSourceResponse>("POST", sourceCollection, {
       name: "held Source deletion",
       type: "static",
@@ -659,7 +671,7 @@ test(
       assert.equal(bindings.status, 200, JSON.stringify(bindings.error));
       assert.ok(bindings.data);
       for (const [kind, id] of [
-        ["secret", agent.modelSecretId],
+        [agent.modelRef.kind, agent.modelRef.id],
         ["secret", agent.boundSecretId],
         ["credential_source", agent.gatewaySource?.id],
       ] as const) {
@@ -725,12 +737,22 @@ test(
       const executionMode = options.executionMode ?? "dedicated";
       const model = executionMode === "embedded" ? "openai/gpt-4.1" : "codex/gpt-4.1";
       const agentRuntime = executionMode === "embedded" ? "openclaw" : "codex";
-      const secret = await request<SecretResponse>("POST", `/namespaces/${namespaceId}/secrets`, {
-        name: `${label} fixture model key`,
-        value: `fixture-only-${randomUUID()}`,
-      });
-      assert.equal(secret.status, 201, JSON.stringify(secret.error));
-      assert.ok(secret.data);
+      const name = `${label} fixture model key`;
+      const value = `fixture-only-${randomUUID()}`;
+      const credential =
+        executionMode === "embedded"
+          ? await request<CredentialSourceResponse>(
+              "POST",
+              `/namespaces/${namespaceId}/credential-sources`,
+              { name, type: "static", secret: value },
+            )
+          : await request<SecretResponse>("POST", `/namespaces/${namespaceId}/secrets`, {
+              name,
+              value,
+            });
+      assert.equal(credential.status, 201, JSON.stringify(credential.error));
+      assert.ok(credential.data);
+      const modelRef = credential.data.ref;
       let boundSecret: SecretResponse["data"] | undefined;
       let boundSecretValue: string | undefined;
       let gatewaySource: CredentialSourceResponse["data"] | undefined;
@@ -817,10 +839,7 @@ test(
               workspaceDefaultsId: WORKSPACE_DEFAULTS_ID,
             }),
         executionMode,
-        harnessAuth: {
-          method: "api_key",
-          source: { kind: "secret", namespaceId, id: secret.data.id },
-        },
+        ...topologyModelBindings(modelRef),
       });
       assert.equal(created.status, 201, JSON.stringify(created.error));
       assert.ok(created.data);
@@ -876,7 +895,8 @@ test(
       }
       return {
         ...created.data,
-        modelSecretId: secret.data.id,
+        modelRef,
+        modelDigest: digest(value),
         ...(boundSecret === undefined ? {} : { boundSecretId: boundSecret.id, boundSecretValue }),
         ...(gatewaySource === undefined
           ? {}
@@ -1244,6 +1264,11 @@ test(
             );
           }
         } else {
+          const pod = await readyGatewayPod(namespaceId, agent.id, candidate.id);
+          assert.equal(
+            await startupEnvironmentDigest(namespaceId, pod, "OPENAI_API_KEY"),
+            agent.modelDigest,
+          );
           assert.equal(await missing("deployment", revisionName(candidate), placement), true);
           assert.equal(await missing("service", agentName(agent.id), placement), true);
         }
@@ -1743,6 +1768,13 @@ test(
         ({ kind, name }) => kind === "deployment" && name === gatewayName(embeddedDelete.id),
       ),
     );
+    assert.ok(
+      embeddedOwned.some(
+        ({ kind, name }) =>
+          kind === "secret" &&
+          name === `gateway-secrets-${hash(embeddedDelete.id)}-${hash(admitted[3].id)}`,
+      ),
+    );
     if (runtimeImage !== undefined) {
       assert.ok(embeddedOwned.some(({ kind }) => kind === "networkpolicy"));
       assert.ok(embeddedOwned.some(({ kind }) => kind === "persistentvolumeclaim"));
@@ -1765,7 +1797,12 @@ test(
     const updatedEmbedded = await request(
       "PATCH",
       `/namespaces/${secondaryNamespaceId}/agents/${embeddedDelete.id}`,
-      { configurationId: embeddedDelete.configurationId, executionMode: "dedicated" },
+      {
+        configurationId: embeddedDelete.configurationId,
+        executionMode: "dedicated",
+        harnessAuth: separateTenant.harnessAuth,
+        credentialSources: [],
+      },
     );
     assert.equal(updatedEmbedded.status, 400, JSON.stringify(updatedEmbedded.error));
     assert.ok(updatedEmbedded.error);
@@ -1795,6 +1832,11 @@ test(
     for (const name of embeddedCredentialSecrets) {
       assert.equal(await missing("secret", name, embeddedPlacement), true);
     }
+    const modelDeletion = await request(
+      "DELETE",
+      `/namespaces/${secondaryNamespaceId}/credential-sources/${embeddedDelete.modelRef.id}`,
+    );
+    assert.equal(modelDeletion.status, 204, JSON.stringify(modelDeletion.error));
     await assertReadyGateway(embeddedPlacement, separateTenant.id, secondaryNamespaceId);
     const adoptedWorkspace = await assertHarnessWorkspaceClaim(
       existingName,
@@ -2131,6 +2173,29 @@ test(
     );
     assert.equal(survivingOwner.status, 200, JSON.stringify(survivingOwner.error));
     assert.equal(survivingOwner.data?.id, boundSecretAgent.gatewaySource!.id);
+
+    // A later run can reuse this database with a different private store.
+    const sourceAgentPath = `/namespaces/${primaryNamespaceId}/agents/${boundSecretAgent.id}`;
+    const sourceAgentDeletion = await request("DELETE", sourceAgentPath);
+    assert.equal(sourceAgentDeletion.status, 202, JSON.stringify(sourceAgentDeletion.error));
+    await waitFor("Source-bound fixture Agent deletion", async () =>
+      (await request("GET", sourceAgentPath)).status === 404 ? true : undefined,
+    );
+    const sourceConfigurationDeletion = await request(
+      "DELETE",
+      `/namespaces/${primaryNamespaceId}/configurations/${boundSecretAgent.configurationId}`,
+    );
+    assert.equal(
+      sourceConfigurationDeletion.status,
+      204,
+      JSON.stringify(sourceConfigurationDeletion.error),
+    );
+    const ownerDeletion = await request(
+      "DELETE",
+      `/namespaces/${primaryNamespaceId}/credential-sources/${boundSecretAgent.gatewaySource!.id}`,
+    );
+    assert.equal(ownerDeletion.status, 204, JSON.stringify(ownerDeletion.error));
+    sourcesRetired = true;
 
     if (runtimeImage === undefined) {
       // Block the fixture's native readiness using the retained workspace, then

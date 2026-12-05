@@ -17,6 +17,7 @@ type InstallationScenario = {
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
   openclawExecutionModes?: NonNullable<InstallationCapabilities["openclaw"]>["executionModes"];
+  embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
@@ -196,6 +197,7 @@ export function installationFixture(
         : {
             openclaw: {
               executionModes: scenario.openclawExecutionModes,
+              ...(scenario.embeddedModelSources ? { embeddedModelSources: true } : {}),
               ...(scenario.openclawSettingRefusal
                 ? { settingRefusals: { dedicated: scenario.openclawSettingRefusal } }
                 : {}),

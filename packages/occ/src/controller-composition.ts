@@ -873,6 +873,12 @@ export function createControllerComposition(
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     tokenServiceDriver: () =>
       drivers.hasSelection("token_service") ? drivers.selectedDriver("token_service") : undefined,
+    supportsEmbeddedModelSources(owner) {
+      const compute = drivers.selection("compute")?.driver as ComputeDriver | undefined;
+      return (
+        compute !== undefined && options.gatewayStartupSourceDelivery?.(compute, owner) === true
+      );
+    },
     modelCredentialSourcePresets,
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
   });
