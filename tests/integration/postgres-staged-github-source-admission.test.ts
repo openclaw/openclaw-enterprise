@@ -52,7 +52,7 @@ import {
   type ComputeAgentBinding,
   type ComputeRevisionContext,
   type CredentialSource,
-  type PrivateSecretStore,
+  type SecretDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
   ActivationPendingError,
@@ -291,8 +291,6 @@ function openShellGitCase(mode: "configured" | "live") {
     await controller.handleNamespaceLifecycle(principal.id, otherNamespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
-    const store = driver.privateSecrets;
-    assert.ok(store);
 
     const permissions = {
       metadata: "read",
@@ -1038,7 +1036,7 @@ function openShellGitCase(mode: "configured" | "live") {
       nativeController.registerDriver(compute);
       nativeController.selectDriver("compute", compute.id);
       installSelectedSandboxDrivers(nativeController, runtime);
-      await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+      await seedTokenServiceStoreIdentity(pool, driver, controller.installation.id);
       const drivers = withInstallationSecret(runtime, driver);
       const githubAppIssuerOptions = { apiOrigin, ca: tls.ca, clock };
       const owner = await installTokenServiceDriver(nativeController, drivers, state, {
@@ -1598,13 +1596,13 @@ function openShellGitCase(mode: "configured" | "live") {
     const owner = new OCCTokenServiceDriver(
       selectedTokenService.id,
       controller.installation.id,
-      store,
+      driver,
       instanceId,
       state,
       undefined,
       new OAuthAccountTokens(
         state,
-        driver.privateSecrets,
+        driver,
         nativeController.resolveConnectionClient.bind(nativeController),
         refreshCodexOAuthGrant,
       ),
@@ -2682,7 +2680,7 @@ function openShellGitCase(mode: "configured" | "live") {
         state: "revoked" as const,
       }),
     );
-    await store.create(
+    await driver.create(
       {
         installationId: controller.installation.id,
         id: `token-service-store-identity:${driver.id}`,
@@ -2926,9 +2924,9 @@ function openShellGitCase(mode: "configured" | "live") {
         fixtureAppId,
       ]),
     };
-    const signerBefore = await store.withValue(signerStorage, async (value) => value);
-    const receiptBefore = await store.withValue(sourceStorage, async (value) => JSON.parse(value));
-    await store.update(
+    const signerBefore = await driver.withValue(signerStorage, async (value) => value);
+    const receiptBefore = await driver.withValue(sourceStorage, async (value) => JSON.parse(value));
+    await driver.update(
       sourceStorage,
       JSON.stringify({ ...receiptBefore, expiresAt: new Date(Date.now() + 30_000).toISOString() }),
     );
@@ -2973,7 +2971,7 @@ function openShellGitCase(mode: "configured" | "live") {
       assert.equal((await api.inject({ method: "GET", url: "/readyz" })).statusCode, 200);
       return api;
     };
-    const readReceipt = () => store.withValue(sourceStorage, async (value) => JSON.parse(value));
+    const readReceipt = () => driver.withValue(sourceStorage, async (value) => JSON.parse(value));
     const firstAPI = await startRenewalAPI();
     await waitFor(
       "the API to mint the due Git token",
@@ -3000,7 +2998,7 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.ok(observedCredentials.every((value) => value === pending.credential));
     assert.equal(github.issuesOfTokens.length, mintsBeforeAPI + 1);
     assert.equal(
-      await store.withValue(signerStorage, async (value) => value === signerBefore),
+      await driver.withValue(signerStorage, async (value) => value === signerBefore),
       true,
     );
     assert.equal(gateway.providers.get(provider.name)?.id, provider.id);
@@ -3022,7 +3020,7 @@ function openShellGitCase(mode: "configured" | "live") {
     // for delivery, but subsequent sweeps must leave the Provider generation undisturbed.
     const mintsBeforeAttached = github.issuesOfTokens.length;
     const attemptsBeforeAttached = deliveryAttempts;
-    await store.update(
+    await driver.update(
       sourceStorage,
       JSON.stringify({
         ...(await readReceipt()),
@@ -3095,7 +3093,7 @@ function openShellGitCase(mode: "configured" | "live") {
         },
       );
       try {
-        await store.update(
+        await driver.update(
           sourceStorage,
           JSON.stringify({
             ...(await readReceipt()),
@@ -3138,7 +3136,7 @@ function openShellGitCase(mode: "configured" | "live") {
     );
     assert.equal(deliveryAttempts, attemptsBeforeAttached + 2);
     assert.ok(observedCredentials.at(-1) === manuallyRenewed.credential);
-    assert.ok((await store.withValue(signerStorage, async (value) => value)) === signerBefore);
+    assert.ok((await driver.withValue(signerStorage, async (value) => value)) === signerBefore);
 
     async function rotationAudit(requestId: unknown) {
       assert.equal(typeof requestId, "string");
@@ -4034,8 +4032,6 @@ test(
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
-    const store = driver.privateSecrets;
-    assert.ok(store);
 
     const permissions = {
       metadata: "read",
@@ -4192,7 +4188,7 @@ test(
     installSelectedSandboxDrivers(nativeController, runtime);
     // Wire TokenService through the real composition helper so installation.repositoryNetworkPolicyCeiling
     // flows through the production path into OCCTokenServiceDriver.
-    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+    await seedTokenServiceStoreIdentity(pool, driver, controller.installation.id);
     const owner = await installTokenServiceDriver(
       nativeController,
       { ...runtime, secretDriver: driver },
@@ -4382,7 +4378,7 @@ test(
       const unexpectedOwner = new OCCTokenServiceDriver(
         owner.id,
         controller.installation.id,
-        store,
+        driver,
         instanceId,
         state,
         undefined,
@@ -4690,9 +4686,8 @@ test(
 // When sharing a fixture database, seed the identity a restarted API would read from Kubernetes.
 async function seedTokenServiceStoreIdentity(
   pool: pg.Pool,
-  store: PrivateSecretStore,
+  store: SecretDriver,
   installationId: string,
-  driverId: string,
 ) {
   const result = await pool.query<{ store_identity: string }>(
     "SELECT store_identity FROM occ.token_service_instances WHERE driver_id=$1",
@@ -4700,7 +4695,7 @@ async function seedTokenServiceStoreIdentity(
   );
   const identity = result.rows[0]?.store_identity;
   if (identity !== undefined) {
-    const id = `token-service-store-identity:${driverId}`;
+    const id = `token-service-store-identity:${store.id}`;
     await store.create({ installationId, id }, identity);
   }
 }
@@ -4880,8 +4875,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
-    const store = driver.privateSecrets;
-    assert.ok(store);
 
     const permissions = {
       metadata: "read",
@@ -4989,7 +4982,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     assert.ok(namespaceObject);
     Object.assign(namespaceObject, { apiVersion: "v1", kind: "Namespace" });
 
-    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+    await seedTokenServiceStoreIdentity(pool, driver, controller.installation.id);
 
     const baseInstallation = buildSandboxInstallation();
     const computeConfig = baseInstallation.drivers.compute.configuration;
@@ -5905,7 +5898,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     });
     const storage = storageFor(sourceId);
     const readReceipt = (id = sourceId) =>
-      store.withValue(storageFor(id), async (value) => decodeGitHubAppSourceCredential(value));
+      driver.withValue(storageFor(id), async (value) => decodeGitHubAppSourceCredential(value));
     if (scenario.kind !== "renewal") {
       const harness = await attachHarness();
       const receipt = await readReceipt();
@@ -7225,7 +7218,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       await checkProjection(longSeed, 120_000, await readReceipt());
 
       // An older writer can drop the private field. Keep the old deadline for that version.
-      await store.update(
+      await driver.update(
         storage,
         JSON.stringify({ ...(await readReceipt()), renewalLeadMs: undefined }),
       );
@@ -7306,7 +7299,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const legacy = usableMs < 0;
         if (legacy) {
           // The old writer persisted no lead. Exercise that receipt through the same scan.
-          await store.update(storage, JSON.stringify({ ...seed, renewalLeadMs: undefined }));
+          await driver.update(storage, JSON.stringify({ ...seed, renewalLeadMs: undefined }));
           assert.equal((await readReceipt()).renewalLeadMs, undefined);
         }
         const lead = legacy ? 45_000 : 120_000;
@@ -8078,8 +8071,6 @@ test(
     await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
-    const store = driver.privateSecrets;
-    assert.ok(store);
 
     const broadPermissions = {
       actions: "read",
@@ -8284,7 +8275,7 @@ test(
     nativeController.registerDriver(runtime.computeDriver);
     nativeController.selectDriver("compute", runtime.computeDriver.id);
     installSelectedSandboxDrivers(nativeController, runtime);
-    await seedTokenServiceStoreIdentity(pool, store, controller.installation.id, driver.id);
+    await seedTokenServiceStoreIdentity(pool, driver, controller.installation.id);
     const owner = await installTokenServiceDriver(
       nativeController,
       { ...runtime, secretDriver: driver },
@@ -8351,7 +8342,7 @@ test(
         migratedSourceId,
       ]),
     };
-    await store.create(
+    await driver.create(
       migratedStorage,
       JSON.stringify({
         credential: migratedToken.credential,
@@ -8369,7 +8360,7 @@ test(
     const checksBeforeRenewal = recipientChecks;
     await owner.forceRefresh(migratedInstance, t.signal);
     assert.ok(recipientChecks > checksBeforeRenewal);
-    const renewalDelivered = await store.withValue(
+    const renewalDelivered = await driver.withValue(
       migratedStorage,
       async (value) => !Object.hasOwn(JSON.parse(value), "deliveryPending"),
     );
@@ -8426,7 +8417,7 @@ test(
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
       providerExpiresAt: preChangeToken.providerExpiresAt,
     };
-    await store.create(preChangeStorage, JSON.stringify(preChangeReceipt));
+    await driver.create(preChangeStorage, JSON.stringify(preChangeReceipt));
 
     // Confirm PostgreSQL refuses in-place mutation of github_app_scope under occ_app.
     await assert.rejects(
@@ -8556,11 +8547,13 @@ test(
         replacementSourceId,
       ]),
     };
-    const beforeDue = await store.withValue(replacementStorage, async (value) => JSON.parse(value));
+    const beforeDue = await driver.withValue(replacementStorage, async (value) =>
+      JSON.parse(value),
+    );
     // An OpenShell installation ignores a longer lead left by a prior delivery selection.
     const now = Date.now();
     await clock.advance(now - clock.wallNow());
-    await store.update(
+    await driver.update(
       replacementStorage,
       JSON.stringify({
         ...beforeDue,
@@ -8584,7 +8577,7 @@ test(
     assert.notEqual(dueResolved.version, forcedResolved.version);
     assert.notEqual(dueResolved.credential, forcedResolved.credential);
     assert.deepEqual(
-      await store.withValue(preChangeStorage, async (value) => JSON.parse(value)),
+      await driver.withValue(preChangeStorage, async (value) => JSON.parse(value)),
       preChangeReceipt,
     );
 
@@ -8645,7 +8638,7 @@ test(
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
       providerExpiresAt: boundToken.providerExpiresAt,
     };
-    await store.create(boundStorage, JSON.stringify(boundReceipt));
+    await driver.create(boundStorage, JSON.stringify(boundReceipt));
     const boundRevisionId = `rev_${randomUUID()}`;
     const boundRevision = await state.transact((unit) =>
       unit.revisions.createRevision({
@@ -8696,7 +8689,7 @@ test(
       revocationsBeforeBound,
     );
     assert.deepEqual(
-      await store.withValue(boundStorage, async (value) => JSON.parse(value)),
+      await driver.withValue(boundStorage, async (value) => JSON.parse(value)),
       boundReceipt,
     );
   },

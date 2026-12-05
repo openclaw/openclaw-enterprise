@@ -94,8 +94,8 @@ RUN set -eu; \
     cp -R .build/repository-credentials/client/dist "$client/dist"; \
     chmod 0755 .build/runtime-client/opt .build/runtime-client/opt/oce; \
     chmod -R a+rX "$client"; \
-    chmod 0555 "$client/bin/gh" "$client/bin/oce-github"; \
-    test -f "$client/dist/drivers/repo/github/access/client/router.js"; \
+    chmod 0555 "$client/bin/oce-github"; \
+    test -f "$client/dist/drivers/repo/github/access/client/draft-pr.js"; \
     test -f "$client/dist/drivers/repo/github/access/client/native-git.js"; \
     test -x "$client/dist/drivers/repo/github/access/client/hooks/pre-push"; \
     find .build/runtime-client -exec touch -h -d @0 {} +
