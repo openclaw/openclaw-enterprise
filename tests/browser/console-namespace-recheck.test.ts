@@ -372,6 +372,8 @@ test("the open Create Agent form's Namespace recheck", async (t) => {
     assert.equal(await create.isDisabled(), true);
     await poll();
     await view.getByLabel("Harness", { exact: true }).selectOption("codex");
+    // Removing new enrollment leaves only the guided plan's ready-Namespace requirement.
+    await view.getByLabel("Model credential", { exact: true }).selectOption("");
     await view.getByText(WAITS, { exact: true }).waitFor();
     await poll();
   });

@@ -51,6 +51,8 @@ type AgentDetailScenario = {
   auth?: "oauth" | "codex_pat" | "api-source" | null;
   harnessOverrides?: Record<string, unknown>;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  agentExecutionMode?: "embedded";
+  embeddedModelSources?: true;
   development?: true;
   agentPlugins?: PluginDesiredState;
   agentPluginApprovers?: PluginApprovers;
@@ -448,13 +450,62 @@ export function createAgentDetailScenarios({
         auth: "api-source",
         development: true,
         dedicatedModelDelivery: "direct",
-        actions: [click("Harness destination")],
+        actions: [
+          {
+            selector:
+              ".agent-harness-settings:has(> p.hint:not([hidden]):not(:last-child)) > summary",
+            click: true,
+          },
+        ],
         description:
-          "Startup model delivery uses the Installation destination and offers no model provider override.",
+          "The startup API key uses the Installation destination and offers no model provider override.",
         steps: [
           "Open Harness destination and confirm the Installation destination notice appears without an override control.",
         ],
         gap: "This is simulated UI proof; deployment admission and runtime delivery are separate checks.",
+      },
+      harnessEmbeddedDestination: {
+        group: "Pages/Agent detail",
+        name: "Embedded Source uses saved Configuration",
+        path: draft,
+        auth: "api-source",
+        harnessId: "openclaw",
+        agentExecutionMode: "embedded",
+        development: true,
+        embeddedModelSources: true,
+        dedicatedModelDelivery: "proxy",
+        actions: [
+          {
+            selector:
+              ".agent-harness-settings:has(> p.hint:not([hidden]):not(:last-child)) > summary",
+            click: true,
+          },
+        ],
+        description:
+          "Embedded startup delivery has no Harness model provider override even when Dedicated Agents use managed Proxy delivery.",
+      },
+      harnessDeliveryUnavailable: {
+        group: "Pages/Agent detail",
+        name: "Unavailable delivery preserves requested destination",
+        path: draft,
+        deployed: true,
+        auth: "api-source",
+        harnessOverrides: { modelProvider: { baseUrl: "https://evaluation.example.com/v1" } },
+        rules: [
+          {
+            suffix: "/agents/agt_00000000-0000-4000-8000-000000000001/permissions",
+            data: { update: true, deploy: true, operate: true, delete: true },
+          },
+        ],
+        actions: [
+          {
+            selector:
+              ".agent-harness-settings:has(> p.hint:not([hidden]):not(:last-child)) > summary",
+            click: true,
+          },
+        ],
+        description:
+          "The optional delivery hint is unavailable. The previously requested destination remains selected, and the draft offers Refresh instead of silently changing it.",
       },
       harnessDeploymentPending: {
         group: "Pages/Agent detail",

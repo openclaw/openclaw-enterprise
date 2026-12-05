@@ -4081,6 +4081,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "Approver search",
     {
       defaultPresets: [preset],
+      dedicatedModelDelivery: () => "direct",
     },
   );
   const driver = new CodexPluginDriver();

@@ -19,6 +19,7 @@ import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/inde
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { installDeviceTokenService } from "../helpers/device-token-service.ts";
 import {
   apiRequests,
@@ -41,7 +42,6 @@ import {
 import {
   configurationPostRequests,
   createRepositoryLaunchFixture,
-  routeInstallationProvisioning,
   raceAgentName,
   routeInstallationWithoutProvisioning,
 } from "./console-agents-test-support.ts";
@@ -1232,25 +1232,49 @@ async function expectNoKeptDraft(page: Page) {
   assert.equal(await asksBeforeUnload(page), false);
 }
 
-// A Dedicated Codex Agent with new model credential material, which the Installation provisions.
+// This is the actual Kubernetes Compute provisioning capability; only Namespace cluster readiness
+// and the admitted job/result are controlled boundaries for draft-retention UI proof.
+async function createProvisioningFixture(t: TestContext) {
+  const computeDriver = Object.assign(
+    createTestKubernetesComputeDriver("draft-retention-provisioning", { gatewayRuntime: true }),
+    {
+      async ensureNamespace(namespace: Namespace) {
+        return { namespaceId: namespace.id, namespaceReady: true };
+      },
+    },
+  );
+  const fixture = await createBaseConsoleAppFixture(t, {
+    defaultPresets: [defaultCodexPreset],
+    computeDriver,
+    dedicatedModelDelivery: () => "direct" as const,
+  });
+  await fixture.bootstrap();
+  return fixture;
+}
+
+// A Dedicated Codex Agent with a saved model Source, which the Installation provisions.
 async function fillProvisionedAgent(
   page: Page,
   fixture: Awaited<ReturnType<typeof createConsoleAppFixture>>,
   namespace: Pick<Namespace, "id">,
   name: string,
+  sourceId: string,
 ) {
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill(name);
-  await page.getByLabel("Authentication method").selectOption("codex_pat");
-  await enterModelCredential(page, "synthetic-guard-model-key");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
 }
 
 test("an uncertain Create outcome keeps no draft", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createSourceConsoleFixture(t);
   const namespace = resource(await fixture.createNamespace("Uncertain create", { ready: true }));
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Uncertain model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
   await page.route(`**/namespaces/${namespace.id}/agents`, async (route, request) => {
@@ -1259,12 +1283,14 @@ test("an uncertain Create outcome keeps no draft", async (t) => {
       return;
     }
     // The Agent is created, but the answer does not say so: a retry could create another.
-    await route.fetch();
+    const created = await route.fetch();
+    assert.equal(created.status(), 201);
     await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "masked"));
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
   await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
   await page.getByLabel("Agent name", { exact: true }).fill("Uncertain Agent");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^Outcome unknown\. The result could not be confirmed\./).waitFor();
@@ -1272,29 +1298,35 @@ test("an uncertain Create outcome keeps no draft", async (t) => {
 });
 
 test("a refused read of an admitted provisioning job keeps no draft", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createProvisioningFixture(t);
   const namespace = resource(await fixture.createNamespace("Admitted create", { ready: true }));
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Admitted model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
-  await routeInstallationProvisioning(page, fixture);
   // The job is admitted, then its status read is refused: the request ID stays the job's.
   const work = provisioningJob(namespace.id, "work_1");
   await routeProvisioningJob(page, fixture, work, null);
   await page.route(`**${work.url}`, (route) =>
     route.fulfill(apiErrorResponse(404, "NOT_FOUND", RESOURCE_NOT_FOUND)),
   );
-  await fillProvisionedAgent(page, fixture, namespace, "Admitted Agent");
+  await fillProvisionedAgent(page, fixture, namespace, "Admitted Agent", source.id);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^Resource unavailable in this Namespace\./).waitFor();
   await expectNoKeptDraft(page);
 });
 
 test("a failed provisioning job that names its Agent keeps no draft", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await createProvisioningFixture(t);
   const namespace = resource(await fixture.createNamespace("Failed job create", { ready: true }));
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Failed model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
-  await routeInstallationProvisioning(page, fixture);
   // The job created its Agent and first version, then the deployment failed: no Retry, and a
   // kept draft would create the Agent again.
   const work = provisioningJob(namespace.id, "work_1");
@@ -1309,7 +1341,7 @@ test("a failed provisioning job that names its Agent keeps no draft", async (t) 
       },
     }),
   ]);
-  await fillProvisionedAgent(page, fixture, namespace, "Failed job Agent");
+  await fillProvisionedAgent(page, fixture, namespace, "Failed job Agent", source.id);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page.getByText(/^The initial deployment failed\. Open this Agent/).waitFor();
   await expectNoKeptDraft(page);
@@ -1326,6 +1358,11 @@ test("a repository-scoped Agent refusal keeps no draft", async (t) => {
       },
     ]);
   const namespace = resource(rawNamespace);
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Repository model key",
+    "synthetic-key",
+  );
   const { page } = await newPage(t, fixture);
   // Agent create is denied once the preflight passes, so the Configuration is saved first.
   let deny = true;
@@ -1343,6 +1380,7 @@ test("a repository-scoped Agent refusal keeps no draft", async (t) => {
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
   await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
   await page.getByLabel("Agent name", { exact: true }).fill("Repository Agent");
   await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();

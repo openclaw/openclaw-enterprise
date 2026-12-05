@@ -3044,7 +3044,8 @@ function renderAgentForm(
         : (savedCredentialSource?.id ?? modelCredentialSource?.id);
     return (
       presetNonDirectSources.some((entry) => entry.sourceId !== modelSourceId) ||
-      directCredentialSources.hasRows()
+      directCredentialSources.hasRows() ||
+      pluginFields.hasBoundAccounts()
     );
   };
   // Guided provisioning records the model Source from harnessAuth itself. Other Source
@@ -3695,6 +3696,7 @@ function renderAgentForm(
       name.focus();
     }
   };
+  plugins.addEventListener("input", updateControls);
   // Every way Create's request ends clears its busy state, a navigation away included: the view
   // it leaves may still show as an inert preview.
   const endCreate = () => {

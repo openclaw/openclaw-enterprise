@@ -1043,10 +1043,14 @@ test("A failed first version's page says nothing runs and offers one Open draft"
 // Nothing restarts a lost Sandbox (finding 2152): after a node restart the current version's
 // Sandbox can stay stopped while the Agent still reads active and its gateway refuses requests.
 async function sandboxOverviewFixture(t: TestContext) {
-  const sandbox = createProviderSandboxDriver();
+  // This contract fixture models Strands-style dedicated Codex startup delivery. Its
+  // Sandbox observation transport is synthetic; OCC admission and Console HTTP are real.
+  const sandbox = createProviderSandboxDriver({ profile: "startup" });
   const { fixture, namespace } = await readyNamespace(t, "Lost Sandbox", {
     computeDriver: createRuntimeLogComputeDriver({ sandboxNamespaceName: () => "tenant-console" }),
     sandboxDriver: sandbox.driver,
+    dedicatedModelDelivery: (selected: unknown) =>
+      selected === sandbox.driver ? "direct" : undefined,
   });
   const agent = await fixture.createAgent(
     namespace.id,
@@ -2525,11 +2529,6 @@ test("Recovery stops offering a failed version's Logs once this page saw log tex
 test("A replaced current version still says who can check the logs once Logs is denied", async (t) => {
   const logs = runtimeLogs();
   const { fixture, namespace } = await readyNamespace(t, "Replaced denied", logs);
-  const model = await fixture.createStaticSource(
-    namespace.id,
-    "Replaced model credential",
-    "synthetic-model",
-  );
   // Dedicated deploys stop the previous version's workload before the new one starts.
   const agent = await fixture.createAgent(
     namespace.id,
@@ -2537,8 +2536,6 @@ test("A replaced current version still says who can check the logs once Logs is 
     nativeValues("v1", { harnessId: "codex" }),
     {
       executionMode: "dedicated",
-      harnessAuth: { method: "credential_source", sourceId: model.id },
-      credentialSources: [{ sourceId: model.id }],
     },
   );
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);

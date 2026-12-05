@@ -64,6 +64,7 @@ type CreateAgentScenario = {
   oauthCatalog?: string;
   presetAgent?:
     | { executionMode: "turbo" }
+    | { harnessAuth: { method: "credential_source"; sourceId: string } }
     | {
         executionMode: "embedded";
         harnessAuth: { method: "credential_source"; sourceId: string };
@@ -289,6 +290,15 @@ const openclawPluginCatalogs = [
     pluginDiscovery: { credential: "none" },
   },
 ] satisfies InstallationCapabilities["pluginCatalogs"];
+
+const slackAccountSourceId = "cs_00000000-0000-4000-8000-000000000031";
+const slackAccountPreviewSource = {
+  ...previewChannelProxyCredential,
+  id: slackAccountSourceId,
+  name: "Slack account (simulated)",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000007",
+  ref: { ...previewChannelProxyCredential.ref, id: slackAccountSourceId },
+};
 
 const pluginDiscoveryGap =
   "The real Create Agent controls enroll a simulated Source and call simulated discovery by Source reference. Catalog pages and policy capabilities are fixtures. This verifies UI discovery and draft JSON editing, not live plugin-service access or runtime enforcement.";
@@ -2737,6 +2747,52 @@ export const createAgentProvisioningScenarios = {
     ],
     description:
       "The saved API-key credential fixes the provider. Models and compatible harnesses remain editable; JSON cannot redirect the credential to another provider.",
+  },
+  createPresetPluginAccountDraft: {
+    group: "Pages/Create Agent",
+    name: "Preset model and Plugin account save a draft",
+    path: create,
+    dedicatedModelDelivery: "proxy",
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0], slackAccountPreviewSource],
+    oauthCatalog: "slack-static",
+    presetAgent: {
+      harnessAuth: { method: "credential_source", sourceId: previewModelSources[0].id },
+    },
+    pluginCatalogs: openclawPluginCatalogs,
+    pluginDiscovery: {
+      pages: {
+        initial: {
+          plugins: [{ id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] }],
+          nextCursor: null,
+          credentialSlots: [
+            {
+              pluginId: "occ-plugin:slack@1.0.0",
+              releaseSha256: "a".repeat(64),
+              id: "account",
+              label: "Slack account",
+              sources: [{ id: slackAccountSourceId, name: slackAccountPreviewSource.name }],
+            },
+          ],
+        },
+      },
+      details: {},
+    },
+    actions: [
+      { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
+      { selector: "#preset-variable-name", value: "Preset Plugin Agent" },
+      { selector: "#preset-variable-model", value: "openai/gpt-4.1" },
+      click("Use Preset"),
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#execution-mode", value: "dedicated" },
+    ],
+    description:
+      "A Dedicated Preset's model Source alone qualifies for guided provisioning. Selecting a managed Plugin account switches the form to a draft so both bindings can be saved.",
+    steps: [
+      "Open Configure plugins, add Slack, and choose Slack account (simulated).",
+      "Choose Done. Confirm the resulting status says the Agent will be saved as a draft.",
+    ],
+    gap: "Storybook simulates the Plugin catalog, Source eligibility and save. It does not prove enrollment, authorization, or deployment.",
   },
   createEmbeddedBoundCredentialPreset: {
     group: "Pages/Create Agent",

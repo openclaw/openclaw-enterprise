@@ -114,6 +114,7 @@ export async function createSlackSourceConsoleFixture(
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;
+    dedicatedModelDelivery?: () => "direct" | "proxy";
   } = {},
 ) {
   const secretDriver = createTestSecretDriver({ id: `source-${randomUUID()}` });

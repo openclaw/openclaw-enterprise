@@ -253,6 +253,7 @@ export const CreateBoundCredentialPreset = {
   ...story("createBoundCredentialPreset"),
   name: "Preset with saved model credential",
 };
+export const PresetPluginAccountDraft = story("createPresetPluginAccountDraft");
 export const CreateEmbeddedBoundCredentialPreset = {
   ...story("createEmbeddedBoundCredentialPreset"),
   name: "Embedded Preset with a saved Credential Source",

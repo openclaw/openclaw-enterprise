@@ -9,7 +9,11 @@ import type {
   PluginFieldsOptions,
 } from "/console/agents/plugin-fields.mjs";
 import type { SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
-import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  OpenClawController,
+  type PlatformStateStore,
+} from "../../packages/occ/src/index.ts";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
@@ -18,6 +22,7 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import {
   credentialSourceDeliveryBinding,
+  dedicatedModelDelivery,
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
@@ -2363,11 +2368,9 @@ test("Agent detail preserves admitted revision history while draft edits change 
   const current = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
   assert.equal(asObject(current.data).harnessAuth, null);
   await page.getByLabel("Viewing version").selectOption(first.revision.id);
+  assert.equal(first.revision.harnessAuth?.method, "credential_source");
   await page
-    .getByRole("link", {
-      name: "Auth Revisioned Agent",
-      exact: true,
-    })
+    .getByText(`Credential Source · ${first.revision.harnessAuth.sourceId}`, { exact: true })
     .waitFor();
   // Cancel discards the retained baseline too: reopening uses the freshly read saved document.
   await page.getByRole("button", { name: "Edit current Configuration" }).click();
@@ -2406,6 +2409,7 @@ async function createNativeModelConsoleFixture(
   t: TestContext,
   name: string,
   grants: readonly SandboxNetworkGrant[],
+  deliveryUnavailable?: () => boolean,
 ) {
   const installation = {
     ...buildSandboxInstallation(),
@@ -2426,6 +2430,14 @@ async function createNativeModelConsoleFixture(
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
     ...installationControllerOptions(runtime.installation),
+    ...(deliveryUnavailable && {
+      dedicatedModelDelivery(sandbox: Parameters<typeof dedicatedModelDelivery>[0]) {
+        if (deliveryUnavailable()) {
+          throw new DependencyUnavailableError();
+        }
+        return dedicatedModelDelivery(sandbox);
+      },
+    }),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -3395,9 +3407,13 @@ test("Harness controls submit the latest request directly and recover from desti
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
   };
-  const { fixture, namespace } = await createNativeModelConsoleFixture(t, "Native model route", [
-    grant,
-  ]);
+  let deliveryUnavailable = false;
+  const { fixture, namespace } = await createNativeModelConsoleFixture(
+    t,
+    "Native model route",
+    [grant],
+    () => deliveryUnavailable,
+  );
   const base = `/namespaces/${namespace.id}`;
   const source = await fixture.request("POST", `${base}/credential-sources`, {
     body: {
@@ -3512,6 +3528,57 @@ test("Harness controls submit the latest request directly and recover from desti
   await page.keyboard.press("Enter");
   await refocusHeld(t, page);
   assert.equal(await json.innerText(), JSON.stringify(revision.harness.configuration, null, 2));
+
+  // A transient delivery-capability failure omits the optional permission hint. The saved
+  // revision still owns its requested destination; the UI must not replace it with defaults.
+  deliveryUnavailable = true;
+  const { page: recovering } = await newPage(t, fixture);
+  const recoveryRequests = apiRequests(recovering, fixture.origin);
+  const permissions = recovering.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
+  await login(
+    recovering,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
+  );
+  assert.equal((await (await permissions).json()).data.modelDelivery, undefined);
+  await recovering.getByText("Harness destination", { exact: true }).click();
+  const retained = recovering.getByLabel("Harness settings", { exact: true });
+  assert.equal(await retained.inputValue(), "retain");
+  await recovering
+    .getByText(`Requested destination: ${modelProvider.baseUrl}`, { exact: true })
+    .waitFor();
+  await recovering
+    .getByText(/Model credential delivery could not be checked\. Refresh this Agent/)
+    .waitFor();
+  assert.equal(
+    pathRequests(recoveryRequests, "GET", `${base}/credential-sources/${source.data.id}`).length,
+    0,
+  );
+
+  // Restoring the selected capability and refreshing preserves the previous request. The real
+  // deploy endpoint admits the retained override; no Source discovery read was needed while down.
+  deliveryUnavailable = false;
+  await recovering.reload();
+  await recovering.getByText("Harness destination", { exact: true }).click();
+  assert.equal(
+    await recovering.getByLabel("Harness settings", { exact: true }).inputValue(),
+    "retain",
+  );
+  const recoveryDeploy = recovering.getByRole("button", {
+    name: "Deploy new version",
+    exact: true,
+  });
+  await waitForEnabled(recoveryDeploy);
+  const recovered = recovering.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url() === fixture.origin + path + "/deploy",
+  );
+  await recoveryDeploy.click();
+  const recoveredResponse = await recovered;
+  assert.equal(recoveredResponse.status(), 202, await recoveredResponse.text());
+  assert.equal(
+    recoveredResponse.request().postDataJSON().harnessOverrides.modelProvider.baseUrl,
+    modelProvider.baseUrl,
+  );
 
   // Without an override, a version reader can still inspect the resolved destination.
   const defaults = await fixture.deployAgent(namespace.id, agent.id);

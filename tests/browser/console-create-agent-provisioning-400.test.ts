@@ -3266,7 +3266,12 @@ test("Create Agent refuses an unplaceable Dedicated Agent before static Source c
     path: "agents/validate",
   });
   assert.deepEqual(object(response.request().postDataJSON()).harnessAuth, { method: "api_key" });
-  await assertPlacementRequirement(page, response);
+  // The selected Sandbox does not admit Embedded, so the operator is the only valid remedy.
+  await assertPlacementRequirement(
+    page,
+    response,
+    `${DEDICATED_PLACEMENT_REQUIREMENT} Ask an operator to configure it.`,
+  );
   assert.equal(
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,

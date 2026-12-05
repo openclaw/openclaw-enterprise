@@ -94,8 +94,8 @@ and the [policy contract](../agent-plugins.md); browsing proves no runtime permi
 OCC stores a new [Credential Source](../credential-sources.md) through the selected
 TokenService. You need `create` to enroll it and `operate` to bind it. Reads return metadata only.
 
-A Dedicated Preset can supply the model Source for guided provisioning, including
-through a Preset variable. Selecting a Source under **Model credential** or adding
+Dedicated setup can use a Source selected under **Model credential** or supplied by a Preset,
+including through a Preset variable, for guided provisioning. Selecting a Plugin account or adding
 a [direct API credential](../../guides/console/channels-and-credentials.md#direct-api-credentials)
 saves a draft for separate deployment. See also
 [Gateway bindings](../../guides/console/channels-and-credentials.md#gateway-configuration-credential-bindings).
