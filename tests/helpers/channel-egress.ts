@@ -1,3 +1,4 @@
+import type { TestContext } from "node:test";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
   KubernetesComputeDriver,
@@ -6,6 +7,7 @@ import {
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
   CHANNEL_EGRESS_IMAGE,
+  CHANNEL_EGRESS_FORWARD_CLUSTER,
   type ChannelEgressOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
 
@@ -130,4 +132,55 @@ export function installChannelFleet(
     objects.set(`Secret:${options.gatewayNamespace}:${name}`, credential);
   }
   return name;
+}
+
+// Report the listener that the fixture Envoy would serve after applying the patch.
+export function observeChannelFleet(
+  t: TestContext,
+  options: ChannelEgressOptions,
+  listenerSpec: () => unknown,
+  isDraining = () => false,
+) {
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/stats") {
+      const value = isDraining() ? 1 : 0;
+      return Response.json({
+        stats: [{ name: "listener_manager.total_filter_chains_draining", value }],
+      });
+    }
+    const resource = url.searchParams.get("resource");
+    if (resource === "dynamic_active_clusters") {
+      return Response.json({
+        configs: [
+          {
+            cluster: {
+              "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+              ...CHANNEL_EGRESS_FORWARD_CLUSTER,
+            },
+          },
+        ],
+      });
+    }
+    if (resource === "dynamic_listeners") {
+      const patches = (listenerSpec() as { jsonPatches: { operation: { value: unknown } }[] })
+        .jsonPatches;
+      return Response.json({
+        configs: [
+          {
+            name: `${options.gatewayNamespace}/${options.gatewayName}/agent-${options.listenerPortStart}`,
+            active_state: {
+              listener: {
+                address: {
+                  socket_address: { address: "0.0.0.0", port_value: options.listenerPortStart },
+                },
+                default_filter_chain: patches.at(-1)!.operation.value,
+              },
+            },
+          },
+        ],
+      });
+    }
+    return Response.json({ configs: [] });
+  });
 }
