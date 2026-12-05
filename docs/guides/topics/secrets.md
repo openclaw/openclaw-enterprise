@@ -1,13 +1,14 @@
-# Secrets
+# Credentials
 
-Choose where to bind the credential.
+Open [Credentials in the Console](../console/secrets.md) and select a Namespace.
+Choose a Source for each consumer.
 
 - **Model access.** Select a Source in the Agent Namespace with
   [`harnessAuth`](../../reference/agents.md#harness-authentication). Credential Proxy can
-  supply it to approved requests. Direct delivery to the workload requires a
-  static Source and [development mode](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+  supply it to approved requests. If Agent code can read the key, use a static Source and [development mode](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
 - **Gateway environment variables.** Bind a ready static Source in
   [Configuration](../../reference/configuration/secrets.md#secret-bindings).
+- **Plugin connections.** See the [Source binding reference](../../reference/credential-sources.md#bind-a-source-to-an-agent).
 - **Backend-issued model access tokens.** Follow the
   [ServiceAccount procedure](../../reference/service-accounts.md).
 

@@ -214,7 +214,7 @@ startup and cleanup operations.
 ## Security Boundaries
 
 IAM checks exact resources and protected references. Agent-scoped identities,
-Namespace isolation, and explicit Secret bindings constrain access. Secret
+Namespace isolation, and explicit Credential Source bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
 Required authorization or audit failures block mutations.
 

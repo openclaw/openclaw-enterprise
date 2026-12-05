@@ -110,7 +110,7 @@
     "tests/conformance/configuration-model-policy.test.ts",
     "tests/conformance/kubernetes-real-kubectl.test.ts",
     "tests/conformance/k3d-failure-diagnostics.test.ts",
-    "tests/conformance/secret-occ.test.ts",
+    "tests/conformance/channel-directory.test.ts",
     "tests/conformance/http-errors.test.ts",
     "tests/conformance/http-error-details.test.ts",
     "tests/conformance/docker-compute.test.ts",
@@ -438,7 +438,7 @@
       "path": "tests/conformance/secret-gateway-delivery.test.ts"
     },
     {
-      "path": "tests/conformance/secret-occ.test.ts"
+      "path": "tests/conformance/channel-directory.test.ts"
     },
     {
       "path": "tests/conformance/slack-configuration.test.ts"

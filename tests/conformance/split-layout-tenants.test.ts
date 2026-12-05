@@ -1333,16 +1333,30 @@ test("discard refuses a stale bundle or one missing workspace files, before dele
     discard(),
     /lacks workspace files of team-a\/a1; deploy those Agents and export again/u,
   );
-  // Discard must check again for unsupported resources added after export.
-  const base = `/namespaces/${seeded.namespace.id}`;
-  const legacy = await created(fixture, `${base}/secrets`, { name: "late", value: "x" });
-  await assert.rejects(exportTenants(fixture.api), /still has Namespace Secrets/u);
+  // The previous release always reports Secret permissions, even for a
+  // caller who cannot create Secrets. Discard must check again after export.
+  let deletesOnOldRelease = 0;
+  const oldRelease = createOccApi({
+    baseUrl: "https://console.oce.localhost",
+    async fetchImpl(url, init) {
+      if (init.method === "DELETE") {
+        deletesOnOldRelease += 1;
+      }
+      const response = await asAdministrator(fixture)(url, init);
+      if (new URL(url).pathname !== `/namespaces/${seeded.namespace.id}/permissions`) {
+        return response;
+      }
+      const envelope = object((await response.json()) as unknown);
+      object(envelope.data).secrets = { create: false };
+      return Response.json(envelope);
+    },
+  });
+  await assert.rejects(exportTenants(oldRelease), /retired Namespace Secrets/u);
   await assert.rejects(
-    discard({ allowUnreadWorkspaceFiles: true }),
-    /still has Namespace Secrets/u,
+    discardTenants(oldRelease, bundle, { allowUnreadWorkspaceFiles: true, timeoutMs: 0 }),
+    /retired Namespace Secrets/u,
   );
-  await fixture.api.expect("GET", `${base}/agents/${seeded.agent.id}`);
-  await fixture.api.expect("DELETE", `${base}/secrets/${legacy.id}`, undefined, [204]);
+  assert.equal(deletesOnOldRelease, 0);
 
   // Damage only the workspace HTTP response. Neither an unverified 404 nor
   // mixed success/error data proves that the source files can be discarded.

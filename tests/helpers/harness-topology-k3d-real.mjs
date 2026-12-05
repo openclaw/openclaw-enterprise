@@ -864,7 +864,6 @@ function secretApiProtectedValues(topology, extra = []) {
     topology.secretApi?.initialSharedProbeValue,
     topology.secretApi?.rotatedSharedProbeValue,
     topology.secretApi?.missingBackendValue,
-    topology.secretApi?.unboundDeleteValue,
     topology.secretApi?.slackAppValue,
     topology.secretApi?.slackBotValue,
     ...extra,
@@ -873,66 +872,6 @@ function secretApiProtectedValues(topology, extra = []) {
 
 function secretBinding(source) {
   return { source, delivery: { type: "env" } };
-}
-
-function assertSecretMetadata(secret, { namespaceId, name }) {
-  assert.equal(secret.namespaceId, namespaceId);
-  assert.equal(
-    Object.hasOwn(secret, "agentId"),
-    false,
-    "Secret API responses must not expose an Agent owner",
-  );
-  assert.equal(secret.name, name);
-  assert.deepEqual(secret.ref, { kind: "secret", namespaceId, id: secret.id });
-  for (const key of [
-    "value",
-    "agentId",
-    "backendRef",
-    "backendName",
-    "backendNamespaceName",
-    "backendKey",
-  ]) {
-    assert.equal(Object.hasOwn(secret, key), false, `Secret API responses must omit ${key}`);
-  }
-}
-
-async function createApiSecret(request, namespaceId, name, value) {
-  const response = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-    name,
-    value,
-  });
-  assertNoSecretMaterial(
-    response,
-    [value, process.env.OPENAI_API_KEY],
-    "Secret create is metadata only",
-  );
-  assert.equal(
-    response.status,
-    201,
-    `Secret create failed with HTTP ${response.status} (${response.error?.code ?? "unknown"})`,
-  );
-  assertSecretMetadata(response.data, { namespaceId, name });
-  const read = await request("GET", `/namespaces/${namespaceId}/secrets/${response.data.id}`);
-  assertNoSecretMaterial(read, [value, process.env.OPENAI_API_KEY], "Secret read is metadata only");
-  assert.equal(
-    read.status,
-    200,
-    `Secret read failed with HTTP ${read.status} (${read.error?.code ?? "unknown"})`,
-  );
-  // The upgrade predecessor reports an additional consumer list. An unbound
-  // Secret must be unused in every category the running controller reports.
-  const { consumers, ...metadata } = read.data;
-  assert.deepEqual(metadata, {
-    ...response.data,
-    callerPermissions: { update: true, delete: true },
-  });
-  const { unreadable, truncated, ...groups } = consumers;
-  assert.equal(unreadable, 0);
-  assert.equal(truncated, false);
-  for (const group of Object.values(groups)) {
-    assert.deepEqual(group, []);
-  }
-  return response.data;
 }
 
 async function createApiStaticSource(request, namespaceId, name, value, method = "api_key") {
@@ -954,8 +893,7 @@ async function createApiStaticSource(request, namespaceId, name, value, method =
 }
 
 function credentialPath(ref) {
-  const collection = ref.kind === "credential_source" ? "credential-sources" : "secrets";
-  return `/namespaces/${ref.namespaceId}/${collection}/${ref.id}`;
+  return `/namespaces/${ref.namespaceId}/credential-sources/${ref.id}`;
 }
 
 async function replaceStaticSource(request, source, value) {
@@ -977,13 +915,8 @@ async function expectApiFailureWithoutSecret(request, method, path, body, secret
   return response;
 }
 
-async function grantCredentialOperate(
-  pool,
-  namespaceId,
-  subjectId,
-  resourceId,
-  resourceKind = "secret",
-) {
+async function grantCredentialOperate(pool, namespaceId, subjectId, resourceId) {
+  const resourceKind = "credential_source";
   const roleId = `role-${resourceKind}-operate-${randomUUID()}`;
   const bindingId = `binding-${resourceKind}-operate-${randomUUID()}`;
   await pool.query(
@@ -1024,10 +957,8 @@ async function createDefaultUserRequest({ adminRequest, requestFactory }) {
  * The caller's deploy gave the Agent's ServicePrincipal operate on exactly the credential the
  * caller can operate, audited as the caller. A Default user's Owner bindings are checked too.
  */
-async function assertDeployGrant(
-  pool,
-  { namespaceId, agent, resourceId, callerId, owner, resourceKind = "secret" },
-) {
+async function assertDeployGrant(pool, { namespaceId, agent, resourceId, callerId, owner }) {
+  const resourceKind = "credential_source";
   if (owner) {
     const owned = await pool.query(
       `SELECT resource_kind, resource_id FROM occ.iam_access_bindings
@@ -1093,10 +1024,10 @@ async function createSecretAssignmentCallerRequest({
   const seed = auth.principalSeed(account, { roleId });
   const permissions = [
     { action: "read", resourceKind: "namespace" },
-    ...["create", "read", "update", "delete"].flatMap((action) => [
-      { action, resourceKind: "configuration" },
-      { action, resourceKind: "secret" },
-    ]),
+    ...["create", "read", "update", "delete"].map((action) => ({
+      action,
+      resourceKind: "configuration",
+    })),
     ...["create", "read", "update", "deploy", "operate"].map((action) => ({
       action,
       resourceKind: "agent",
@@ -1230,30 +1161,6 @@ async function ensureHarnessAdminPrincipal(
   } finally {
     client.release();
   }
-}
-
-async function storedSecret(pool, namespaceId, secretId) {
-  const { rows } = await pool.query(
-    `SELECT id, namespace_id, name, driver_id,
-            backend_namespace_name, backend_name, backend_key, backend_uid
-       FROM occ.secrets
-      WHERE namespace_id = $1 AND id = $2`,
-    [namespaceId, secretId],
-  );
-  assert.equal(rows.length, 1, "the Secret metadata must be persisted exactly once");
-  const [row] = rows;
-  return {
-    id: row.id,
-    namespaceId: row.namespace_id,
-    name: row.name,
-    driverId: row.driver_id,
-    backendRef: {
-      namespaceName: row.backend_namespace_name,
-      name: row.backend_name,
-      key: row.backend_key,
-      uid: row.backend_uid,
-    },
-  };
 }
 
 async function createUndeployedAgent(request, namespaceId, mode, name, secretBindings) {
@@ -2045,25 +1952,16 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         "missing-backend",
         missingBackendValue,
       );
-      const unboundDeleteValue = `unbound-delete-${randomUUID()}`;
-      const unboundDeleteSecret = await createApiSecret(
-        request,
-        namespaceId,
-        "unbound-delete",
-        unboundDeleteValue,
-      );
       secretApi = {
         ...secretApi,
         probe,
         peerProbe,
         sharedProbe,
         missingBackend: missingBackendSecret,
-        unboundDelete: unboundDeleteSecret,
         initialProbeValue,
         initialPeerProbeValue,
         initialSharedProbeValue,
         missingBackendValue,
-        unboundDeleteValue,
       };
     }
     if (options.bindingNegativeControl !== false) {
@@ -2102,7 +2000,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           secretApi.peerProbe,
           secretApi.sharedProbe,
           secretApi.missingBackend,
-          secretApi.unboundDelete,
           ...Object.values(slackSources ?? {}),
         ]
           .filter(Boolean)
@@ -2112,7 +2009,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
               namespaceId,
               secretAssignmentPrincipalId,
               secret.id,
-              secret.ref.kind,
             ),
           ),
       );
@@ -2366,7 +2262,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         resourceId: source.id,
         callerId: secretAssignmentPrincipalId,
         owner: options.defaultUser === true,
-        resourceKind: source.ref.kind,
       });
     }
   }
@@ -2967,13 +2862,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   await Promise.all(
     [topology.secretApi.assignmentPrincipalId, topology.persistedAgent.servicePrincipalId].map(
       (principalId) =>
-        grantCredentialOperate(
-          topology.observerPool,
-          namespaceId,
-          principalId,
-          invalidSecret.id,
-          invalidSecret.ref.kind,
-        ),
+        grantCredentialOperate(topology.observerPool, namespaceId, principalId, invalidSecret.id),
     ),
   );
   const rebound = await topology.request("PATCH", agentPath, {
@@ -5994,40 +5883,6 @@ async function assertSameNamespaceSourceSharing(context, topology) {
   );
 }
 
-async function assertUnboundSecretDeletion(context, topology) {
-  const value = topology.secretApi.unboundDeleteValue;
-  const secret = topology.secretApi.unboundDelete;
-  const stored = await storedSecret(topology.observerPool, topology.agent.namespaceId, secret.id);
-  // An unbound Secret can be removed through OCC; the real driver must delete its exact backend.
-  const deleted = await topology.request(
-    "DELETE",
-    `/namespaces/${topology.agent.namespaceId}/secrets/${secret.id}`,
-  );
-  assertNoSecretMaterial(deleted, [value], "Secret deletion must return no material");
-  assert.equal(deleted.status, 204);
-  const read = await topology.request(
-    "GET",
-    `/namespaces/${topology.agent.namespaceId}/secrets/${secret.id}`,
-  );
-  assert.equal(read.status, 404);
-  await assert.rejects(
-    () =>
-      kubectl(
-        "get",
-        "secret",
-        stored.backendRef.name,
-        "--namespace",
-        topology.placement,
-        "-o",
-        "name",
-      ),
-    (error) => /NotFound/.test(error.stderr ?? ""),
-  );
-  context.diagnostic(
-    "secret-api deletion: unbound OCC metadata and exact Kubernetes backend removed",
-  );
-}
-
 async function assertSourceRotationAndRedeploy(context, topology) {
   const { model, probe, initialProbeValue } = topology.secretApi;
   await assertProjectedModelKey(topology, topology.gatewayPod);
@@ -6132,7 +5987,6 @@ async function assertSourceRotationAndRedeploy(context, topology) {
           topology.agent.namespaceId,
           principalId,
           replacement.id,
-          "credential_source",
         ),
     ),
   );
@@ -7112,7 +6966,6 @@ export {
   assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
-  assertUnboundSecretDeletion,
   hash,
   inspectProjectedIdentity,
   inspectWorkloadEnvironment,
@@ -7126,7 +6979,6 @@ export {
   resource,
   resources,
   secretRotationProbe,
-  storedSecret,
   waitFor,
   waitForReadyGatewayPod,
 };

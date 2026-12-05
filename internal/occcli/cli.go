@@ -105,7 +105,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 		&app.namespace,
 		"namespace",
 		os.Getenv("OCC_NAMESPACE"),
-		"Namespace scope for Configuration, Secret, Preset, credential source, ServiceAccount, IAM, and Agent operations",
+		"Namespace scope for Configuration, Preset, credential source, ServiceAccount, IAM, and Agent operations",
 	)
 	flags.StringVarP(&app.output, "output", "o", "table", "Output format: table, json, or yaml")
 
@@ -115,7 +115,6 @@ func New(out, errOut io.Writer) *cobra.Command {
 		app.iamCommand(),
 		app.serviceKeyCommand(),
 		app.configurationCommand(),
-		app.secretCommand(),
 		app.presetCommand(),
 		app.credentialSourceCommand(),
 		app.serviceAccountCommand(),
@@ -353,104 +352,6 @@ func (app *application) configurationCommand() *cobra.Command {
 	}
 
 	command.AddCommand(create, get, update, deleteCommand)
-	return command
-}
-
-func (app *application) secretCommand() *cobra.Command {
-	command := commandGroup("secret", "Manage Secrets in the selected Namespace")
-
-	var createFile string
-	create := &cobra.Command{
-		Use:     "create",
-		Short:   "Create a Secret from a JSON document",
-		Example: secretCreateExample,
-		Args:    cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			namespace, body, client, err := app.namespaceJSONClient(createFile)
-			if err != nil {
-				return err
-			}
-			secret, err := client.CreateSecret(namespace, body)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secret, false)
-		},
-	}
-	create.Flags().StringVar(&createFile, "file", "", "JSON document path")
-	_ = create.MarkFlagRequired("file")
-
-	get := &cobra.Command{
-		Use:   "get ID",
-		Short: "Show Secret metadata and the resources that reference it",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			secret, err := client.GetSecret(namespace, args[0])
-			if err != nil {
-				return err
-			}
-			return app.printSecretDetail(secret)
-		},
-	}
-
-	var updateFile string
-	update := &cobra.Command{
-		Use:   "update ID",
-		Short: "Update a Secret from a JSON document",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, body, client, err := app.namespaceJSONClient(updateFile)
-			if err != nil {
-				return err
-			}
-			secret, err := client.UpdateSecret(namespace, args[0], body)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secret, false)
-		},
-	}
-	update.Flags().StringVar(&updateFile, "file", "", "JSON document path")
-	_ = update.MarkFlagRequired("file")
-
-	deleteCommand := &cobra.Command{
-		Use:   "delete ID",
-		Short: "Delete an unbound Secret",
-		Args:  idArgs(secretIDArg),
-		RunE: func(_ *cobra.Command, args []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			if err := client.DeleteSecret(namespace, args[0]); err != nil {
-				return err
-			}
-			return app.printDeletion("secret", args[0])
-		},
-	}
-
-	list := &cobra.Command{
-		Use:   "list",
-		Short: "List Secret metadata",
-		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			namespace, client, err := app.namespaceClient()
-			if err != nil {
-				return err
-			}
-			secrets, err := client.ListSecrets(namespace)
-			if err != nil {
-				return err
-			}
-			return app.printSecret(secrets, true)
-		},
-	}
-
-	command.AddCommand(create, list, get, update, deleteCommand)
 	return command
 }
 

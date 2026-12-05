@@ -341,13 +341,6 @@ export function createNamespaceOperations({
     if (blockingPresets.length > 0) {
       await addBlockingResources("Presets", "preset", blockingPresets);
     }
-    if (await state.namespaces.hasSecrets(namespace.id)) {
-      await addBlockingResources(
-        "Secrets",
-        "secret",
-        await state.secrets.listSecrets(namespace.id),
-      );
-    }
     if (await state.namespaces.hasCredentialSources(namespace.id)) {
       await addBlockingResources(
         "credential sources",

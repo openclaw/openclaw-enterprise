@@ -1,4 +1,4 @@
-import type { SecretReference } from "../../packages/contracts/src/index.ts";
+import type { HistoricalSecretReference } from "../../packages/contracts/src/index.ts";
 
 export type Kubectl = (...args: string[]) => Promise<string>;
 export type Checkpoint = (
@@ -37,7 +37,7 @@ export type UpgradeStack = {
 export type UpgradeDeployment = {
   agent: { id: string };
   revision: { id: string };
-  secret: { ref: SecretReference };
+  secret: { ref: HistoricalSecretReference };
 };
 
 export type UpgradeEvidence = {

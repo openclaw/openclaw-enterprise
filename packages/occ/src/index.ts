@@ -43,10 +43,7 @@ export {
   eligibleRepositoryApprovalScope,
   repositoryApprovalFingerprint,
 } from "./repository-approval.ts";
-export {
-  preparedGitHubLive,
-  preparedGitHubRejectedMaterialMatch,
-} from "./state/prepared-github-state.ts";
+export { preparedGitHubRejectedMaterialMatch } from "./state/prepared-github-state.ts";
 export type { PreparedGitHubMetadataAdmission } from "./state/prepared-github-state.ts";
 export type {
   AcceptedEgressAssociation,
@@ -105,7 +102,6 @@ export type {
   AgentCredentialPushResult,
   PushAgentCredentialsInput,
 } from "./agent-credential-retry.ts";
-export type { CreateSecretInput, UpdateSecretInput } from "./secret-operations.ts";
 export type {
   CreateServiceAccountInput,
   ServiceAccountDeletion,
@@ -170,7 +166,6 @@ export {
   CredentialWithdrawalNotFoundError,
   CredentialWithdrawalRefusedError,
   GatewayPasswordValueError,
-  HarnessAuthSecretDriverError,
   IAMAccessBindingRoleError,
   IAMPolicyValidationError,
   IAMRoleInUseError,
@@ -184,7 +179,6 @@ export {
   NoActiveAgentRevisionError,
   NotImplementedError,
   PluginPolicyValidationError,
-  ProvisioningSecretDriverError,
   QualifiedAuthorizationDeniedError,
   HiddenResourceAuthorizationDeniedError,
   quotedSettingKey,
@@ -218,11 +212,8 @@ export {
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
-  SecretDriverOwnershipError,
   SecretBackendMissingError,
   SecretBackendUnavailableError,
-  SecretStorageDriverError,
-  SecretValueError,
   StoredCredentialSourceConfigError,
   TransientDependencyError,
   WorkClaimLostError,

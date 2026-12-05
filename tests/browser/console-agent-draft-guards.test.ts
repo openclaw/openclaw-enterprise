@@ -1083,7 +1083,6 @@ async function repositoryPolicyConsole(
     agent_revision: "rev",
     configuration: "cfg",
     credential_source: "cs",
-    secret: "sec",
     sandbox_policy: "sbp",
   };
   const namespaceLifecycleBindings: NamespaceLifecycleBinding[] = [];

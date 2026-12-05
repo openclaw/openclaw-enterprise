@@ -131,7 +131,6 @@ function createIAMDriver({
           permissionsFor({
             namespace: ["create", "read", "delete"],
             configuration: ["create", "read"],
-            secret: ["create"],
             credential_source: ["create", "operate"],
             agent: ["create", "read", "update", "deploy", "operate"],
           }),
@@ -255,13 +254,11 @@ function createController(iam: IAMDriver = createIAMDriver(), options: Controlle
     createId: (kind) =>
       kind === "configuration"
         ? `cfg_${randomUUID()}`
-        : kind === "secret"
-          ? `sec_${randomUUID()}`
-          : kind === "credential_source"
-            ? `cs_${randomUUID()}`
-            : kind === "namespace"
-              ? `ns_00000000-0000-4000-8000-${String(++nextIdentifier).padStart(12, "0")}`
-              : `${kind}-${++nextIdentifier}`,
+        : kind === "credential_source"
+          ? `cs_${randomUUID()}`
+          : kind === "namespace"
+            ? `ns_00000000-0000-4000-8000-${String(++nextIdentifier).padStart(12, "0")}`
+            : `${kind}-${++nextIdentifier}`,
   });
   const drivers = createDrivers(iam);
   registerAndSelectDrivers(controller, [
@@ -649,11 +646,6 @@ test("direct controller creates and renames apply the API Name rule", async () =
         { namespaceId, requestId: "request-a", name, configuration: {} },
       ]),
       { message: "The Agent name is invalid." },
-      label,
-    );
-    await assert.rejects(
-      controller.createSecret("principal-admin", { namespaceId, name, value: "synthetic" }),
-      { message: "The Secret name is invalid." },
       label,
     );
     await assert.rejects(

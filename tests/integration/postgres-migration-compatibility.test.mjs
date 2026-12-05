@@ -1044,6 +1044,7 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
       "MIGRATION_LEGACY_PROXY_REFERENCES",
       "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
       "MIGRATION_LEGACY_HARNESS_BINDINGS",
+      "MIGRATION_NAMESPACE_SECRETS_REMAIN",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
         if (refusal !== undefined) {
@@ -1887,6 +1888,7 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preHarnessCredentialSources"],
+      [122, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2265,12 +2267,32 @@ test(
       };
       await setBindings(current);
       await admit(binding);
+      // Both public fixture records are unused. Model the state after their owner
+      // has removed them on the preceding release. Keep the real Source identity.
+      assert.equal((await db.app.query("DELETE FROM occ.secrets")).rowCount, 2);
+      const owners = async () =>
+        (
+          await db.app.query(
+            `SELECT to_jsonb(s) AS source, to_jsonb(t) AS owner
+           FROM occ.credential_sources s
+           JOIN occ.token_service_instances t ON t.id = s.token_service_instance_id
+WHERE s.id=$1`,
+            [sourceId],
+          )
+        ).rows;
+      const originalOwners = await owners();
+      assert.equal(originalOwners.length, 1);
       const before = await canonicalData(db);
       assert.deepEqual(await runHistoryMigration(db, "production"), {
         ok: true,
         history: "preConfigurationCredentialSources",
       });
       assert.deepEqual(await canonicalData(db), before);
+      assert.deepEqual(await owners(), originalOwners);
+      assert.equal(
+        (await db.app.query("SELECT to_regclass('occ.secrets') AS old")).rows[0].old,
+        null,
+      );
       await assert.rejects(setBindings(old), {
         code: "23514",
         constraint: "configurations_secret_bindings_valid",
@@ -2290,8 +2312,13 @@ test(
     const fixture = await migrationHistoryFixture();
     for (const owner of ["draft", "queued", "revision", "preset"]) {
       const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 121 });
-      const { namespaceId, revision, values, harnessAuth } = await seedCredentialMigration(db);
+
       if (owner === "preset") {
+        const namespaceId = `ns_${randomUUID()}`;
+        await db.app.query(
+          "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Saved Preset owner','ready',now())",
+          [namespaceId],
+        );
         // Namespace copies of the shipped template contain a prompt, never the user's key.
         const archived = JSON.parse(
           await readFile("deploy/presets/archive/standard-codex/434f1a4764266f51.json", "utf8"),
@@ -2316,6 +2343,7 @@ test(
         );
         continue;
       }
+      const { namespaceId, revision, values, harnessAuth } = await seedCredentialMigration(db);
       if (owner === "draft") {
         await db.app.query("UPDATE occ.agents SET harness_auth=$1 WHERE namespace_id=$2", [
           harnessAuth,
@@ -2508,6 +2536,8 @@ test(
         await db.app.query("UPDATE occ.agents SET network_proxy_secret_id=NULL WHERE id=$1", [
           agent,
         ]);
+        // The old selection no longer references either public fixture record.
+        await db.app.query("DELETE FROM occ.secrets");
         assert.deepEqual(await runHistoryMigration(db, "production"), {
           ok: true,
           history: "preUpstreamProxyCredentialSources",
@@ -3798,6 +3828,7 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preHarnessCredentialSources"],
+      [122, "preNamespaceSecretRetirement"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3887,10 +3918,13 @@ test(
             ).rows.map(({ id, permissions: grants }) => [id, grants]),
           );
           assert.deepEqual(roles.get(standardId), [
-            ...permissions,
+            ...permissions.filter((item) => item.resourceKind !== "secret"),
             { resourceKind: "namespace", action: "publish_plugins" },
           ]);
-          assert.deepEqual(roles.get(customId), custom);
+          assert.deepEqual(
+            roles.get(customId),
+            custom.filter((item) => item.resourceKind !== "secret"),
+          );
         },
       ),
     );
@@ -5393,7 +5427,7 @@ test(
 );
 
 test(
-  "Credential cutover preserves the Channel Secret after its Configuration binding is removed",
+  "A Channel Secret must be retired after clearing legacy bindings and Source links",
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
@@ -5504,11 +5538,13 @@ test(
       "UPDATE occ.configurations SET secret_bindings=NULL, generation=generation+1 WHERE namespace_id=$1",
       [namespaceId],
     );
-    assert.deepEqual(await runHistoryMigration(db, "production"), {
-      ok: true,
-      history: "preTokenServiceCredentialSources",
+    // The oldest release still links one Secret to a legacy Source. An operator
+    // upgrades to a release with that link removed and the deletion API available.
+    assert.deepEqual(await runHistoryCommand(db, "production", "--check", /installed OCC API/), {
+      ok: false,
+      code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
     });
-    await assertCompletedHistory(db, previous);
+    await installCanonicalPrefix(db, 122, { from: 94 });
     assert.deepEqual(
       (
         await db.app.query(
@@ -5556,6 +5592,13 @@ test(
       ).rows,
       [{ secret_bindings: null }],
     );
+    // The SQL fixture has no external values. Model completed cleanup at that boundary.
+    await db.app.query("DELETE FROM occ.secrets");
+    assert.deepEqual(await runHistoryMigration(db, "production"), {
+      ok: true,
+      history: "preNamespaceSecretRetirement",
+    });
+    await assertCompletedHistory(db, previous);
   },
 );
 
@@ -5689,13 +5732,7 @@ test(
       "INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES($1,'principal','migration-fixture',$1)",
       [actorId],
     );
-    const channelSecretId = `sec_${randomUUID()}`;
-    await db.app.query(
-      `INSERT INTO occ.secrets
-         (id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
-       VALUES ($1,$2,'Channel startup token','secrets','fixture','slack-bot','value',$3,now())`,
-      [channelSecretId, namespaceId, randomUUID()],
-    );
+
     const addLogin = async (phase, lifetime, version) => {
       const sourceId = `cs_${randomUUID()}`;
       const sessionId = `sec_${randomUUID()}`;
@@ -5799,10 +5836,6 @@ test(
         )
       ).rowCount,
       0,
-    );
-    assert.deepEqual(
-      (await db.app.query("SELECT id FROM occ.secrets WHERE namespace_id=$1", [namespaceId])).rows,
-      [{ id: channelSecretId }],
     );
   },
 );
@@ -6325,6 +6358,7 @@ test(
     await db.app.query("UPDATE occ.agents SET harness_auth=NULL WHERE namespace_id=$1", [
       namespaceId,
     ]);
+    await db.app.query("DELETE FROM occ.secrets WHERE id=$1", [secretId]);
     const receipts = await historyReceipts(db.migrator);
     assert.deepEqual(await runHistoryMigration(db), {
       ok: true,
@@ -6460,6 +6494,7 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preHarnessCredentialSources"],
+      [122, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6627,6 +6662,7 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preHarnessCredentialSources"],
+      [122, "preNamespaceSecretRetirement"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6883,7 +6919,7 @@ async function assertLegacyProxySourceRetirement(context, db) {
   const emptyNamespace = `ns_${randomUUID()}`;
   const instance = randomUUID();
   const managedSource = `cs_${randomUUID()}`;
-  const secret = `sec_${randomUUID()}`;
+
   await ensureDevelopmentBootstrap(context, {
     databaseUrl: db.applicationUrl,
     email: adminEmail,
@@ -6929,15 +6965,7 @@ async function assertLegacyProxySourceRetirement(context, db) {
     ).rows;
   const managed = await readSources();
   const limits = await readLimits();
-  const secretMetadata = (
-    await db.app.query(
-      `INSERT INTO occ.secrets
-        (id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
-       VALUES($1,$2,'Channel Secret','secrets','fixture','channel-secret','value',$3,now())
-       RETURNING *`,
-      [secret, namespace, randomUUID()],
-    )
-  ).rows;
+
   const { source, plan, protectedRevision, snapshot } = await seedProtectedRevision(
     db,
     installation,
@@ -7136,7 +7164,7 @@ async function assertLegacyProxySourceRetirement(context, db) {
   assert.equal((await proxyRows()).rowCount, 0);
   assert.deepEqual(await readSources(), managed);
   assert.deepEqual(await readLimits(), limits);
-  assert.deepEqual((await db.app.query("SELECT * FROM occ.secrets")).rows, secretMetadata);
+
   assert.deepEqual(
     (
       await db.app.query(
@@ -7203,6 +7231,71 @@ test(
     assert.equal(indexBuilds, 3);
   },
 );
+
+async function seedRetiringPermissions(db) {
+  // A detached public record still owns backend material. Both the pre-Stop check
+  // and the transaction must refuse it even when no Agent references it.
+  await db.app.query(
+    `INSERT INTO occ.secrets(id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
+     SELECT $1,id,'Old key','secrets','fixture','old-key','value',$2,now() FROM occ.namespaces`,
+    [`sec_${randomUUID()}`, randomUUID()],
+  );
+  const receipts = await historyReceipts(db.migrator);
+  assert.deepEqual(
+    await runHistoryCommand(
+      db,
+      "production",
+      "--check",
+      /delete each Secret through the installed OCC API/,
+    ),
+    { ok: false, code: "MIGRATION_NAMESPACE_SECRETS_REMAIN" },
+  );
+  assert.deepEqual(
+    await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+      assert.match(
+        (error?.cause ?? error)?.message ?? "",
+        /Remove Namespace Secrets through the installed OCC API/,
+      );
+    }),
+    { ok: false, code: "MIGRATION_FAILED" },
+  );
+  assert.deepEqual(await historyReceipts(db.migrator), receipts);
+  // This SQL fixture has no backend. The installed API must finish real cleanup
+  // before an operator can retry the upgrade.
+  assert.equal((await db.app.query("DELETE FROM occ.secrets")).rowCount, 1);
+  await db.app.query(
+    "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) SELECT id,$1,'occ-token-service','store' FROM occ.installation",
+    [randomUUID()],
+  );
+  await db.app.query(
+    `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+     SELECT $1,n.id,'Keep key','static','{}','token_service','ready',now(),i.id FROM occ.namespaces n CROSS JOIN occ.token_service_instances i`,
+    [`cs_${randomUUID()}`],
+  );
+  await db.app.query(`
+    INSERT INTO occ.iam_identities(id,kind,issuer,subject) VALUES ('operator','principal','fixture','operator');
+    INSERT INTO occ.iam_roles(id,name,permissions) VALUES
+      ('obsolete','Secrets','[{"resourceKind":"secret","action":"read"}]'),
+      ('mixed','Shared','[{"resourceKind":"secret","action":"read"},{"resourceKind":"credential_source","action":"read"}]');
+    INSERT INTO occ.iam_access_bindings(id,identity_subject_id,role_id)
+      VALUES ('old','operator','obsolete'),('keep','operator','mixed')
+  `);
+  await db.migrator.query(
+    "INSERT INTO occ.iam_restrictions(id,action,resource_kind) VALUES ('retired','read','secret')",
+  );
+}
+
+async function retiringPermissions(db) {
+  const {
+    rows: [row],
+  } = await db.app.query(`
+    SELECT (SELECT to_jsonb(s) FROM occ.credential_sources s) AS source,
+           (SELECT jsonb_object_agg(id,permissions) FROM occ.iam_roles) AS roles,
+           (SELECT jsonb_object_agg(id,role_id) FROM occ.iam_access_bindings) AS bindings,
+           (SELECT count(*)::int FROM occ.iam_restrictions) AS restrictions
+  `);
+  return row;
+}
 
 test(
   "Canonical migration rollback preserves receipts and retries through the other command",
@@ -7296,6 +7389,7 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preHarnessCredentialSources"],
+      [122, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7311,6 +7405,11 @@ test(
             harnessSettings: prefix >= 72,
           });
         }
+        const retiring = history === "preNamespaceSecretRetirement";
+        if (retiring) {
+          await seedRetiringPermissions(db);
+        }
+        const grants = retiring ? await retiringPermissions(db) : undefined;
         if (history === "preHarnessCredentialSources") {
           // Rollback must restore the saved prompt along with the old FK, column and rules.
           const { template } = JSON.parse(
@@ -7335,6 +7434,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [122, "DROP TABLE"],
                 [121, "ALTER TABLE"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
@@ -7394,6 +7494,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (retiring) {
+          // Let the link table go. Abort at the final public table after IAM cleanup.
+          failAt =
+            "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
         } else if (
           history === "preEmbeddedModelCredentialSources" ||
           history === "preHarnessCredentialSources"
@@ -7527,6 +7631,9 @@ test(
         );
         assert.deepEqual(await historyReceipts(db.migrator), before.receipts);
         assert.deepEqual(await migrationCatalog(db.migrator), before.occ);
+        if (grants) {
+          assert.deepEqual(await retiringPermissions(db), grants);
+        }
         if (prefix) {
           assert.deepEqual(await canonicalData(db), data);
         } else {
@@ -7549,6 +7656,15 @@ test(
           history,
         });
         await assertCompletedHistory(db, before.receipts);
+        if (grants) {
+          assert.ok(grants.source);
+          assert.deepEqual(await retiringPermissions(db), {
+            source: grants.source,
+            roles: { mixed: [{ resourceKind: "credential_source", action: "read" }] },
+            bindings: { keep: "mixed" },
+            restrictions: 0,
+          });
+        }
       });
       subtests.push(subtest);
     }

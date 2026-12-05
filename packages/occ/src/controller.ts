@@ -124,8 +124,6 @@ import type {
   ChannelProviderDriver,
   ResourceRef,
   Role,
-  SecretDetail,
-  SecretMetadata,
   ServiceAccount,
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
@@ -169,7 +167,6 @@ import {
   type AgentProvisioningWorkerOptions,
   type AgentProvisioningWorkerOutcome,
 } from "./agent-provisioning-worker.ts";
-import { type CreateSecretInput, type UpdateSecretInput } from "./secret-operations.ts";
 import {
   type CreateConfigurationInput,
   type UpdateConfigurationInput,
@@ -1222,78 +1219,6 @@ export class OpenClawController {
       namespaceId,
       configurationId,
     );
-  }
-
-  async createSecret(
-    principalId: string,
-    input: CreateSecretInput,
-  ): Promise<Readonly<SecretMetadata>> {
-    return this.composition.secretOperations.createSecret(principalId, input);
-  }
-
-  async readSecret(
-    principalId: string,
-    namespaceId: string,
-    secretId: string,
-  ): Promise<Readonly<SecretDetail>> {
-    return this.composition.secretOperations.readSecret(principalId, namespaceId, secretId);
-  }
-
-  async listSecrets(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<readonly Readonly<SecretMetadata>[]> {
-    return this.composition.secretOperations.listSecrets(principalId, namespaceId);
-  }
-
-  /**
-   * The IDs of the Namespace's Secrets the principal may read but not operate, sorted: an
-   * advisory answer for clients that bind Secrets, which needs operate on each (finding 2453).
-   * Each decision is the one binding makes. One read unit makes them all, so the selected IAM
-   * Driver reads its policy once, not once per Secret; a false decision is an answer, not an
-   * audited attempt. The caller checks Namespace read first.
-   */
-  async listSecretsOperateDenied(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<readonly string[]> {
-    return (await this.secretsOperateDenied(principalId, namespaceId, new Set())).readable;
-  }
-
-  /**
-   * The Namespace's Secrets the principal may read but not operate (`readable`, sorted IDs), and
-   * how many of its Secrets in `unreadableAmong` the principal may neither read nor operate
-   * (`unreadableCount`): an advisory count for a client that deploys a draft binding them, which
-   * needs operate on each (finding D756). The count names none, since the principal may not read
-   * them. One read unit and one Secret scan; a false decision is an answer, not an audited
-   * attempt. The caller checks Namespace read first.
-   */
-  async secretsOperateDenied(
-    principalId: string,
-    namespaceId: string,
-    unreadableAmong: ReadonlySet<string>,
-  ): Promise<{ readonly readable: readonly string[]; readonly unreadableCount: number }> {
-    return this.composition.secretOperations.secretsOperateDenied(
-      principalId,
-      namespaceId,
-      unreadableAmong,
-    );
-  }
-
-  async updateSecret(
-    principalId: string,
-    input: UpdateSecretInput,
-  ): Promise<Readonly<SecretMetadata>> {
-    return this.composition.secretOperations.updateSecret(principalId, input);
-  }
-
-  /** Returns the AccessBindings removed with the Secret, for its deletion audit. */
-  async deleteSecret(
-    principalId: string,
-    namespaceId: string,
-    secretId: string,
-  ): Promise<readonly RemovedAccessBinding[]> {
-    return this.composition.secretOperations.deleteSecret(principalId, namespaceId, secretId);
   }
 
   /** Bind the configured adapter to the actual durable credential store before use. */

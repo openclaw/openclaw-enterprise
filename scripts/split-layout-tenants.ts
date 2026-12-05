@@ -549,10 +549,23 @@ const list = async (api: Api, path: string): Promise<Resource[]> => {
   });
 };
 
-async function requireNoNamespaceSecrets(api: Api, base: string) {
-  if ((await list(api, `${base}/secrets`)).length > 0) {
+// Older controllers advertise Namespace Secrets even when this caller cannot
+// see any of them. An empty list cannot establish that discard is safe.
+async function requireSourceOnlyController(api: Api, base: string) {
+  const { data } = await api.expect("GET", `${base}/permissions`);
+  if (
+    !isRecord(data) ||
+    typeof data.publishPlugins !== "boolean" ||
+    typeof data.delete !== "boolean" ||
+    !isRecord(data.agents) ||
+    typeof data.agents.create !== "boolean" ||
+    !isRecord(data.installation) ||
+    typeof data.installation.administer !== "boolean" ||
+    "secrets" in data
+  ) {
     throw new SplitLayoutError(
-      `${base} still has Namespace Secrets. Remove them before continuing or adopt the tenant in place.`,
+      "This helper requires a controller that has retired Namespace Secrets. " +
+        "Use your release's export procedure or adopt the tenant in place.",
     );
   }
 }
@@ -663,7 +676,7 @@ export async function exportTenants(
   for (const namespace of await list(api, "/namespaces")) {
     const namespaceIdentity = identity(namespace, "/namespaces");
     const base = ns(namespaceIdentity.id);
-    await requireNoNamespaceSecrets(api, base);
+    await requireSourceOnlyController(api, base);
     const agents = [];
     const configurationIds = new Set<unknown>();
     for (const listed of await list(api, `${base}/agents`)) {
@@ -896,7 +909,7 @@ export async function discardTenants(
   }
   for (const namespace of namespaces) {
     const base = ns(namespace.id);
-    await requireNoNamespaceSecrets(api, base);
+    await requireSourceOnlyController(api, base);
     const exported = new Set(
       [...bundleRecords(namespace, "agents"), ...bundleRecords(namespace, "credentialSources")].map(
         ({ id }) => id,

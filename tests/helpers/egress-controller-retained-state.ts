@@ -19,7 +19,6 @@ export async function retainedState(stack: UpgradeStack, deployment: UpgradeDepl
   const observed = await pool.query(
     `SELECT jsonb_build_object(
     'sources', (SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM occ.credential_sources s WHERE namespace_id = $1),
-    'secretRefs', (SELECT jsonb_agg(to_jsonb(s) ORDER BY credential_source_id, field) FROM occ.credential_source_secrets s WHERE namespace_id = $1),
     'revisions', (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM occ.agent_revisions r WHERE namespace_id = $1 AND agent_id = $2),
     'installations', (SELECT jsonb_agg(to_jsonb(i) ORDER BY sender_id, sandbox_id) FROM occ.egress_installations i WHERE namespace_id = $1 AND agent_id = $2),
     'work', (SELECT jsonb_agg(to_jsonb(w) ORDER BY idempotency_key) FROM occ.controller_work w WHERE namespace_id = $1)
@@ -33,7 +32,6 @@ export async function retainedState(stack: UpgradeStack, deployment: UpgradeDepl
   return {
     ...state,
     sources: aggregate(state.sources),
-    secretRefs: aggregate(state.secretRefs),
     revisions: aggregate(state.revisions),
     installations: aggregate(state.installations),
     work: aggregate(state.work),

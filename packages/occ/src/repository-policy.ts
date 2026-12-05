@@ -1106,7 +1106,7 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       (updatedBindings.length !== 1 ||
         activeApprovals.some((a) => !includesBinding(updatedBindings, a.binding)))
     ) {
-      // The caller holds update on the Agent. Like SecretReferencedError, the text says what
+      // The caller holds update on the Agent. The text says what
       // blocks without naming it: no approval ID, which only Agent administer reads.
       throw new ResourceStateConflictError(STANDING_APPROVAL_REFUSALS.bindingLocked);
     }

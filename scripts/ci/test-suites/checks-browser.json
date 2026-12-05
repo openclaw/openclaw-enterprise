@@ -30,7 +30,7 @@
     "tests/browser/console-agent-plugin-refusals.test.ts",
     "tests/browser/docs-compute-matrix.test.ts",
     "tests/browser/console-namespace-not-ready.test.ts",
-    "tests/browser/console-secrets.test.ts",
+    "tests/browser/console-credential-clients.test.ts",
     "tests/browser/console-namespace-delete.test.ts",
     "tests/browser/console-lifecycle-refusals.test.ts"
   ],
@@ -156,7 +156,7 @@
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {
-      "path": "tests/browser/console-secrets.test.ts",
+      "path": "tests/browser/console-credential-clients.test.ts",
       "optionalEnv": ["OCC_TEST_BROWSER_EXECUTABLE"]
     },
     {

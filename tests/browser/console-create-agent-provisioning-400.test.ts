@@ -22,9 +22,7 @@ import {
 import {
   CredentialSourceResponse,
   InstallationSchema,
-  SecretSchema,
   type InstallationWire,
-  type SecretWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import {
   OpenClawController,
@@ -120,7 +118,6 @@ const typebox: unknown = require("typebox/value");
 const { Check } = object(typebox);
 
 function checked(schema: typeof ErrorResponse, value: unknown): ErrorResponse;
-function checked(schema: typeof SecretSchema, value: unknown): SecretWire;
 function checked(schema: typeof InstallationSchema, value: unknown): InstallationWire;
 function checked(schema: typeof CredentialSourceResponse, value: unknown): CredentialSourceResponse;
 function checked(
@@ -169,13 +166,6 @@ async function createReadyConsoleNamespace(t: TestContext, name: string, options
 async function createRuntimeAuthFixture(t: TestContext, name: string, options: ConsoleOptions) {
   const result = await rawRuntimeAuthFixture(t, name, options);
   return { fixture: result.fixture, namespace: { id: resourceId(result.namespace) } };
-}
-
-async function createSecret(
-  fixture: ConsoleFixture,
-  ...args: Parameters<ConsoleFixture["createSecret"]>
-) {
-  return checked(SecretSchema, await fixture.createSecret(...args));
 }
 
 function controllerOf(fixture: ConsoleFixture) {
@@ -1255,7 +1245,7 @@ test("Credential Source maintenance checks exact update authority, replaces cust
   assert.equal(agent.status, 201);
 
   const { page } = await newPage(t, fixture, { browser });
-  await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   const table = page.getByRole("table", { name: "Credential Sources", exact: true });
   const bound = table.getByRole("row").filter({ hasText: "Bound model Source" });
   // The action must fit before Playwright can scroll the clipped table to click it.
@@ -1355,8 +1345,6 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
   core.secretUid = randomUUID();
   const base = `/namespaces/${namespace.id}/credential-sources`;
-  const secretMaterial = "synthetic-inventory-secret-value";
-  const secret = await createSecret(fixture, namespace.id, "Inventory Secret", secretMaterial);
   const existingSource = await enrollModelSource(fixture, namespace.id, "Existing model Source");
   const templateResult = await fixture.request("POST", "/connection-templates", {
     body: {
@@ -1371,33 +1359,18 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   assert.equal(templateResult.status, 201);
   const templateId = resourceId(templateResult.data);
   const { page } = await newPage(t, fixture, { browser });
-  const secretsPath = `/namespaces/${namespace.id}/secrets`;
-  await page.route(
-    fixture.origin + secretsPath,
-    (route) =>
-      route.request().method() === "GET"
-        ? route.fulfill(
-            apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Secret storage unavailable."),
-          )
-        : route.fallback(),
-    { times: 1 },
-  );
   const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Credentials", exact: true }).waitFor();
   const sections = page.getByRole("navigation", { name: "Credential sections" });
   assert.equal(await sections.getByRole("link", { name: "Credentials", exact: true }).count(), 1);
   assert.equal(await sections.getByRole("link", { name: "Secrets", exact: true }).count(), 0);
   assert.equal(await sections.getByRole("link", { name: "Sources", exact: true }).count(), 0);
-  await page.getByText("Secrets unavailable", { exact: true }).waitFor();
   const sources = page.getByRole("table", { name: "Credential Sources", exact: true });
   const existingRow = sources.getByRole("row").filter({ hasText: "Existing model Source" });
   await existingRow.getByText(existingSource, { exact: true }).waitFor();
-  assert.equal((await existingRow.innerText()).includes(secret.id), false);
-  assert.equal((await page.locator("body").innerText()).includes(secretMaterial), false);
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await page.getByRole("button", { name: "Create Secret", exact: true }).waitFor();
-  await page.getByRole("list", { name: "Secrets" }).getByText("Inventory Secret").waitFor();
+  assert.equal(await page.getByRole("button", { name: "Create Secret", exact: true }).count(), 0);
+  assert.equal(pathRequests(requests, "GET", `/namespaces/${namespace.id}/secrets`).length, 0);
   const open = async () => {
     await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
     return page.getByRole("dialog", {
@@ -1555,8 +1528,10 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   );
   await page.getByText(/Not authorized: this needs Namespace read/).waitFor();
   assert.equal(await page.getByRole("row", { name: /Research model/ }).count(), 0);
-  assert.equal(await page.getByRole("list", { name: "Secrets" }).count(), 0);
-  assert.equal(await page.getByRole("button", { name: "Create Secret", exact: true }).count(), 0);
+  assert.equal(
+    await page.getByRole("button", { name: "Create Credential Source", exact: true }).count(),
+    0,
+  );
   restoreNamespaceRead();
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByRole("row", { name: /Created before inventory denial/ }).waitFor();
@@ -1683,7 +1658,7 @@ test("Credentials creates an OAuth Template Source only after eligible-client co
   const sourcePath = `/namespaces/${namespace.id}/credential-sources`;
   const connectionsPath = `/namespaces/${namespace.id}/connections`;
   const requests = apiRequests(page, fixture.origin);
-  await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
   const dialog = page.getByRole("dialog", {
     name: "Create Credential Source",
@@ -1822,7 +1797,7 @@ test("a lost successful Source create reply blocks another create until Refresh 
   assert.equal((await held.requested)?.status(), 201);
   // A pending Source write must keep the Credentials page guarded against navigation.
   await page.goBack();
-  await page.waitForURL(new RegExp(`/console/secrets\\?namespace=${namespace.id}`));
+  await page.waitForURL(new RegExp(`/console/credentials\\?namespace=${namespace.id}`));
   held.release();
   await form.getByText(/outcome is unknown/i).waitFor();
   assert.equal(await form.getByLabel("Credential value", { exact: true }).inputValue(), "");

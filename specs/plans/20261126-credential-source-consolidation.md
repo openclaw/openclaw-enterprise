@@ -16,8 +16,11 @@ replacement value.
 Sources from either owner ([#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)).
 Only Envoy receives the value for this binding.
 
-TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
+OCC TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
 directly for Source and Client values ([#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)).
+OpenShell keeps custody of its own Sources. OCC reads the owning TokenService
+from the [Source record](../../docs/flows/token-service-static-custody.md#1-select-the-owner).
+The database no longer links Sources to public Namespace Secrets.
 The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
 until the last workload stops using public Secrets.
 
@@ -35,20 +38,28 @@ Keep ordinary Slack user and channel IDs in Configuration.
 
 ## Remaining work
 
-Retire the public resource after the last caller moves.
+Users recreate old credentials as Sources. Do not import old values or
+translate grants. Keep public cleanup available until the original Driver
+confirms deletion.
 
-- [ ] **Dedicated models.** Require a Credential Proxy. Plain Kubernetes
-      Codex still uses a direct key. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-      covers managed stock Strands Box. Its default receiver still needs a
-      replacement. Verify startup, denial and renewal. Refuse unsupported placements
-      before deployment.
-- [ ] **Retirement.** Once no caller needs a public Secret, settle affected
-      revisions and remove obsolete values through their original Driver. Confirm
-      deletion before dropping ownership records. Retain enough state to retry if
-      deletion is uncertain. Remove public Secret controls, routes, permissions,
-      storage references, schema and `resolve`. Verify Namespace deletion and
-      Source management. Preserve private Source and Client values and any
-      revision copies still in use.
+- [ ] **Direct model credentials.** [The development proposal](https://github.com/openclaw/openclaw-enterprise/pull/8222)
+      requires an operator opt-in for Embedded OpenClaw, plain Kubernetes
+      Dedicated Codex and the default Strands receiver. Move remaining direct
+      inputs to explicit static Sources. For Dedicated Codex, deliver only to
+      the Harness. Check saved drafts, First Agent, Presets and queued launches.
+- [ ] **Proxied models.** Verify startup, denial and renewal on
+      [managed stock Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+      before replacing the older launcher input. Keep the real key away
+      from the child. Never fall back to direct delivery on proxy failure.
+- [ ] **Cleanup.** Stop new public writes and bindings. Finish pending work
+      and retire dependent revisions. Delete each value through its original
+      Driver. If a write lost its reply, a matching name alone cannot identify
+      the original object. Resolve uncertain outcomes before dropping records.
+- [ ] **Removal.** Remove the public inventory, CLI, routes, permissions,
+      database records and Driver projection method (`resolve`) together.
+      Repeat the Namespace deletion and Source redeploy checks after removal.
+      Preserve Source and Client custody, OpenShell objects and Compute copies
+      still in use.
 
 ## Gateway verification
 
@@ -68,7 +79,7 @@ OpenShell Sandbox and Credential Proxy.
    existing `operatorSecretName` in the API and Worker and use the same
    `operatorTls` paths. Verify the chart keeps this Secret separate from
    management and out of Agent Pods. Explain the expanded Worker access on
-   upgrade. The Channel proxy change follows separately.
+   upgrade.
 2. Keep the existing IAM checks. Saving requires Configuration create or update
    and `operate` on each exact same-Namespace Source. Directory lookup requires
    bot Source `operate` and Agent create, Agent update or Configuration update

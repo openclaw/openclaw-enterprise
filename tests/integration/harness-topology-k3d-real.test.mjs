@@ -24,7 +24,6 @@ import {
   assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
-  assertUnboundSecretDeletion,
   hash,
   inspectProjectedIdentity,
   inspectWorkloadEnvironment,
@@ -418,7 +417,6 @@ test(
     await assertActualModelTurn(topology);
     await assertSameNamespaceSourceSharing(context, topology);
     await assertSecretApiNegativeRows(context, topology);
-    await assertUnboundSecretDeletion(context, topology);
     await assertSourceRotationAndRedeploy(context, topology);
     await assertNativeReferenceNegativeControl(context, topology);
   },

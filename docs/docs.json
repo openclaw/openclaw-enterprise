@@ -206,7 +206,7 @@
                   },
                   {
                     "page": "guides/console/secrets",
-                    "label": "Manage Secrets"
+                    "label": "Manage Credentials"
                   },
                   {
                     "page": "guides/console/agent-sharing",
@@ -292,7 +292,7 @@
                   },
                   {
                     "page": "guides/topics/secrets",
-                    "label": "Secrets"
+                    "label": "Credentials"
                   },
                   {
                     "page": "design/credential-proxy",

@@ -855,6 +855,13 @@
       "when": 1787000000125,
       "tag": "0125_harness_credential_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1787000000126,
+      "tag": "0126_retire_namespace_secrets",
+      "breakpoints": true
     }
   ]
 }

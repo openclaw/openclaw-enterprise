@@ -11,9 +11,8 @@ Choose the procedure that your installed release supports.
   OCC records and credential bindings unchanged. Complete adoption before
   replacing old Namespace Secrets through a release that can still delete them.
 - **Re-create the tenant.** The [current export helper](#export-and-re-create)
-  requires Credential Sources. Export and discard refuse any Namespace that
-  still lists a Namespace Secret. Remove those Secrets with the old controller
-  before you continue. For an older controller, adopt in place or export
+  requires a controller that has retired Namespace Secrets. Export and discard
+  check this before moving data. For an older controller, adopt in place or export
   with the matching historical checkout, save your workspace files and plan a
   manual restore before you delete anything. The current importer cannot read
   the old bundle or convert Namespace Secrets.
@@ -99,7 +98,7 @@ cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
 
 ## Export and re-create
 
-Use the controller that supports Credential Source model bindings. The helper
+Use this procedure only after the controller retires Namespace Secrets. The helper
 exports a `v2` bundle with metadata for ready static Credential Sources. Supply
 each value again from your own records. OCC does not export stored values.
 If a tenant has other Sources, or owns a Client or Connection Template, use
@@ -128,10 +127,7 @@ Deleting an account revokes its token. Plan to
 
 Run the current helper with administrator access to the old controller
 (`OCC_URL`, `OCC_SERVICE_KEY_FILE`, `OCC_CA_BUNDLE`) and `kubectl` access to the
-cluster. Check that your administrator can list **every** resource in each
-Namespace. An IAM Restriction can hide a Secret. If the list is incomplete, stop.
-Otherwise discard can delete Agents before the hidden Secret blocks Namespace
-deletion. Protect all copies and input files. They contain Configurations,
+cluster. Protect all copies and input files. They contain Configurations,
 workspace files, transcripts or credentials.
 
 1. Export every Namespace from the old release:
