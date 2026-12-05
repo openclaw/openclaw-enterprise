@@ -3517,6 +3517,8 @@ const RETAINED_GIT_EXECUTABLES = [
   "/usr/libexec/git-core/git-remote-https",
   "/usr/libexec/git-core/git-remote-http",
 ];
+// Pull request creation was admitted for gh only before it moved to every process.
+const RETAINED_PULL_REQUEST_EXECUTABLE = "/usr/local/bin/gh";
 
 for (const [label, retained] of [
   ["", false],
@@ -3560,16 +3562,19 @@ test("the shared repository re-check keeps retained Git-executable revisions and
     };
   };
 
-  // Five Git paths for each of the five retained Git executables, plus pull request creation.
+  // Five Git paths for each of the five retained Git executables, plus gh pull request creation.
   const frozen = policy.injectionPolicies.find(
     ({ bindingRef }) => bindingRef === repository.bindingRef,
   )!.allowedRequests;
   assert.equal(frozen.length, 26);
   assert.ok(frozen.every(({ binary }) => binary !== ANY_EXECUTABLE));
+  const retainedPublish = { ...publish, binary: RETAINED_PULL_REQUEST_EXECUTABLE };
 
-  // Both retained (5 Git executables) and current (/**) revisions pass, and newly eligible
-  // publication leaves an existing revision without publication intact.
+  // Retained (5 Git executables and gh), current-Git with retained gh, and current (/**)
+  // revisions pass against current /** admission, and newly eligible publication leaves an
+  // existing revision without publication intact.
   assert.equal(approved(policy), true);
+  assert.equal(approved(frozenAs(() => [...git, retainedPublish])), true);
   assert.equal(approved(frozenAs(() => [...git, publish])), true);
   assert.equal(
     approved(frozenAs((requests) => requests.filter(({ host }) => host === "github.com"))),
@@ -3596,7 +3601,10 @@ test("the shared repository re-check keeps retained Git-executable revisions and
     }));
   for (const invalid of [
     [...withBinary("/bin/sh"), publish],
-    [...git, { ...publish, binary: ANY_EXECUTABLE }],
+    // Pull request creation for any other single program, or both forms at once.
+    [...git, { ...publish, binary: "/usr/bin/curl" }],
+    [...git, { ...publish, binary: "/usr/bin/git" }],
+    [...git, publish, retainedPublish],
     [
       {
         binary: "/usr/bin/git",
@@ -3656,6 +3664,7 @@ test("OpenShell repository narrowing and re-check keep retained Write revisions 
     })),
   );
   const publish = githubPullRequestCreationRequest("fixture/write");
+  const retainedPublish = { ...publish, binary: RETAINED_PULL_REQUEST_EXECUTABLE };
   const issue = githubIssueCreationRequest("fixture/write", { binary: ANY_EXECUTABLE });
   const authorize = (request: DeploymentRequestMatch) => ({
     ...request,
@@ -3687,23 +3696,37 @@ test("OpenShell repository narrowing and re-check keep retained Write revisions 
     return narrowOpenShellRepositoryRoutes(revision, compiled.credentialRoutes);
   };
 
-  // Retained pre-any-executable Write revision (15 legacy Git + 1 PR, no issue creation) still
-  // passes both route narrowing and shared re-check when issues:write is eligible now.
-  const retainedRevision = revisionWith([...retainedGit, publish]);
-  const retainedNarrowed = narrow(retainedRevision);
-  assert.equal(retainedNarrowed.length, 16);
-  assert.equal(
-    retainedNarrowed.find(({ path }) => path === publish.requestPolicy!.path)?.binary,
-    "/usr/local/bin/gh",
-  );
-  assert.equal(
-    stagedRepositoryRequestsApproved(
-      retainedRevision.credentialDeployment,
-      repository.bindingRef,
-      [...git, publish, issue].map(authorize),
-    ),
-    true,
-  );
+  // Retained pre-any-executable Write revisions (legacy Git or /** Git, each with gh PR
+  // creation and no issue creation) keep their gh route through narrowing and pass the shared
+  // re-check against current /** admission when issues:write is eligible now.
+  for (const [requests, routes] of [
+    [[...retainedGit, retainedPublish], 16],
+    [[...git, retainedPublish], 4],
+  ] as const) {
+    const retainedRevision = revisionWith(requests);
+    const retainedNarrowed = narrow(retainedRevision);
+    assert.equal(retainedNarrowed.length, routes);
+    assert.equal(
+      retainedNarrowed.find(({ path }) => path === publish.requestPolicy!.path)?.binary,
+      RETAINED_PULL_REQUEST_EXECUTABLE,
+    );
+    assert.equal(
+      stagedRepositoryRequestsApproved(
+        retainedRevision.credentialDeployment,
+        repository.bindingRef,
+        [...git, publish, issue].map(authorize),
+      ),
+      true,
+    );
+  }
+
+  // Pull request creation bound to any other single program is refused at narrowing.
+  for (const binary of ["/usr/bin/curl", "/usr/bin/git"]) {
+    assert.throws(
+      () => narrow(revisionWith([...git, { ...publish, binary }])),
+      /admitted repository credential policy is unsupported/,
+    );
+  }
 
   // Current /** Git + /** Issue Creation revision (with or without PR creation) passes route
   // narrowing and re-check when issues:write is eligible, and fails re-check if revoked.
@@ -3717,9 +3740,10 @@ test("OpenShell repository narrowing and re-check keep retained Write revisions 
     const issueRoute = narrowed.find(({ path }) => path === issue.requestPolicy!.path);
     assert.equal(issueRoute?.binary, ANY_EXECUTABLE);
     if (requests.includes(publish)) {
+      // New revisions render pull request creation for every process, like issue creation.
       assert.equal(
         narrowed.find(({ path }) => path === publish.requestPolicy!.path)?.binary,
-        "/usr/local/bin/gh",
+        ANY_EXECUTABLE,
       );
     }
     assert.throws(
@@ -3755,7 +3779,9 @@ async function repositoryDelivery(t: TestContext, retained = false) {
     { repository: "fixture/write", access: "write" },
   ] as const;
   const gitRequests = openShellRepositoryCredentialRequests(grants);
+  // Current admission renders publication for every process; a retained revision froze gh.
   const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
+  assert.equal(publish.binary, ANY_EXECUTABLE);
   const requests: DeploymentRequestMatch[] = [
     ...(retained
       ? RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
@@ -3767,7 +3793,7 @@ async function repositoryDelivery(t: TestContext, retained = false) {
           })),
         )
       : gitRequests),
-    publish,
+    retained ? { ...publish, binary: RETAINED_PULL_REQUEST_EXECUTABLE } : publish,
   ];
   // One request per Git path, for every process in the Sandbox.
   assert.equal(gitRequests.length, 5);
@@ -3996,10 +4022,12 @@ test("OpenShell requires Git and pull request endpoint paths to match the admitt
   assert.deepEqual(narrowOpenShellRepositoryRoutes(context.revision, [publicationRoute]), [
     publicationRoute,
   ]);
+  // A revision admitted for every process cannot render the route for one program instead.
+  assert.equal(publicationRoute.binary, ANY_EXECUTABLE);
   assert.throws(
     () =>
       narrowOpenShellRepositoryRoutes(context.revision, [
-        { ...publicationRoute, binary: ANY_EXECUTABLE },
+        { ...publicationRoute, binary: RETAINED_PULL_REQUEST_EXECUTABLE },
       ]),
     /repository route differs from its admitted grant/,
   );
@@ -4256,7 +4284,10 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
         repoRules.flatMap((rule) => (record(rule).binaries as Wire[]).map(({ path }) => path)),
       ),
     ].sort(),
-    [...(retained ? RETAINED_GIT_EXECUTABLES : [ANY_EXECUTABLE]), "/usr/local/bin/gh"].sort(),
+    (retained
+      ? [...RETAINED_GIT_EXECUTABLES, RETAINED_PULL_REQUEST_EXECUTABLE]
+      : [ANY_EXECUTABLE]
+    ).sort(),
   );
   const discovery = repoRules
     .map((rule) => (record(rule).endpoints as Wire[])[0]!)
@@ -4267,7 +4298,8 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     query: { service: { glob: "git-upload-pack" } },
   });
   assert.match(String(record(discovery.credential_binding).provider), /^oce-cs-/);
-  // The publication endpoint uses the same Provider as smart Git and grants one stock gh request.
+  // The publication endpoint uses the same Provider as smart Git and grants one request to every
+  // process; a retained revision keeps its gh rule.
   assert.deepEqual(
     repoRules.flatMap((rule) =>
       (record(rule).endpoints as Wire[])
@@ -4276,7 +4308,7 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean) {
     ),
     [
       {
-        binaries: [{ path: "/usr/local/bin/gh" }],
+        binaries: [{ path: retained ? RETAINED_PULL_REQUEST_EXECUTABLE : ANY_EXECUTABLE }],
         endpoint: {
           host: "api.github.com",
           ports: [443],

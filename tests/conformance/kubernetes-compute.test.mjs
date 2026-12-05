@@ -1125,9 +1125,10 @@ for (const { name, ...auth } of [
 }
 
 test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
-  for (const [harnessId, mode, publicationAllowed, direct = false] of [
+  // A revision deployed before pull request creation moved to every process keeps gh.
+  for (const [harnessId, mode, publicationAllowed, direct = false, retainedGh = false] of [
     ["codex", "legacy", false],
-    ["codex", "service", true],
+    ["codex", "service", true, false, true],
     ["openclaw", "service", true],
     ["openclaw", "service", true, true],
   ]) {
@@ -1237,7 +1238,14 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       ];
       const repositoryRequests = [
         ...openShellRepositoryCredentialRequests(grants),
-        ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
+        ...(publicationAllowed
+          ? [
+              {
+                ...githubPullRequestCreationRequest("octo/project"),
+                ...(retainedGh && { binary: "/usr/local/bin/gh" }),
+              },
+            ]
+          : []),
       ];
       const configuration = createHarnessConfiguration(harnessId, "gpt-5");
       const makeFixture = () =>

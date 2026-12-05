@@ -440,9 +440,10 @@ export async function verifyNativeGitAgent(
         });
       },
     );
+    // Every process in the Sandbox may create the pull request; gh is only the documented client.
     assert.deepEqual(publicationRules, [
       {
-        binaries: [{ path: "/usr/local/bin/gh" }],
+        binaries: [{ path: "/**" }],
         path: publicationPath,
         ports: [443],
         rules: [{ allow: { method: "POST", path: publicationPath } }],

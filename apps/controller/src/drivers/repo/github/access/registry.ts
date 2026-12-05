@@ -562,10 +562,10 @@ export function githubCredentialRule(request: DeploymentRequestMatch): Credentia
   return { ...request, presentation: { header: "authorization" } };
 }
 
-/** The exact request used by stock gh for publication in an authorized repository. */
+/** Pull request creation in an authorized repository, for every process in the Sandbox. */
 export function githubPullRequestCreationRequest(repository: string) {
   return {
-    binary: "/usr/local/bin/gh",
+    binary: "/**",
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },

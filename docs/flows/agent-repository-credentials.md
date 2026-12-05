@@ -169,7 +169,7 @@ identity and grants. Legacy sessions include the configured deadline.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
 reuses a ready GitHub App Source only for an exact repository set; issuance drops
-unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
+unreachable permissions. `admitOpenShellRepositoryCredentials` adds PR creation for every process for
 [eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
 when the Agent reads every Source repo. On a live GitHub App account with OCC
 TokenService, a reviewed Agent with Write on every repository on the token
