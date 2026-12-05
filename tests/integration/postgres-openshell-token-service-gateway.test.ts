@@ -432,15 +432,13 @@ test(
     assert.ok(original?.id);
     // The API can admit this deployment even though only the Worker may export the key.
     await assert.rejects(
-      controller
-        .selectedDriver("token_service")
-        .resolveCredential(
-          {
-            sourceRef: source.ref,
-            tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
-          },
-          t.signal,
-        ),
+      controller.selectedDriver("token_service").resolveCredential(
+        {
+          sourceRef: source.ref,
+          tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+        },
+        t.signal,
+      ),
       /operator key is not mounted/,
     );
     const denied = randomUUID();
