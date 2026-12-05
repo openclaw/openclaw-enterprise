@@ -22194,7 +22194,7 @@
                       },
                       { "type": "null" }
                     ],
-                    "description": "Dedicated Harness authentication, required. Omitted, null and `runtime` are refused with 400 INVALID_REQUEST. A model `credential_source` must be ready and operable by the caller. OCC checks that the selected deployment supports the Source."
+                    "description": "Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400."
                   },
                   "initialWorkspaceFiles": {
                     "additionalProperties": false,
@@ -22583,7 +22583,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}": {
       "get": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "getAgentProvisioning",
         "parameters": [
           {
@@ -22871,7 +22871,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}/retry": {
       "post": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "retryAgentProvisioning",
         "parameters": [
           {

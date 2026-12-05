@@ -550,7 +550,7 @@ const list = async (api: Api, path: string): Promise<Resource[]> => {
 };
 
 // Older controllers advertise Namespace Secrets even when this caller cannot
-// see any of them. An empty list cannot establish that discard is safe.
+// see any of them. An empty list cannot establish that the controller retired them.
 async function requireSourceOnlyController(api: Api, base: string) {
   const { data } = await api.expect("GET", `${base}/permissions`);
   if (
@@ -565,7 +565,7 @@ async function requireSourceOnlyController(api: Api, base: string) {
   ) {
     throw new SplitLayoutError(
       "This helper requires a controller that has retired Namespace Secrets. " +
-        "Use your release's export procedure or adopt the tenant in place.",
+        "For an older release, adopt the tenant in place or export with the matching release and restore manually.",
     );
   }
 }
@@ -1132,6 +1132,18 @@ export async function importTenants(
     }
     destinations.set(destination, namespace.name);
   }
+
+  // The permissions shape is controller-wide. Check a destination (including
+  // on resume) or any readable Namespace before the first write.
+  let checkedNamespace = resolved.find(
+    ([source, id]) => id !== undefined && !skip.includes(source.name),
+  )?.[1];
+  if (checkedNamespace === undefined && namespaces.length > 0 && existing[0]) {
+    checkedNamespace = responseId(existing[0], "GET /namespaces");
+  }
+  if (checkedNamespace !== undefined) {
+    await requireSourceOnlyController(api, ns(checkedNamespace));
+  }
   for (const namespace of namespaces) {
     if (ids.has(namespace.id)) {
       continue;
@@ -1167,8 +1179,13 @@ export async function importTenants(
       }
     }
     const id = responseId(created, same ? "GET /namespaces" : "POST /namespaces");
-    record(namespace.id, id);
     log(`${same ? "reusing" : "created"} Namespace ${name}: ${id}`);
+    // With no readable Namespace, the first requested one is the earliest check.
+    if (checkedNamespace === undefined) {
+      await requireSourceOnlyController(api, ns(id));
+      checkedNamespace = id;
+    }
+    record(namespace.id, id);
   }
   // One short shared wait: a Namespace stays provisioning until its RoleBindings exist.
   const notReady = async () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
 import type { V1PodTemplateSpec } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import { asRecord } from "../../packages/utils/src/index.ts";
 import { revisionCredentialSourceSnapshot } from "../../packages/contracts/src/index.ts";
 import type {
   AgentRevision,
@@ -937,69 +938,102 @@ async function gatewaySourceCandidate(
   return { source, custodyKey, custody, agent, revision };
 }
 
-cases.revisionTest(
-  "the Worker resumes direct Harness delivery after refusing a newer deployment",
-  async (fixture, context) => {
-    const scenario = await gatewaySourceWorkerFixture(fixture, context);
-    const { controller, compute, runtime, namespaceId, harnessWrites } = scenario;
-    const actor = fixture.actor.id;
-    const { source, agent, revision } = await gatewaySourceCandidate(fixture, scenario, {
-      bindGateway: false,
-    });
-    const target = { namespaceId, agentId: agent.id };
-    const next = await controller.createConfiguration(actor, {
-      namespaceId,
-      kind: "agent",
-      values: createHarnessConfiguration("openclaw", "gpt-4.1"),
-    });
-
-    const prepare = compute.prepareRevision.bind(compute);
-    let newer: Readonly<AgentRevision> | undefined;
-    const outcomes: (string | null | undefined)[] = [];
-    // Admit a competing Embedded deployment during the retry, after the first pass
-    // staged Codex's key. Only signal simulated Pod readiness after Compute prepares
-    // again. The other deployment must already have failed by then.
-    context.mock.method(compute, "prepareRevision", (async (candidate, credentials) => {
-      if (!newer && harnessWrites.length > 0) {
-        await controller.updateAgent(
-          actor,
-          {
-            ...target,
-            configurationId: next.id,
-            executionMode: "embedded",
-            harnessAuth: { method: "credential_source", sourceId: source.id },
-            credentialSources: [{ sourceId: source.id }],
-          },
-          resolveApprovedHarness,
-        );
-        newer = await controller.deployAgent(actor, target, resolveApprovedHarness);
-        await removeSourceGrant(fixture, agent, source.id);
-      }
-      const observed = await prepare(candidate, credentials);
-      if (!newer) {
-        return observed;
-      }
-      const result = await fixture.workResult({
-        id: newer.id,
-        idempotencyKey: `agent_revision:${newer.id}:reconcile`,
+for (const timing of ["before", "during"] as const) {
+  cases.revisionTest(
+    `the Worker resumes direct Harness delivery when a newer deployment loses access ${timing} preparation`,
+    async (fixture, context) => {
+      const scenario = await gatewaySourceWorkerFixture(fixture, context);
+      const { controller, compute, runtime, namespaceId, harnessWrites } = scenario;
+      const actor = fixture.actor.id;
+      const { source, agent, revision } = await gatewaySourceCandidate(fixture, scenario, {
+        bindGateway: false,
       });
-      outcomes.push(result.rows[0]?.reason_code);
-      return { ...observed, ready: true };
-    }) satisfies ComputeDriver["prepareRevision"]);
-    context.mock.method(compute, "activateRevision", async () => {});
-    await fixture.start(compute, { transformDrivers: () => runtime });
-    await fixture.work(
-      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
-      "succeeded",
-    );
-    assert.equal(outcomes[0], "AUTHORIZATION_DENIED");
-    assert.equal(harnessWrites.length, 1, "the retry reuses the staged Harness credential");
-    assert.equal(
-      (await controller.getAgent(actor, namespaceId, agent.id)).activeRevisionId,
-      revision.id,
-    );
-  },
-);
+      const target = { namespaceId, agentId: agent.id };
+      const next = await controller.createConfiguration(actor, {
+        namespaceId,
+        kind: "agent",
+        values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+      });
+
+      const prepare = compute.prepareRevision.bind(compute);
+      let newer: Readonly<AgentRevision> | undefined;
+      const outcomes: (string | null | undefined)[] = [];
+      let snapshot: string | undefined;
+      if (timing === "during") {
+        // The API applied the new Gateway snapshot, but the Worker lost the reply.
+        // Revoke before retry so the Worker must stop the partially prepared version.
+        const clients = (await Reflect.get(
+          compute,
+          "apiClients",
+        )) as typeof scenario.transport.clients;
+        const apply = clients.core.patchNamespacedConfigMap!;
+        clients.core.patchNamespacedConfigMap = async (request) => {
+          const result = await apply(request);
+          const { name, annotations } = request.body.metadata;
+          if (asRecord(annotations)?.["openclaw.dev/configuration-id"] === next.id) {
+            snapshot = scenario.transport.key("ConfigMap", name, scenario.namespace);
+            assert.ok(scenario.transport.objects.has(snapshot));
+            await removeSourceGrant(fixture, agent, source.id);
+            throw new Error("controlled ConfigMap apply failure");
+          }
+          return result;
+        };
+      }
+      // Admit a competing Embedded deployment during the retry, after the first pass
+      // staged Codex's key. Only signal simulated Pod readiness after Compute prepares
+      // again. The other deployment must already have failed by then.
+      context.mock.method(compute, "prepareRevision", (async (candidate, credentials) => {
+        if (!newer && harnessWrites.length > 0) {
+          await controller.updateAgent(
+            actor,
+            {
+              ...target,
+              configurationId: next.id,
+              executionMode: "embedded",
+              harnessAuth: { method: "credential_source", sourceId: source.id },
+              credentialSources: [{ sourceId: source.id }],
+            },
+            resolveApprovedHarness,
+          );
+          newer = await controller.deployAgent(actor, target, resolveApprovedHarness);
+          if (timing === "before") {
+            await removeSourceGrant(fixture, agent, source.id);
+          }
+        }
+        const observed = await prepare(candidate, credentials);
+        if (!newer || candidate.id === newer.id) {
+          return observed;
+        }
+        const result = await fixture.workResult({
+          id: newer.id,
+          idempotencyKey: `agent_revision:${newer.id}:reconcile`,
+        });
+        outcomes.push(result.rows[0]?.reason_code);
+        return { ...observed, ready: true };
+      }) satisfies ComputeDriver["prepareRevision"]);
+      context.mock.method(compute, "activateRevision", async () => {});
+      await fixture.start(compute, { transformDrivers: () => runtime });
+      await fixture.work(
+        { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+        "succeeded",
+      );
+      assert.equal(outcomes[0], "AUTHORIZATION_DENIED");
+      if (timing === "during") {
+        assert.ok(snapshot);
+        assert.equal(
+          scenario.transport.objects.has(snapshot),
+          false,
+          "the refused version was retired",
+        );
+      }
+      assert.equal(harnessWrites.length, 1, "the Worker creates the Harness copy only once");
+      assert.equal(
+        (await controller.getAgent(actor, namespaceId, agent.id)).activeRevisionId,
+        revision.id,
+      );
+    },
+  );
+}
 
 cases.revisionTest(
   "the Worker denies reuse of a staged Gateway credential after Source authority is revoked",
@@ -2329,10 +2363,14 @@ cases.revisionTest(
     await fixture.start(compute, { transformDrivers: () => restricted });
     const work = { id: refused, idempotencyKey: `agent_revision:${refused}:reconcile` };
     await fixture.work(work, "failed_permanent");
-    assert.equal(
-      (await fixture.workResult(work)).rows[0]?.reason_code,
-      "DEVELOPMENT_MODE_REQUIRED",
+    const status = await controller.getDeploymentStatus(
+      fixture.actor.id,
+      namespaceId,
+      agent.id,
+      refused,
     );
+    assert.equal(status.error?.code, "DEVELOPMENT_MODE_REQUIRED");
+    assert.match(status.error.message, /occ\.development/u);
     assert.ok(
       !reads.mock.calls.some(({ arguments: [ref] }) => custody.has(`${ref.namespace}/${ref.name}`)),
     );

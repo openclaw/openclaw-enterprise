@@ -514,6 +514,10 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
     .locator("#create-agent-form")
     .evaluate((form: HTMLFormElement) => form.requestSubmit());
   await settlePageRequests(page);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
   fixture.controller.selectDriver("iam", originalIAM.id);
@@ -580,6 +584,10 @@ for (const failure of [
       .locator("#create-agent-form")
       .evaluate((form: HTMLFormElement) => form.requestSubmit());
     await settlePageRequests(page);
+    assert.equal(
+      pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+      0,
+    );
     assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
     assert.equal(agentPostRequests(requests, namespace.id).length, 0);
     assert.doesNotMatch(await page.locator("body").innerText(), /untrusted-server-detail/);
@@ -589,6 +597,10 @@ for (const failure of [
     await page.getByText(/No approved repositories are available/).waitFor();
     await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
     await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
+    assert.equal(
+      pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+      1,
+    );
     assert.equal(configurationPostRequests(requests, namespace.id).length, 1);
     assert.equal(agentPostRequests(requests, namespace.id).length, 1);
   });
@@ -1360,7 +1372,11 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
   await useDefaultPreset(page);
-  await page.getByText("This installation creates draft Agents for later deployment.").waitFor();
+  await page
+    .getByText(
+      "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.",
+    )
+    .waitFor();
   await assert.rejects(
     page
       .getByRole("heading", { name: "Credentials", exact: true })
@@ -1883,10 +1899,10 @@ test("Agent creation withholds Dedicated OpenClaw unless the Installation report
       .isHidden(),
     true,
   );
-  // Status and the collapsed Runtime details name the Embedded draft path.
+  // Status names the Source-backed draft path; Runtime details still identify Embedded execution.
   await page
     .getByText(
-      "Embedded Agents are saved as drafts. Deploy them from the Agent page after creation.",
+      "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.",
     )
     .waitFor();
   assert.equal(

@@ -248,7 +248,8 @@ test("a refused Create stays a draft for a reload and a return, and the retry re
   assert.ok(savedMatch);
   const [, sourceId, configurationId] = savedMatch;
 
-  // The retry uses the Credential Source the refused attempt saved; the restored form cannot pick another.
+  // The restored form shows the Source that the retry will use.
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).inputValue(), sourceId);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isDisabled(), true);
   await name.fill("Kept Agent");
   const data = agentFields(await createAgentThroughForm(page, fixture, namespace.id));

@@ -4182,12 +4182,18 @@ export class PostgresPlatformState implements PlatformStateStore {
                  JOIN occ.agent_revisions AS predecessor ON predecessor.namespace_id = a.namespace_id
                    AND predecessor.agent_id = a.id AND predecessor.revision_number < active.revision_number
                  WHERE a.namespace_id = $1
-                   AND (predecessor.network_proxy_credential_source_id = $2 OR EXISTS (
-                     SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
-                     WHERE binding.value #>> '{source,kind}' = 'credential_source'
-                       AND binding.value #>> '{source,namespaceId}' = $1
-                       AND binding.value #>> '{source,id}' = $2
-                   ))
+                   AND (predecessor.network_proxy_credential_source_id = $2
+                     -- Embedded and Dedicated startup models both leave a revision copy.
+                     OR (predecessor.admitted_spec #>> '{harness_auth,sourceId}' = $2
+                         AND predecessor.admitted_spec->'harness_auth' ? 'tokenServiceInstanceId'
+                         AND (predecessor.admitted_spec #>> '{harness,mode}' = 'embedded'
+                           OR predecessor.admitted_spec->'harness_auth' ? 'startup'))
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                    AND NOT EXISTS (
                      SELECT 1 FROM occ.agent_revisions AS retired_by
                      JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id

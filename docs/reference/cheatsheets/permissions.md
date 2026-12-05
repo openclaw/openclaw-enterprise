@@ -134,17 +134,20 @@ operation was not authorized.`
   Namespace. The supplied API key or service account token is used transiently; no resource is created.
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
   requires `agent:create` in the exact Namespace and `credential_source:operate` on
-  each Source submitted for a Plugin connection or the Channel proxy. The check creates no resources or grants.
+  each Source submitted for the Harness, a Plugin connection or the Channel proxy. The check creates no resources or grants.
 - [Create](../api.md#post-namespacesnamespaceidagents), [update](../api.md#patch-namespacesnamespaceidagentsagentid), and
   [deploy an Agent](../api.md#post-namespacesnamespaceidagentsagentiddeploy) also
-  require `configuration:read`, `service_account:read` for current or new
-  associations, and `credential_source:operate`
-  for Sources in the selected Configuration, Harness, Channel proxy and Agent bindings.
+  require `configuration:read` and `credential_source:operate` on each Source in the
+  selected Configuration, Harness, Channel proxy and Agent bindings. For an issued
+  ServiceAccount, select its Source. If a saved binding still names the account,
+  updating the Agent or reading or retrying provisioning requires `service_account:read`
+  on that account.
   An update checks current and requested bindings, including a saved proxy omitted from
   the request. Create and deploy check every selected Plugin Source. An update that
   submits Plugin selections checks both old and new Plugin Sources. An update that
   submits `credentialSources` also checks the selected Plugin Sources.
-  At deployment the Agent's service principal also needs `credential_source:operate` on each bound Source.
+  At deployment the Agent's service principal also needs `credential_source:operate`
+  on each bound Source.
   With managed Native IAM, OCC can
   [grant the Agent access at deployment](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
   Otherwise the selected IAM policy must already authorize the Agent.

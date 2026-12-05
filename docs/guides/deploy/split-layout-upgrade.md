@@ -10,12 +10,11 @@ Choose the procedure that your installed release supports.
   your database and both layouts. Adoption moves Kubernetes resources. It leaves
   OCC records and credential bindings unchanged. Complete adoption before
   replacing old Namespace Secrets through a release that can still delete them.
-- **Re-create the tenant.** The [current export helper](#export-and-re-create)
-  requires a controller that has retired Namespace Secrets. Export and discard
-  check this before moving data. For an older controller, adopt in place or export
-  with the matching historical checkout, save your workspace files and plan a
-  manual restore before you delete anything. The current importer cannot read
-  the old bundle or convert Namespace Secrets.
+- **Re-create the tenant.** Use the [tenant helper](#export-and-re-create) only
+  when both controllers have retired Namespace Secrets. For an older controller,
+  adopt in place or export with the matching historical checkout. Save your
+  workspace files and plan a manual restore before you delete anything. The
+  current helper cannot read the old bundle or convert Namespace Secrets.
 
 ## Adopt in place
 
@@ -197,6 +196,12 @@ workspace files, transcripts or credentials.
      --source-values /secure/occ/source-values.json --map /secure/occ/tenant-ids.json \
      --rename team-a=team-a-2 --skip default
    ```
+
+   Import checks the destination controller on each run, including when you
+   resume. It uses the permissions of a readable Namespace to check that the
+   controller has retired Namespace Secrets. If none is visible, import creates
+   the first requested Namespace to run the check. A failed check can leave that
+   Namespace empty. Import stops before it saves the ID map or copies tenant data.
 
    Give each selected source Namespace a distinct target name. Import refuses
    overlapping `--rename` targets or two selected sources that resolve to one

@@ -21,8 +21,6 @@ directly for Source and Client values ([#8190](https://github.com/openclaw/openc
 OpenShell keeps custody of its own Sources. OCC reads the owning TokenService
 from the [Source record](../../docs/flows/token-service-static-custody.md#1-select-the-owner).
 The database no longer links Sources to public Namespace Secrets.
-The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
-until the last workload stops using public Secrets.
 
 [Embedded OpenClaw](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
 uses a static model Source ([#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)).
@@ -36,30 +34,41 @@ Keep ordinary Slack user and channel IDs in Configuration.
 [ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
 [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
 
+## Public Secret retirement
+
+- [x] [Model bindings](https://github.com/openclaw/openclaw-enterprise/pull/8235)
+  select a Credential Source. Direct startup accepts only static Sources.
+  If Agent tools can read the value, the operator must
+  [enable development delivery](../../docs/reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+  Plain Kubernetes Codex receives its key in the Harness. A separate Gateway
+  never receives that binding. A Proxy refusal cannot switch to direct delivery.
+- [x] [Remove the public resource](https://github.com/openclaw/openclaw-enterprise/pull/8237).
+  The Console, CLI, API, IAM and database no longer expose Namespace Secrets.
+  The [storage amendment](../rfcs/20261203-secret-driver-storage.md) leaves five
+  internal Driver operations. No caller needs `resolve`. Device login has its
+  own identifier schema and keeps existing session IDs.
+
+Users must recreate old credentials as Sources and update bindings. OCC does
+not import values or translate grants.
+
+**Cleanup still belongs to the preceding release.** Stop new writes, settle
+queued work and retire affected revisions. Delete each obsolete value through
+the original Driver while its record still identifies the owner. If ownership
+or deletion is uncertain, retain the record and retry. Migration 0126 refuses
+remaining records. It preserves internal Source and Client storage. Compute
+still owns delivery copies until the corresponding workload retires.
+
 ## Remaining work
 
-Users recreate old credentials as Sources. Do not import old values or
-translate grants. Keep public cleanup available until the original Driver
-confirms deletion.
+PostgreSQL checks cover a populated upgrade, use of a retained Source and
+Namespace deletion after cleanup. Separate runtime checks remain.
 
-- [ ] **Direct model credentials.** [The development proposal](https://github.com/openclaw/openclaw-enterprise/pull/8222)
-      requires an operator opt-in for Embedded OpenClaw, plain Kubernetes
-      Dedicated Codex and the default Strands receiver. Move remaining direct
-      inputs to explicit static Sources. For Dedicated Codex, deliver only to
-      the Harness. Check saved drafts, First Agent, Presets and queued launches.
-- [ ] **Proxied models.** Verify startup, denial and renewal on
-      [managed stock Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-      before replacing the older launcher input. Keep the real key away
-      from the child. Never fall back to direct delivery on proxy failure.
-- [ ] **Cleanup.** Stop new public writes and bindings. Finish pending work
-      and retire dependent revisions. Delete each value through its original
-      Driver. If a write lost its reply, a matching name alone cannot identify
-      the original object. Resolve uncertain outcomes before dropping records.
-- [ ] **Removal.** Remove the public inventory, CLI, routes, permissions,
-      database records and Driver projection method (`resolve`) together.
-      Repeat the Namespace deletion and Source redeploy checks after removal.
-      Preserve Source and Client custody, OpenShell objects and Compute copies
-      still in use.
+- Verify native startup, denial and renewal for
+  [managed stock Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8191).
+  The older interceptor supplies a placeholder to the child. Confirm its
+  supported static input before release.
+- Verify the combined deployment as described below. A staged copy alone
+  does not establish a provider turn.
 
 ## Gateway verification
 
