@@ -59,40 +59,65 @@ That requirement applies in both modes.
 
 ## What changes for operators?
 
-- **New local clusters.** Local Setup writes `true` when it generates a test
-  Installation. Tell the operator that tools can read keys. Keep `NODE_ENV`
-  unchanged.
-- **Existing installations.** Leave saved files unchanged. Omitting the flag
-  turns it off. Both [custom Helm profiles](../../docs/guides/deploy/installation-profiles.md#choose-a-profile)
-  use affected deployments. The renderer defaults to off. If the operator opts
-  in, write the setting before computing the Helm checksum.
-- **Upgrades.** Check running revisions and planned redeployments. If the new
-  settings block either, refuse the upgrade before stopping any Agent. Name
-  each affected Agent and profile. Retry after moving to a supported proxy,
-  stopping the affected Agents or opting in on an isolated installation.
-- **Turning it off.** Pause launches and stop affected Agents. [Roll out the
-  updated file](../../docs/guides/deploy/production-installation-changes.md)
-  to both API and Worker before resuming. Old Workers keep their startup
-  settings. Kubernetes can restart a Pod with its existing key. Rotate any
-  key that tools might have copied.
+**New installations.** Local Setup writes `true` when it generates a test
+Installation. Tell the operator that tools can read keys. Both
+[custom Helm profiles](../../docs/guides/deploy/installation-profiles.md#choose-a-profile)
+use affected deployments. Their renderer defaults to off. If the operator
+opts in, write the setting before computing the Helm checksum.
+
+### Upgrade an existing installation
+
+Controllers that predate this setting reject the field. Keep the
+installed file and mounted Secret valid for restart and recovery. To keep
+direct delivery, set
+`occ.development: true` in the [candidate Installation](../../docs/guides/deploy/production-upgrade.md#include-reviewed-settings)
+for the **same upgrade** that installs the new controller.
+
+- Both upgrade checks (`upgrade-production` and `upgrade-production-images`)
+  must allow this Boolean change. Keep every other protected setting check.
+- Check each revision the upgrade keeps running and each saved draft it
+  will deploy. Use the candidate setting. Omission means off.
+- If a placement is blocked or cannot be checked, refuse the upgrade before
+  stopping any Agent. Name the affected Agents and profiles. Resolve missing
+  information, move to a supported proxy, stop those Agents or opt in.
+- Switch to the candidate settings only after the old API and Workers stop.
+  Keep the original settings with the old image for recovery.
+
+### Turn development mode off
+
+Use exclusive maintenance even for a [settings-only change](../../docs/guides/deploy/production-installation-changes.md).
+An old Worker can claim work during a rolling update. It keeps the setting
+it read at startup.
+
+1. Block new deployments and provisioning. Check queued and claimed work.
+   Wait for pending direct launches to finish or fail under the old policy.
+   Keep maintenance in effect while any can still start.
+2. Stop affected Agents. Keep cleanup running until their workloads and
+   staged keys are gone. An accepted Stop only queues work.
+3. Retire all old API and Worker processes. Verify their replacements
+   have development mode disabled. Only then resume admission.
+
+Rotate any key that tools might have copied.
 
 ## Interface changes
 
 ### APIs
 
-The existing deploy and provisioning operations gain one refusal. OCC uses
-the trusted Installation and actual workload placement. Callers cannot
-override the setting. Apply the check to existing Namespace Secret inputs
-and to Credential Source bindings.
+Use one placement decision for the running Installation. Apply it to
+existing Namespace Secret inputs and to Credential Source bindings.
+Callers cannot override it.
 
-1. Check before accepting deployment, including guided provisioning. On
-   refusal, name the profile, risk and setting. Create no revision or deploy
-   work. First Agent reports a known refusal before asking for or
-   replacing a key.
-2. Check again in the Worker against the saved placement and current
-   Installation. Cover queued launches, retries and repair. Refuse before
-   stopping a predecessor or fetching a model key. Keep drafts, Stop,
-   withdrawal and cleanup available.
+- **First Agent.** Return the effective decision for each supported model
+  placement in the existing authenticated `GET /installation` capabilities.
+  Before prompting, reading a key or writing a credential, First Agent checks
+  its selected placement. If it is blocked or unknown, stop and explain why.
+- **Deployment admission.** Check the actual placement again, including
+  guided provisioning. On refusal, name the profile, risk and setting.
+  Create no revision or deploy work.
+- **Worker.** Check the saved placement against the current Installation
+  before stopping a predecessor or fetching a model key. Cover queued
+  launches, retries and repair. Keep drafts, Stop, withdrawal and cleanup
+  available.
 
 ### IAM
 
@@ -138,11 +163,19 @@ A preview label alone imposes no restriction.
   where the key is available. Revoke exact Source use and verify refusal
   even with development mode on.
 - **AC2.** Complete First Agent on a new local cluster with Helm's production
-  checks intact. On upgrade, verify refusal leaves a running Agent intact.
-- **AC3.** Resume queued work after disabling development mode. Verify no
-  replacement starts or receives a key. Verify Stop and cleanup still finish.
+  checks intact. With direct delivery disabled, verify no key prompt,
+  enrollment or replacement on first use or `--replace-key`.
+- **AC3.** Disable the setting through Helm with a launch pending. Verify
+  admission stays closed through Stop completion and old Worker retirement.
+  Separately, give a new Worker a retry queued under the old settings.
+  Verify it refuses the launch before fetching a key.
 - **AC4.** With the flag off, exercise a proxied model and a Gateway
   credential. Deny proxy authorization and verify no direct fallback.
+- **AC5.** Upgrade an older release where the running revision and saved
+  draft use different placements. Check the one the upgrade will use.
+  Verify refusal leaves the Agent running and the old controller restartable.
+  Retry with the candidate opt-in and verify redeployment. An unrelated
+  protected change must still fail.
 
 ## Delivery and verification
 
