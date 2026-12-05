@@ -25,56 +25,57 @@ See [Agent and Plugin limits](../credential-sources.md#implementation-status).
 
 ## Configure the Installation
 
-Use Kubernetes Compute. Configure the same Installation in the API and Worker
-before creating Namespaces. Each Namespace gets one Workspace, even when
-both Drivers use it.
-
-Existing registrations can block a store change. OCC never moves credentials.
+Use Kubernetes Compute. Configure the API and Worker identically before creating
+Namespaces. The Sandbox manages each Namespace's Workspace when selected.
+Otherwise TokenService manages it. Changing TokenService cannot move credentials.
+Existing registrations can block the change.
 
 1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
 2. In the [OpenShell Backend](../backends.md#openshell-gateway), set
-   `drivers.token_service: openshell`. For custody alone, omit `sandbox` in
-   both places. For native attachment, include the same OpenShell Sandbox ID
-   in both. Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.
+   `drivers.token_service: openshell`. Use a fixed HTTPS `endpoint` with
+   management mTLS or a bearer token file.
 3. Give the management identity permission to read Gateway information and the
    active built-in `default` Workspace. OCC uses that Workspace's UUID to identify
    the store. The Gateway must advertise exactly one credential driver,
    `openshell-driver-db-credstore` of type `openshell/openshell-driver-db-credstore`.
 
+For native attachment, add the selected OpenShell Sandbox ID to the Backend's
+`drivers.sandbox`. Also [select its Proxy](../drivers/selection.md#select-a-credential-proxy)
+in the Installation's `drivers.credential_proxy`.
+
 ### Protect each Namespace's Workspace
 
-Keep other writers out and never reuse managed names. OCC checks object IDs,
-but some Gateway writes still address objects by name. A concurrent or delayed
-write can modify or delete a replacement after the check.
+Exclude other writers, even for OCC custody. Never reuse managed names.
+OCC checks IDs, but delayed or concurrent writes by name can affect a replacement.
 [OpenShell #5931](https://github.com/ai-openshell/openshell/issues/5931) tracks
-this risk for Providers. Do not deliver credentials through a Workspace that
-other writers can change, even when OCC stores the originals.
+this risk for Providers.
 
-Leave each Workspace's member list empty. Do not add OCC as a member.
+Leave the Workspace member list empty. Do not add OCC.
 Before accessing a Client Secret or setting up renewal, TokenService checks
 [`ListWorkspaceMembers`](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/grpc/workspace.rs#L616-L657)
-and refuses the operation if it finds any explicit Workspace User or Workspace
-Admin. That check cannot prevent someone from adding a member later.
+and refuses the operation if it finds any explicit Workspace User or Admin.
+Membership can change afterward.
 
 Use a dedicated Platform Admin identity for management.
 [Platform Admins and authenticated operators](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/auth/workspace_authz.rs#L125-L205)
-can administer the Workspace without a membership record. Restrict both forms
-of access separately. If the Gateway’s admin role is empty, it treats every
-authenticated user as a Platform Admin for Workspace access.
+can administer Workspaces without membership. Restrict both separately.
+If the Gateway admin role is empty, every authenticated user has Platform Admin
+access to Workspaces.
 
 ### Supply the Gateway credentials
 
 For public Client registration and Sandbox attachment alone, use management
 access. Omit `operatorSecretName` and `operatorTls`.
 
-Use operator mTLS for Provider reads, confidential Clients and GitHub Apps.
-Provider reads work with Workspace Secret reveal disabled.
+**Check access before upgrading.** With `operatorSecretName`, the Worker
+can read Providers across the Gateway even with Workspace Secret reveal off.
+If you cannot grant this access, [remove the operator settings](../../guides/deploy/production-installation-changes.md)
+before upgrading. Clear `operatorSecretName` and `operatorWorkerOnly` in Helm
+and remove `operatorTls` from the Backend.
 
-**Limit operator access.** This identity can read Provider values across the
-Gateway even with reveal disabled. For Embedded model delivery alone, set
-`backend.openshell.operatorWorkerOnly: true`. The Worker gets the key. The
-API cannot read values, validate Slack credentials, list authenticated MCP
-tools or register confidential Clients and GitHub Apps in this configuration.
+For Embedded model delivery alone, set `backend.openshell.operatorWorkerOnly: true`.
+The API then lacks operator mTLS for Provider reads, Slack validation,
+authenticated MCP tool listing and confidential Client or GitHub App registration.
 
 For [OpenShell 0.1.11](https://github.com/ai-openshell/openshell/blob/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/crates/openshell-server/src/cli.rs#L264-L266),
 set `--enable-operator-auth true` and use `--tls-client-ca` to trust the issuer.
@@ -303,19 +304,31 @@ explicitly. Issued tokens may remain valid at GitHub until expiry.
 
 ## Workspace cleanup
 
-Keep the original Backend and Drivers until Namespace cleanup finishes.
-OCC checks the [cleanup identity](../drivers/namespace-lifecycle.md#remember-the-cleanup-owner)
-even after the last Source is gone. If it changes, restore the original
-configuration and retry.
+Keep the original Backend, Sandbox and TokenService selections and Kubernetes
+placement until you verify Workspace removal. Replacing the
+[Gateway or store](../backends.md#openshell-gateway) is unsupported.
+You can [remove just the Proxy](../drivers/selection.md#select-a-credential-proxy)
+after retiring affected revisions. The Sandbox still owns cleanup.
 
-If Workspace deletion started early, retire the Sources and Clients in OCC.
-Then retry Workspace deletion. OCC can withdraw and remove credentials while
-the Workspace terminates. New delivery requires an active Workspace.
+**Before removing or changing the Workspace owner**, check all Namespaces
+where the OpenShell Sandbox could have run before migration 0124. Include
+ready, failed and deleting Namespaces. They lack a
+[recorded cleanup owner](../drivers/namespace-lifecycle.md#remember-the-cleanup-owner).
+If you remove the Sandbox first, OCC can finish deletion and leave the Workspace
+behind on the same Gateway. Retire affected Namespaces with the original
+Sandbox. Verify removal in the original store, even after the last credential retires.
 
-If a deletion response was lost, retry retirement. OCC can confirm removal
-when the original Gateway reports the saved Workspace name as absent. A
-replacement with the same name blocks cleanup. Earlier static Sources that
-recorded only the Workspace ID still require the original Workspace.
+If cleanup stalls, restore the original settings and placement. Retry deletion.
+If OCC already finished, inspect the original store and verify ownership before
+[manual cleanup](../backends.md#openshell-gateway).
+
+If Workspace deletion started early, retire Sources and Clients in OCC, then
+retry deletion. OCC can withdraw credentials during termination. New delivery
+requires an active Workspace.
+
+After a lost reply, retry retirement. The original Gateway can confirm absence
+by saved Workspace name. A same-name replacement blocks cleanup. Older static Sources
+with only a Workspace ID still require the original Workspace.
 
 ## Verification limits
 

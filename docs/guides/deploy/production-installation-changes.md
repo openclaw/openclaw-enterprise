@@ -3,6 +3,23 @@
 Use this procedure for Installation changes that an
 [image upgrade](production-upgrade.md) does not apply.
 
+Keep the Credential Proxy ID and implementation while any affected Agent
+revision exists, including stopped history. To remove or replace the selector,
+use the original selection to stop and delete the affected Agents. Confirm
+retirement of their bindings and copies at the original placement. Plan for
+control-plane downtime. Stop the API and Worker processes that use the old
+selector before starting any with the new one. Restore the recorded selection
+if startup reports a conflict. The settings-only preflight checks startup
+settings. The operator confirms retirement.
+See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
+and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
+
+Removing the Proxy can leave the Sandbox responsible for Namespace cleanup.
+Keep the original Sandbox, Gateway store and placement until you confirm
+[Workspace removal](../../reference/credential-sources/openshell.md#workspace-cleanup).
+For Namespaces provisioned before migration 0124, OCC cannot detect that
+you removed the cleanup Driver.
+
 An image upgrade accepts only [specific changes](production-upgrade.md#include-reviewed-settings),
 including [equivalent Gateway conversion](gateway-routing-upgrade.md).
 For example, new Gateway or Harness memory recommendations apply only if

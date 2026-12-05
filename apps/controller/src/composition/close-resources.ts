@@ -9,6 +9,7 @@ export function closeDriverResources(
 ): Promise<void> {
   return closeResources(
     drivers?.credentialDeliveryRegistration,
+    drivers?.sandboxRegistration,
     drivers?.openShellTokenServiceBackend?.client,
     ...resources,
   );
@@ -17,7 +18,7 @@ export function closeDriverResources(
 /** Close composition-owned resources in dependency order, preserving the first failure. */
 export async function closeResources(...resources: readonly Resource[]): Promise<void> {
   let firstFailure: unknown;
-  for (const resource of resources) {
+  for (const resource of new Set(resources)) {
     try {
       await resource?.close();
     } catch (error) {

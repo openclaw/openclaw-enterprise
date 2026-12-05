@@ -686,6 +686,7 @@ export function registerStartupDriverResolutionCases(
     const drivers = {
       ...base.drivers,
       sandbox: { id, package: id, configuration: {} },
+      credential_proxy: { id, implementation: `${id}@1.0.0` },
       token_service: { id: "occ", configuration: {} },
     };
     await t.test("missing ServiceAccount admin key", async (t) => {
@@ -726,32 +727,98 @@ export function registerStartupDriverResolutionCases(
     });
   });
 
-  test("OpenShell custody can run without a Sandbox or operator reads", async (t) => {
+  test("OpenShell custody only enables native delivery with an explicit Sandbox and Proxy", async (t) => {
     const base = installation();
-    const [gateway] = credentialProxyInstallation().backend;
-    const tokenService = { id: "openshell", configuration: {} };
-    const load = async (members: Record<string, string>, selected = true) =>
+    const paired = credentialProxyInstallation();
+    const { sandbox, credential_proxy: proxy } = paired.drivers;
+    const custody = { token_service: { id: "openshell", configuration: {} } };
+    const members = { token_service: custody.token_service.id };
+    const load = async (
+      backendDrivers: Record<string, string>,
+      drivers: Record<string, unknown> = custody,
+    ) =>
       loadInstallationConfiguration({
         mode: "production",
         environment: {
           OCC_CONFIG_PATH: await fixture(t, {
             ...base,
-            drivers: { ...base.drivers, ...(selected && { token_service: tokenService }) },
-            backend: [{ ...gateway, drivers: members }],
+            drivers: { ...base.drivers, ...drivers },
+            backend: [{ ...paired.backend[0], drivers: backendDrivers }],
           }),
         },
       });
-    const loaded = await load({ token_service: tokenService.id });
-    assert.ok(loaded?.openShellTokenServiceBackend);
-    assert.equal(loaded.sandboxDriver, undefined);
-    assert.equal(loaded.credentialDeliveryRegistration, undefined);
-    assert.equal(loaded.openShellTokenServiceBackend.client.hasOperatorTls, false);
 
-    await assert.rejects(load({}), /sandbox or token_service/);
-    await assert.rejects(load({ token_service: tokenService.id }, false), /token_service member/);
+    const standalone = await load(members);
+    assert.ok(standalone?.openShellTokenServiceBackend);
+    assert.equal(standalone.sandboxDriver, undefined);
+    assert.equal(standalone.credentialDeliveryRegistration, undefined);
+    assert.equal(standalone.openShellTokenServiceBackend.client.hasOperatorTls, false);
+
+    // The Sandbox owns the Workspace regardless of whether delivery is selected.
+    const shared = { ...members, sandbox: sandbox.id };
+    const withSandbox = await load(shared, { ...custody, sandbox });
+    assert.ok(withSandbox?.openShellTokenServiceBackend);
+    assert.equal(withSandbox.sandboxDriver?.id, sandbox.id);
+    assert.equal(withSandbox.credentialDeliveryRegistration, undefined);
+
+    const withProxy = await load(shared, {
+      ...custody,
+      sandbox,
+      credential_proxy: { ...proxy, id: "openshell-proxy" },
+    });
+    assert.equal(withProxy?.credentialDeliveryRegistration?.ref.id, "openshell-proxy");
+    for (const runtime of [withSandbox, withProxy]) {
+      assert.ok(runtime?.sandboxDriver);
+      const bindings = runtime.namespaceLifecycleBindings;
+      assert.equal(bindings?.length, 1);
+      assert.equal(bindings[0]?.owner, runtime.sandboxDriver);
+    }
+
     await assert.rejects(
-      load({ token_service: tokenService.id, sandbox: "unselected" }),
+      load(members, { ...custody, credential_proxy: proxy }),
+      /requires drivers\.sandbox/,
+    );
+    await assert.rejects(load({}), /sandbox or token_service/);
+    await assert.rejects(load(members, {}), /token_service member/);
+    await assert.rejects(
+      load({ ...members, sandbox: "unselected" }),
       /drivers\.sandbox must match/,
+    );
+  });
+
+  test("production startup selects only an explicit compatible Credential Proxy", async (t) => {
+    const base = credentialProxyInstallation();
+    const { credential_proxy: proxy, ...withoutProxy } = base.drivers;
+    const load = async (drivers: Readonly<Record<string, unknown>>) =>
+      loadInstallationConfiguration({
+        mode: "production",
+        environment: { OCC_CONFIG_PATH: await fixture(t, { ...base, drivers }) },
+      });
+
+    // Sandbox and OCC TokenService can run without selecting credential delivery.
+    const sandboxOnly = await load(withoutProxy);
+    assert.equal(sandboxOnly?.sandboxDriver?.id, base.drivers.sandbox.id);
+    assert.equal(sandboxOnly?.credentialDeliveryRegistration, undefined);
+
+    const distinct = await load({
+      ...withoutProxy,
+      credential_proxy: { ...proxy, id: "openshell-proxy" },
+    });
+    assert.ok(distinct);
+    assert.equal(distinct.sandboxDriver?.id, base.drivers.sandbox.id);
+    assert.deepEqual(distinct.credentialDeliveryRegistration?.capabilities, ["credential_proxy"]);
+    assert.equal(
+      distinct.credentialDeliveryRegistration?.require("credential_proxy").id,
+      "openshell-proxy",
+    );
+
+    // A valid implementation name is incompatible with this configured Sandbox.
+    await assert.rejects(
+      load({
+        ...withoutProxy,
+        credential_proxy: { id: "strands-box-sandbox", implementation: "strands-box" },
+      }),
+      /Native credential delivery requires the selected OpenShell Sandbox/,
     );
   });
 

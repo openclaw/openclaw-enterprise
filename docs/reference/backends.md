@@ -166,13 +166,10 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
-For [OpenShell operator access](credential-sources/openshell.md#supply-the-gateway-credentials),
-set `backend.openshell.operatorSecretName` to a different existing Secret in the
-release namespace. For Embedded model delivery, set
-`backend.openshell.operatorWorkerOnly: true` to restrict the mount to the Worker.
-Otherwise the API also receives the key. Public OAuth Client registration and Sandbox
-attachment work without this setting or `operatorTls`. The example below uses
-management access only.
+For [operator reads](credential-sources/openshell.md#supply-the-gateway-credentials),
+set `backend.openshell.operatorSecretName` to a separate Secret in the release
+namespace. Set `backend.openshell.operatorWorkerOnly: true` for Worker access
+alone. This example uses management access only.
 
 ```yaml
 backend:
@@ -234,24 +231,33 @@ Its closed `configuration` accepts:
   supervisors. Credential registration sends resolved values over this
   connection, and OCC cannot verify the NetworkPolicy itself.
 
-Use one OpenShell Backend. List at least one member in `drivers`. Each ID must
-match the corresponding Installation selection.
+Set either `endpoint` or `serviceName`. Configure one OpenShell Backend.
+List at least one member in its `drivers`. Each Driver ID must match the
+Installation selection.
 
-| Use                                              | Backend members            |
-| ------------------------------------------------ | -------------------------- |
-| OpenShell stores credentials for Gateway startup | `token_service: openshell` |
-| OpenShell runs Sandboxes with OCC custody        | `sandbox` as above         |
-| OpenShell stores credentials and runs Sandboxes  | Both members               |
+| OpenShell use | Backend members            |
+| ------------- | -------------------------- |
+| Storage alone | `token_service: openshell` |
+| Sandbox alone | `sandbox` as above         |
+| Both          | Both members               |
 
-For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
-`endpoint` with authenticated management access. To adapt the example for
-Embedded delivery, replace the Sandbox member with `token_service: openshell`
-and add `operatorTls` to `configuration`. Native attachment requires the
-[OpenShell Sandbox](drivers/openshell-sandbox.md) and its paired Credential Proxy
-on the same Backend.
+[OpenShell custody](credential-sources/openshell.md) requires a fixed HTTPS
+`endpoint` with authenticated management access. For Embedded model delivery,
+add `operatorTls` to `configuration`.
 
-Mount management credentials in both the API and Worker. After rotating a
-certificate, restart each process that uses it to replace cached TLS connections.
+For native delivery, select the [OpenShell Sandbox](drivers/openshell-sandbox.md)
+and set [`drivers.credential_proxy`](drivers/selection.md#select-a-credential-proxy)
+on the Installation. The Proxy uses the Sandbox connection. Omit it from the
+Backend member list.
+
+Mount management credentials in the API and Worker. Restart affected processes
+after certificate rotation.
+
+Keep the original Gateway and backing store. Restarting with that store
+preserves ownership. Switching Gateway or store is unsupported, even with the
+same Backend ID or endpoint. If you switched, identify and retire the Installation's
+Workspaces, Sandboxes, Providers and profiles on the original system. Revoke
+affected credentials at their issuer if you cannot confirm retirement.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,

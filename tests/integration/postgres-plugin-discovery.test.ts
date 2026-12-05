@@ -456,7 +456,10 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Object.assign(installation.drivers, { token_service: { id: owner.id, configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: owner.id, configuration: {} },
+    });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, {
@@ -510,7 +513,7 @@ test(
     assert.ok(delivery);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: delivery,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,

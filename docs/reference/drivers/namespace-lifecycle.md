@@ -49,6 +49,11 @@ TokenService, OCC checks the Gateway store ID even then. A Sandbox-only Backend
 can start its Gateway during setup, so OCC records the endpoint instead. That
 check cannot detect a different store behind the same endpoint.
 
+The comparison requires a fingerprint recorded during setup. Migration 0124
+cannot reconstruct one for an existing Workspace. Keep the original Sandbox,
+store and placement until [Workspace cleanup](../credential-sources/openshell.md#workspace-cleanup)
+finishes, even if the Namespace was already deleting when you upgraded.
+
 ## Interrupted Credential Client registration
 
 A TokenService with external object identities supplies `prepareClientSecret`

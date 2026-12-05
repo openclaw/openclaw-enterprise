@@ -80,6 +80,11 @@ export async function gatewaySourceWorkerFixture(
   const paired = options.sandbox ? buildSandboxInstallation() : undefined;
   const installation = paired ?? createInstallationDriverConfiguration();
   installation.drivers.compute.id = fixture.compute.id;
+  if (paired) {
+    Object.assign(paired.drivers, {
+      credential_proxy: { id: paired.drivers.sandbox.id, implementation: "openshell" },
+    });
+  }
   const owner = options.tokenService ?? "occ";
   const usesOpenShell = paired !== undefined || owner === "openshell";
   if (owner === "openshell") {
@@ -147,7 +152,7 @@ export async function gatewaySourceWorkerFixture(
   };
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
     ...(usesOpenShell && {
       nativeWorkerSupport: "custom-image",

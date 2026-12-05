@@ -342,8 +342,9 @@ With OpenShell TokenService, the Proxy attaches the
 [existing Provider](../../../docs/reference/credential-sources/openshell.md),
 which stays until Source deletion. Shared Git delivery can pause until a withdrawal finishes. A
 [dedicated Kubernetes Gateway](../../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md)
-can receive ready static Sources from either TokenService with the required read access. Independent Proxy selection and fetching
-credentials on each request remain future work.
+can receive ready static Sources from either TokenService with the required read access.
+The Installation [selects the Proxy explicitly](worker-credential-configuration.md#amendment-configure-credential-proxy-explicitly).
+Fetching credentials on each request remains future work.
 
 **History.** This RFC consolidates changes to
 [RFC-0023](../0023-egress-proxy-credential-lifecycle/index.md) and

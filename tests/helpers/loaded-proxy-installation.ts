@@ -35,6 +35,7 @@ export async function loadedProxyInstallation(
     ],
     drivers: {
       ...base.drivers,
+      credential_proxy: { ...base.drivers.credential_proxy, id: input.id },
       sandbox: {
         ...base.drivers.sandbox,
         id: input.id,

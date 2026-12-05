@@ -1688,6 +1688,7 @@ function repositories(
     holdAuthenticationSession: async () => false,
     // One in-process State applies each unit of work alone; there is nothing to serialize with.
     holdIAMConfiguration: async () => undefined,
+    holdCredentialProxyAdmission: async () => undefined,
   };
 
   // The public read projection omits persistence-only facts the stored row carries, matching the
@@ -4339,6 +4340,23 @@ function repositories(
               )
               .map((revision) => immutableCopy(revision))
           : [],
+      ),
+    hasConflictingCredentialProxyRevision: async (selection, source) =>
+      [...snapshot.revisions.values()].some((history) =>
+        history.some(
+          ({ namespaceId, credentialDeployment }) =>
+            credentialDeployment !== undefined &&
+            (source === undefined || namespaceId === source.namespaceId) &&
+            (selection?.id !== credentialDeployment.driver.id ||
+              selection?.implementation !== credentialDeployment.driver.implementation) &&
+            (source === undefined ||
+              credentialDeployment.bindings.some(
+                ({ sourceRef }) =>
+                  sourceRef.kind === source.kind &&
+                  sourceRef.namespaceId === source.namespaceId &&
+                  sourceRef.id === source.id,
+              )),
+        ),
       ),
     listRevisionMetadata: async (namespaceId, agentId) =>
       Object.freeze(

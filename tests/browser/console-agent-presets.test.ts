@@ -235,7 +235,7 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
   const delivery = runtime.credentialDeliveryRegistration;
   assert.ok(sandbox);
   assert.ok(delivery);
-  const composition = installationControllerOptions(runtime.installation);
+  const composition = installationControllerOptions(runtime);
   const computeDriver = Object.assign(
     createTestKubernetesComputeDriver("console-preset-compute", { sandboxDriver: sandbox }),
     {

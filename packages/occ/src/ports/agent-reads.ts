@@ -5,6 +5,8 @@ import type {
   AgentRevisionMetadata,
   AgentRevisionRead,
   AgentRevisionSummaryPage,
+  CredentialSourceReference,
+  DriverRegistrationRef,
   FirstDeploymentReceipt,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -68,6 +70,11 @@ export interface AgentRevisionReadRepository {
     revisionId: string,
   ): Promise<Readonly<AgentRevision> | undefined>;
   listRevisions(namespaceId: string, agentId: string): Promise<readonly Readonly<AgentRevision>[]>;
+  /** Whether a retained revision requires a different Credential Proxy. */
+  hasConflictingCredentialProxyRevision(
+    selection: Pick<DriverRegistrationRef, "id" | "implementation"> | undefined,
+    source?: CredentialSourceReference,
+  ): Promise<boolean>;
   /**
    * The Agent's revisions in revision order, as listRevisions returns them but without their
    * saved settings, so a caller that counts or picks revisions decodes only the one it uses.

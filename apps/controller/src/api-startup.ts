@@ -416,7 +416,7 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   });
   const privateGatewayRuntimeAudit = drivers?.privateGatewayRuntimeAudit === true;
   let app: Awaited<ReturnType<typeof composeProduction>>;
-  // Composition owns cleanup once it returns an app.
+  // Startup and composition can both unwind. Driver and Gateway close are idempotent.
   await using _startupCleanup = {
     async [Symbol.asyncDispose]() {
       if (app === undefined) {

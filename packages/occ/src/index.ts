@@ -140,6 +140,7 @@ export {
   DeletionRetryOwnedError,
   DependencyUnavailableError,
   ClientRegistrationRefusedError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,

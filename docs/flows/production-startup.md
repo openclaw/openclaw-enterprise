@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
-updated: 2026-12-04
-last_updated_session: authoring-run/e8779e51-d5f3-4278-839a-e7b222109ec4
+updated: 2026-12-05
+last_updated_session: authoring-run/e8729a4b-ca0d-4bb7-8800-88f487859a4e
 ---
 
 # Production Startup Flow
@@ -117,11 +117,11 @@ them. Editing retained files does not rotate credentials.
 kubeconfig/chart/values, checks release states and syncs intent and its directory.
 A failed stdout notice names and preserves intent; dispatch stops. Otherwise the
 CLI syncs the unknown marker before Helm. `observeInstallationJob` records the
-first recognized, attempt-matched install Job UID. Report errors leave Helm's
-outcome unchanged and never replay install.
+first recognized, attempt-matched Job UID. Reporting errors preserve Helm's
+outcome and never replay install.
 
-Template failures include [offline-render guidance](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
-Helm retains up to 4 MiB of stderr in memory. Raw diagnostics stay private.
+Template failures link to [offline rendering](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
+The CLI caps Helm stderr at 4 MiB in memory only.
 
 `deploy/helm/openclaw-enterprise/templates/bootstrap-networkpolicies.yaml:1`
 installs isolation before the Job; it and later policies grant configured
@@ -137,18 +137,20 @@ checks ports and peers. See [routing opt-out](../guides/deploy/workspace-routing
 and [refused values](../guides/deploy/production-upgrade-recovery.md#correct-values-the-candidate-refuses).
 
 Helm runs `deploy/helm/openclaw-enterprise/files/check-installation.mjs`
-(generated from `deploy/helm/src/check-installation.ts`) before migration, bootstrap
-and API rollout. `files/migrate-selected-image.cjs` validates the image's
-`db:migrate:production` entry and forwards arguments in-process. Flagged modes
-require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
-`formatStartupConfigurationFailure` and `configurationLogDetails` report
-up to 32 fields without values.
+(from `deploy/helm/src/check-installation.ts`) before migration, bootstrap and
+rollout. `files/migrate-selected-image.cjs` validates `db:migrate:production`
+and forwards arguments in-process. Flags require `NODE_ENV=production`.
+Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
+and `configurationLogDetails` report up to 32 field names.
 
-[OpenShell startup](../../apps/controller/src/composition/installation-config.ts)
-checks [custody requirements](../reference/credential-sources/openshell.md) and `operatorTls` paths.
-Helm mounts the optional operator key in both processes or just the Worker
-(`operatorWorkerOnly`). Hooks and [preflight](../../scripts/upgrade-startup-preflight.ts) omit it.
-[Activation](../../apps/controller/src/composition/token-service.ts) checks store identity.
+[Startup](../../apps/controller/src/composition/installation-config.ts) checks
+the selected Proxy against its Sandbox. [OpenShell custody](../reference/credential-sources/openshell.md)
+requires neither. [Activation](../../apps/controller/src/composition/token-service.ts)
+checks Gateway store identity.
+
+Startup and Helm check `operatorTls` paths. Helm mounts the optional key in the API
+and Worker or just the Worker (`operatorWorkerOnly`). Hooks and
+[preflight](../../scripts/upgrade-startup-preflight.ts) omit it.
 
 Helm supplies `OCC_CHART_GATEWAY_ROUTING` even when disabled.
 [`effectiveComputeSelection`](../../apps/controller/src/composition/gateway-routing.ts)
@@ -241,9 +243,9 @@ or `shutdown.failed` (exit 1). Only `shutdown.started` means an interrupted drai
 
 The [production](../../apps/controller/src/composition/production.ts) and
 [development](../../apps/controller/src/composition/development-postgres.ts) APIs
-stop TokenService maintenance before closing the exchange binding,
-protected Driver, and database in order. Resource cleanup continues after an
-error and reports the first failure. Failed startup preserves its original error.
+stop TokenService maintenance, then close the exchange binding,
+[Drivers](../../apps/controller/src/composition/close-resources.ts)
+and database. Cleanup continues after errors and preserves the first failure.
 
 `apps/controller/src/worker/shutdown.ts:closeWorkerComposition` stops the Worker
 loop and removes its readiness marker before closing the Git transport, prepared
@@ -277,9 +279,9 @@ The Kubernetes Compute Driver checks API server version and authenticated Namesp
 Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
 Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
-The worker validates settings, connects as the application role, loads Drivers,
-checks IAM, runs Compute preflight, emits `worker.started` and polls durable
-Namespace/AgentRevision work. Readiness requires fresh queue health.
+Settings lists the [Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
+API and Worker check it against retained revisions. The Worker emits `worker.started`
+before polling. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
@@ -369,11 +371,15 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-05 08:32: Distinguish Proxy selection from OpenShell custody at startup. (authoring-run/e8729a4b-ca0d-4bb7-8800-88f487859a4e - fc8ff926be80ca7ca920c448c72f966fa490e331)
 - 2026-12-04 20:02: Trace Worker-only operator access. (authoring-run/e8779e51-d5f3-4278-839a-e7b222109ec4 - 42d5f20df495736884bd18719e4b7d0e84260f28)
 - 2026-12-04 14:58: Use the same routing schema at startup and in Compute. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
 - 2026-12-04 08:58: Check the shared OpenShell operator mount against the Installation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+
+- 2026-12-04 03:56: Trace explicit Credential Proxy selection at startup and in Settings. (authoring-run/8cc81560-2f25-4ca5-b651-205fec48df7c - 8fa2842552a1948a5d3674f6ffe26c266adefb6f)
+
 - 2026-12-04 01:17: Check Worker operator paths. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 
 - 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)

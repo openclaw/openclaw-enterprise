@@ -5,9 +5,8 @@ rfc: index.md
 # Use OpenShell TokenService without a Sandbox
 
 An operator wants OpenShell to hold an Embedded OpenClaw model key. The Worker
-can already read a static Provider for Kubernetes Compute. Today, Installation
-validation requires an OpenShell Sandbox and Credential Proxy, and the Sandbox
-provisions the Workspace. Let the operator run the Gateway as a credential store on its own.
+can read a static Provider for Kubernetes Compute. Let the operator use that
+path without running a Sandbox or selecting a Credential Proxy.
 
 ## Proposed Driver change
 
@@ -23,6 +22,7 @@ and enables no Proxy.
 | Start Embedded OpenClaw with a static model key | The same Backend and operator access for the Worker |
 | Attach the original Provider to a Dedicated Sandbox | The matching OpenShell Sandbox and native Credential Proxy on the same Backend and Gateway |
 
+For native delivery, [select the Proxy explicitly](worker-credential-configuration.md#amendment-configure-credential-proxy-explicitly).
 Keep Dedicated isolation and Proxy policy checks. If native delivery is
 unavailable, reject that binding. Never substitute a startup copy. A change of
 TokenService cannot transfer an existing Source or authorize a different owner.
@@ -30,7 +30,8 @@ TokenService cannot transfer an existing Source or authorize a different owner.
 ## One Workspace per Namespace
 
 The Backend owns Workspace setup and removal. Register this work once in the
-Namespace lifecycle, even when both Drivers use the Backend. After Compute
+Namespace lifecycle. The Sandbox runs it when selected. Otherwise TokenService
+runs it. A separate Proxy registration never owns the Workspace. After Compute
 selects placement, prepare the Workspace before the Namespace becomes ready.
 This must work before the first Agent exists. Only Sandbox installations need
 Sandbox runtime setup.
@@ -63,10 +64,17 @@ If the owner is missing or different, keep cleanup pending. Restore the
 original configuration and retry. Never release Compute on the strength
 of a different Gateway's response.
 
-Configure the Backend before creating Namespaces. Keep it and its participating
-Drivers until cleanup finishes. Changing selection cannot provision a Namespace
-that is already ready. If setup started under an older release without a recorded
-identity, finish that setup there. Never infer an owner from new settings.
+Configure the Backend before creating Namespaces. Keep the original store,
+Workspace Driver and Compute placement until cleanup finishes. Changing
+selection cannot provision a Namespace that is already ready.
+
+**Upgrade limit.** Migration 0124 cannot recover a fingerprint for setup that
+already ran. Finish or retire interrupted setup on the installed release.
+For older Namespaces, operators must retain the original Sandbox through
+[Workspace cleanup](../../../docs/reference/credential-sources/openshell.md#workspace-cleanup),
+including deletions already in progress. Removing it too soon can leave a
+Workspace behind even if the Gateway never changes. Retiring Proxy copies
+alone does not satisfy this requirement. Never infer an owner from new settings.
 
 ## Who can read the model key
 
