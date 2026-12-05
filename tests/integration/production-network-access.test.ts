@@ -126,6 +126,35 @@ test(
       );
     });
 
+    await t.test(
+      "public Gateway peers and preview egress follow the enabled purposes",
+      async () => {
+        await access.setGatewayPurposes(["sandbox", "channels"]);
+        await access.verify({ source: "operator", allow: ["publicEnvoy"], deny: ["envoy"] });
+        // The API matches only the namespace and the foreign operator matches only
+        // the Pod labels. Neither may reach the public port.
+        for (const source of ["api", "foreign"]) {
+          await access.verify({ source, deny: ["publicEnvoy"] });
+        }
+        await access.verify({ source: "envoy", allow: ["gateway", "preview"] });
+
+        await access.setGatewayPurposes(["channels"]);
+        await access.verify({ source: "operator", allow: ["publicEnvoy"] });
+        await access.verify({ source: "envoy", allow: ["gateway"], deny: ["preview"] });
+
+        // Switching purposes restores preview egress without changing public peers.
+        await access.setGatewayPurposes(["sandbox"]);
+        await access.verify({ source: "operator", allow: ["publicEnvoy"] });
+        await access.verify({ source: "envoy", allow: ["gateway", "preview"] });
+
+        await access.setGatewayPurposes([]);
+        // The proxy can still reach its own listener after all external peers lose access.
+        await access.verify({ source: "operator", deny: ["publicEnvoy"], controlSource: "envoy" });
+        await access.verify({ source: "api", allow: ["envoy"] });
+        await access.verify({ source: "envoy", allow: ["gateway"], deny: ["preview"] });
+      },
+    );
+
     // Exercise the actual Compute-generated revision policy against the CNI.
     await access.installPublicReaderRevisions();
     await t.test("only the selected revision reaches the exact public reader peer", async () => {

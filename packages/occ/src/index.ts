@@ -144,7 +144,9 @@ export type { OperationRefusalHintCode } from "./deployment-work-status.ts";
 export {
   ActivationFailedError,
   ComputePreparationFailedError,
+  CredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
+  RepositoryCredentialAuthorityError,
   RepositoryExecutionRequiresRedeployError,
   ActivationPendingError,
   agentEntryMessage,

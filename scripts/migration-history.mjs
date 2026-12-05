@@ -227,6 +227,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubIssueCreation";
   }
   if (count === 116 && completedCount > 116) {
+    return "preGitHubRepositoryReads";
+  }
+  if (count === 117 && completedCount > 117) {
     return "preScimDirectory";
   }
   if (count === completedCount) {

@@ -1873,7 +1873,8 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preScimDirectory"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3325,7 +3326,8 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preScimDirectory"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3694,20 +3696,18 @@ test(
             await insert(current, 4);
             const { PostgresPlatformState } =
               await import("../../packages/occ/src/state/postgres-state.ts");
-            const application = new URL(db.migrationUrl);
-            application.username = "occ_app";
-            application.password = "occ-app-local";
-            const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-            try {
-              const state = new PostgresPlatformState(pool);
-              const revisions = await state.read((view) =>
-                view.revisions.listRevisions(namespaceId, original.agent_id),
-              );
-              const saved = revisions.find((revision) => revision.revision === 4);
-              assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
-            } finally {
-              await pool.end();
-            }
+            await withPool(
+              db.applicationUrl,
+              async (pool) => {
+                const state = new PostgresPlatformState(pool);
+                const revisions = await state.read((view) =>
+                  view.revisions.listRevisions(namespaceId, original.agent_id),
+                );
+                const saved = revisions.find((revision) => revision.revision === 4);
+                assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
+              },
+              { max: 1 },
+            );
             return;
           }
           if (history === "preAgentDeploymentSubjects") {
@@ -5901,7 +5901,8 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preScimDirectory"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6063,7 +6064,8 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preScimDirectory"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6731,7 +6733,8 @@ test(
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
       [115, "preGitHubIssueCreation"],
-      [116, "preScimDirectory"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preScimDirectory"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6764,7 +6767,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [116, "CREATE TRIGGER"],
+                [117, "CREATE TRIGGER"],
+                [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
@@ -6818,9 +6822,13 @@ test(
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (history === "preScimDirectory") {
-          // Fail on the last trigger in 0119 after the SCIM grants have been applied.
+          // Fail on the last trigger in 0120 after the SCIM grants have been applied.
           failAt =
             "IF to_regprocedure('occ.withdraw_scim_user_memberships()') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubRepositoryReads") {
+          // Abort the second replacement after the numeric read validator is installed.
+          failAt =
+            "IF position('/pulls/**' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
         } else if (history === "preGitHubIssueCreation") {
           // Abort the second replacement, after the new request validator is visible.
           failAt =
