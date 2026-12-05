@@ -57,20 +57,15 @@ On both listeners, the supervisor closes a connection if its TLS handshake has n
 
 ## Stock launcher
 
-The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
-(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
-both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
-Kubernetes supplies the provider key to the trusted launcher, which passes it to
-Box. The Agent and its children run inside Box in the same container. They must
-be unable to read the key from either process. The workspace node connects to
-the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
-to OpenAI.
+The [stock preview](../reference/drivers/strands-box.md#stock-launcher-preview)
+uses unmodified Box 0.3.3 on Linux. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
+Kubernetes supplies credentials to the trusted launcher for Box. The Agent and
+its children share the container and must see only placeholders. Box forwards
+model requests to the approved provider. The workspace node connects to the
+Gateway. The Agent has no Gateway tunnel.
 
-Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
-`box-v0.3.3-linux-x86_64.tar.gz`) from the
-[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
-Verify the archive and each extracted file against these SHA-256 digests before building.
+Before building, verify the [release archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted files against these digests.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -140,16 +135,14 @@ shutdown to a running Box. Dedicated keys remain startup snapshots.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-model-source),
-the operator selects the Proxy with the configured Sandbox ID.
-[OCC](../../apps/controller/src/composition/installation-config.ts) registers
-the pair under a separate ID for managed stock delivery. The revision records
-that registration. TokenService checks it again before renewal.
+[Select the Proxy](../reference/drivers/strands-box.md#use-a-managed-model-source)
+with the configured Sandbox ID. [OCC](../../apps/controller/src/composition/installation-config.ts)
+assigns the managed pair a separate Driver ID. Renewal checks the registration saved on the revision.
 
-The [Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
-uses the admitted network policy for connections. For each Source, only its
-injection rules allow Box to replace the placeholder. The operator must allow
-the destination in the Installation and approve the Agent and model Source.
+The operator approves the Agent, Source and destination. The
+[Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
+applies network policy to connections. Only matching injection rules allow
+Box to replace a placeholder.
 
 Only the trusted launcher mounts credentials. Over pinned TLS it reports
 Source versions and policy and configuration hashes. The Worker checks

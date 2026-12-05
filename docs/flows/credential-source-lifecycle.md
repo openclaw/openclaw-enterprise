@@ -226,19 +226,23 @@ OCC returns `409` while Agent, revision, deployment, provisioning or Plugin slot
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `packages/occ/src/plugin-discovery.ts:withPluginDiscoveryCredential`, `apps/controller/src/drivers/plugin/hosted-catalog.ts`
 
-A caller enrolls the PAT as a static `codex-pat` preset Source under ordinary Source creation grants; TokenService stores custody. Hosted Apps resolves the Source, Plugin Driver verifies the account, and Agent admission records it for Proxy delivery. See [Enroll a Codex PAT Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+With Source creation permission, [enroll a static `codex-pat` Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source). TokenService stores it. Hosted Apps resolves it, Plugin Driver verifies the account, and admission records the Source for Proxy delivery.
 
 ## Debugging and Verification
 
-The [OpenShell integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks admission, Stop, pending withdrawal, confirmed detach and later maintenance through Fastify and PostgreSQL with controlled transports. For Strands Box, the [model cases](../../tests/integration/postgres-staged-strands-credential-binding.test.ts) cover release and renewal. The [GitHub cases](../../tests/integration/postgres-staged-strands-github-admission.test.ts) check repository downgrades, pending withdrawals and refusal auditing. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) checks PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
+PostgreSQL tests use controlled transports here.
 
-For retry failures, audit and `credential.resolution_failed` or `credential.delivery_failed` logs identify Namespace, Source, request and error code without credentials or backend errors.
+- [OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) covers admission, Stop, withdrawal, detach and maintenance.
+- Strands Box covers [release and renewal](../../tests/integration/postgres-staged-strands-credential-binding.test.ts) and [repository changes, withdrawal and refusal audits](../../tests/integration/postgres-staged-strands-github-admission.test.ts).
+- [Worker](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) covers PATCH, retry authorization and Proxy receipts.
+
+For retries, match audit events to `credential.resolution_failed` or `credential.delivery_failed` by Namespace, Source and request. Logs omit credentials and backend errors.
 
 ## Related docs
 
 - [Credential sources](../reference/credential-sources.md)
 - [Managed static Sources](../reference/credential-sources/managed-static.md)
-- [Credential custody](token-service-static-custody.md)
+- [Credential custody and verification](token-service-static-custody.md#debugging-and-verification)
 
 [Refresh flow history](https://github.com/openclaw/openclaw-enterprise/blob/2ed738ba4cb4c54802879a4c41ca98221f9716e8/docs/flows/credential-source-refresh.md) records the retired implementation.
 
