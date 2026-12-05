@@ -1,10 +1,10 @@
 import { createStatusWirePrimitives } from "./status-wire.ts";
 import { request } from "node:http";
 import { readPrivateJsonResponse } from "../../drivers/repo/access/private-json-response.ts";
-import { admissionIdTimestamp } from "../../drivers/repo/access/admission-id.ts";
 import type { RepositoryCredentialGrantIdentity } from "@openclaw-enterprise/contracts";
 import type { RepositoryCredentialClientConfiguration } from "../../drivers/repo/access/client-contracts.ts";
 import {
+  admissionIdTimestamp,
   controlRequestBodyMaxBytes,
   hasControlCharacter,
   isCanonicalUnixSocketPath,

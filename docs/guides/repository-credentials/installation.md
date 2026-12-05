@@ -17,11 +17,9 @@ configure the prepared path directly.
 
 Create `registry.json` using the [canonical registry schema](../../reference/repository-credentials.md#canonical-platform-registry).
 Use the real GitHub App, installation and numeric repository IDs, and the
-server-assigned OCC Namespace IDs. Installations always use a GitHub App; the
-[development token authority](../../reference/repository-credentials/development-token.md)
-is standalone and development-only. One App installation can serve several
-repository entries; each Agent binding still admits a separate single-repository
-session. The example below uses Backend ID `repository-backend`, registry
+server-assigned OCC Namespace IDs. One GitHub App installation can serve several
+repositories. Each Agent binding gets a session for one repository.
+The example below uses Backend ID `repository-backend`, registry
 maximum duration `86400`, `git-write`, and one exact branch ref.
 
 Choose the Namespace first with `occ namespace list` on an existing installation.

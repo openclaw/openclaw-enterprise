@@ -40,7 +40,6 @@ import type {
   HarnessAuthSnapshot,
   Namespace,
   RepositoryRevisionState,
-  Secret,
   SecretReference,
 } from "../../index.ts";
 
@@ -75,24 +74,10 @@ export interface StaticEgressSource {
 export type ProtectedEgressSource =
   StaticEgressSource | PreparedTokenSource | CredentialFreeEgressSource;
 
-export interface VersionedSecretValue {
-  readonly value: string;
-  readonly version: string;
-  readonly authoritativeObservedAt: string;
-  readonly expiresAt?: string;
-}
-
 /** Cancellation and the absolute bound for one credential read. */
 export interface CredentialReadLifetime {
   readonly signal: AbortSignal;
   readonly deadlineAt: string;
-}
-
-/** Trusted Resolver-only input; values never become workload projections. */
-export interface CredentialInputRead {
-  readonly secret: Readonly<Secret>;
-  readonly lifetime: CredentialReadLifetime;
-  readonly retention: "none";
 }
 
 export interface EgressExecution {

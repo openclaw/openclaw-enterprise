@@ -108,16 +108,15 @@ Both bases apply updates from mutable Debian repositories, even with pinned imag
 Every index refresh uses
 `apt-get update --error-on=any` to stop builds on incomplete downloads.
 
-The `inventory` command records the installed Node executable digest in
-`downloadClients`, with the other native download clients. Native qualification
-requires packaged Gateway shutdown and restart tests. Stock Node 24.22.1 can
+`inventory` includes the installed Node executable digest in `downloadClients`.
+Native qualification tests packaged Gateway shutdown and restart. Stock Node 24.22.1 can
 abort the Gateway if worker termination interrupts synchronous ESM loading;
 see the [runtime limits](../../deploy/runtime/README.md#build-a-local-runtime-image).
 
-`deploy/runtime/Dockerfile` and `deploy/runtime/repository-credentials/Dockerfile.client`
-retry pinned GitHub CLI archive and manifest downloads up to six times, including partial
-transfers and permanent errors. Curl resets partial files. Before extraction or execution,
-both recipes check the pinned manifest digest, then its archive checksum.
+The Agent runtime installs stock GitHub CLI. `deploy/runtime/Dockerfile`
+retries the archive and manifest downloads up to six times, including partial
+transfers and permanent errors. Curl resets partial files. Before extraction
+or execution, the build checks the pinned manifest digest and the archive checksum.
 Exhausted retries or a checksum failure stop the build immediately.
 
 Publication builds use the default package registries. Operators building from
@@ -162,9 +161,9 @@ and SHA-256 for the selected architecture and [tool paths](../../deploy/runtime/
 `deploy/runtime/native-tools/install.sh` installs the verified files offline.
 Cargo adds `gcc` and `libc6-dev` from signed Debian repositories.
 
-`deploy/runtime/image-build/` owns the extracted build scripts and bridge inputs.
-[Staging](../release/staging-qualification.md#source-and-credential-constraints)
-checks these alongside the recipe. `scripts/build-runtime-assets.ts` packages the
+`deploy/runtime/image-build/` contains the build scripts and bridge inputs.
+For Codex 0.164.0, [staging](../release/staging-qualification.md#source-and-credential-constraints)
+checks this directory and the recipe. `scripts/build-runtime-assets.ts` packages the
 pruned tree. After permission normalization, `inventory` records each native
 download client’s path and SHA-256, the contents digest and Codex identity.
 Missing files, unexpected paths or scripts stop the build.
@@ -306,6 +305,8 @@ owns package-write access and coordination.
 ## Changelog
 
 - 2026-12-04 23:40: Track extracted runtime build inputs. (authoring-run/aa159b57-5f10-4b39-939e-856ec24bd6fa - fb29caf6cd19012bcae8ddce82fc7c0ec03ee260)
+
+- 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 
