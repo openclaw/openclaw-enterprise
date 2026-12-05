@@ -10,12 +10,14 @@ import {
 import assert from "node:assert/strict";
 import {
   createKubernetesComputeDriver,
+  kubernetesChatParameterPolicy,
   KubernetesComputeDriver,
   kubernetesNamespaceName,
   kubernetesGatewayNamespaceName,
   PLUGIN_RUNTIME_STATUS_PORT,
   type KubernetesComputeDriverOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { encodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import {
   ComputeGatewaySettingError,
   ConfigurationHarnessError,
@@ -368,6 +370,170 @@ export function checkHttpCompletionResolution() {
     new URL(endpoint.url).pathname,
     `/http-chat/namespaces/${tenant.id}/agents/${revision.agentId}/revisions/${revision.id}/v1/chat/completions`,
   );
+  const embeddedOpenClaw = driver.getChatCompletionsEndpoint({
+    ...revision,
+    harness: { ...revision.harness, id: "openclaw", mode: "embedded" },
+  });
+  assert.equal(embeddedOpenClaw.status, "available");
+  assert.equal(embeddedOpenClaw.parameterPolicy, undefined);
+  const dedicatedCodexRevision: AgentRevision = {
+    ...revision,
+    harness: { ...revision.harness, id: "codex", version: "0.114.0", mode: "dedicated" },
+  };
+  const dedicatedCodex = driver.getChatCompletionsEndpoint(dedicatedCodexRevision);
+  assert.equal(dedicatedCodex.status, "available");
+  assert.deepEqual(dedicatedCodex.parameterPolicy, {
+    unsupportedParameters: [
+      "max_tokens",
+      "max_completion_tokens",
+      "temperature",
+      "top_p",
+      "response_format",
+      "frequency_penalty",
+      "presence_penalty",
+      "seed",
+      "stop",
+    ],
+    omitEmptyArrayParameters: ["stop"],
+  });
+  const compatHash = "a".repeat(64);
+  const oldGatewayImage = `registry.example.test/openclaw/gateway@sha256:${"1".repeat(64)}`;
+  const qualifiedGatewayImage = `registry.example.test/openclaw/gateway@sha256:${"2".repeat(64)}`;
+  const mirroredGatewayImage = `mirror.example.test/openclaw/gateway@sha256:${"3".repeat(64)}`;
+  const agentImage = `registry.example.test/openclaw/agent@sha256:${"4".repeat(64)}`;
+  const savedV1Old = encodeReplacementRuntime({
+    gateway: oldGatewayImage,
+    agent: agentImage,
+    compatibility: compatHash,
+  });
+  const savedV1Qualified = encodeReplacementRuntime({
+    gateway: qualifiedGatewayImage,
+    agent: agentImage,
+    compatibility: compatHash,
+  });
+  const savedV2RepoOld = encodeReplacementRuntime({
+    gateway: oldGatewayImage,
+    agent: agentImage,
+    compatibility: compatHash,
+    scope: "repository-policy",
+  });
+  const savedV2RepoQualified = encodeReplacementRuntime({
+    gateway: qualifiedGatewayImage,
+    agent: agentImage,
+    compatibility: compatHash,
+    scope: "repository-policy",
+  });
+  const savedV3InspectedQualified = encodeReplacementRuntime({
+    gateway: qualifiedGatewayImage,
+    agent: agentImage,
+    compatibility: compatHash,
+    scope: "repository-policy",
+    workspace: { url: "wss://workspace.example.test", mode: "service" },
+  });
+  const savedV1Mirrored = encodeReplacementRuntime({
+    gateway: mirroredGatewayImage,
+    agent: agentImage,
+    compatibility: compatHash,
+  });
+  const withRuntimeInputs = (runtimeInputs: string | undefined): AgentRevision => {
+    const { runtimeInputs: _prev, ...computeBase } = dedicatedCodexRevision.compute;
+    return {
+      ...dedicatedCodexRevision,
+      compute: runtimeInputs === undefined ? computeBase : { ...computeBase, runtimeInputs },
+    };
+  };
+  // Saved runtimeInputs (v1, v2 repository-policy, custom mirror), absent inputs, and malformed
+  // snapshots all resolve safely through getChatCompletionsEndpoint without dropping restrictions.
+  for (const variant of [
+    withRuntimeInputs(undefined),
+    withRuntimeInputs(savedV1Old),
+    withRuntimeInputs(savedV2RepoOld),
+    withRuntimeInputs(savedV3InspectedQualified),
+    withRuntimeInputs(savedV1Mirrored),
+    withRuntimeInputs("planned-runtime:v99:corrupt"),
+  ]) {
+    const resolved = driver.getChatCompletionsEndpoint(variant);
+    assert.equal(resolved.status, "available");
+    assert.deepEqual(resolved.parameterPolicy, dedicatedCodex.parameterPolicy);
+  }
+  // Mixed-fleet Gateway-image selection: saved runtimeInputs win over defaultGatewayImage, absent
+  // inputs use defaultGatewayImage, and malformed/unknown snapshots never fall back to a qualified
+  // default image.
+  const qualifiedSet = new Set([qualifiedGatewayImage]);
+  assert.equal(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(undefined),
+      qualifiedGatewayImage,
+      qualifiedSet,
+    ),
+    undefined,
+  );
+  assert.deepEqual(
+    kubernetesChatParameterPolicy(withRuntimeInputs(undefined), oldGatewayImage, qualifiedSet),
+    dedicatedCodex.parameterPolicy,
+  );
+  assert.deepEqual(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(savedV1Old),
+      qualifiedGatewayImage,
+      qualifiedSet,
+    ),
+    dedicatedCodex.parameterPolicy,
+  );
+  assert.deepEqual(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(savedV2RepoOld),
+      qualifiedGatewayImage,
+      qualifiedSet,
+    ),
+    dedicatedCodex.parameterPolicy,
+  );
+  assert.equal(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(savedV1Qualified),
+      oldGatewayImage,
+      qualifiedSet,
+    ),
+    undefined,
+  );
+  assert.equal(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(savedV2RepoQualified),
+      oldGatewayImage,
+      qualifiedSet,
+    ),
+    undefined,
+  );
+  assert.equal(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(savedV3InspectedQualified),
+      oldGatewayImage,
+      qualifiedSet,
+    ),
+    undefined,
+  );
+  assert.deepEqual(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs(savedV1Mirrored),
+      qualifiedGatewayImage,
+      qualifiedSet,
+    ),
+    dedicatedCodex.parameterPolicy,
+  );
+  assert.deepEqual(
+    kubernetesChatParameterPolicy(
+      withRuntimeInputs("planned-runtime:v99:corrupt"),
+      qualifiedGatewayImage,
+      qualifiedSet,
+    ),
+    dedicatedCodex.parameterPolicy,
+  );
+  const dedicatedOpenClaw = driver.getChatCompletionsEndpoint({
+    ...revision,
+    harness: { ...revision.harness, id: "openclaw", mode: "dedicated" },
+  });
+  assert.equal(dedicatedOpenClaw.status, "available");
+  assert.equal(dedicatedOpenClaw.parameterPolicy, undefined);
   const replacement = driver.getChatCompletionsEndpoint({
     ...revision,
     id: "replacement-revision",

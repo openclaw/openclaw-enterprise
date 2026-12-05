@@ -1,18 +1,25 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import type {
+  AgentChatCompletionsParameterPolicy,
+  AgentRevision,
+} from "../../packages/contracts/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { listen } from "../helpers/listen.ts";
 import { waitUntil, within } from "../helpers/wait-for.ts";
 
-// Real Fastify, authentication and native IAM admission. No runtime completion is simulated.
+// Real Fastify, authentication, native IAM admission, and Kubernetes Compute endpoint resolution.
+// The first four tests exercise admission and capability checks without an upstream target; the
+// remaining tests bind an owned loopback listener (redirecting only the Gateway transport URL from
+// the real Kubernetes endpoint resolver) without simulating a real OpenClaw/Codex runtime.
 test("HTTP chat authenticates and authorizes the exact Agent before reporting unavailable revisions", async (t) => {
   const f = await createConsoleAppFixture(t);
   await f.bootstrap();
@@ -332,4 +339,420 @@ test("HTTP chat streaming distinguishes SSE error frames from truncated streams"
       ["openclaw.agents.chat.interrupted", "failure", revision.id],
     ],
   );
+});
+
+test("HTTP chat refuses unsupported completion parameters on Dedicated Codex before upstream traffic while preserving Embedded passthrough", async (t) => {
+  const arrivals: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      arrivals.push({
+        url: req.url ?? "",
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl_fixture",
+          choices: [{ message: { role: "assistant", content: "OCE_OK" } }],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve()));
+  const upstreamPort = (upstream.address() as AddressInfo).port;
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        upstream.closeAllConnections();
+        upstream.close(() => resolve());
+      }),
+  );
+
+  let badUrlOverride = false;
+  let customPolicyOverride: { readonly value: unknown } | undefined;
+  let gatewayKeyCalls = 0;
+  const f = await createConsoleAppFixture(t, {
+    nativeAdminGatewayApiKey: async () => {
+      gatewayKeyCalls += 1;
+      return "test-gateway-key";
+    },
+  });
+  await f.bootstrap();
+  const compute = f.controller.selectedDriver("compute");
+  assert.ok(compute instanceof KubernetesComputeDriver);
+  const select = compute.getChatCompletionsEndpoint.bind(compute);
+  // Keep the real Kubernetes Compute endpoint and parameterPolicy derivation; redirect only the
+  // Gateway transport URL (and apply synthetic policy overrides exclusively in section 5).
+  t.mock.method(compute, "getChatCompletionsEndpoint", (active: AgentRevision) => {
+    const selected = select(active);
+    if (selected.status !== "available") {
+      return selected;
+    }
+    if (badUrlOverride) {
+      return { ...selected, url: "ftp://127.0.0.1:9/v1/chat/completions" };
+    }
+    const url = new URL(selected.url);
+    url.protocol = "http:";
+    url.host = `127.0.0.1:${upstreamPort}`;
+    if (customPolicyOverride !== undefined) {
+      return {
+        ...selected,
+        url: url.href,
+        parameterPolicy: customPolicyOverride.value as AgentChatCompletionsParameterPolicy,
+      };
+    }
+    return { ...selected, url: url.href };
+  });
+  const namespace = await f.createNamespace("HTTP chat Codex parameters", { ready: true });
+
+  const codexAgent = await f.createAgent(
+    namespace.id,
+    "Dedicated Codex Agent",
+    createHarnessConfiguration("codex", "gpt-5.1"),
+    { executionMode: "dedicated" },
+  );
+  await f.seedActiveAgentRevision(namespace.id, codexAgent.id);
+
+  const embeddedAgent = await f.createAgent(
+    namespace.id,
+    "Embedded OpenClaw Agent",
+    createHarnessConfiguration("openclaw", "gpt-5.1"),
+    { executionMode: "embedded" },
+  );
+  await f.seedActiveAgentRevision(namespace.id, embeddedAgent.id);
+
+  const undeployedCodexAgent = await f.createAgent(
+    namespace.id,
+    "Undeployed Codex Agent",
+    createHarnessConfiguration("codex", "gpt-5.1"),
+    { executionMode: "dedicated" },
+  );
+
+  const codexPath = `/agents/${codexAgent.id}/chat`;
+  const embeddedPath = `/agents/${embeddedAgent.id}/chat`;
+  const baseBody = { messages: [{ role: "user", content: "Reply OCE_OK" }] };
+
+  // 1. Authorization & availability ordering precede Dedicated Codex parameter refusal.
+  assert.equal(
+    (await f.request("POST", codexPath, { session: null, body: { ...baseBody, max_tokens: 64 } }))
+      .status,
+    401,
+  );
+  const reader = await f.createNamespaceMember("codex-reader", namespace.id, [["read", "agent"]]);
+  assert.equal(
+    (
+      await f.request("POST", codexPath, {
+        session: await f.signIn(reader.credentials),
+        body: { ...baseBody, max_tokens: 64 },
+      })
+    ).status,
+    403,
+  );
+  const hidden = await f.createNamespaceMember("codex-hidden", namespace.id, [
+    ["read", "namespace"],
+  ]);
+  assert.equal(
+    (
+      await f.request("POST", codexPath, {
+        session: await f.signIn(hidden.credentials),
+        body: { ...baseBody, max_tokens: 64 },
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await f.request("POST", `/agents/${undeployedCodexAgent.id}/chat`, {
+        body: { ...baseBody, max_tokens: 64 },
+      })
+    ).status,
+    503,
+  );
+  badUrlOverride = true;
+  assert.equal(
+    (await f.request("POST", codexPath, { body: { ...baseBody, max_tokens: 64 } })).status,
+    503,
+  );
+  badUrlOverride = false;
+  assert.equal(arrivals.length, 0);
+
+  // 2. Every one of the nine pinned stream-override parameters is refused on Dedicated Codex
+  //    (including non-truthy 0, false, "", malformed objects, and stream: true) without audit
+  //    admission or upstream requests, and never echoes submitted values.
+  const adminSession = await f.signIn();
+  const chatRaw = async (path: string, body: Record<string, unknown>) => {
+    const result = await f.rawRequest("POST", path, {
+      headers: {
+        cookie: adminSession.cookie,
+        origin: adminSession.origin,
+      },
+      body,
+    });
+    return {
+      status: result.response.status,
+      headers: result.response.headers,
+      body: JSON.parse(result.text) as Record<string, unknown>,
+    };
+  };
+  const sentinel = "SECRET_STOP_SENTINEL_VALUE";
+  const singleCases: ReadonlyArray<readonly [string, unknown]> = [
+    ["max_tokens", 64],
+    ["max_tokens", 0],
+    ["max_completion_tokens", 32],
+    ["temperature", 0.2],
+    ["temperature", 0],
+    ["top_p", 0.9],
+    ["response_format", { type: "json_object" }],
+    ["response_format", false],
+    ["frequency_penalty", 0.1],
+    ["presence_penalty", 0.1],
+    ["seed", 0],
+    ["stop", sentinel],
+    ["stop", [sentinel]],
+    ["stop", ""],
+    ["stop", {}],
+  ];
+  const auditBefore = f.auditSink.events.length;
+  for (const [param, value] of singleCases) {
+    for (const stream of [false, true]) {
+      const response = await chatRaw(codexPath, { ...baseBody, stream, [param]: value });
+      assert.equal(response.status, 400, `${param}=${JSON.stringify(value)} stream=${stream}`);
+      const error = response.body.error as {
+        code: string;
+        message: string;
+        details?: unknown;
+      };
+      assert.equal(error.code, "INVALID_REQUEST");
+      assert.match(error.message, new RegExp(`\\b${param}\\b`, "u"));
+      assert.ok(!JSON.stringify(response.body).includes(sentinel));
+      assert.deepEqual(error.details, [
+        {
+          path: `/${param}`,
+          code: "INVALID_VALUE",
+          message: `Parameter "${param}" is not supported by this Agent's chat endpoint.`,
+        },
+      ]);
+    }
+  }
+  // Independent aliases & deterministic multi-field order.
+  const multi = await chatRaw(codexPath, {
+    ...baseBody,
+    stop: ["END"],
+    max_completion_tokens: null,
+    max_tokens: 64,
+    temperature: 0.2,
+  });
+  assert.equal(multi.status, 400);
+  const multiError = multi.body.error as { code: string; details?: unknown };
+  assert.equal(multiError.code, "INVALID_REQUEST");
+  assert.deepEqual(multiError.details, [
+    {
+      path: "/max_tokens",
+      code: "INVALID_VALUE",
+      message: 'Parameter "max_tokens" is not supported by this Agent\'s chat endpoint.',
+    },
+    {
+      path: "/temperature",
+      code: "INVALID_VALUE",
+      message: 'Parameter "temperature" is not supported by this Agent\'s chat endpoint.',
+    },
+    {
+      path: "/stop",
+      code: "INVALID_VALUE",
+      message: 'Parameter "stop" is not supported by this Agent\'s chat endpoint.',
+    },
+  ]);
+  assert.equal(arrivals.length, 0);
+  assert.equal(gatewayKeyCalls, 0);
+  const chatAuditDuringRefusals = f.auditSink.events
+    .slice(auditBefore)
+    .filter((event) => event.action.startsWith("openclaw.agents.chat."));
+  assert.deepEqual(chatAuditDuringRefusals, []);
+
+  // 3. Omission, explicit null for all nine fields, stop: [], and nested field names forward cleanly.
+  const allNull = Object.fromEntries(
+    [
+      "max_tokens",
+      "max_completion_tokens",
+      "temperature",
+      "top_p",
+      "response_format",
+      "frequency_penalty",
+      "presence_penalty",
+      "seed",
+      "stop",
+    ].map((name) => [name, null]),
+  );
+  for (const allowedBody of [
+    baseBody,
+    { ...baseBody, ...allNull },
+    { ...baseBody, stop: [] },
+    {
+      messages: [{ role: "user", content: "Reply OCE_OK", max_tokens: 64, temperature: 0.2 }],
+    },
+  ]) {
+    const ok = await chatRaw(codexPath, allowedBody);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  }
+  assert.equal(arrivals.length, 4);
+  assert.equal(gatewayKeyCalls, 4);
+
+  // 4. Embedded OpenClaw continues forwarding all nine completion parameters unchanged.
+  const embeddedParams = {
+    max_tokens: 64,
+    max_completion_tokens: 32,
+    temperature: 0.2,
+    top_p: 0.9,
+    response_format: { type: "json_object" },
+    frequency_penalty: 0.1,
+    presence_penalty: 0.1,
+    seed: 7,
+    stop: ["END"],
+  };
+  const embeddedOk = await chatRaw(embeddedPath, {
+    ...baseBody,
+    ...embeddedParams,
+  });
+  assert.equal(embeddedOk.status, 200, JSON.stringify(embeddedOk.body));
+  assert.equal(arrivals.length, 5);
+  assert.equal(gatewayKeyCalls, 5);
+  for (const [key, expected] of Object.entries(embeddedParams)) {
+    assert.deepEqual(arrivals[4]?.body[key], expected, `Embedded passthrough ${key}`);
+  }
+
+  // 5. Relay enforces whatever parameterPolicy Compute supplies (Harness-agnostic), respects
+  //    explicit omitEmptyArrayParameters opt-in vs strict [] rejection, caps details at 32,
+  //    keeps error messages within the 256-char ceiling even for 64-char names, and fails closed
+  //    with 503 if a Driver returns a malformed policy shape or field.
+  customPolicyOverride = {
+    value: { unsupportedParameters: ["custom_flag", "temperature", "custom_flag"] },
+  };
+  const customRefused = await chatRaw(embeddedPath, {
+    ...baseBody,
+    temperature: 0.2,
+    custom_flag: true,
+  });
+  assert.equal(customRefused.status, 400);
+  const customError = customRefused.body.error as { code: string; details?: unknown };
+  assert.equal(customError.code, "INVALID_REQUEST");
+  assert.deepEqual(customError.details, [
+    {
+      path: "/custom_flag",
+      code: "INVALID_VALUE",
+      message: 'Parameter "custom_flag" is not supported by this Agent\'s chat endpoint.',
+    },
+    {
+      path: "/temperature",
+      code: "INVALID_VALUE",
+      message: 'Parameter "temperature" is not supported by this Agent\'s chat endpoint.',
+    },
+  ]);
+  assert.equal(arrivals.length, 5);
+  assert.equal(gatewayKeyCalls, 5);
+
+  // Without omitEmptyArrayParameters, stop: [] is rejected; with it, stop: [] passes through.
+  customPolicyOverride = { value: { unsupportedParameters: ["stop"] } };
+  const strictStopEmpty = await chatRaw(embeddedPath, { ...baseBody, stop: [] });
+  assert.equal(strictStopEmpty.status, 400);
+  const strictStopErr = strictStopEmpty.body.error as { code: string; details?: unknown };
+  assert.equal(strictStopErr.code, "INVALID_REQUEST");
+  assert.deepEqual(strictStopErr.details, [
+    {
+      path: "/stop",
+      code: "INVALID_VALUE",
+      message: 'Parameter "stop" is not supported by this Agent\'s chat endpoint.',
+    },
+  ]);
+  assert.equal(arrivals.length, 5);
+
+  customPolicyOverride = {
+    value: { unsupportedParameters: ["stop"], omitEmptyArrayParameters: ["stop"] },
+  };
+  const optInStopEmpty = await chatRaw(embeddedPath, { ...baseBody, stop: [] });
+  assert.equal(optInStopEmpty.status, 200, JSON.stringify(optInStopEmpty.body));
+  assert.equal(arrivals.length, 6);
+  assert.equal(gatewayKeyCalls, 6);
+
+  // More than 32 offending parameters are deduplicated in declared order and capped at 32 details.
+  const manyParams = Array.from({ length: 40 }, (_, i) => `param_${i}`);
+  customPolicyOverride = {
+    value: { unsupportedParameters: [...manyParams, "param_0", "param_1"] },
+  };
+  const manyBody = Object.fromEntries(manyParams.map((p) => [p, 1]));
+  const cappedResp = await chatRaw(embeddedPath, { ...baseBody, ...manyBody });
+  assert.equal(cappedResp.status, 400);
+  const cappedErr = cappedResp.body.error as {
+    code: string;
+    message: string;
+    details?: Array<{ path: string; code: string; message?: string }>;
+  };
+  assert.equal(cappedErr.code, "INVALID_REQUEST");
+  assert.equal(cappedErr.details?.length, 32);
+  assert.equal(cappedErr.details?.[0]?.path, "/param_0");
+  assert.equal(cappedErr.details?.[31]?.path, "/param_31");
+  assert.ok(cappedErr.message.length <= 256);
+  assert.match(cappedErr.message, /\(and \d+ more\)\. Omit them or send null\.$/u);
+  assert.ok(!cappedErr.message.endsWith("…"));
+
+  // Maximum-length (64-char) parameter names also stay within the 256-char message budget cleanly.
+  const longParams = Array.from({ length: 10 }, (_, i) => `p${i}_${"x".repeat(61)}`);
+  customPolicyOverride = { value: { unsupportedParameters: longParams } };
+  const longBody = Object.fromEntries(longParams.map((p) => [p, 1]));
+  const longResp = await chatRaw(embeddedPath, { ...baseBody, ...longBody });
+  assert.equal(longResp.status, 400);
+  const longErr = longResp.body.error as {
+    code: string;
+    message: string;
+    details?: Array<{ path: string; code: string; message?: string }>;
+  };
+  assert.equal(longErr.code, "INVALID_REQUEST");
+  assert.equal(longErr.details?.length, 10);
+  assert.ok(longErr.message.length <= 256);
+  assert.match(longErr.message, /\(and \d+ more\)\. Omit them or send null\.$/u);
+  assert.ok(!longErr.message.endsWith("…"));
+  assert.equal(arrivals.length, 6);
+
+  // Malformed policy objects (null, primitives, arrays, unknown keys) or malformed fields fail
+  // closed with 503 DEPENDENCY_UNAVAILABLE before Gateway key reads, chat audit, or forwarding.
+  const malformedAuditBefore = f.auditSink.events.length;
+  for (const invalidPolicy of [
+    null,
+    false,
+    42,
+    "stop",
+    [],
+    ["stop"],
+    new Date(),
+    Object.create({ unsupportedParameters: ["stop"] }),
+    { unsupported_parameters: ["seed"] },
+    { unsupportedParameters: "stop" },
+    { unsupportedParameters: ["stop"], omitEmptyArrayParameters: "stop" },
+    { unsupportedParameters: [123] },
+    { unsupportedParameters: ["stop"], omitEmptyArrayParameters: [123] },
+    { unsupportedParameters: [], omitEmptyArrayParameters: ["stop"] },
+    { unsupportedParameters: ["../bad"] },
+    { unsupportedParameters: ["stop"], omitEmptyArrayParameters: ["not_declared"] },
+    { unsupportedParameters: ["stop"], omitEmptyArrayParameters: ["../bad"] },
+  ] as unknown[]) {
+    customPolicyOverride = { value: invalidPolicy };
+    const malformedPolicy = await chatRaw(embeddedPath, baseBody);
+    assert.equal(
+      malformedPolicy.status,
+      503,
+      `expected 503 for policy=${JSON.stringify(invalidPolicy)}`,
+    );
+    const malformedErr = malformedPolicy.body.error as { code: string };
+    assert.equal(malformedErr.code, "DEPENDENCY_UNAVAILABLE");
+  }
+  assert.equal(arrivals.length, 6);
+  assert.equal(gatewayKeyCalls, 6);
+  assert.deepEqual(
+    f.auditSink.events
+      .slice(malformedAuditBefore)
+      .filter((event) => event.action.startsWith("openclaw.agents.chat.")),
+    [],
+  );
+  customPolicyOverride = undefined;
 });
