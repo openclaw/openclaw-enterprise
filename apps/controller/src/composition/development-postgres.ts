@@ -6,7 +6,6 @@ import {
 } from "./installation-config.ts";
 import {
   installTokenServiceDriver,
-  oauthIssuerForTokenService,
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
@@ -31,6 +30,7 @@ import {
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
 } from "../auth/index.ts";
+import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { createDockerDevelopmentComputeDriverFromEnv } from "../drivers/compute/docker/index.ts";
 import { createFilesystemDevelopmentConfigurationDriverFromEnv } from "../drivers/configuration/filesystem/index.ts";
 import { createFastifyApp } from "../index.ts";
@@ -194,7 +194,7 @@ export async function composePostgresDevelopment(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerForTokenService(drivers),
+        oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
         ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
