@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { closeSync, constants, openSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -45,6 +46,7 @@ import {
   ConfigurationValidationError,
   injectionRequestMatch,
   type AgentRevision,
+  type ComputeRevisionContext,
   type CredentialProxyDriver,
   type CredentialSourceReference,
   type CredentialUpdateNotification,
@@ -77,6 +79,7 @@ import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import { listen } from "../helpers/listen.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
@@ -232,6 +235,70 @@ async function controlledRetirementTransport(
       actions.push("policy-reduced");
       return { version: entry.policyVersion, policy_hash: "a".repeat(64) };
     },
+    ImportProviderProfiles: (request) => {
+      const profiles = request.profiles as Wire[];
+      const supplied = profiles[0]?.profile as Wire;
+      const id = String(supplied.id);
+      const profile: Wire = { ...supplied, resource_version: "1", scope: "workspace" };
+      const existing = copies.get(id) ?? {};
+      copies.set(id, { ...existing, profile });
+      return { imported: true };
+    },
+    CreateProvider: (request) => {
+      const supplied = request.provider as Wire;
+      const metadata = supplied.metadata as Wire;
+      const name = String(metadata.name);
+      const provider: Wire = {
+        metadata: {
+          ...metadata,
+          id: randomUUID(),
+          name,
+          workspace,
+          resource_version: "1",
+          labels: metadata.labels as Record<string, string>,
+        },
+        type: String(supplied.type),
+        profile_workspace: String(supplied.profile_workspace),
+        config: supplied.config as Record<string, string>,
+      };
+      const existing = copies.get(name) ?? {};
+      copies.set(name, { ...existing, provider });
+      return { provider };
+    },
+    AttachSandboxProvider: (request) => {
+      const entry = sandboxes.get(String(request.sandbox));
+      assert.ok(entry);
+      const sandbox = entry.sandbox;
+      const metadata = sandbox.metadata as Wire;
+      assert.equal(String(request.expected_resource_version), metadata.resource_version);
+      const providerName = String(request.provider);
+      const copy = copies.get(providerName);
+      assert.ok(copy?.provider);
+      const providerMeta = copy.provider.metadata as Wire;
+      const spec = sandbox.spec as Wire;
+      const mutationId = randomUUID();
+      (spec.providers as string[]).push(providerName);
+      spec.provider_attachment_epoch = mutationId;
+      metadata.resource_version = String(BigInt(String(metadata.resource_version)) + 1n);
+      const receipt = {
+        receipt_id: randomUUID(),
+        mutation_id: mutationId,
+        provider: providerName,
+        workspace,
+        kind: "PROVIDER_MUTATION_KIND_ATTACH",
+        desired: {
+          sandbox_id: metadata.id,
+          sandbox: metadata.name,
+          attachment_epoch: mutationId,
+          provider_id: providerMeta.id,
+          provider_resource_version: providerMeta.resource_version,
+        },
+        persisted_time: { seconds: String(Math.floor(Date.now() / 1000)), nanos: 0 },
+      };
+      receipts.set(receipt.receipt_id, receipt);
+      actions.push("provider-attached");
+      return { sandbox, attached: true, receipt };
+    },
     DetachSandboxProvider: (request) => {
       const entry = sandboxes.get(String(request.sandbox));
       assert.ok(entry);
@@ -362,13 +429,15 @@ async function controlledRetirementTransport(
     ),
   );
   const port = await bindWireServer(server);
-  const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
+  const endpoint = `127.0.0.1:${port}`;
+  const client = new GrpcOpenShellGatewayClient({ endpoint });
   t.after(() => {
     client.close();
     server.forceShutdown();
   });
   return {
     client,
+    endpoint,
     seed(sourceId: string, name = openShellProviderName(sourceId)) {
       const ownership = {
         "app.kubernetes.io/managed-by": "openclaw-enterprise",
@@ -386,7 +455,12 @@ async function controlledRetirementTransport(
         profile: { id: name, resource_version: "1", annotations: ownership },
       });
     },
-    seedSandbox(revision: Readonly<AgentRevision>, name: string, id: string) {
+    seedSandbox(
+      revision: Readonly<AgentRevision>,
+      name: string,
+      id: string,
+      initialProviders?: string[],
+    ) {
       assert.ok(revision.credentialDeployment && revision.sandboxPolicy);
       const { bindings, injectionPolicies } = revision.credentialDeployment;
       const request = injectionPolicies[0]!.allowedRequests[0]!;
@@ -415,7 +489,7 @@ async function controlledRetirementTransport(
           },
         },
         spec: {
-          providers: bindings.map(openShellCredentialProviderName),
+          providers: initialProviders ?? bindings.map(openShellCredentialProviderName),
           provider_attachment_epoch: randomUUID(),
           policy: admitted,
         },
@@ -1789,6 +1863,7 @@ test(
       maxAttempts = 1,
       workerPool = new pg.Pool({ connectionString: databaseUrl }),
       convergenceTimeoutMs?: number,
+      emit: (event: Readonly<Record<string, unknown>>) => void = () => {},
     ): Promise<T> => {
       const worker = createControllerWorker({
         pool: workerPool,
@@ -1796,7 +1871,7 @@ test(
         pollIntervalMs: 15,
         maxAttempts,
         ...(convergenceTimeoutMs !== undefined && { convergenceTimeoutMs }),
-        emit() {},
+        emit,
       });
       try {
         await worker.start();
@@ -3019,6 +3094,613 @@ test(
         },
       );
     });
+
+    await t.test(
+      "OpenShell defers activation until the Worker withdraws a prepared direct Source",
+      async (sub) => {
+        const retirementClients = Reflect.get(compute, "apiClients");
+        const { directRevision, directAgentId, directSourceId } = await (async () => {
+          assert.ok(Reflect.set(compute, "apiClients", admissionClients));
+          try {
+            const recheckModelSource = await createStaticSource("Direct recheck model Source", {
+              config: { provider_preset: "openai" },
+            });
+            const modelSourceId: string = recheckModelSource.id;
+            const directTemplate = await request(
+              "POST",
+              "/connection-templates",
+              {
+                namespaceId,
+                displayName: "Direct Files Recheck API",
+                mode: "static",
+                destinations: [
+                  { host: "api.openai.com", port: 443, path: "/v1/files/**", method: "GET" },
+                ],
+              },
+              201,
+            );
+            const directSource = await createStaticSource("Direct recheck static Source", {
+              connectionTemplateId: directTemplate.id,
+            });
+            const directAgent = await request(
+              "POST",
+              `${base}/agents`,
+              {
+                name: `Direct recheck Agent ${randomUUID()}`,
+                configurationId,
+                executionMode: "dedicated",
+                harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+                credentialSources: [
+                  { sourceId: modelSourceId },
+                  { sourceId: directSource.id, environment: "DIRECT_FILES_TOKEN" },
+                ],
+              },
+              201,
+            );
+            await setNetworkingAdditions(
+              directAgent.id,
+              [installation.sandboxNetworkPolicyCeiling[0]!],
+              1,
+              true,
+            );
+            const deployed = await request(
+              "POST",
+              `${base}/agents/${directAgent.id}/deploy`,
+              {},
+              202,
+            );
+            const revision = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, directAgent.id, deployed.id),
+            );
+            return {
+              directRevision: revision,
+              directAgentId: directAgent.id as string,
+              directSourceId: directSource.id as string,
+            };
+          } finally {
+            assert.ok(Reflect.set(compute, "apiClients", retirementClients));
+          }
+        })();
+        assert.ok(directRevision?.credentialDeployment);
+        const modelBinding = directRevision.credentialDeployment.bindings.find(
+          ({ consumer }) => consumer.kind === "model",
+        );
+        const directBinding = directRevision.credentialDeployment.bindings.find(
+          ({ consumer }) => consumer.kind === "credential_source",
+        );
+        assert.ok(modelBinding && directBinding);
+        const modelProvider = openShellCredentialProviderName(modelBinding);
+        const directProvider = openShellCredentialProviderName(directBinding);
+
+        // Seed an idle OpenShell Sandbox (no attached Providers yet) and the matching Kubernetes
+        // credential target ConfigMap, then mark the revision active so the queued reconcile pass
+        // exercises repairActiveRevision -> configureCredentialDeployment -> activateRevision.
+        const directSandboxId = "controlled-direct-recheck-sandbox";
+        const directTargetName = `credential-target-${digest(directAgentId)}-rev-${digest(directRevision.id)}`;
+        stopTransport.objects.set(
+          stopTransport.key("ConfigMap", directTargetName),
+          buildCredentialTarget(
+            directRevision,
+            directTargetName,
+            directSandboxId,
+            "controlled-direct-recheck-target",
+          ),
+        );
+        const directSandboxName = sandbox.harnessResource!({
+          namespace: placedNamespace,
+          revision: directRevision,
+        }).resourceName;
+        nativeTransport.seedSandbox(directRevision, directSandboxName, directSandboxId, []);
+        await activateRevisionDirectly(directRevision);
+
+        const directAgentPath = `${base}/agents/${directAgentId}`;
+        const directWithdrawalPath = `${directAgentPath}/credential-sources/${directSourceId}`;
+        let preparePass = 0;
+        let firstReconcile: Readonly<Record<string, unknown>> | undefined;
+
+        // Compose a dedicated OpenShell runtime for this subtest so the Proxy's
+        // sourceVersionResolver binds to this Worker's live PostgreSQL pool rather than
+        // an earlier subtest's closed Worker pool.
+        const recheckRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
+          installation,
+          computeId: controller.selectedDriver("compute").id,
+          tokenServiceId: "occ",
+          core,
+          gatewayClient: nativeTransport.client,
+        });
+        assert.ok(Reflect.set(recheckRuntime.computeDriver, "apiClients", retirementClients));
+
+        const k8sCompute = recheckRuntime.computeDriver;
+        assert.ok(k8sCompute instanceof KubernetesComputeDriver);
+        sub.mock.method(k8sCompute, "preflight", async () => ({ warnings: [] }));
+        sub.mock.method(k8sCompute, "observeRevision", async () => ({
+          state: "running" as const,
+        }));
+        const activate = sub.mock.method(k8sCompute, "activateRevision", async () => {});
+        sub.mock.method(
+          k8sCompute,
+          "prepareRevision",
+          async (candidate: Readonly<AgentRevision>, context?: ComputeRevisionContext) => {
+            assert.equal(candidate.id, directRevision.id);
+            assert.ok(context?.configureCredentialDeployment);
+            preparePass += 1;
+            const configured = await context.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId,
+                  agentId: directAgentId,
+                  revisionId: directRevision.id,
+                  sandboxId: directSandboxId,
+                },
+                configurationId: directRevision.configurationId,
+              },
+              AbortSignal.timeout(10_000),
+            );
+            if (preparePass === 1) {
+              // Pass 1 prepared both model and direct Providers on the Sandbox.
+              assert.deepEqual(
+                configured.credentialProjections.map(({ bindingRef }) => bindingRef).sort(),
+                [directBinding.bindingRef, modelBinding.bindingRef].sort(),
+              );
+              assert.deepEqual(
+                [
+                  ...((nativeTransport.sandbox(directSandboxName)!.spec as Wire)
+                    .providers as string[]),
+                ].sort(),
+                [directProvider, modelProvider].sort(),
+              );
+              const requested = await request(
+                "POST",
+                `${directWithdrawalPath}/withdraw`,
+                undefined,
+                202,
+              );
+              assert.equal(requested.state, "pending");
+              // This Agent's reconcile still owns its claim. Only the queued withdrawal
+              // can detach the Provider after the current pass gives up that claim.
+              assert.equal(requested.withdrawalInProgress, true);
+            } else {
+              // Pass 2 starts after directSource is already confirmed revoked, so preparation
+              // omits directSource from preparedSourceIds and allows maintenance of the model route.
+              assert.deepEqual(
+                configured.credentialProjections.map(({ bindingRef }) => bindingRef),
+                [modelBinding.bindingRef],
+              );
+            }
+            return {
+              namespaceId,
+              agentId: directAgentId,
+              revisionId: directRevision.id,
+              ready: true,
+            };
+          },
+        );
+
+        const reconcileKey = `agent_revision:${directRevision.id}:reconcile`;
+        await withWorker(
+          recheckRuntime,
+          async () => {
+            // Pass 1 must refuse activation because directSource was prepared in this pass.
+            const firstPass = await waitFor(
+              "reconcile refusal while direct withdrawal is pending",
+              () => firstReconcile,
+            );
+            assert.equal(firstPass.outcome, "pending");
+            assert.equal(firstPass.code, "REVISION_FINALIZATION_INCOMPLETE");
+            assert.equal(firstPass.cause, "DependencyUnavailableError");
+            assert.equal(firstPass.activations, 0, "pending withdrawal must block activation");
+
+            // After reconcile yields its claim, the withdrawal Worker reduces the Sandbox
+            // policy, detaches the direct Provider and records the confirmed withdrawal.
+            await waitUntil("confirmed withdrawal by the Worker", async () => {
+              const status = await request(
+                "GET",
+                `${directWithdrawalPath}/withdrawal`,
+                undefined,
+                200,
+              );
+              return status.state === "revoked" && !status.withdrawalInProgress;
+            });
+            assert.deepEqual(
+              (nativeTransport.sandbox(directSandboxName)!.spec as Wire).providers,
+              [modelProvider],
+              "OpenShell withdrawal must detach the direct Provider while retaining model",
+            );
+            assert.equal(
+              await nativeTransport.client.getProvider(
+                kubernetesNamespace,
+                directProvider,
+                sub.signal,
+              ),
+              undefined,
+              "detached unused direct Provider copy must be retired",
+            );
+
+            // Expedite the normal retry if it has not already started.
+            await pool.query(
+              `UPDATE occ.controller_work SET available_at=clock_timestamp()
+               WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3 AND state='queued'`,
+              [namespaceId, directAgentId, reconcileKey],
+            );
+            await waitForReconcileWork(
+              directAgentId,
+              directRevision.id,
+              "Pass 2 activation after direct Source was revoked before preparation",
+            );
+            assert.equal(preparePass, 2);
+            assert.equal(activate.mock.callCount(), 1);
+          },
+          2,
+          undefined,
+          undefined,
+          (event) => {
+            if (event.event === "worker.completed" && event.workId === reconcileKey) {
+              firstReconcile ??= { ...event, activations: activate.mock.callCount() };
+            }
+          },
+        );
+      },
+    );
+
+    for (const [timing, title] of [
+      [
+        "before-resolution",
+        "OpenShell preserves Source operate IAM refusal during static Provider resolution and persists authorization_denial",
+      ],
+      [
+        "during-auth",
+        "OpenShell rechecks Source operate before activation after revocation during Provider authentication",
+      ],
+      [
+        "unchanged",
+        "OpenShell activates with unchanged Source operate after Provider authentication",
+      ],
+    ] as const) {
+      await t.test(title, async (sub) => {
+        const retirementClients = Reflect.get(compute, "apiClients");
+        const { iamRevision, iamAgentId, directSourceId } = await (async () => {
+          assert.ok(Reflect.set(compute, "apiClients", admissionClients));
+          try {
+            const iamModelSource = await createStaticSource(`OpenShell IAM model ${timing}`, {
+              config: { provider_preset: "openai" },
+            });
+            const modelSourceId: string = iamModelSource.id;
+            const iamDirectTemplate = await request(
+              "POST",
+              "/connection-templates",
+              {
+                namespaceId,
+                displayName: `OpenShell IAM Direct API ${timing}`,
+                mode: "static",
+                destinations: [
+                  { host: "api.openai.com", port: 443, path: "/v1/files/**", method: "GET" },
+                ],
+              },
+              201,
+            );
+            const iamDirectSource = await createStaticSource(`OpenShell IAM direct ${timing}`, {
+              connectionTemplateId: iamDirectTemplate.id,
+            });
+            const iamAgent = await request(
+              "POST",
+              `${base}/agents`,
+              {
+                name: `OpenShell IAM refusal Agent ${randomUUID()}`,
+                configurationId,
+                executionMode: "dedicated",
+                harnessAuth: { method: "credential_source", sourceId: modelSourceId },
+                credentialSources: [
+                  { sourceId: modelSourceId },
+                  { sourceId: iamDirectSource.id, environment: "DIRECT_IAM_FILES_TOKEN" },
+                ],
+              },
+              201,
+            );
+            await setNetworkingAdditions(
+              iamAgent.id,
+              [installation.sandboxNetworkPolicyCeiling[0]!],
+              1,
+              true,
+            );
+            const deployed = await request("POST", `${base}/agents/${iamAgent.id}/deploy`, {}, 202);
+            const revision = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, iamAgent.id, deployed.id),
+            );
+            return {
+              iamRevision: revision,
+              iamAgentId: iamAgent.id as string,
+              directSourceId: iamDirectSource.id as string,
+            };
+          } finally {
+            assert.ok(Reflect.set(compute, "apiClients", retirementClients));
+          }
+        })();
+        assert.ok(iamRevision?.credentialDeployment);
+        const directBinding = iamRevision.credentialDeployment.bindings.find(
+          ({ consumer }) => consumer.kind === "credential_source",
+        );
+        assert.ok(directBinding);
+        const directProvider = openShellCredentialProviderName(directBinding);
+
+        const initialBindings = await state.read((view) =>
+          view.iamPolicy.listAccessBindings(namespaceId),
+        );
+        const directOperateBinding = initialBindings.find(
+          (binding) =>
+            binding.subjectKind === "identity" &&
+            binding.subjectId === iamRevision.servicePrincipalId &&
+            binding.resourceKind === "credential_source" &&
+            binding.resourceId === directSourceId,
+        );
+        assert.ok(
+          directOperateBinding,
+          "expected Native IAM operate binding for the Agent ServicePrincipal on directSource",
+        );
+
+        const iamSandboxId = `controlled-openshell-iam-${timing}`;
+        const iamTargetName = `credential-target-${digest(iamAgentId)}-rev-${digest(iamRevision.id)}`;
+        stopTransport.objects.set(
+          stopTransport.key("ConfigMap", iamTargetName),
+          buildCredentialTarget(iamRevision, iamTargetName, iamSandboxId),
+        );
+        const iamSandboxName = sandbox.harnessResource!({
+          namespace: placedNamespace,
+          revision: iamRevision,
+        }).resourceName;
+        nativeTransport.seedSandbox(iamRevision, iamSandboxName, iamSandboxId, []);
+        await activateRevisionDirectly(iamRevision);
+
+        const iamRuntime = await loadSelectedOpenShellAgentInstallation(sub, {
+          installation,
+          computeId: controller.selectedDriver("compute").id,
+          tokenServiceId: "occ",
+          core,
+          gatewayClient: nativeTransport.client,
+        });
+        assert.ok(Reflect.set(iamRuntime.computeDriver, "apiClients", retirementClients));
+
+        const k8sCompute = iamRuntime.computeDriver;
+        assert.ok(k8sCompute instanceof KubernetesComputeDriver);
+        sub.mock.method(k8sCompute, "preflight", async () => ({ warnings: [] }));
+        sub.mock.method(k8sCompute, "observeRevision", async () => ({
+          state: "running" as const,
+        }));
+        const activate = sub.mock.method(k8sCompute, "activateRevision", async () => {});
+
+        const resolvedSources: string[] = [];
+        const baseResolveCredential = OCCTokenServiceDriver.prototype.resolveCredential;
+        sub.mock.method(
+          OCCTokenServiceDriver.prototype,
+          "resolveCredential",
+          async function (
+            this: OCCTokenServiceDriver,
+            input: Parameters<typeof baseResolveCredential>[0],
+            signal: AbortSignal,
+          ) {
+            resolvedSources.push(input.sourceRef.id);
+            return baseResolveCredential.call(this, input, signal);
+          },
+        );
+
+        let revokedOperate = false;
+        const revoke = async () => {
+          await request(
+            "DELETE",
+            `${base}/iam/access-bindings/${directOperateBinding.id}`,
+            undefined,
+            204,
+          );
+          revokedOperate = true;
+        };
+        let releaseBearer: (() => Promise<void>) | undefined;
+        if (timing === "before-resolution") {
+          // Remove the grant after profile import and immediately before resolveCredential.
+          const importProfile = nativeTransport.client.importProviderProfile.bind(
+            nativeTransport.client,
+          );
+          sub.mock.method(
+            nativeTransport.client,
+            "importProviderProfile",
+            async (...args: Parameters<typeof importProfile>) => {
+              const imported = await importProfile(...args);
+              if (!revokedOperate && args[1].id === directProvider) {
+                await revoke();
+              }
+              return imported;
+            },
+          );
+        } else {
+          // Only this Provider uses the bearer file. All calls still use the production client
+          // and the same gRPC peer. The Worker has handed off preparation before this read.
+          const path = join(await temporaryDirectory(sub, "openshell-iam-"), "bearer");
+          execFileSync("mkfifo", ["-m", "600", path]);
+          const gated = new GrpcOpenShellGatewayClient({
+            endpoint: nativeTransport.endpoint,
+            auth: { mode: "bearerTokenFile", path },
+          });
+          sub.after(() => gated.close());
+          const create = nativeTransport.client.createProvider.bind(nativeTransport.client);
+          let pauseNext = true;
+          sub.mock.method(
+            nativeTransport.client,
+            "createProvider",
+            (...args: Parameters<typeof create>) => {
+              if (!pauseNext || args[0].name !== directProvider) {
+                return create(...args);
+              }
+              pauseNext = false;
+              return gated.createProvider(...args);
+            },
+          );
+          releaseBearer = async () => {
+            let writer: number | undefined;
+            try {
+              // The nonblocking open proves a reader is present. Keep the writer off the
+              // thread pool, whose only available thread may be waiting in the SDK read.
+              writer = await waitFor("OpenShell Provider bearer read", () => {
+                try {
+                  return openSync(path, constants.O_WRONLY | constants.O_NONBLOCK);
+                } catch (error) {
+                  if (error instanceof Error && "code" in error && error.code === "ENXIO") {
+                    return undefined;
+                  }
+                  throw error;
+                }
+              });
+              assert.equal(
+                await nativeTransport.client.getProvider(
+                  kubernetesNamespace,
+                  directProvider,
+                  sub.signal,
+                ),
+                undefined,
+              );
+              if (timing === "during-auth") {
+                await revoke();
+              }
+              writeFileSync(writer, "fixture-bearer");
+            } finally {
+              if (writer !== undefined) {
+                closeSync(writer);
+              } else {
+                // A reader can start just after the last failed probe. Unblock it and leave
+                // an empty file for later reads so Worker shutdown can finish without a token.
+                const rescue = openSync(path, constants.O_RDWR | constants.O_NONBLOCK);
+                try {
+                  writeFileSync(`${path}.stub`, "", { mode: 0o600, flag: "wx" });
+                  renameSync(`${path}.stub`, path);
+                } finally {
+                  closeSync(rescue);
+                }
+              }
+            }
+          };
+        }
+
+        sub.mock.method(
+          k8sCompute,
+          "prepareRevision",
+          async (candidate: Readonly<AgentRevision>, context?: ComputeRevisionContext) => {
+            assert.equal(candidate.id, iamRevision.id);
+            assert.ok(context?.configureCredentialDeployment);
+            await context.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId,
+                  agentId: iamAgentId,
+                  revisionId: iamRevision.id,
+                  sandboxId: iamSandboxId,
+                },
+                configurationId: iamRevision.configurationId,
+              },
+              AbortSignal.timeout(10_000),
+            );
+            return {
+              namespaceId,
+              agentId: iamAgentId,
+              revisionId: iamRevision.id,
+              ready: true,
+            };
+          },
+        );
+
+        const reconcileKey = `agent_revision:${iamRevision.id}:reconcile`;
+        const passCompleted: Readonly<Record<string, unknown>>[] = [];
+        await withWorker(
+          iamRuntime,
+          async () => {
+            await releaseBearer?.();
+            if (timing === "unchanged") {
+              await waitForReconcileWork(
+                iamAgentId,
+                iamRevision.id,
+                "OpenShell activation with the original grant",
+              );
+              assert.equal(activate.mock.callCount(), 1);
+              assert.ok(
+                (
+                  (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
+                ).includes(directProvider),
+              );
+              return;
+            }
+            const settled = await waitFor(
+              "OpenShell static Provider resolution IAM denial",
+              async () => {
+                const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
+                  "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
+                  [namespaceId, iamAgentId, reconcileKey],
+                );
+                return rows[0]?.state === "failed_permanent" ? rows[0] : undefined;
+              },
+            );
+            assert.ok(revokedOperate);
+            assert.equal(settled.state, "failed_permanent");
+            assert.equal(
+              settled.reason_code,
+              "AUTHORIZATION_DENIED",
+              "Source operate refusal must retain its IAM classification",
+            );
+            const completed = await waitFor("OpenShell Source operate denial completion", () =>
+              passCompleted.find(
+                (event) => event.event === "worker.completed" && event.workId === reconcileKey,
+              ),
+            );
+            assert.equal(completed.outcome, "permanent");
+            assert.equal(completed.code, "AUTHORIZATION_DENIED");
+            assert.equal(
+              resolvedSources.includes(directSourceId),
+              timing === "during-auth",
+              "only the late revocation happens after direct Source resolution",
+            );
+            // A handoff already in progress may have reached the peer. Only the earlier
+            // refusal, before reading the Source, proves that no copy could have been made.
+            if (timing === "before-resolution") {
+              assert.equal(
+                await nativeTransport.client.getProvider(
+                  kubernetesNamespace,
+                  directProvider,
+                  sub.signal,
+                ),
+                undefined,
+                "refused direct Provider must not be created on OpenShell Gateway",
+              );
+              assert.equal(
+                (
+                  (nativeTransport.sandbox(iamSandboxName)!.spec as Wire).providers as string[]
+                ).includes(directProvider),
+                false,
+                "refused direct Provider must not be attached to the Sandbox",
+              );
+            }
+            assert.equal(activate.mock.callCount(), 0);
+
+            const auditEvents = await state.transact((unit) => unit.audit.list());
+            const denial = auditEvents.find(
+              (event) =>
+                event.kind === "authorization_denial" &&
+                event.namespaceId === namespaceId &&
+                event.details?.revisionId === iamRevision.id &&
+                event.authorization?.principalId === iamRevision.servicePrincipalId &&
+                event.authorization?.action === "operate" &&
+                event.authorization?.resource.kind === "credential_source" &&
+                event.authorization?.resource.namespaceId === namespaceId &&
+                event.authorization?.resource.id === directSourceId,
+            );
+            assert.ok(
+              denial,
+              `expected persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+            );
+          },
+          2,
+          undefined,
+          undefined,
+          (event) => {
+            passCompleted.push(event);
+          },
+        );
+      });
+    }
 
     type StockBoxGrant = {
       profile: "openai-responses";

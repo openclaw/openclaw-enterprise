@@ -4,6 +4,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import type { TestContext } from "node:test";
 
 import {
@@ -16,8 +17,10 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
+import { recordingApiServer, writeKubeconfig } from "../conformance/kubernetes-client-fixture.ts";
 import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
@@ -257,6 +260,7 @@ export async function attachStagedBoxKubernetesHarness(
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  let materialCreates = 0;
   let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
@@ -273,6 +277,9 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(stored);
     },
     async create(ref: KubernetesObject) {
+      if (ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`) {
+        materialCreates++;
+      }
       if (ref.kind === "ConfigMap" && ref.metadata?.name === `${harnessName}-release`) {
         releaseCreates++;
       }
@@ -619,8 +626,68 @@ export async function attachStagedBoxKubernetesHarness(
         },
       };
     },
+    // Use the real SDK for the material write. Store the exact request at the HTTPS
+    // peer and drop its reply, so only the Driver's readback can confirm the write.
+    async loseMaterialReply(afterAuthentication: () => Promise<void>) {
+      const directory = await temporaryDirectory(t, "box-material-");
+      const posts: string[] = [];
+      const create = objects.create.bind(objects);
+      const api = await recordingApiServer(t, directory, (request, response) => {
+        if (request.method === "POST") {
+          assert.equal(request.headers.authorization, "Bearer fixture-token");
+          posts.push(request.url!);
+          void json(request)
+            .then((body) => create(body as KubernetesObject))
+            .then(
+              () => response.destroy(),
+              (error: Error) => response.destroy(error),
+            );
+          return;
+        }
+        response.setHeader("content-type", "application/json");
+        response.end(
+          JSON.stringify({
+            kind: "APIResourceList",
+            apiVersion: "v1",
+            groupVersion: "v1",
+            resources: [
+              {
+                name: "secrets",
+                singularName: "",
+                namespaced: true,
+                kind: "Secret",
+                verbs: ["create"],
+              },
+            ],
+          }),
+        );
+      });
+      const { sdk, clientConfiguration, kubeConfig } = await createKubernetesClientConfiguration(
+        await writeKubeconfig(directory, api, "fixture-token"),
+        (message) => new Error(message),
+      );
+      const authenticate = kubeConfig.applySecurityAuthentication.bind(kubeConfig);
+      t.mock.method(
+        kubeConfig,
+        "applySecurityAuthentication",
+        async (...args: Parameters<typeof authenticate>) => {
+          await authenticate(...args);
+          if (args[0].getHttpMethod().toString() === "POST") {
+            await afterAuthentication();
+          }
+        },
+      );
+      const client = new sdk.KubernetesObjectApi(clientConfiguration);
+      t.mock.method(objects, "create", (ref: KubernetesObject) =>
+        ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`
+          ? client.create(ref)
+          : create(ref),
+      );
+      return posts;
+    },
     retainedObjects: transport.objects,
     hasPod: () => pods.some((pod) => pod.metadata?.uid === podUid),
+    materialCreates: () => materialCreates,
     releaseCreates: () => releaseCreates,
     firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
