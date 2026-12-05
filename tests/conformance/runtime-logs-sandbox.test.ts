@@ -57,6 +57,7 @@ import { denialsDuring } from "../helpers/console-app.mjs";
 import { cpuTimeMs, cpuTimeMsAsync } from "../helpers/cpu-time.ts";
 import { callerDenied } from "../helpers/refusal-text.mjs";
 import {
+  createProviderSandboxDriver,
   createRuntimeLogComputeDriver,
   createRuntimeLogFixture,
   operateGrants,
@@ -909,6 +910,8 @@ async function harnessFixture(label: string, checks: RuntimeDiagnosticCheck[]) {
   const gateway = logOnlyGatewayClient();
   const computeDriver: ComputeDriver = createRuntimeLogComputeDriver({
     sandboxNamespaceName: kubernetesNamespaceName,
+    // Legacy OpenShell retains the Agent source even when its Pod is absent.
+    state: { harnessPod: { created: false } },
   });
   computeDriver.diagnoseAgentDeployment = async (binding) => ({
     revisionId: binding.revision.id,
@@ -925,6 +928,42 @@ async function harnessFixture(label: string, checks: RuntimeDiagnosticCheck[]) {
   const diagnosticsPath = target.runtimePath.replace(/\/runtime$/, "/diagnostics");
   return { gateway, sandboxDriver, fixture, target, diagnosticsPath };
 }
+
+test("a Dedicated runtime without an Agent container cannot lose its Harness observation silently", async () => {
+  const sandboxDriver = {
+    ...createProviderSandboxDriver().driver,
+    workspaceStorage: "provider" as const,
+  };
+  const fixture = await createRuntimeLogFixture({
+    computeDriver: createRuntimeLogComputeDriver({ sandboxNamespaceName: kubernetesNamespaceName }),
+    sandboxDriver,
+  });
+  const target = checkedTarget(await fixture.deployAgent("harness-unavailable"));
+  await fixture.activate(target);
+  const read = async () => {
+    const response = await fixture.request("GET", target.runtimePath);
+    assert.equal(response.status, 200, response.text);
+    return runtimeData(response);
+  };
+  const running = await read();
+  assert.deepEqual(
+    running.sources.map(({ id }) => id),
+    ["gateway", "sandbox"],
+  );
+  assert.deepEqual(running.harness, { state: "running" });
+  // Change the selection before the outstanding observation returns to OCC.
+  const replacement = createProviderSandboxDriver({ id: "replacement-sandbox" }).driver;
+  fixture.controller.registerDriver(replacement);
+  const observe = sandboxDriver.observeHarness.bind(sandboxDriver);
+  sandboxDriver.observeHarness = async () => {
+    const result = await observe();
+    fixture.controller.selectDriver("sandbox", replacement.id);
+    return result;
+  };
+  const unavailable = { state: "unknown", code: "UNAVAILABLE" };
+  assert.deepEqual((await read()).harness, unavailable);
+  assert.deepEqual((await read()).harness, unavailable);
+});
 
 test("a lost OpenShell Harness Sandbox is reported by the runtime description and diagnostics", async () => {
   const computeChecks: RuntimeDiagnosticCheck[] = [

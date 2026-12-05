@@ -9,7 +9,7 @@ import { protectedText } from "./qa-secrets.ts";
 import { validateExplicitK3dLoopbackContext } from "./kubernetes-real.ts";
 import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
 
-async function prepareInstallation(context, input, selection) {
+async function prepareInstallation(context, input, selection, workspaceMode) {
   // Validate file-supplied path segments before reading credentials or contacting the cluster.
   assert.ok(
     typeof input.namespaceId === "string" &&
@@ -118,6 +118,17 @@ async function prepareInstallation(context, input, selection) {
     assert.ok(!["failed", "cancelled"].includes(status.status), `Deployment ${status.status}`);
     return status.status === "succeeded";
   });
+  // The same Dedicated deployment has different Compute-owned sources in the two modes.
+  const runtime = await api("GET", `${base}/agents/${agent.id}/deployments/${revision.id}/runtime`);
+  assert.equal(runtime.revisionId, revision.id);
+  assert.deepEqual(
+    runtime.sources
+      .filter(({ kind }) => kind === "container")
+      .map(({ id }) => id)
+      .sort(),
+    workspaceMode === "managed" ? ["gateway"] : ["agent", "gateway"],
+  );
+  assert.equal(runtime.harness?.state, "running");
   const turn = async () => {
     const pods = await fixture.resources("pods", input.gatewayNamespace);
     const pod = pods.find(
@@ -191,6 +202,7 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     context,
     input,
     { kubeconfigPath, kubernetesContext },
+    workspaceMode,
   );
   const pods = await fixture.resources("pods", harnessNamespace);
   const candidates = pods.filter(

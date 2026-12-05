@@ -280,15 +280,15 @@ Repository-enabled releases also require immutable `--broker-image "$BROKER_IMAG
 Keep protected values equal to live values. The helper preserves the broker hostname,
 qualifies the pair before mutation, and verifies deployment and capability.
 
-Check a running Agent before upgrade with `--verify-agent AGENT_ID --verify-agent-namespace NAMESPACE_ID`
-(incompatible with `--runtime-image`). Before shutdown, verify [runtime inspection](../../reference/cli.md#runtime-status-and-logs),
-exact Agent `read`/`operate` and active AgentRevision `read`. Freeze its deployment,
-stop and deletion through verification.
+`--verify-agent AGENT_ID --verify-agent-namespace NAMESPACE_ID` is incompatible with `--runtime-image`.
+Enable [runtime inspection](../../reference/cli.md#runtime-status-and-logs). Grant Agent
+`read`/`operate` and active AgentRevision `read`. Freeze deployment, stop and deletion.
 
-Completion requires the original active revision, Ready workload roles and any
-observed provider Harness still running; replacement Pod UIDs are allowed. Readiness
-does not prove routing, model or channel availability. A final-check failure leaves no
-`completed` marker; follow [recovery](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
+Both checks require the original active revision, Ready Compute Pods (UIDs can
+change) and running observed Harnesses. OpenShell service mode checks Gateway and
+Harness. Older controllers listing an Agent container there refuse before shutdown.
+Readiness cannot prove routing, model or channel availability. Final failure withholds `completed`.
+See [recovery](production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
 
 Initial preflight keeps writers serving. Inspect any `preflight-<api|worker|migration>.log`.
 [Identity checks](../../flows/coordinated-production-upgrade.md) reject missing, different or unreadable Installations before further shutdown.
