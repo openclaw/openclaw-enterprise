@@ -153,22 +153,20 @@ For example, a new Responses endpoint must match
 the model Source's Connection Template and the Installation's endpoint list. OCC
 checks both before admitting a new revision. Editing the URL alone grants nothing.
 
-- **Operator approval.** Keep the limit of one Namespace, Agent and model Source per
-  stock Installation, the repository opt-in and the existing IAM checks. An operator
-  can enroll the Source and save a stopped Agent before configuring the grant. Remove
-  the fixed `profile: openai-responses` field from `stockLauncher.agentGrants`.
-  Reject the old selection until the operator explicitly updates it. Never convert
-  executable restrictions into whole-Agent permissions.
+- **Operator approval.** On a new Installation, enroll the Source and save a
+  stopped Agent. Name both IDs in `stockLauncher.agentGrants`. Each stock
+  Installation supports one Namespace, Agent and model Source. Repository access
+  requires a separate opt-in. Check that both the deployer and the Agent can use
+  that Source. Reject rules that require a specific executable because Box applies
+  the grant to the whole Agent.
 - **Requests.** Presets and Templates specify which requests may use the Source.
   Require network permission and a matching injection rule for that binding and
   presentation. Preserve anonymous routes. Reject rules Box cannot enforce.
 - **Delivery.** Verify all initial values and versions before release. The trusted Box
   Proxy substitutes the credential for the placeholder. Never fall back to a direct
-  key. Retire the separate dedicated-key input once managed delivery covers it.
-  Use each Source's type to select
-  fixed or renewable delivery, even when the model is the only binding. Keep refresh
-  grants and signing keys in TokenService. Preserve expiry, authorization on renewal,
-  withdrawal and retirement checks.
+  key. Use the Source type to select fixed or renewable delivery, even when the
+  model is the only binding. Keep refresh grants and signing keys in TokenService.
+  Preserve expiry, authorization on renewal, withdrawal and retirement checks.
 - **Codex device OAuth.** Require a new explicit grant for the named Agent and
   Source. Any process in that Agent can use the token through the proxy on exactly
   three HTTPS routes at `chatgpt.com:443` under `/backend-api/` — `POST codex/responses`,
@@ -297,8 +295,8 @@ and the matched ARM64 build for the receiver. Use disposable test credentials.
 [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191) implements the
 [managed stock launcher](../../../docs/reference/drivers/strands-box.md#use-a-managed-model-source)
 changes for static model Sources and Codex device login. The development
-receiver proposal above is pending implementation. The older stock
-dedicated-key path still needs a route to managed grants.
+receiver proposal above is pending implementation. The amendment leaves
+the stock launcher's dedicated-key mode unchanged.
 
 The API and Worker checks use a controlled issuer and Kubernetes responses.
 On a running Box, verify substitution, refusal before an upstream request and

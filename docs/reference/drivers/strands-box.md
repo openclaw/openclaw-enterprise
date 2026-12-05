@@ -7,11 +7,8 @@ the worker connect to Strands Agent Pods on TCP 18791 in its routed namespaces
 and read individual ReplicaSets to check Pod ownership. The provider creates
 tenant resources and uses the installation's DNS peer and Gateway route.
 
-Use the matching chart and controller. Together they reject a Box installation
-if either `strandsBox.workerReadiness` or `gatewayRouting.enabled` is off. An
-older chart omits the check signal and an older controller ignores it. The
-hook checks before its own migration. For a separate migration, run the
-coordinated upgrade preflight first.
+Use the matching chart and controller. The Installation requires both
+`strandsBox.workerReadiness` and `gatewayRouting.enabled`.
 
 For a dedicated Codex Agent, add the supervisor route below to
 `drivers.compute.configuration.network`. Without it, the worker refuses
@@ -177,10 +174,10 @@ access, block deployments and keep the RuntimeClass exemption off.
 [Install](../../guides/deploy/production-installation.md) with the stock settings
 below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
 that differs from the control-plane namespace. Never create or adopt it.
-Start in dedicated-key mode. Omit `drivers.credential_proxy`, `agentGrants`, the GitHub Backend,
-`repository` and its ceiling. Allow only `api.openai.com:443`.
-For managed Sources, select the `occ` TokenService now and follow the
-[managed Source setup](#use-a-managed-model-source).
+For initial setup, omit `drivers.credential_proxy`, `agentGrants`, the GitHub
+Backend, `repository` and its ceiling. Allow only `api.openai.com:443`.
+For [managed Sources](#use-a-managed-model-source), select the `occ` TokenService
+now. You can save a stopped Agent and configure its grant before the first deployment.
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
@@ -218,15 +215,25 @@ drivers:
 
 Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; the stock launcher rejects projected service account tokens) and use the OpenAI defaults above for dedicated-key mode.
 
-Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box issues a placeholder substituted only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating from another launcher, stop old revisions first using a fresh Agent and key while retaining the original Worker for cleanup. Stop halts execution; rotate static keys after retirement or revoke immediately at OpenAI. Omit `stockLauncher` to keep the receiver.
+Dedicated-key mode uses a static OpenAI API key on Box 0.3.3
+(`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify the build and node against the
+[stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher).
+Box replaces the placeholder only on `POST api.openai.com/v1/responses`.
+Set OpenAI spending limits because every process in the container can use this
+route. This mode uses `unprotected` admission and excludes Git, additional
+endpoints, standalone search and managed Plugins.
+
+If you switch launchers, stop the Agent and keep its Worker available until
+retirement completes. Use a fresh Agent and key for the new launcher. Rotate
+the old key after retirement or revoke it immediately at OpenAI. Omit
+`stockLauncher` to use the receiver.
 
 <a id="use-a-managed-openai-source"></a>
 
 ### Use a managed model Source
 
-Before changing controller or companion versions, [retire running revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). The Installation rejects the old Responses-only `profile`. Review the Agent, Source and destinations before replacing its grant.
-
-Use an OCE-managed Namespace, `occ` TokenService and matching pinned companion. Before the first grant, keep only `api.openai.com:443` in `policy.network.endpoints`.
+Use an OCE-managed Namespace and the `occ` TokenService. Pin the same companion
+image in the Installation and the admission policy.
 
 1. Enroll the Source. Save a stopped Dedicated Codex draft to get the Agent ID. For a custom Template, use the Agent API. List the Source in `credentialSources` and set `harnessAuth: { method: "credential_source", sourceId }`.
 2. Grant the deployer and Agent `credential_source:operate` on that Source.

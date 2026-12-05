@@ -399,12 +399,6 @@ test(
         };
         const stagedConfig = (overrides: Parameters<typeof stockBoxInstallation>[0] = {}) =>
           stockBoxInstallation({ agentGrants: [agentGrant], ...overrides });
-        // An old Responses-only approval cannot opt the Agent into other model routes.
-        const priorGrant = { ...agentGrant, profile: "openai-responses" };
-        await assert.rejects(
-          loadInstallationFile(subtest, stagedConfig({ agentGrants: [priorGrant] })),
-          /Review the named Agent, model Source and allowed endpoints/,
-        );
         await assert.rejects(
           loadInstallationFile(
             subtest,

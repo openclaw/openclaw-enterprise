@@ -26,8 +26,9 @@ separately authorized replacement. Test expiry without renewal independently.
   dedicated Codex Agent one static OpenAI Source through TokenService.
 - **Managed stock launcher.** [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
   uses the approved model requests for static Sources and Codex device login.
-  Verify substitution, denial and renewal on a running Box. Move the older
-  dedicated-key launcher to explicit managed grants before retiring its input.
+  Verify startup, substitution, denial, renewal and retirement on a fresh
+  Installation with a confined Box. Decide separately whether to retain
+  dedicated-key mode.
 - **Development receiver, pending.** Keep the ARM64 test endpoint and masked
   procfs. Implement the [static Source exception](../rfcs/20261118-strands-box/index.md#development-exception-for-the-default-receiver)
   separately. Verify the Installation restriction on admission and replay,
