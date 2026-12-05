@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 09:05"
-last_updated_session: "authoring-run/51513e81-f845-439f-94a1-b24357e173eb"
+updated: "2026-12-05 01:12"
+last_updated_session: "authoring-run/69f73a0a-3e63-4526-8751-a1d156499c49"
 ---
 
 # Compose development startup
@@ -318,14 +318,15 @@ engine access; host kubeconfig stays private.
 [build CA](../../reference/settings/development.md) secret for source builds;
 selected images skip building.
 
-`internal/occdev/kubernetes.go:engineImageReference` resolves engine names
-(including Podman `localhost/` and Docker Hub), defaults tags to `:latest`, and
-rejects missing/ambiguous matches. For multi-arch digests Docker 29 cannot fully
-export, `internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` selects
-the platform child; unlisted sources or failed pulls keep the pinned reference.
-`importDevelopmentImage` resolves cluster digests. Both paths call
-`internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` before
-`writeInstallation`, keeping caller context.
+`internal/occdev/kubernetes.go:engineImageReference` requires one matching engine
+name (default `:latest`). `importDevelopmentImage` pulls recognized development
+registry digests directly. Otherwise, `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild`
+prefers the platform child. Only Docker filters exports without a distinct child.
+The importer reserves the export path. `prepareDevelopmentImageArchive` creates the
+named archive exclusively and checks cancellation between reads. Cleanup tracks
+which paths it acquired and released. Import preserves host tags and records node digests.
+`internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` reads node
+inventory with caller context before `writeInstallation`.
 
 `internal/occdev/up.go:poll` bounds route commands to two minutes.
 `developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
@@ -427,6 +428,10 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-05 01:12: Preserve competing image archive files during import cleanup. (authoring-run/69f73a0a-3e63-4526-8751-a1d156499c49 - c2d7da68f8c8de8bd1dd2150e9de678297a2ea96)
+
+- 2026-12-04 23:24: Keep image archive cancellation and build CA forwarding in the startup flow. (authoring-run/dabb6cd5-3f74-4956-b2cf-10f5eb4f274c - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
 
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
