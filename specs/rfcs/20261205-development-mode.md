@@ -44,14 +44,27 @@ continue to manage their own runtime credentials.
 
 ## Why keep NODE_ENV separate?
 
-`NODE_ENV` controls how each process starts. Even the default
-[Local Setup](../../docs/guides/quickstart.md) runs Helm with
-`NODE_ENV=production`. A developer testing Codex there still needs the Helm
-listener, authentication and image checks. Changing the process mode would
-change those too.
+Suppose you use Local Setup to test Codex on Kubernetes. You want Codex to
+read a test key. You still need OCC to start as a Kubernetes service.
+
+- **`NODE_ENV=production`** tells the API and Worker how to start. The OCC Helm
+  chart sets this for both Pods, even in [Local Setup](../../docs/guides/quickstart.md).
+- **`occ.development: true`** lets that Installation deploy the three
+  configurations above, subject to the usual permissions.
+
+Helm installs the Kubernetes workloads. Our chart tells the API to listen on
+the Pod IP so other Pods can reach it. With `NODE_ENV=development`, the API
+allows loopback, or `0.0.0.0` with a trusted development bridge. It rejects
+the Pod IP and exits. The modes also differ in how they handle authentication.
+Production requires an explicit authentication secret.
+
+Docker Compose uses the development bridge and can keep `NODE_ENV=development`.
+With either startup mode, operators use the same `occ.development` setting in
+`installation.yaml` to allow the three deployments.
 
 The [OpenShell TokenService preview](https://github.com/openclaw/openclaw-enterprise/pull/7231)
-reused that process setting. [Some OpenShell writes](https://github.com/ai-openshell/openshell/issues/5931) select a Provider by name.
+used `NODE_ENV` to restrict where operators could select the Driver.
+[Some OpenShell writes](https://github.com/ai-openshell/openshell/issues/5931) select a Provider by name.
 Another administrator could replace it between OCC's check and its write.
 [Removing the restriction](https://github.com/openclaw/openclaw-enterprise/pull/8109)
 required operators to [control those Workspaces](../../docs/reference/credential-sources/openshell.md#protect-each-namespaces-workspace).
