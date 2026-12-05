@@ -15,6 +15,7 @@ import {
   publicGithubReadSkill,
 } from "../repo/github/public-read/codex.ts";
 import { harnessEgressEnrollment, type HarnessEgressEnrollment } from "./egress-enrollment.ts";
+import type { ModelProviderConfiguration } from "./model-provider.ts";
 
 export const PLUGIN_RUNTIME_DIRECTORY = "/etc/openclaw/plugin-runtime";
 export const PLUGIN_RUNTIME_MANIFEST = "runtime.json";
@@ -101,7 +102,7 @@ function validateDriverMatchesRuntime(
 function pluginFreeRuntimeForRevision(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
-  openaiBaseUrl?: string,
+  modelEndpoint?: CodexModelEndpoint,
   publicGithubRead?: CodexPublicGithubRead,
 ): PluginRuntimeSpec | undefined {
   if (!validPluginApprovers(revision.pluginApprovers)) {
@@ -121,9 +122,7 @@ function pluginFreeRuntimeForRevision(
       ...(revision.pluginApprovers === undefined
         ? {}
         : { pluginApprovers: revision.pluginApprovers }),
-      ...(openaiBaseUrl === undefined
-        ? {}
-        : { modelEndpoint: { baseUrl: openaiBaseUrl, modelProvider: "openai-compatible" } }),
+      ...(modelEndpoint !== undefined && { modelEndpoint }),
       ...(repositoryBrokerNetworkPolicy === undefined ? {} : { repositoryBrokerNetworkPolicy }),
       ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
     };
@@ -144,19 +143,25 @@ function pluginFreeRuntimeForRevision(
 export function pluginRuntimeSpecForRevision(
   revision: Readonly<AgentRevision>,
   repositoryBrokerNetworkPolicy?: CodexRepositoryBrokerNetworkPolicy,
-  openaiBaseUrl?: string,
+  provider?: Pick<ModelProviderConfiguration, "baseUrl" | "supportsStandaloneWebSearch">,
   publicGithubRead?: CodexPublicGithubRead,
 ): PluginRuntimeSpec | undefined {
   assertExecutionAdmission(revision);
   if (publicGithubRead !== undefined && revision.executionAdmission.mode !== "unprotected") {
     throw new Error("The public GitHub reader cannot be selected for protected execution.");
   }
+  const modelEndpoint: CodexModelEndpoint | undefined = provider && {
+    baseUrl: provider.baseUrl,
+    modelProvider: "openai-compatible",
+    ...(revision.egressPlan === undefined &&
+      provider.supportsStandaloneWebSearch && { supportsStandaloneWebSearch: true }),
+  };
   const state = revision.plugins;
   if (state === undefined) {
     return pluginFreeRuntimeForRevision(
       revision,
       repositoryBrokerNetworkPolicy,
-      openaiBaseUrl,
+      modelEndpoint,
       publicGithubRead,
     );
   }
@@ -182,9 +187,7 @@ export function pluginRuntimeSpecForRevision(
                 egressEnrollment: harnessEgressEnrollment(revision.egressPlan),
               }),
           pluginApprovers: revision.pluginApprovers,
-          ...(openaiBaseUrl === undefined
-            ? {}
-            : { modelEndpoint: { baseUrl: openaiBaseUrl, modelProvider: "openai-compatible" } }),
+          ...(modelEndpoint !== undefined && { modelEndpoint }),
           ...(repositoryBrokerNetworkPolicy === undefined ? {} : { repositoryBrokerNetworkPolicy }),
           ...(publicGithubRead === undefined ? {} : { publicGithubRead }),
         }

@@ -203,14 +203,22 @@ export function stagedCredentialWork({
       );
       return ["succeeded", "failed_permanent"].includes(rows[0]?.state ?? "") ? rows[0] : undefined;
     });
-  const waitForReconcileWork = (agentId: string, revisionId: string, label: string) =>
-    waitFor(label, async () => {
+  const waitForReconcileWork = async (
+    agentId: string,
+    revisionId: string,
+    label: string,
+    expected: "succeeded" | "failed_permanent" = "succeeded",
+  ) => {
+    const result = await waitFor(label, async () => {
       const { rows } = await pool.query<{ state: string; reason_code: string | null }>(
         "SELECT state, reason_code FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND idempotency_key=$3",
         [namespaceId, agentId, `agent_revision:${revisionId}:reconcile`],
       );
-      return rows[0]?.state === "succeeded" ? rows[0] : undefined;
+      return ["succeeded", "failed_permanent"].includes(rows[0]?.state ?? "") ? rows[0] : undefined;
     });
+    assert.equal(result.state, expected, result.reason_code ?? label);
+    return result;
+  };
 
   return {
     deferReconcileWork,

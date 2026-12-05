@@ -16,7 +16,7 @@ import {
 
 const manifest = JSON.parse(readFileSync(process.argv[2], "utf8"));
 if (manifest.stockTransport !== undefined) {
-  const expectedPhantoms = new Set(["OPENAI_API_KEY"]);
+  const expectedPhantoms = new Set(manifest.stockStaged ? [] : ["OPENAI_API_KEY"]);
   if (Array.isArray(manifest.stockStaged?.sources)) {
     for (const source of manifest.stockStaged.sources) {
       if (source?.presentation === "github_repository") {

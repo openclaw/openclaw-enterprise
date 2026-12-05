@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da
+updated: 2026-12-05
+last_updated_session: authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615
 ---
 
 # Credential source lifecycle flow
@@ -115,7 +115,7 @@ OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding or
 OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants:
 
 - [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
-- [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
+- [Strands Box](strands-box-companion.md#managed-source-startup) requires an explicit `agentGrants` entry for the dedicated Codex Agent and model Source. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) checks the admitted routes against the configured port-443 endpoints. Any process in that Agent can use the allowed routes. A network permission alone never authorizes injection.
 
 OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
 
@@ -226,19 +226,23 @@ OCC returns `409` while Agent, revision, deployment, provisioning or Plugin slot
 
 `packages/occ/src/managed-credential-sources.ts:createManagedCredentialSource`, `packages/occ/src/plugin-discovery.ts:withPluginDiscoveryCredential`, `apps/controller/src/drivers/plugin/hosted-catalog.ts`
 
-A caller enrolls the PAT as a static `codex-pat` preset Source under ordinary Source creation grants; TokenService stores custody. Hosted Apps resolves the Source, Plugin Driver verifies the account, and Agent admission records it for Proxy delivery. See [Enroll a Codex PAT Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+With Source creation permission, [enroll a static `codex-pat` Source](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source). TokenService stores it. Hosted Apps resolves it, Plugin Driver verifies the account, and admission records the Source for Proxy delivery.
 
 ## Debugging and Verification
 
-The [OpenShell integration](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) checks admission, Stop, pending withdrawal, confirmed detach and later maintenance through Fastify and PostgreSQL with controlled transports. The [Box integration](../../tests/integration/postgres-staged-github-source-admission.test.ts) checks repository downgrades, pending withdrawals and refusal auditing. The [Worker integration](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) checks PATCH, retry authorization and Proxy receipts. See [custody verification](token-service-static-custody.md#debugging-and-verification).
+PostgreSQL tests use controlled transports here.
 
-For retry failures, audit and `credential.resolution_failed` or `credential.delivery_failed` logs identify Namespace, Source, request and error code without credentials or backend errors.
+- [OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) covers admission, Stop, withdrawal, detach and maintenance.
+- Strands Box covers [release and renewal](../../tests/integration/postgres-staged-strands-credential-binding.test.ts) and [repository changes, withdrawal and refusal audits](../../tests/integration/postgres-staged-strands-github-admission.test.ts).
+- [Worker](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) covers PATCH, retry authorization and Proxy receipts.
+
+For retries, match audit events to `credential.resolution_failed` or `credential.delivery_failed` by Namespace, Source and request. Logs omit credentials and backend errors.
 
 ## Related docs
 
 - [Credential sources](../reference/credential-sources.md)
 - [Managed static Sources](../reference/credential-sources/managed-static.md)
-- [Credential custody](token-service-static-custody.md)
+- [Credential custody and verification](token-service-static-custody.md#debugging-and-verification)
 
 [Refresh flow history](https://github.com/openclaw/openclaw-enterprise/blob/2ed738ba4cb4c54802879a4c41ca98221f9716e8/docs/flows/credential-source-refresh.md) records the retired implementation.
 
@@ -248,6 +252,7 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-05 08:36: Link the Strands checks in their separate PostgreSQL suites. (authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615 - 9bc88c9172fac23fa0e510af0e1e19fa09a81f99)
 - 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
 - 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 - 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.

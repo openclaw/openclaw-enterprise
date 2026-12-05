@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+updated: "2026-12-05"
+last_updated_session: "authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615"
 ---
 
 # Run the Strands Box companion
@@ -57,20 +57,15 @@ On both listeners, the supervisor closes a connection if its TLS handshake has n
 
 ## Stock launcher
 
-The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
-(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
-both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
-Kubernetes supplies the provider key to the trusted launcher, which passes it to
-Box. The Agent and its children run inside Box in the same container. They must
-be unable to read the key from either process. The workspace node connects to
-the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
-to OpenAI.
+The [stock preview](../reference/drivers/strands-box.md#stock-launcher-preview)
+uses unmodified Box 0.3.3 on Linux. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
+Kubernetes supplies credentials to the trusted launcher for Box. The Agent and
+its children share the container and must see only placeholders. Box forwards
+model requests to the approved provider. The workspace node connects to the
+Gateway. The Agent has no Gateway tunnel.
 
-Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
-`box-v0.3.3-linux-x86_64.tar.gz`) from the
-[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
-Verify the archive and each extracted file against these SHA-256 digests before building.
+Before building, verify the [release archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted files against these digests.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -128,42 +123,52 @@ policy must remain in force for the full lifetime of the exemption.
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
 
-Box starts the workload in private Linux namespaces. The launcher replaces
-present sensitive procfs entries with empty mounts. Startup checks the masks
-and enforced profiles. No application sandbox is required. The listener waits
-up to 180 seconds for its pinned certificate receipt. A mismatch prevents
-Box from starting. The launcher then has 60 seconds to connect over the
-private socket for Harness frames. Loss of supervision ends the
-workload. If the [stock launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
-receives `SIGTERM` or `SIGINT` during the version check, it stops the probe
-and waits for it to exit. If it is waiting for the control socket, it cancels
-the connection. In both cases it exits without launching Box. After launch,
-it forwards shutdown to Box.
-The key remains a startup snapshot.
+Box starts the workload in private Linux namespaces. The launcher masks
+sensitive procfs entries with empty mounts. Startup checks the masks and
+profiles. The listener waits 180 seconds for its pinned certificate receipt.
+A mismatch prevents launch. The launcher has 60 seconds to connect the
+private Harness socket. Loss of supervision ends the workload.
+
+On `SIGTERM` or `SIGINT`, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
+stops and waits for the version probe, cancels a pending connection or forwards
+shutdown to a running Box. Dedicated keys remain startup snapshots.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-the Worker authenticates the idle launcher. Only the trusted launcher mounts
-credentials. Over pinned TLS it reports Source versions, policy and config hashes,
-a challenge and an HMAC. The Worker verifies the HMAC of the challenge and model
-key with a fresh key from the Secret. Neither proof nor key enters the release
-ConfigMap. Verify procfs masks separately.
+[Select the Proxy](../reference/drivers/strands-box.md#use-a-managed-model-source)
+with the configured Sandbox ID. [OCC](../../apps/controller/src/composition/installation-config.ts)
+assigns the managed pair a separate Driver ID. Renewal checks the registration saved on the revision.
 
-Credential Proxy checks CREATE replies, rereads the Secret even after lost
-replies and preserves it on adoption. TokenService verifies values and versions.
-The Worker rechecks authority. Immediately before each Secret or release CREATE,
-it rechecks the selected Drivers, verifier and observer. For first release it
-matches staged Git expiry against TokenService and checks the earliest deadline.
-Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
-at the convergence deadline (normally 15 minutes). Static credentials have no
-staged deadline. Validity can change during the write.
+The operator approves the Agent, Source and destination. The
+[Box compiler](../../apps/controller/src/drivers/sandbox/strands-box/model.ts)
+applies network policy to connections. Only matching injection rules allow
+Box to replace a placeholder.
 
-Sandbox can recover a matching release after expiry. A replacement launcher
-cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
-confirms Pod and credential removal before settling withdrawal.
+Only the trusted launcher mounts credentials. Over pinned TLS it reports
+Source versions and policy and configuration hashes. The Worker checks
+an HMAC over its challenge and every initial delivery, including expiry when
+present. Neither the proof nor the credentials enter the release ConfigMap.
 
-### Git renewal after release
+For Codex OAuth, the Worker releases the account ID, plan and FedRAMP setting
+from the Source. Codex forms its account headers and sends the placeholder
+over HTTPS. Verify procfs masks separately.
+
+Credential Proxy rereads the Secret after creation or a lost reply. TokenService
+verifies values, versions and expiry. Before a new release, Box calls the
+Worker through `authorizeStagedRelease`. The Worker rechecks its claim, the
+revision, both principals' grants and the approved Sources. A refusal keeps
+the launcher idle. Box checks ownership and expiry again before writing the
+release. Access can still change during that write.
+
+Expiry blocks creation (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay
+fails at the convergence deadline, normally 15 minutes. Static keys have no
+deadline. Sandbox can recover an existing matching release after expiry.
+A replacement launcher cannot reuse it. Stop and redeploy for a new seed.
+Retirement confirms Pod and credential removal before settling withdrawal.
+
+<a id="git-renewal-after-release"></a>
+
+### Token renewal after release
 
 TokenService saves replacements before the Proxy updates the refresh Secret.
 Worker custody checks bracket the read and compare version, value and expiry.
@@ -178,13 +183,12 @@ revision-wide pending credential or finite repository withdrawals. Live IAM
 `credential_source:operate` is checked only for the pushed Source, so losing `operate`
 on an unrelated Source does not block another Source's renewal without a pending withdrawal.
 
-After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
-A refresh entry matching custody can still report `ready`, while the daemon checks
-expiry on use. The Proxy rereads the Secret once only when the observed token has
-expired and custody reports a different version. Only a different, unexpired entry
-for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
-until a later pass verifies the replacement against custody before reporting `ready`.
-An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
+For OAuth, a matching entry can report `ready`. The daemon still checks expiry
+on use. If the versions differ, an unexpired entry stays `pending`. For an expired
+entry, the Proxy reads the Secret once more. A different, unexpired entry for
+that Source stays `pending` until the next check verifies it against custody.
+Otherwise the Proxy reports `CREDENTIAL_SOURCE_VERSION_CHANGED`. An absent first
+Secret can be pending. An existing Secret without `tokens.json` fails.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
@@ -268,6 +272,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
-- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
+- 2026-12-05 08:36: Distinguish the configured Proxy ID from the registration used for renewal. (authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615 - 9bc88c9172fac23fa0e510af0e1e19fa09a81f99)
+- 2026-12-04 22:55: Explain the Worker grant check before a new release (authoring-run/7457906f-fb83-4ed5-9b35-8c925a4b45d4 - 7e6ed508584ca2770dc41a7140da2be97c692bbd)
 
-Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).
+[Earlier entries](strands-box-companion/history.md)

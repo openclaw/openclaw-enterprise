@@ -1,8 +1,8 @@
 import {
   isCanonicalRepositoryGrantList,
   bindingUsesHeader,
-  type CredentialSourceSnapshot,
-  type DeploymentPolicy,
+  revisionCredentialSourceSnapshot,
+  type AgentRevision,
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
@@ -28,7 +28,7 @@ export interface StockStagedSourceDescriptor {
   /** Stock launcher profile. Both client profiles require Authorization on every rule. */
   readonly presentation: "bearer" | "github_repository";
   readonly rotating: boolean;
-  readonly credsd?: readonly string[];
+  readonly credsd: readonly string[];
 }
 
 export type StockHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
@@ -126,21 +126,6 @@ secret.inject = "phantom"
   };
 }
 
-function renderEnvEgress(
-  section: string,
-  destinations: readonly string[],
-  environment: string,
-): string {
-  const lines = [
-    "",
-    `[egress.${section}]`,
-    `destinations = ${JSON.stringify(destinations)}`,
-    `secret.ref = ${JSON.stringify(`env://${environment}`)}`,
-  ];
-  lines.push('secret.inject = "phantom"', "");
-  return lines.join("\n");
-}
-
 function renderCredsdEgress(
   section: string,
   destinations: readonly string[],
@@ -235,10 +220,7 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
 }
 
 /** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
-export function compileStockRoutes(
-  policy: DeploymentPolicy,
-  credentialSources?: readonly CredentialSourceSnapshot[],
-): {
+export function compileStockRoutes(revision: Readonly<AgentRevision>): {
   readonly routes: readonly {
     readonly policy: string;
     readonly egress: string;
@@ -247,6 +229,7 @@ export function compileStockRoutes(
   readonly descriptors: readonly StockStagedSourceDescriptor[];
   readonly expectedPhantomEnvs: readonly string[];
 } {
+  const policy = revision.credentialDeployment!;
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
@@ -288,9 +271,6 @@ export function compileStockRoutes(
   const descriptors: StockStagedSourceDescriptor[] = [];
   const expectedPhantomEnvs: string[] = [];
 
-  const snapshotsBySourceId = new Map(
-    (credentialSources ?? []).map((snapshot) => [snapshot.sourceId, snapshot]),
-  );
   let directApiIndex = 0;
 
   for (const binding of policy.bindings) {
@@ -298,18 +278,7 @@ export function compileStockRoutes(
       throw new Error("Stock Strands Box requires Authorization for each credential request.");
     }
     const allowed = injections.get(binding.bindingRef) ?? [];
-    if (binding.consumer.kind === "model") {
-      const destinations = httpDestinations(allowed);
-      egressBlocks.push(renderEnvEgress("model", destinations, binding.projection.environment));
-      descriptors.push({
-        sourceId: binding.sourceRef.id,
-        bindingRef: binding.bindingRef,
-        environment: binding.projection.environment,
-        presentation: "bearer",
-        rotating: false,
-      });
-      expectedPhantomEnvs.push(binding.projection.environment);
-    } else if (binding.consumer.kind === "repository") {
+    if (binding.consumer.kind === "repository") {
       const gitRequests = allowed.filter((m) => m.host === "github.com");
       const apiRequests = allowed.filter((m) => m.host === "api.github.com");
       const credsd: string[] = [];
@@ -348,13 +317,13 @@ export function compileStockRoutes(
         rotating: true,
         credsd,
       });
-    } else if (binding.consumer.kind === "credential_source") {
-      const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
+    } else if (binding.consumer.kind === "credential_source" || binding.consumer.kind === "model") {
+      const snapshot = revisionCredentialSourceSnapshot(revision, binding.sourceRef.id);
       if (snapshot?.sourceType !== "static" && snapshot?.sourceType !== "oauth2-refresh-token") {
-        throw new Error("Unsupported Strands Box direct credential source type.");
+        throw new Error("Unsupported Strands Box bearer credential source type.");
       }
       const rotating = snapshot.sourceType === "oauth2-refresh-token";
-      const section = `api_${directApiIndex++}`;
+      const section = binding.consumer.kind === "model" ? "model" : `api_${directApiIndex++}`;
       // Box 0.3.3 requires env:// secret.env to match the outer env name, whereas credsd://
       // supports arbitrary admitted secret.env names with zero direct keys in launcher env.
       // Static entries omit expires_at in stock-credsd so Box binds them as BoundSecret::Fixed.
@@ -400,21 +369,19 @@ export function compileStockRoutes(
     );
   }
 
-  const usesCredsd = descriptors.some((descriptor) => (descriptor.credsd?.length ?? 0) > 0);
   const routes = policies.map((item, idx) => ({
     policy: item,
     egress: idx === 0 ? egressBlocks.join("") : "",
-    ...(idx === 0 && usesCredsd ? { secretSources: true } : {}),
+    ...(idx === 0 ? { secretSources: true } : {}),
   }));
   return { routes, descriptors, expectedPhantomEnvs };
 }
 
 export function compileStockPolicy(
-  policy: DeploymentPolicy,
+  revision: Readonly<AgentRevision>,
   workspace = "/home/node/workspace",
-  credentialSources?: readonly CredentialSourceSnapshot[],
 ): string {
-  const { routes } = compileStockRoutes(policy, credentialSources);
+  const { routes } = compileStockRoutes(revision);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,

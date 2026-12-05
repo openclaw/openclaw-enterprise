@@ -8518,6 +8518,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async activateCredentialDeployment(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
+    authorizeStagedRelease: ComputeRevisionContext["authorizeStagedRelease"],
   ): Promise<void> {
     const target = await this.credentialDeploymentTarget(
       revision,
@@ -8551,6 +8552,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await sandbox.activateStagedHarness!({
       ...sandboxContext,
       revision,
+      ...(authorizeStagedRelease && { authorizeStagedRelease }),
     });
   }
 
@@ -8630,7 +8632,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const sandboxDriver = this.sandboxDriverForRevision(revision);
     const providerOwnsHarnessEndpoint = sandboxDriver?.harnessEndpoint !== undefined;
     if (revision.credentialDeployment !== undefined) {
-      await this.activateCredentialDeployment(revision, namespace);
+      await this.activateCredentialDeployment(revision, namespace, context?.authorizeStagedRelease);
       // Enrollment and the Gateway's node binding depend on the launched Harness. Reconcile
       // them after activation while keeping public Agent routes unpublished.
       const observation = await this.prepareRevisionWorkloads(revision, context, true);
@@ -16982,10 +16984,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ) {
       openaiBaseUrl = modelProviderBaseUrl(provider);
     }
-    const standaloneWebSearch =
-      revision.harness.id === "codex" &&
-      revision.harness.mode === "dedicated" &&
-      provider?.supportsStandaloneWebSearch === true;
     if (openaiBaseUrl !== undefined) {
       const normalized = normalizeOpenAiBaseUrl(openaiBaseUrl);
       if (normalized === undefined || openAiBaseUrlRewritesIpv4(openaiBaseUrl)) {
@@ -17003,20 +17001,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       runtime = pluginRuntimeSpecForRevision(
         revision,
         repositoryBrokerNetworkPolicy,
-        openaiBaseUrl,
+        openaiBaseUrl === undefined ? undefined : { ...provider, baseUrl: openaiBaseUrl },
         this.publicGithubReadForRevision(revision),
       );
-      if (
-        standaloneWebSearch &&
-        runtime?.kind === "codex" &&
-        runtime.modelEndpoint !== undefined &&
-        runtime.providerTools !== "none"
-      ) {
-        runtime = {
-          ...runtime,
-          modelEndpoint: { ...runtime.modelEndpoint, supportsStandaloneWebSearch: true },
-        };
-      }
     } catch (error) {
       throw new ConfigurationFailure(
         error instanceof Error

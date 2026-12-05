@@ -36,12 +36,11 @@ async function main() {
   ) {
     throw new Error();
   }
-  let credentialEnv = staged ? {} : { OPENAI_API_KEY: requireModelKey(supplied) };
-  let credsdEntries = [];
+  const credentialEnv = staged ? {} : { OPENAI_API_KEY: requireModelKey(supplied) };
   const env = { HOME: "/home/node", PATH: process.env.PATH, EXPERIMENTAL_LINUX_SUPPORT: "TRUE" };
   await requireStockVersion(executable, env, shutdown.signal);
   const input = readFileSync("/etc/strands-box/box.toml");
-  const config = prepareStockConfig(input.toString());
+  let account;
   const control = await connectStockControl(undefined, undefined, shutdown.signal);
   if (shutdown.signal.aborted) {
     control.destroy();
@@ -62,24 +61,18 @@ async function main() {
         undefined,
         shutdown.signal,
       );
-      credentialEnv = held.env;
-      credsdEntries = held.credsd;
       if (shutdown.signal.aborted) {
         return;
       }
-    }
-    if (credsdEntries.length > 0) {
-      const hasRotating = credsdEntries.some((entry) => entry.rotating !== false);
+      account = held.account;
+      const credsdEntries = held.credsd;
+      const hasRotating = credsdEntries.some((entry) => entry.rotating);
       credsd = await startStockCredsd({
         credentials: credsdEntries,
         ...(hasRotating ? {} : { refreshPath: "" }),
       });
     }
-    for (const key of Object.keys(credentialEnv)) {
-      if (key !== "OPENAI_API_KEY") {
-        throw new Error("Invalid stock Strands Box launcher credential environment");
-      }
-    }
+    const config = prepareStockConfig(input.toString(), account);
     const box = spawn(executable, ["run", "--config", config], {
       env: {
         ...env,

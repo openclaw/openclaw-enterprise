@@ -7,11 +7,7 @@ import test, { type TestContext } from "node:test";
 import { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
-import {
-  holdStockCredentials,
-  holdStockKey,
-  stockStage,
-} from "../../deploy/runtime/strands-box/stock-stage.mjs";
+import { holdStockCredentials, stockStage } from "../../deploy/runtime/strands-box/stock-stage.mjs";
 
 import {
   KubernetesObjectApi,
@@ -25,7 +21,6 @@ import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compu
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
-import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   strandsBoxAgentModelGrant,
@@ -224,7 +219,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     gatewayRoute: async () => ({ host: "gateway.oce.svc", port: 18789, egress: {} }),
   });
-  const context = { ...staged, kubernetes, signal: new AbortController().signal, transportToken };
+  const held = { ...staged, kubernetes, signal: new AbortController().signal, transportToken };
+  const context = { ...held, authorizeStagedRelease: async () => {} };
   const labels = {
     "openclaw.dev/namespace": staged.namespace.id,
     "openclaw.dev/agent": staged.revision.agentId,
@@ -313,7 +309,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       })),
     });
     controller.installDriver(registration, ["sandbox", "credential_proxy"]);
-    const grant = driver.agentResponsesGrant;
+    const grant = driver.agentModelGrant;
     assert.ok(grant);
     await installTokenServiceDriver(
       controller,
@@ -621,9 +617,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       },
     });
     const abort = new AbortController();
-    const pending = holdStockKey(
+    const pending = holdStockCredentials(
       socket,
-      { sourceId, configurationId },
+      JSON.parse(data["workload.json"]!).stockStaged,
       podUid,
       data["box.toml"]!,
       data["policy.dw"]!,
@@ -752,7 +748,11 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       };
       const withSource = (id: unknown) => ({
         ...retained,
-        stockStaged: { ...retained.stockStaged, sourceId: id },
+        stockStaged: {
+          ...retained.stockStaged,
+          sourceId: id,
+          sources: [{ ...retained.stockStaged.sources[0], sourceId: id }],
+        },
       });
       setManifest(withSource("cs_22222222-2222-4222-8222-222222222222"));
       await notify();
@@ -802,6 +802,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   resources.set(materialKey, original);
   assert.equal(resources.has(releaseKey), false);
+  await assert.rejects(driver.activateStagedHarness(held), /requires Worker authorization/);
+  assert.equal(resources.has(releaseKey), false);
   // Simulate a committed release with a lost acknowledgement. Recovery must
   // check the material too, even though it need not write a second release.
   const lostRelease = t.mock.method(kubernetes, "create", (ref: KubernetesObject) => {
@@ -829,7 +831,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   assert.equal(resources.get(releaseKey), committed);
   resources.set(materialKey, original);
-  await driver.activateStagedHarness(context);
+  // Recovery verifies the existing release without authorizing a new one.
+  await driver.activateStagedHarness(held);
   assert.equal(resources.get(releaseKey), committed);
   assert.equal(resolved, 1);
   const release = resources.get(releaseKey) as V1ConfigMap;
@@ -897,6 +900,15 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       assert.equal(fixture.writes.length, writes);
     },
   );
+  // An existing release must match the challenge even on recovery.
+  const differentRelease = JSON.parse(release.data!.release!);
+  differentRelease.challenge = "b".repeat(64);
+  resources.set(releaseKey, {
+    ...release,
+    data: { release: JSON.stringify(differentRelease) },
+  } as V1ConfigMap);
+  await assert.rejects(driver.activateStagedHarness(context), /release differs/);
+  resources.set(releaseKey, release);
   await t.test("a retiring Source blocks an otherwise valid release", async () => {
     const deleting = await store.transact(({ credentialSources }) =>
       credentialSources.markCredentialSourceDeleting(staged.namespace.id, sourceId),
@@ -906,8 +918,6 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     await assert.rejects(driver.activateStagedHarness(context), ResourceStateConflictError);
     assert.equal(resources.get(releaseKey), release);
   });
-  receipt = { ...report, challenge: "b".repeat(64) };
-  await assert.rejects(driver.activateStagedHarness(context), /release differs/);
   pod.metadata.uid = randomUUID();
   await assert.rejects(driver.stagedTarget(context, expected), /replacement Pod/);
   pod.metadata.uid = podUid;
@@ -1133,6 +1143,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const context = {
     ...multiStaged,
     kubernetes,
+    authorizeStagedRelease: async () => {},
     signal: new AbortController().signal,
     transportToken,
   };
@@ -1235,9 +1246,10 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
   const material = Buffer.from(materialSecret.data!["material.json"]!, "base64");
-  const materialPayload: { deliveries: { sourceId: string; expiresAt?: string }[] } = JSON.parse(
-    material.toString("utf8"),
-  );
+  const materialPayload: {
+    proofKey: string;
+    deliveries: { sourceId: string; expiresAt?: string }[];
+  } = JSON.parse(material.toString("utf8"));
   // Project the controller's initial Secret once. The same launcher must stay held
   // across the expiry checks and recover the committed release after the lost reply.
   const materialPath = directory + "/material.json";
@@ -1306,9 +1318,18 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   materialSecret.data!["material.json"] = Buffer.from(JSON.stringify(materialPayload)).toString(
     "base64",
   );
+  // Even if the launcher read that changed Secret, custody still owns the deadline.
+  receipt = {
+    ...report,
+    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+      .update(report.challenge)
+      .update(JSON.stringify(materialPayload.deliveries))
+      .digest("hex"),
+  };
   await assert.rejects(driver.activateStagedHarness(context), ResourceStateConflictError);
   assert.equal(resources.has(releaseKey), false);
   materialSecret.data!["material.json"] = materialBytes;
+  receipt = report;
 
   // The valid release was committed just before expiry, but its reply was lost.
   // The same held launcher can recover that exact release after expiry.
@@ -1325,16 +1346,22 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.equal(resources.get(releaseKey), release);
   assert.equal(frames.length, 1);
   writeFileSync(releasePath, (release as V1ConfigMap).data!.release!, { mode: 0o600 });
-  const { env, credsd: rotating } = await pending;
+  const { credsd: rotating } = await pending;
   assert.equal(frames.length, 2);
   assert.ok(listener.consume(JSON.parse(frames[1]!)));
   const released = (await listener.status(() => ({ state: "starting" }))).staged;
   assert.equal(released.released, true);
   // Compare secret-bearing results as booleans to keep values out of failure output.
-  assert.ok(isDeepStrictEqual(env, { OPENAI_API_KEY: modelKey }));
   const initial = { version: repoVer, value: repoToken, expiresAt: sourceExpiry };
   assert.ok(
     isDeepStrictEqual(rotating, [
+      {
+        credential: "model",
+        sourceId,
+        rotating: false,
+        format: "bearer",
+        initial: { version: modelVer, value: modelKey },
+      },
       {
         credential: "github_git",
         sourceId: repoSourceId,
@@ -1998,6 +2025,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
   const dir = await temporaryDirectory(t, "strands-direct-lifecycle-");
   const context = {
     ...staged,
+    authorizeStagedRelease: async () => {},
     revision: {
       ...staged.revision,
       credentialDeployment: directDeployment,
@@ -2330,44 +2358,18 @@ test("staged Box direct static + rotating OAuth sources verify multi-static mate
     configHash: sha256Hex(data["box.toml"]!),
   };
 
-  // Single-model proof (omitting static direct key) or tampered direct static key must fail closed!
-  setReceipt({
-    ...baseReport,
-    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
+  // A fresh challenge must cover the rotating value as well as the static keys.
+  const proof = (deliveries: unknown) =>
+    createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
       .update(challenge)
-      .update(modelSecret)
-      .digest("hex"),
-  });
+      .update(JSON.stringify(deliveries))
+      .digest("hex");
+  const tampered = structuredClone(materialPayload.deliveries);
+  tampered[2].value = "tampered-rotating-value";
+  setReceipt({ ...baseReport, materialProof: proof(tampered) });
   await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
 
-  setReceipt({
-    ...baseReport,
-    materialProof: createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
-      .update(challenge)
-      .update("\0")
-      .update(sourceId)
-      .update("\0")
-      .update(modelSecret)
-      .update("\0")
-      .update(staticDirectId)
-      .update("\0")
-      .update("sk-tampered-direct-value")
-      .digest("hex"),
-  });
-  await assert.rejects(proxy.getDeploymentStatus(context, expected), /does not match/i);
-
-  // Exact multi-static HMAC proof succeeds and releases the launcher!
-  const validProof = createHmac("sha256", Buffer.from(materialPayload.proofKey, "hex"))
-    .update(challenge)
-    .update("\0")
-    .update(sourceId)
-    .update("\0")
-    .update(modelSecret)
-    .update("\0")
-    .update(staticDirectId)
-    .update("\0")
-    .update(stripeSecret)
-    .digest("hex");
+  const validProof = proof(materialPayload.deliveries);
   setReceipt({ ...baseReport, materialProof: validProof });
   const driverContext = { ...context, kubernetes: objects };
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
@@ -2561,14 +2563,12 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     });
     const data = (box.resources.get(`ConfigMap/${box.name}`) as V1ConfigMap).data!;
     const material = box.resources.get(`Secret/${box.name}-material`) as V1Secret;
-    const { proofKey } = JSON.parse(
+    const { proofKey, deliveries } = JSON.parse(
       Buffer.from(material.data!["material.json"]!, "base64").toString("utf8"),
     );
     const challenge = "e".repeat(64);
     const proof = createHmac("sha256", Buffer.from(proofKey, "hex")).update(challenge);
-    for (const sourceId of [box.sourceId, box.staticDirectId]) {
-      proof.update("\0").update(sourceId).update("\0").update(statics[sourceId]!.credential);
-    }
+    proof.update(JSON.stringify(deliveries));
     const report = {
       challenge,
       versions: {
@@ -3021,7 +3021,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
           {
             agentId,
             sourceId: modelSourceId,
-            profile: "openai-responses" as const,
             allowRepositoryAccess: true,
           },
         ],
@@ -3144,14 +3143,14 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     view.credentialSources.findCredentialSource(namespaceId, modelSourceId),
   );
   assert.ok(modelSource && modelSource.ownerCapability === "token_service");
-  assert.deepEqual(
+  assert.equal(
     strandsBoxAgentModelGrant({
       agent: combinedRevision,
       sandbox: grantDriver,
       source: modelSource,
       harness: combinedRevision.harness,
     }),
-    STOCK_RESPONSES_MATCH,
+    "agent",
   );
   const admissionReasons: string[] = [];
   assert.equal(
@@ -3282,7 +3281,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     ["iam"],
   );
   controller.installDriver(registration, ["sandbox", "credential_proxy"]);
-  const grant = grantDriver.agentResponsesGrant;
+  const grant = grantDriver.agentModelGrant;
   assert.ok(grant);
   await installTokenServiceDriver(
     controller,

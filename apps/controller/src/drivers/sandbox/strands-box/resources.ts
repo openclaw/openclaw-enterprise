@@ -237,7 +237,7 @@ export function strandsBoxResources(
   const workloadStart = RUNTIME_WRAPPER_COMMAND.indexOf("--") + 1;
   if (
     r.credentialAttachments.length ||
-    !["api_key", "codex_pat"].includes(r.loginMode) ||
+    (!stock && !["api_key", "codex_pat"].includes(r.loginMode)) ||
     !r.image ||
     RUNTIME_WRAPPER_COMMAND[0] !== "/usr/bin/tini" ||
     workloadStart === 0 ||
@@ -307,14 +307,14 @@ export function strandsBoxResources(
   if (
     stock &&
     (!roles ||
-      literal("CODEX_LOGIN_MODE") !== "api_key" ||
+      literal("CODEX_LOGIN_MODE") !== r.loginMode ||
       literal("CODEX_HOME") !== "/home/node/.codex" ||
       workspacePath !== "/home/node/workspace")
   ) {
     refuse();
   }
   const model = literal("OPENCLAW_HARNESS_MODEL");
-  if (stock && (!model || !/^(?:openai|codex)\/[a-zA-Z0-9._:-]{1,256}$/u.test(model))) {
+  if (stock && (!model || !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:-]{1,256}$/u.test(model))) {
     refuse();
   }
   const environment: Record<string, string> = {};
@@ -396,11 +396,10 @@ export function strandsBoxResources(
     data.transportRef = JSON.stringify(transport.valueFrom.secretKeyRef);
   }
   const boxManagedEnvs = new Set<string>([
-    OPENAI_RESPONSES.key,
     ...(stagedSources?.flatMap((source) => [
       source.environment,
       ...(source.presentation === "github_repository" ? [GITHUB_GIT_ENV] : []),
-    ]) ?? []),
+    ]) ?? [OPENAI_RESPONSES.key]),
   ]);
   const seen = new Set<string>();
   for (const [index, entry] of r.environment.entries()) {
@@ -577,13 +576,7 @@ export function strandsBoxResources(
     privateDirectories: PRIVATE,
   };
   data["workload.json"] = JSON.stringify(manifest);
-  const stockRoutes =
-    stagedSources && context.revision.credentialDeployment
-      ? compileStockRoutes(
-          context.revision.credentialDeployment,
-          context.revision.credentialSources,
-        ).routes
-      : [responsesRoute()];
+  const stockRoutes = staged ? compileStockRoutes(context.revision).routes : [responsesRoute()];
   const extraExec = hasRepository
     ? ["/usr/bin/git", "/usr/lib/git-core", "/usr/local/bin/gh", "/usr/bin/curl"]
     : hasDirectApi
