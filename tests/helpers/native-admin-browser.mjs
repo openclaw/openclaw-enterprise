@@ -1219,7 +1219,12 @@ async function delegationSecret(topology) {
 function boundaryProbe(
   topology,
   key,
-  { browser = true, authenticated = true, readProfile = true } = {},
+  {
+    browser = true,
+    authenticated = true,
+    readProfile = true,
+    identity = "oce:v1:" + "a".repeat(64),
+  } = {},
 ) {
   const routing = topology.workspaceGateway.routing;
   const authority = routing.endpointPort
@@ -1231,7 +1236,7 @@ function boundaryProbe(
     ...(authenticated ? { apiKey: topology.workspaceGateway.apiKey } : {}),
     readProfile,
     extraHeaders: {
-      "x-occ-identity": "oce:v1:" + "a".repeat(64),
+      "x-occ-identity": identity,
       "x-openclaw-scopes": "operator.admin",
       ...(key === undefined ? {} : { "x-occ-browser-key": key }),
     },
@@ -1280,6 +1285,11 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     valid.profileId,
     "the machine route must strip browser identity and credential headers",
   );
+  // The service key authorizes machine traffic only on the machine path.
+  // A machine identity on the browser path would skip native delegation.
+  const misplaced = await boundaryProbe(topology, undefined, { identity: "occ-workspace-files" });
+  assert.equal(misplaced.connected, false);
+  assert.equal(misplaced.httpStatus, 404);
   const connection = await topology.workspaceGateway.connect(topology);
   await connection.assertSecurity();
 
