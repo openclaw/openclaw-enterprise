@@ -13,6 +13,7 @@ import type { Pool } from "pg";
 import type { PlatformStateStore, PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
+import { makeWorkDue } from "../helpers/postgres-worker-revision-queue.ts";
 import { SECRET_NAME_CONFLICT } from "../helpers/refusal-text.mjs";
 
 type ConfigurationInput = Parameters<
@@ -463,9 +464,21 @@ test(
       await replaceModel(state, replacement, 3);
     });
 
-    // Superseded success does not confirm retirement of either predecessor's copy.
-    await queue.complete(second, { code: "REVISION_SUPERSEDED" });
+    // Each claim owns the Agent exclusively. Both revisions can publish while
+    // retirement is pending, but the second becomes superseded only after the third publishes.
+    await queue.defer(second, { code: "REVISION_INCOMPLETE" }, { delayMs: 60_000 });
     const third = await claimAndPublish(second.revisionId);
+    await queue.defer(third, { code: "REVISION_INCOMPLETE" }, { delayMs: 60_000 });
+
+    async function resume(key: string) {
+      await makeWorkDue(pool, key);
+      const claim = await queue.claim();
+      assert.ok(claim && claim.idempotencyKey === key);
+      return claim;
+    }
+
+    // Supersession alone does not confirm that Compute removed the copies.
+    await queue.complete(await resume(second.idempotencyKey), { code: "REVISION_SUPERSEDED" });
     const retired = [gateway, codex, embedded];
     await store.transact(async (state) => {
       for (const source of retired) {
@@ -478,7 +491,7 @@ test(
     });
 
     // State releases the references on activation. The Worker records it after Compute cleanup.
-    await queue.complete(third, { code: "REVISION_ACTIVATED" });
+    await queue.complete(await resume(third.idempotencyKey), { code: "REVISION_ALREADY_ACTIVE" });
     await store.transact(async (state) => {
       for (const source of retired) {
         assert.equal(
