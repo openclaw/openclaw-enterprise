@@ -283,7 +283,8 @@ function credentialReferenceField(
     label: binding.label,
     initial: bindingSource(activeSecretBindings(context)[binding.key], context.namespaceId),
     inputClassName: "channel-field",
-    deliveryHint: "Slack delivery currently requires OCC TokenService and Kubernetes Compute.",
+    deliveryHint:
+      "Slack delivery requires Kubernetes Compute. With OpenShell TokenService, configure operator access for the API and Worker.",
     onChange(source) {
       const next = { ...activeSecretBindings(context) };
       if (source) {

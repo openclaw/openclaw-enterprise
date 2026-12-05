@@ -86,7 +86,7 @@ keep its image values and kubeconfig instead of copying the templates again.
 Set the remaining database, HTTPS, network, and storage inputs for your trial
 (k3d's default StorageClass is `local-path`). Before Helm installation, prepare
 [private routing](workspace-routing.md#requirements), including its controllers,
-CRDs, GatewayClass, service-key Secret, and matching Installation settings.
+CRDs, GatewayClass, service-key Secret, and [Helm routing values](workspace-routing.md#configure-private-routing).
 The images alone do not configure
 those dependencies or prove an Agent model turn. When finished with the trial,
 confirm it still owns the named cluster on the same Docker engine. k3d deletes by

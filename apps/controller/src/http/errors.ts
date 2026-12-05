@@ -926,13 +926,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return result;
   }
   if (error instanceof BrowserAuthorizationError) {
-    if (error.code === "renewal_unsupported") {
-      return failure(
-        409,
-        "RESOURCE_CONFLICT",
-        "The selected TokenService cannot renew OAuth grants for this connection.",
-      );
-    }
     return failure(
       409,
       "RESOURCE_CONFLICT",

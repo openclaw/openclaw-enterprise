@@ -10,7 +10,7 @@ import {
   type AgentRevision,
   type ComputeDriver,
   type GitHubAppInstallationCredentialSource,
-  type PrivateSecretStore,
+  type SecretDriver,
   type StoredCredentialSource,
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
@@ -48,8 +48,6 @@ import {
   type GitHubAppEnrollment,
 } from "../connections/github-app-enrollment.ts";
 import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
-import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
-import { supportsOpenShellRenewal } from "../drivers/token-service/openshell/refresh.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import {
@@ -80,14 +78,13 @@ export function gatewayStartupSourceDelivery(
   };
 }
 
-/** The marker belongs to the selected Secret Driver's private store ownership. */
+/** The marker identifies the selected Secret Driver's credential storage. */
 async function credentialStoreIdentity(
-  store: PrivateSecretStore,
+  store: SecretDriver,
   installationId: string,
-  secretDriverId: string,
   role: "api" | "worker",
 ): Promise<string> {
-  const ref = { installationId, id: `token-service-store-identity:${secretDriverId}` };
+  const ref = { installationId, id: `token-service-store-identity:${store.id}` };
   const read = () => store.withValue(ref, async (value) => value);
   let value: string;
   try {
@@ -107,12 +104,6 @@ async function credentialStoreIdentity(
     throw new Error("The TokenService credential store identity is invalid.");
   }
   return value;
-}
-
-export function oauthIssuerForTokenService(drivers: InstallationRuntimeDrivers | undefined) {
-  return drivers?.openShellTokenServiceBackend
-    ? { ...oauthIssuerOperations, supportsRenewal: supportsOpenShellRenewal }
-    : oauthIssuerOperations;
 }
 
 export function bindGitHubApp(
@@ -206,17 +197,9 @@ export async function installTokenServiceDriver(
     bindGitHubApp(controller, owner, githubApp, options.githubAppIssuerOptions);
     return owner;
   }
-  const store = drivers.secretDriver.privateSecrets;
+  const store = drivers.secretDriver;
   const role = options.role ?? "api";
-  if (!store) {
-    throw new Error("The OCC TokenService requires a private credential store.");
-  }
-  const storeIdentity = await credentialStoreIdentity(
-    store,
-    controller.installation.id,
-    drivers.secretDriver.id,
-    role,
-  );
+  const storeIdentity = await credentialStoreIdentity(store, controller.installation.id, role);
   const instanceId = await controller.activateTokenServiceInstance(selection.id, storeIdentity);
   const owner: OCCTokenServiceDriver = new OCCTokenServiceDriver(
     selection.id,

@@ -93,6 +93,7 @@ import type {
   SupportsCredentialDeployment,
 } from "./agent-deployment-admission.ts";
 import type { DeployAgentInput } from "./deployment-authorization.ts";
+import { createNetworkProxySourceAuthorization } from "./agent-network-proxy.ts";
 import { createAgentDraftOperations } from "./agent-drafts.ts";
 import { createAgentPluginValidation } from "./agent-plugin-validation.ts";
 import { DriverRegistry } from "./driver-registry.ts";
@@ -456,7 +457,6 @@ function createCredentialServices({
   liveRepositoryPolicy,
   installationId,
   stateAndAuthority: { transactions, authority, iamPolicy, resourceValues },
-  secretDriver,
   drivers,
   publicController,
   credentialSourceDelivery,
@@ -467,7 +467,6 @@ function createCredentialServices({
   liveRepositoryPolicy: () =>
     import("./live-repository-policy.ts").LoadRepositoryPolicy | undefined;
   stateAndAuthority: ReturnType<typeof createStateAndAuthority>;
-  secretDriver: ReturnType<typeof createSecretOperations>["secretDriver"];
   drivers: Pick<DriverRegistry, "hasSelection" | "enabledPluginDrivers">;
   publicController: Pick<
     ControllerDispatch,
@@ -529,7 +528,6 @@ function createCredentialServices({
     iamPolicy,
     clock: resourceValues.now,
     selectedTokenServiceDriver: () => publicController.selectedDriver("token_service"),
-    secretDriver,
     pluginDrivers: () => drivers.enabledPluginDrivers(),
     retireDelivery: async (namespace, source, signal) => {
       if (!drivers.hasSelection("credential_proxy")) {
@@ -665,7 +663,6 @@ export function createControllerComposition(
     liveRepositoryPolicy: () => repositoryPolicy.livePolicy(),
     installationId: admittedInstallation.id,
     stateAndAuthority,
-    secretDriver: secretOperations.secretDriver,
     drivers,
     publicController,
     credentialSourceDelivery: options.credentialSourceDelivery,
@@ -901,7 +898,7 @@ export function createControllerComposition(
       options.gatewayStartupSourceDelivery?.(compute, owner) !== true
     ) {
       throw new ResourceStateConflictError(
-        "The selected Compute and TokenService do not support Gateway Source delivery. If your TokenService requires an operator certificate, configure it for the API and Worker.",
+        "The selected Compute and TokenService do not support Gateway Source delivery for this binding. If your TokenService requires an operator certificate, configure it for the API and Worker.",
       );
     }
     return { owner, compute };
@@ -954,6 +951,10 @@ export function createControllerComposition(
     agentRuntimeConfiguration: (values, harness, compute, sandbox) =>
       renderAgentRuntimeConfiguration(values, harness, compute, sandbox),
   });
+  const authorizeNetworkProxySource = createNetworkProxySourceAuthorization({
+    authority,
+    requireSourceDelivery: requireGatewaySourceDelivery,
+  });
   const agentDrafts = createAgentDraftOperations({
     authority,
     transactions,
@@ -977,7 +978,7 @@ export function createControllerComposition(
       publicController.updateConfiguration(actorId, input),
     installationId: admittedInstallation.id,
     selectedCompute: () => drivers.selection("compute")?.driver as ComputeDriver | undefined,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
+    authorizeNetworkProxySource,
     refuseRepositoryNetworkOverlap: (actorId, policy) =>
       sandboxPolicyOperations.refuseRepositoryNetworkOverlap(actorId, policy),
     bindCreator: iamPolicy.bindCreator,
@@ -1004,6 +1005,7 @@ export function createControllerComposition(
     requireGatewaySourceDelivery,
     sandboxPolicy: sandboxPolicyOperations,
     secrets: secretOperations,
+    authorizeNetworkProxySource,
     selectedIAM: () => publicController.selectedDriver("iam"),
     channels: deploymentChannels,
     modelPolicyAgent,
@@ -1060,7 +1062,7 @@ export function createControllerComposition(
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,
     secretDriver: secretOperations.secretDriver,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
+    authorizeNetworkProxySource,
     validateComputeConfiguration,
     timestamp: resourceValues.timestamp,
     nextIdentifier: resourceValues.nextIdentifier,

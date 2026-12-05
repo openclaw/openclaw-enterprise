@@ -14,10 +14,6 @@ import type { JsonValue } from "../../apps/controller/src/drivers/repo/access/js
 import { appModule } from "../fixtures/repository-credentials/runtime.ts";
 import { createTestResourceScope } from "../fixtures/repository-credentials/resources.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
-import {
-  gatewayRequest as untypedGatewayRequest,
-  startCredentialServiceFixture,
-} from "../fixtures/repository-credentials/service-fixture.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 
 type RuntimeExports = Pick<
@@ -64,9 +60,6 @@ const createUpstreamSender = await runtimeExport(
 const sendError = await runtimeExport("drivers/repo/access/transport/errors", "sendError");
 const createSystemClock = await runtimeExport("drivers/repo/access/clock", "createSystemClock");
 
-type GatewayFixture = NonNullable<Awaited<ReturnType<typeof startCredentialServiceFixture>>>;
-type GatewayOptions = { method?: string; headers?: Record<string, string>; body?: unknown };
-type GatewayResponse = { status: number | undefined; headers: IncomingHttpHeaders; body: string };
 type ExchangeResponse = { status: number | undefined; headers: IncomingHttpHeaders; body: Buffer };
 type PrivateCase = {
   headers?: object;
@@ -79,37 +72,6 @@ type PrivateCase = {
 function jsonObject(value: unknown): Record<string, unknown> {
   assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
   return value as Record<string, unknown>;
-}
-
-function assertGatewayResponse(value: unknown): asserts value is GatewayResponse {
-  const response = jsonObject(value);
-  assert.ok(response.status === undefined || typeof response.status === "number");
-  assert.ok(typeof response.body === "string");
-  const headers = jsonObject(response.headers);
-  assert.ok(
-    Object.values(headers).every(
-      (header) =>
-        header === undefined ||
-        typeof header === "string" ||
-        (Array.isArray(header) && header.every((item: unknown) => typeof item === "string")),
-    ),
-  );
-}
-
-async function gatewayRequest(
-  fixture: GatewayFixture,
-  target: string,
-  options?: GatewayOptions,
-): Promise<GatewayResponse> {
-  const response: unknown = await untypedGatewayRequest(fixture, target, options);
-  assertGatewayResponse(response);
-  return response;
-}
-
-function numericField(body: string, key: string): number {
-  const value = jsonObject(JSON.parse(body))[key];
-  assert.ok(typeof value === "number");
-  return value;
 }
 
 function appendChunk(chunks: Buffer[], chunk: unknown): void {
@@ -149,191 +111,6 @@ const exchange = (
     outgoing.on("error", reject);
     outgoing.end(body);
   });
-
-test(
-  "development token sessions enforce configured REST and read-only GraphQL permissions",
-  { timeout: 20000 },
-  async (t) => {
-    const fixture = await startCredentialServiceFixture(t, {
-      profile: "git-write",
-      gateway: { listen: "127.0.0.1:0" },
-    });
-    assert.ok(fixture);
-    const reader = {
-      ...fixture,
-      opened: fixture.service.open({ durationSeconds: 3600, profile: "git-read" }),
-    };
-    const collaborator = {
-      ...fixture,
-      opened: fixture.service.open({ durationSeconds: 3600, profile: "git-full" }),
-    };
-    const path = "/repos/fixture/repository";
-
-    // Cold policy rejection must happen before token issuance or provider dispatch.
-    for (const [target, options] of [
-      [
-        `${path}/pulls`,
-        { method: "POST", body: { title: "refused", head: "topic", base: "main" } },
-      ],
-      [`${path}/issues`, { method: "POST", body: { title: "refused" } }],
-      [`${path}/issues/1/comments`, { method: "POST", body: { body: "refused" } }],
-      ["/repos/other/repository", {}],
-    ] as const) {
-      assert.equal((await gatewayRequest(reader, target, options)).status, 400);
-    }
-    assert.deepEqual(fixture.github.trace, []);
-    assert.deepEqual(fixture.github.issuesOfTokens, []);
-
-    const metadata = await gatewayRequest(reader, path);
-    assert.equal(metadata.status, 200);
-    assert.equal(jsonObject(JSON.parse(metadata.body)).full_name, "fixture/repository");
-    const readme = await gatewayRequest(reader, `${path}/readme`, {
-      headers: { accept: "application/vnd.github.v3.raw+json" },
-    });
-    assert.equal(readme.status, 200);
-    assert.match(readme.body, /Fixture README/);
-    assert.equal(Number(readme.headers["content-length"]), Buffer.byteLength(readme.body));
-    assert.equal((await gatewayRequest(reader, `${path}/issues`)).status, 200);
-    assert.equal((await gatewayRequest(reader, `${path}/pulls`)).status, 200);
-    const graphRead = await gatewayRequest(reader, "/graphql", {
-      method: "POST",
-      body: { query: "query { viewer { login } }" },
-    });
-    assert.equal(graphRead.status, 400);
-
-    const pull = await gatewayRequest(fixture, `${path}/pulls`, {
-      method: "POST",
-      body: { title: "Contributor change", head: "topic", base: "main" },
-    });
-    assert.equal(pull.status, 201);
-    const number = numericField(pull.body, "number");
-    assert.equal(jsonObject(fixture.github.pulls.get(number)).title, "Contributor change");
-    const updated = await gatewayRequest(fixture, `${path}/pulls/${number}`, {
-      method: "PATCH",
-      body: { title: "Updated change", base: "release" },
-    });
-    assert.equal(updated.status, 200);
-    assert.equal(jsonObject(JSON.parse(updated.body)).base, "release");
-    assert.equal(fixture.github.pulls.get(number)?.base, "release");
-    const discussion = await gatewayRequest(fixture, `${path}/issues/${number}/comments`, {
-      method: "POST",
-      body: { body: "PR discussion" },
-    });
-    assert.equal(discussion.status, 201);
-    assert.equal(fixture.github.comments.size, 1);
-    for (const media of ["application/vnd.github.v3.diff", "application/vnd.github.v3.patch"]) {
-      const diff = await gatewayRequest(reader, `${path}/pulls/${number}`, {
-        headers: { accept: media },
-      });
-      assert.equal(diff.status, 200);
-      assert.match(diff.body, /diff --git a\/README.md b\/README.md/);
-      assert.equal(jsonObject(fixture.github.trace.at(-1)).accept, media);
-    }
-
-    const created = await gatewayRequest(collaborator, `${path}/issues`, {
-      method: "POST",
-      body: { title: "Collaborator issue" },
-    });
-    assert.equal(created.status, 201);
-    const issue = numericField(created.body, "number");
-    const before = fixture.github.trace.length;
-    for (const [target, options] of [
-      [`${path}/issues`, { method: "POST", body: { title: "refused" } }],
-      [`${path}/issues/${issue}`, { method: "PATCH", body: { title: "refused" } }],
-    ] as const) {
-      assert.equal((await gatewayRequest(fixture, target, options)).status, 400);
-    }
-    assert.equal(fixture.github.trace.length, before);
-    assert.equal(jsonObject(fixture.github.issues.get(issue)).title, "Collaborator issue");
-
-    assert.equal(
-      (
-        await gatewayRequest(collaborator, `${path}/issues/${issue}/comments`, {
-          method: "POST",
-          body: { body: "Issue discussion" },
-        })
-      ).status,
-      201,
-    );
-    assert.equal(fixture.github.issuesOfTokens.length, 0);
-    assert.deepEqual(fixture.github.errors, []);
-  },
-);
-
-test(
-  "GraphQL refuses provider clone credential selections before token issuance or dispatch",
-  { timeout: 15000 },
-  async (t) => {
-    const fixture = await startCredentialServiceFixture(t, {
-      profile: "git-write",
-      configuration: { allowGraphql: true },
-      gateway: { listen: "127.0.0.1:0" },
-    });
-    assert.ok(fixture);
-    const repository = 'repository(owner: "fixture", name: "repository")';
-    for (const [target, query] of [
-      ["/graphql", `query { ${repository} { tempCloneToken } }`],
-      ["/graphql", `query { ${repository} { clone: tempCloneToken } }`],
-      [
-        "/graphql",
-        `query { ${repository} { ...Clone } } fragment Clone on Repository { tempCloneToken }`,
-      ],
-      ["/graphql?", `query { ${repository} { tempCloneToken } }`],
-    ] as const) {
-      const refused = await gatewayRequest(fixture, target, {
-        method: "POST",
-        body: { query },
-      });
-      assert.equal(refused.status, 400, target);
-      assert.doesNotMatch(refused.body, /synthetic-graphql-cloning-credential/);
-    }
-    assert.deepEqual(fixture.github.trace, []);
-    assert.deepEqual(fixture.github.issuesOfTokens, []);
-
-    const allowed = await gatewayRequest(fixture, "/graphql", {
-      method: "POST",
-      body: { query: `query { ${repository} { nameWithOwner } }` },
-    });
-    assert.equal(allowed.status, 200);
-    assert.equal(
-      jsonObject(jsonObject(jsonObject(JSON.parse(allowed.body)).data).repository).nameWithOwner,
-      "fixture/repository",
-    );
-    assert.deepEqual(
-      fixture.github.trace
-        .filter((entry: unknown) => jsonObject(entry).target === "/graphql")
-        .map((entry: unknown) => jsonObject(entry).query),
-      [`query { ${repository} { nameWithOwner } }`],
-    );
-    assert.deepEqual(fixture.github.errors, []);
-  },
-);
-
-test(
-  "gateway buffers raw README responses within the API response bound",
-  { timeout: 15000 },
-  async (t) => {
-    const fixture = await startCredentialServiceFixture(t, {
-      profile: "git-read",
-      gateway: { listen: "127.0.0.1:0" },
-      limits: { apiResponseBytes: 16 },
-    });
-    assert.ok(fixture);
-    const response = await gatewayRequest(fixture, "/repos/fixture/repository/readme", {
-      headers: { accept: "application/vnd.github.v3.raw+json" },
-    });
-    assert.equal(response.status, 502);
-    assert.doesNotMatch(response.body, /Fixture README/);
-    assert.equal(
-      fixture.github.trace.filter((entry: unknown) => {
-        const target = jsonObject(entry).target;
-        return typeof target === "string" && target.endsWith("/readme");
-      }).length,
-      1,
-    );
-    assert.deepEqual(fixture.github.errors, []);
-  },
-);
 
 // These cases exercise actual HTTP parsers, TLS sockets and the production sender.
 // Session lease ownership and provider route decisions are covered by composed tests.

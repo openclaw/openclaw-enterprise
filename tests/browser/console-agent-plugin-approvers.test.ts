@@ -831,7 +831,7 @@ async function savedCodexPluginFixture(
   const native = controller(fixture);
   const { core, driver: secrets } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(secrets.privateSecrets && state);
+  assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-pat-tokens",
     crypto.randomUUID(),
@@ -839,7 +839,7 @@ async function savedCodexPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-pat-tokens",
     native.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instance,
     state,
   );
@@ -2117,7 +2117,6 @@ async function managedSlackPluginFixture(
   const native = controller(fixture);
   const { core, driver } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(driver.privateSecrets);
   assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-mcp-tokens",
@@ -2126,7 +2125,7 @@ async function managedSlackPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-mcp-tokens",
     native.installation.id,
-    driver.privateSecrets,
+    driver,
     instance,
     state,
   );

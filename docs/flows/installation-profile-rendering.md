@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-11-24
-last_updated_session: authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3
+updated: 2026-12-03
+last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
 ---
 
 # Installation Profile Rendering Flow
@@ -202,7 +202,7 @@ profile schema accepts only string labels.
 The Installation output selects Kubernetes Configuration, native IAM,
 Kubernetes Compute, Kubernetes Secrets, Preset seeding, and the profile
 PluginDriver. Compute settings consume the runtime image, DNS peer, trusted
-proxy CIDRs, plugin-status proxy CIDRs, gateway routing identity, runtime
+proxy CIDRs, plugin-status proxy CIDRs, runtime
 storage class, node selectors, and transport Secret prefix. The Codex profile
 also consumes the reviewed `runtime.codexSeccompProfile` path. Preflight applies
 the Compute driver's localhost-profile rule and refuses an absolute path, a
@@ -217,10 +217,10 @@ for gateway-to-proxy egress; the chart grants API-to-proxy egress. Repository
 opt-in adds the GitHub Backend, Repo Driver,
 and worker peer expected by the broker sidecar.
 
-The renderer derives the Compute Gateway name the same way Helm does: it
-truncates `<releaseName>-agent-gateways` to 63 characters and removes a trailing
-hyphen. HTTPRoute parent references therefore match the Gateway the chart
-renders.
+The renderer writes the service-key Secret name to Helm
+`gatewayRouting.private.apiKeySecretName`. It omits routing from the Installation.
+[Startup](production-startup.md#3-run-helm-initialization) supplies the release
+namespace and resolved Gateway name to Compute before Driver validation.
 
 Optional `presets.includeDefaults` selects bundled Preset seeding and defaults
 to `true`. Optional `presets.files` adds operator-selected JSON paths. Preflight
@@ -300,6 +300,7 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-03 16:46: Keep routing in Helm values. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-24 10:41: Render unrestricted API and refresh Worker egress without provider CIDRs. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
 
 - 2026-11-23 12:51: Match Helm preview name. (authoring-run/07352eb0-f0e9-4aa3-bbe2-6be9c96a1476 - 7ef4d08319f4ad8dfd1dd52473db764ccad53235)

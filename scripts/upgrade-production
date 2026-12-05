@@ -681,7 +681,7 @@ def retired_channel_setting(values):
     return None
 
 
-def validate_candidate_inputs(parser, before_values, values, before_installation, installation):
+def validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile):
     # The native script still owns validation against the live release.
     retired = retired_channel_setting(before_values)
     if retired:
@@ -692,6 +692,15 @@ def validate_candidate_inputs(parser, before_values, values, before_installation
     retired = retired_channel_setting(values)
     if retired:
         parser.error(f"candidate Helm values contain retired {retired}. Remove it from the candidate.")
+    # TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
+    # callers when no supported upgrade or recovery starts from flat Gateway settings.
+    validate = runpy.run_path("scripts/upgrade-gateway-routing.py")["validated_baseline"]
+    try:
+        before_values, before_installation = validate(
+            before_values, before_installation, values, installation, profile["namespace"], profile["release"]
+        )
+    except ValueError as error:
+        parser.error(str(error))
     baseline = protected_values(before_values)
     candidate = protected_values(values)
     native_admin = candidate.get("agentNativeAdmin")
@@ -770,7 +779,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
     before_installation = mappings["baseline Installation"]
     installation = mappings.get("candidate Installation", before_installation)
     if operation not in ("resume", "migration-apply"):
-        validate_candidate_inputs(parser, before_values, values, before_installation, installation)
+        validate_candidate_inputs(parser, before_values, values, before_installation, installation, profile)
         if "runtime" in profile.get("images", {}) and separate_stock_box_images(before_installation):
             parser.error(
                 "The local stock Strands Box baseline has separate Gateway and Agent images. "
@@ -795,6 +804,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         )
     values_changes = changed_categories(before_values, values, {
         **VALUES_CHANGES,
+        ("gatewayRouting",): "Gateway routing",
         ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
         ("agentNativeAdmin", RETIRED_COOKIE): "retired native admin cookie domain",
     })
@@ -807,6 +817,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
             effects.append(f"Candidate Installation Secret: {secret}")
     installation_changes = changed_categories(before_installation, installation, {
         PLUGIN: "Plugin Driver registration",
+        ("drivers", "compute", "configuration", "gatewayRouting"): "remove Compute Gateway routing",
     })
     effects.extend(f"Installation change: {name}" for name in sorted(installation_changes))
     if installation_changes or "runtime" in profile.get("images", {}) or "Installation Secret reference" in values_changes:

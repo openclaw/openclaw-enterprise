@@ -189,18 +189,20 @@ if (writesConnection) {
   }: typeof import("../../apps/controller/src/drivers/token-service/occ/driver.ts") = await import(
     existsSync(driver) ? driver : `${controllerPath}/drivers/token-service/occ.ts`
   );
-  const store = secretDriver.privateSecrets;
-  assert.ok(store);
   const id = "compatibility-token-service";
   const instanceId = await controller.activateTokenServiceInstance(id, randomUUID());
   const owner = new OCCTokenServiceDriver(
     id,
     installation.id,
-    store,
+    secretDriver,
     instanceId,
     state,
     undefined,
-    new OAuthAccountTokens(state, store, controller.resolveConnectionClient.bind(controller)),
+    new OAuthAccountTokens(
+      state,
+      secretDriver,
+      controller.resolveConnectionClient.bind(controller),
+    ),
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", id);
