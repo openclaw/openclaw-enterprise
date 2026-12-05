@@ -217,6 +217,8 @@ export {
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
   SecretDriverOwnershipError,
+  SecretBackendMissingError,
+  SecretBackendUnavailableError,
   SecretStorageDriverError,
   SecretValueError,
   StoredCredentialSourceConfigError,

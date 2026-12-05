@@ -16,6 +16,11 @@ replacement value.
 Sources from either owner ([#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)).
 Only Envoy receives the value for this binding.
 
+TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
+directly for Source and Client values ([#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)).
+The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
+until the last workload stops using public Secrets.
+
 [ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
 [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
 
@@ -23,11 +28,6 @@ Only Envoy receives the value for this binding.
 
 Retire the public resource after the last caller moves.
 
-- [ ] **Internal storage.** After the Channel proxy change, [#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)
-      moves TokenService to the top-level Secret Driver methods. Keep `resolve`
-      while workloads still project public Secrets. The
-      [storage RFC](../rfcs/20261203-secret-driver-storage.md) also requires the
-      final cleanup below.
 - [ ] **Models.** [#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)
       covers direct delivery of static keys to Embedded OpenClaw. Require a
       Credential Proxy for Dedicated models. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)

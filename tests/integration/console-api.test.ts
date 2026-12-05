@@ -1678,8 +1678,7 @@ test("the Agent sources answer matches what a real Agent update checks", async (
   // A current managed Harness Source requires exact Source operate, not ServiceAccount read.
   editor.permissions.push({ action: "update", resourceKind: "agent" });
   assert.ok(fixture.controller instanceof OpenClawController && state);
-  const { driver: privateSecrets } = useInstallationSecretDriver(fixture.controller);
-  assert.ok(privateSecrets.privateSecrets);
+  const { driver: custodyDriver } = useInstallationSecretDriver(fixture.controller);
   fixture.controller.selectDriver("secret", secretDriver.id);
   const instance = await fixture.controller.activateTokenServiceInstance(
     "answer-tokens",
@@ -1688,7 +1687,7 @@ test("the Agent sources answer matches what a real Agent update checks", async (
   const tokens = new OCCTokenServiceDriver(
     "answer-tokens",
     fixture.controller.installation.id,
-    privateSecrets.privateSecrets,
+    custodyDriver,
     instance,
     state,
   );
@@ -2275,12 +2274,12 @@ async function enrollChannelSource(
   value: string,
 ) {
   const controller = fixture.controller;
-  assert.ok(controller && secretDriver.privateSecrets);
+  assert.ok(controller);
   const instance = await controller.activateTokenServiceInstance("channel-tokens", randomUUID());
   const owner = new OCCTokenServiceDriver(
     "channel-tokens",
     controller.installation.id,
-    secretDriver.privateSecrets,
+    secretDriver,
     instance,
     state,
   );

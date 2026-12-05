@@ -16,6 +16,7 @@ kind: reference/driver
   - [`enableRouting`](#method-enable-routing)
   - [`directoryContextSchema`](#method-directory-context-schema)
   - [`lookupDirectory`](#method-lookup-directory)
+  - [`publicCallbackPath`](#method-public-callback-path)
   - [`validateCredentials`](#method-validate-credentials)
 
 ## Overview
@@ -52,7 +53,80 @@ Composition binds a provider ID to a Driver in `ChannelProviderDriver`.
 | <a id="method-enable-routing"></a>`enableRouting()`                               | Required    | [Compute routing](../../../apps/controller/src/drivers/channel/routing.ts) reads a deterministic list of TCP destination rules. The method reads no credentials and changes no infrastructure. An empty list adds no destinations. An exception or invalid rule blocks activation. |
 | <a id="method-directory-context-schema"></a>`directoryContextSchema()`            | Required    | The [Driver registry](../../../packages/occ/src/driver-registry.ts) requires a closed JSON Schema object for lookup fields. Registration fails if the schema is open or unsupported.                                                                                               |
 | <a id="method-lookup-directory"></a>`lookupDirectory(input, signal?)`             | Required    | [OCC discovery](../../../packages/occ/src/setup-discovery.ts) passes the token, lookup fields, and an optional cancellation signal. The Driver authenticates to the provider and returns a page of matches or a lookup error.                                                      |
+| <a id="method-public-callback-path"></a>`publicCallbackPath(configuration)`       | Optional    | Declares one authenticated POST handler on the main Gateway port. See [Public callbacks](#public-callbacks).                                                                                                                                                                       |
 | <a id="method-validate-credentials"></a>`validateCredentials(values, withSecret)` | Optional    | [OCC admission](../../../packages/occ/src/deployment-channels.ts) calls each installed validator before the write transaction. A failure blocks the request. If the method is absent, OCC skips that provider check. Binding and permission checks still apply.                    |
+
+### Public callbacks
+
+Implement `publicCallbackPath(configuration)` only for a transport that
+requires an inbound POST. Read the supplied configuration and return the
+fixed handler path, such as `/api/messages`. The Driver must give the same
+answer for the same input. Do not change the configuration, read credentials
+or make network calls. If an override, account or plugin setting could change
+the handler or its authentication, throw `ConfigurationHarnessError`. Name the
+setting and omit secret values. Omit the method for outbound-only transports.
+
+Kubernetes Compute checks the declarations when a user saves a Configuration
+and when Compute admits and prepares a deployment. All Drivers inspect the
+same document. Compute rejects duplicate paths, file includes, runtime debug
+overrides and overlapping native hooks. For example, a native hook at
+`/api` can intercept `/api/messages` before the plugin receives the request.
+Deployment requires a Dedicated Agent, managed mode, channel egress and a
+[public callback domain](../gateway-routing.md#public-domains).
+
+The Driver must guarantee exclusive dispatch in the supported runtime.
+Its handler must authenticate the signed request for the configured application
+and enforce tenant, sender and conversation permissions before starting work.
+The current transport preserves the request body, query and Authorization
+header and rewrites the path. Do not declare a provider whose signature or
+challenge protocol is incompatible. Verify both authorized delivery and
+refusal with that provider before enabling it.
+
+### Callback ingress
+
+A `channels` domain reserves one hostname. Only an enabled
+[Channel Driver that declares a callback](#public-callbacks)
+gets a rule. After activation checks, Compute publishes one HTTPRoute per
+Agent on the shared public listener. Each rule matches an exact POST to
+`/namespaces/<namespace-id>/agents/<agent-id>/channels/<provider>`. Compute
+uses the installed provider ID and replaces the full path with the handler
+path. All rules use the main Gateway port on the same revision-specific
+Service as private chat. An old route cannot select a replacement revision.
+
+Before Compute keeps or publishes a route, it checks the Service selector and
+port. It reads the immutable Gateway snapshot and verifies that the Drivers
+return the same paths as they did for the saved revision. A failed candidate
+leaves the serving revision in place until replacement starts. During
+withdrawal, Compute deletes the route before it removes the service key
+exception.
+
+The route exempts these requests from the OCC service key. Envoy removes
+cookies, the API key, delegated identity, scopes and untrusted forwarding
+headers. The provider handler must authorize each request. Managed mode
+blocks native edits. Callback Gateways start from the read-only revision
+snapshot even when the native admin UI is enabled.
+
+**Check the raw request at every trusted ingress.** Envoy can normalize
+paths before exact matching. Reject upgrades, encoded paths, repeated
+slashes and dot segments before any proxy normalizes them. For example,
+apply these NGINX rules on the callback host only, in addition to the
+[TLS, authority and request limits](../gateway-routing.md#public-domains). Preserve the query and body.
+
+```nginx
+if ($request_method != POST) { return 404; }
+if ($http_upgrade != "") { return 404; }
+if ($request_uri !~ "^/namespaces/[A-Za-z0-9_-]+/agents/[A-Za-z0-9_-]+/channels/[a-z0-9_-]+([?].*)?$") { return 404; }
+```
+
+Test an unsigned POST and a signed request for the wrong application.
+Both must fail without Agent work. Verify a permitted request. Alternate
+paths, upgrades and other methods must fail at ingress.
+
+Before removing a Driver or public access, block the affected traffic at
+ingress. Disable the provider and deploy, or stop the Agent. Check that
+the route and policy disappear before removing the Driver. If only the
+domain changes, reconcile affected revisions and verify the old hostname
+no longer works before admitting traffic. Helm cannot delete tenant routes.
 
 ### Directory lookup
 
@@ -167,9 +241,8 @@ Each list entry has two fields.
 Each enabled provider must resolve to exactly one installed Driver. The API
 rejects provisioning and deployment on every Compute if the Driver is missing.
 Kubernetes Compute also rejects the Configuration at save.
-For deployment, Kubernetes Compute currently admits only
-[Slack Socket Mode](slack-channel.md#agent-accounts). Outbound destination
-rules grant no [public callback](../gateway-routing.md#public-domains).
+The bundled [Slack Driver](slack-channel.md#agent-accounts) uses Socket Mode
+and declares no callback. Outbound destination rules grant no public access.
 
 ## Limits
 
