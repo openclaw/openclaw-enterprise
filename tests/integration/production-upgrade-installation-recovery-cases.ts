@@ -75,6 +75,11 @@ function firstMapping(value: unknown): Record<string, unknown> {
   return mapping(list(value, "test document")[0]);
 }
 
+function operatorDirectory(container: Record<string, unknown>) {
+  const env = list(container.env, "container environment");
+  return mapping(env.find((entry) => mapping(entry).name === "OCC_CHART_OPENSHELL_OPERATOR_DIR"));
+}
+
 function changeFirstInitContainerMount(spec: unknown): void {
   const container = firstMapping(mapping(spec).initContainers);
   firstMapping(container.volumeMounts).mountPath = "/wrong-directory";
@@ -398,6 +403,16 @@ export function registerInstallationRecoveryCases({
     await assert.rejects(f.run(), /Installation consumer mount differs/);
     const accepted = await f.state();
     delete accepted.installationDeploymentMountPath;
+    // Helm retains the explicit empty string. The API omits only its value field
+    // when it serializes the same EnvVar in the Job template and its Pod.
+    const initializer = mapping(accepted.installationInitializer);
+    const jobSpec = mappingAt(initializer.job, "spec", "template", "spec");
+    const podSpec = mappingAt(initializer.pod, "spec");
+    for (const spec of [jobSpec, podSpec]) {
+      const entry = operatorDirectory(firstMapping(spec.initContainers));
+      assert.equal(entry.value, "");
+      delete entry.value;
+    }
     const mutations: [string, (value: RecoveryState) => void][] = [
       [
         "controller Pod mount",
@@ -419,6 +434,31 @@ export function registerInstallationRecoveryCases({
         (value) => {
           assert.ok(value.installationInitializer);
           changeFirstInitContainerMount(mapping(mapping(value.installationInitializer).pod).spec);
+        },
+      ],
+      [
+        "removed empty initializer variable",
+        (value) => {
+          const spec = mappingAt(mapping(value.installationInitializer).pod, "spec");
+          const container = firstMapping(spec.initContainers);
+          const entry = operatorDirectory(container);
+          container.env = list(container.env, "installation check environment").filter(
+            (item) => item !== entry,
+          );
+        },
+      ],
+      [
+        "initializer value source override",
+        (value) => {
+          const spec = mappingAt(
+            mapping(value.installationInitializer).job,
+            "spec",
+            "template",
+            "spec",
+          );
+          operatorDirectory(firstMapping(spec.initContainers)).valueFrom = {
+            secretKeyRef: { name: "other", key: "directory" },
+          };
         },
       ],
       [
@@ -630,10 +670,32 @@ export function registerInstallationRecoveryCases({
 
   test("immutable Installation reference survives same-candidate Helm recovery and acknowledged resume", async (t) => {
     const f = await immutableInstallationSwitch(fixture, t, { recoveryHooks: true });
-    await loseHelmResponseWithCompletedHook(f);
+    const apiDirectory = (state: RecoveryState) => {
+      const spec = mappingAt(
+        state.recoveryResources,
+        "Deployment/openclaw-enterprise-api",
+        "spec",
+        "template",
+        "spec",
+      );
+      return operatorDirectory(firstMapping(spec.containers));
+    };
+    const pending = await loseHelmResponseWithCompletedHook(f);
+    // The candidate adds the variable to the API. Its live Deployment omits the empty value.
+    delete apiDirectory(pending).value;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
     await runWithInjectedFault(f, "fail-rollout-api", ...recoverHelm);
     assert.equal((await f.state()).version, 3);
     assert.equal((await f.state()).rollbackSubmissions, 1);
+    const acknowledged = await f.state();
+    const changed = structuredClone(acknowledged);
+    apiDirectory(changed).value = "/other";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+    await assert.rejects(
+      f.run("--resume"),
+      /live environment differs from a changed candidate selection/,
+    );
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
     await f.run("--resume");
     await assertImmutableInstallationRetained(f);
     assert.equal((await f.state()).helmSubmissions, 1);
