@@ -729,6 +729,7 @@ function deniedAuthorization(authorization: AuthorizationRequest, decision: Auth
 
 interface RevisionDispatchResult extends DispatchResult {
   readonly candidateNotStarted?: true;
+  readonly candidateStopped?: true;
   /** Terminal preparation requires durable retirement of this exact revision. */
   readonly cleanupFailedPreparation?: true;
   /** A transient dependency failure, retried until the convergence deadline. */
@@ -744,8 +745,6 @@ interface RevisionDispatchResult extends DispatchResult {
   readonly refusedStopMs?: number;
   /** That stop yielded to other Work; later rechecks do not count it as a failure. */
   readonly refusedStopYielded?: boolean;
-  /** This pass already ran the refused candidate's stop, so publishing does not run it again. */
-  readonly refusedCandidateStopped?: boolean;
   readonly data?: Readonly<Record<string, unknown>>;
   readonly resultData?: Readonly<Record<string, unknown>>;
   readonly revision?: Readonly<AgentRevision>;
@@ -5611,12 +5610,7 @@ export class ControllerWorker {
           });
           return;
         }
-        const refusal = this.refusalWait.refusal;
-        await this.stopRefusedCandidate(claim, refusal);
-        await this.finalizeRevision(claim, {
-          ...this.storedRefusalResult(refusal),
-          refusedCandidateStopped: true,
-        });
+        await this.finalizeRevision(claim, this.storedRefusalResult(this.refusalWait.refusal));
         return;
       }
       if (withdrawnExecutionWork) {
@@ -7648,7 +7642,7 @@ export class ControllerWorker {
       }
     }
     const outcome = this.outcomeWithAttemptLimit(claim, resolved.outcome);
-    // Stop a failed candidate before publishing failure if it could have staged a Gateway or Envoy copy.
+    // A failed candidate may still hold a staged startup credential, including a direct model key.
     let abandonedStartupCredential = false;
     if (
       outcome === "permanent" &&
@@ -7676,18 +7670,19 @@ export class ControllerWorker {
       }
     }
     // OCC refused this candidate (its authority, credentials or configuration), so its runtime
-    // must not keep serving. A runtime that failed by itself (a held startup failure, the
-    // convergence deadline, exhausted retries) stays for diagnosis on its version's Logs tab.
+    // must not keep serving. Held startup failures stay for diagnosis. A deadline or
+    // exhausted retry also keeps the runtime unless this candidate needs credential cleanup.
     // A permanent activation failure also lands here, but no bundled Driver activates before
     // commit, so it only reaches a published (active) revision, which the stop skips.
     if (
       ((resolved.outcome === "permanent" && !expired) || abandonedStartupCredential) &&
       heldFailureCode === undefined &&
       resolved.cleanupFailedPreparation !== true &&
-      resolved.candidateNotStarted !== true &&
-      resolved.refusedCandidateStopped !== true
+      resolved.candidateNotStarted !== true
     ) {
-      await this.stopRefusedCandidate(claim, resolved.code);
+      if (await this.stopRefusedCandidate(claim, resolved.code)) {
+        resolved = { ...resolved, candidateStopped: true };
+      }
     }
     const refusedStopRecheckMs =
       resolved.refusedCandidate === undefined
@@ -7993,7 +7988,10 @@ export class ControllerWorker {
             code: resolved.code,
             ...(resolved.data === undefined ? {} : { data: resolved.data }),
           },
-          resolved.candidateNotStarted ? { candidateNotStarted: true } : {},
+          {
+            ...(resolved.candidateNotStarted ? { candidateNotStarted: true } : {}),
+            ...(resolved.candidateStopped ? { candidateStopped: true } : {}),
+          },
         );
       } else {
         await queue.retry(claim, {
@@ -8072,7 +8070,7 @@ export class ControllerWorker {
    * the Agent is unavailable until a new revision activates. A refused active revision is left
    * alone: its workload is the one recorded, and active maintenance owns it.
    */
-  private async stopRefusedCandidate(claim: ClaimedWork, refusal: string): Promise<void> {
+  private async stopRefusedCandidate(claim: ClaimedWork, refusal: string): Promise<boolean> {
     const compute = this.compute;
     // Only the deployment's own work can leave a candidate serving: maintenance exists only for
     // revisions that activated, and their retirement already stopped them.
@@ -8083,7 +8081,7 @@ export class ControllerWorker {
       claim.agentTarget !== undefined ||
       claim.idempotencyKey !== `agent_revision:${claim.revisionId}:reconcile`
     ) {
-      return;
+      return false;
     }
     const { namespace, agent, revision } = await this.state.read(async (view) => ({
       namespace: await view.namespaces.findNamespace(claim.namespaceId),
@@ -8106,13 +8104,13 @@ export class ControllerWorker {
       revision.compute.implementation !== compute.implementation ||
       agent.activeRevisionId === revision.id
     ) {
-      return;
+      return false;
     }
     if (compute.requiresStoppedPredecessors?.(revision) !== true) {
       // The active revision can still use resources shared with the candidate.
       // Leave cleanup to the next deployment, stop or delete.
       if (agent.activeRevisionId !== undefined) {
-        return;
+        return false;
       }
       // Only a candidate Compute prepared can have a runtime: this pass prepared it, or an
       // earlier pass that recorded evidence may have (stopping an unprepared one is idempotent).
@@ -8122,7 +8120,7 @@ export class ControllerWorker {
         this.refusalWait?.idempotencyKey !== claim.idempotencyKey &&
         (await this.queue.findWorkAttempt(claim.idempotencyKey)) === undefined
       ) {
-        return;
+        return false;
       }
     }
     const started = Date.now();
@@ -8170,6 +8168,7 @@ export class ControllerWorker {
     }
     // Like a swept predecessor, the next deployment need not stop it again within a lease.
     this.recordStopped(revision.id, this.leaseDurationMs);
+    return true;
   }
 
   /**
@@ -8745,8 +8744,8 @@ export class ControllerWorker {
     active: boolean,
     purpose: "reconcile" | "startup" = "reconcile",
   ): Promise<RuntimeSuccessor> {
-    // Before an unpublished candidate receives credentials, every newer deployment
-    // must have stopped or recorded that admission refused its first claim before launch.
+    // Before an unpublished candidate receives credentials, account for every newer
+    // deployment. Only a confirmed stop or refusal before launch can rule out live work.
     const requireRetired = purpose === "startup" && !active;
     const { namespaceId, agentId } = revision;
     return this.state.read(async (view) => {
@@ -8822,11 +8821,20 @@ export class ControllerWorker {
             continue;
           }
         }
-        // Placement can change after a lost claim. Only a terminal admission
-        // refusal attested by the first claimant rules out an outstanding write.
         if (!predecessorStopping && deployment?.state === "failed_permanent") {
           const attempt = await view.operations.findWorkAttempt(deployment.idempotencyKey);
-          if (attempt?.candidateNotStarted === true && attempt.code === deployment.reasonCode) {
+          // A confirmed stop settles a shared candidate for startup. It cannot undo
+          // a repository policy change or reverse an exclusive handoff.
+          const sharedStop =
+            requireRetired &&
+            !exclusive &&
+            candidate.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
+            attempt?.candidateStopped === true;
+          if (
+            attempt &&
+            attempt.code === deployment.reasonCode &&
+            (attempt.candidateNotStarted || sharedStop)
+          ) {
             continue;
           }
         }

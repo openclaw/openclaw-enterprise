@@ -691,7 +691,8 @@ test("Dedicated Agent creation offers Retry only for a transient provisioning fa
   assert.equal(await page.getByLabel("Agent name").isDisabled(), true);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isDisabled(), true);
   await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
-  await waitForEnabled(page.getByRole("button", { name: "Start over" }));
+  // Enrollment already saved the Source. Retry reuses it, and Cancel explains what stays saved.
+  assert.equal(await page.getByRole("button", { name: "Start over" }).isDisabled(), true);
   await submitPolled(4, 2);
   await page.waitForURL(new RegExp(`/agents/${agentIds[2]}\\?`));
   assert.equal(bodies.length, 5);
