@@ -20,6 +20,7 @@ import {
   mayReturnFocus,
   patchChildren,
   revealStatus,
+  setDescription,
   setHidden,
   setText,
   setUnavailable,
@@ -1044,12 +1045,12 @@ export function createPluginFields({
       });
       const badge = pluginBadge(entry, values);
       if (badge) {
+        badge.id = `${input.id}-plugin-badge-${index}`;
         item.append(badge);
+        setDescription(item, badge.id, true);
       }
       const reasonId = `${input.id}-plugin-unavailable-${index}`;
-      if (entry.available === false) {
-        item.setAttribute("aria-describedby", reasonId);
-      }
+      setDescription(item, reasonId, entry.available === false);
       return element(
         "div",
         { className: "plugin-list-row", "data-plugin-id": entry.id },

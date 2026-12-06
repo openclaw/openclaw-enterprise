@@ -1510,8 +1510,14 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   await page.setViewportSize({ width: 1280, height: 720 });
   // Unavailable guidance stays out of the row layout and is reachable without opening details.
   const unavailableRow = dialog.locator(".plugin-list-row").filter({
-    has: page.getByRole("button", { name: "Admin-disabled", exact: true }),
+    has: page.getByRole("button", {
+      name: "Admin-disabled",
+      description:
+        /^Unavailable Disabled by a ChatGPT workspace administrator.*Manage workspace plugins$/,
+      exact: true,
+    }),
   });
+  assert.equal(await unavailableRow.count(), 1);
   const rowReason = unavailableRow.locator(".plugin-unavailable");
   assert.equal(await rowReason.isVisible(), false);
   const rowPopover = unavailableRow.locator(".plugin-unavailable-popover");
