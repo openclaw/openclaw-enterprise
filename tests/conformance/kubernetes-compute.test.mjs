@@ -1,5 +1,8 @@
 import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
-import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import {
+  callbackGatewayFixture,
+  workspaceSetupFixture,
+} from "../helpers/kubernetes-workspace-setup.ts";
 import {
   openShellPolicyOptions,
   openShellPolicySandbox,
@@ -140,7 +143,7 @@ import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedde
 import { checkManagedReleaseDelivery } from "./kubernetes-managed-release-cases.ts";
 import { checkChannelPolicyDiagnostic } from "./kubernetes-channel-policy-diagnostic-case.ts";
 import {
-  checkCanonicalGatewayChannelSecret,
+  checkGatewayCredentialBindings,
   checkGatewayCredentialAggregateLimit,
   checkDedicatedModelCredentialPreparation,
   checkExactAccountTokenEgress,
@@ -6011,31 +6014,6 @@ test("native channel settings require readable Credential Source bindings", asyn
   });
   const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
 
-  // A Configuration stored before the cutover cannot start another revision with a
-  // public Namespace Secret in a Slack credential field.
-  assert.throws(
-    () =>
-      driver.validateHarnessAuth(
-        revision.harness,
-        revision.harnessAuth,
-        slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
-        {
-          ...appBinding,
-          SLACK_BOT_TOKEN: {
-            source: {
-              kind: "secret",
-              namespaceId: tenant.id,
-              id: "sec_00000000-0000-4000-8000-000000000002",
-            },
-          },
-        },
-      ),
-    {
-      name: "ConfigurationHarnessError",
-      message: unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN"),
-    },
-  );
-
   assert.throws(
     () =>
       driver.validateHarnessAuth(
@@ -7481,7 +7459,7 @@ async function assertKubernetesOperatorCredentials(production, revision) {
   for (const [mode, accepted] of [
     [
       "embedded",
-      "api_key for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
+      "api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
     ],
     [
       "dedicated",
@@ -8662,8 +8640,8 @@ test(
 );
 
 test(
-  "dedicated Gateway references canonical CP channel Secrets and rejects a replaced source",
-  checkCanonicalGatewayChannelSecret,
+  "Gateway rejects missing delivery, foreign Sources, and reserved bindings",
+  checkGatewayCredentialBindings,
 );
 
 test(
@@ -9060,4 +9038,110 @@ test("Namespace provider routing grants exact revision ingress peers and retires
   missing = undefined;
   wrongOwner = true;
   await assert.rejects(render(), /exact revision/);
+});
+
+test("channel callbacks use only the active revision and withdraw when the domain disappears", async (t) => {
+  const { driver, revision, namespace, objects, context, domains } = callbackGatewayFixture(t);
+  const configuration = {
+    ...revision.configuration,
+    channels: { other: {}, example: {}, slack: {} },
+  };
+  assert.throws(
+    () =>
+      driver.validateConfiguration({
+        ...configuration,
+        channels: { other: {}, conflict: {} },
+      }),
+    /unique literal callback path/,
+  );
+  const active = admitRevisionHarness(driver, { ...revision, configuration });
+  assert.throws(
+    () => driver.admitRevision({ ...active, gatewayManagedMode: false }),
+    /gatewayManagedMode/,
+  );
+  const name = `gateway-${digest(active.agentId)}`;
+  const get = (kind, target = name + "-channels") => objects.get(`${kind}:${namespace}:${target}`);
+  assert.equal((await driver.prepareRevision(active, context)).ready, true);
+  assert.equal(get("HTTPRoute"), undefined);
+  const snapshot = get("ConfigMap", name + "-rev-" + digest(active.id));
+  const rendered = JSON.parse(snapshot.data["openclaw.json"]);
+  assert.deepEqual(rendered.channels.example, configuration.channels.example);
+  assert.deepEqual(rendered.channels.other, configuration.channels.other);
+  await driver.activateRevision(active, context);
+  const route = get("HTTPRoute");
+  assert.deepEqual(route.spec.hostnames, [domains[0].hostname]);
+  assert.equal(route.spec.parentRefs[0].sectionName, "public");
+  assert.equal(route.spec.rules.length, 2);
+  const [rule, other] = route.spec.rules;
+  assert.equal(
+    other.matches[0].path.value,
+    `/namespaces/${active.namespaceId}/agents/${active.agentId}/channels/other`,
+  );
+  assert.equal(other.filters[0].urlRewrite.path.replaceFullPath, "/events");
+  assert.deepEqual(other.backendRefs, rule.backendRefs);
+  assert.deepEqual(rule.matches, [
+    {
+      method: "POST",
+      path: {
+        type: "Exact",
+        value: `/namespaces/${active.namespaceId}/agents/${active.agentId}/channels/example`,
+      },
+    },
+  ]);
+  const [rewrite, headers] = rule.filters;
+  assert.deepEqual(rewrite.urlRewrite.path, {
+    type: "ReplaceFullPath",
+    replaceFullPath: "/api/messages",
+  });
+  for (const header of ["cookie", "x-api-key", "x-occ-identity", "forwarded"]) {
+    assert.ok(headers.requestHeaderModifier.remove.includes(header));
+  }
+  assert.ok(!headers.requestHeaderModifier.remove.includes("authorization"));
+  const [backend] = rule.backendRefs;
+  assert.equal(backend.port, driver.options.network.gatewayPort);
+  assert.equal(get("Service", backend.name).spec.selector["openclaw.dev/revision"], active.id);
+  assert.equal(get("SecurityPolicy").metadata.ownerReferences[0].uid, route.metadata.uid);
+  assert.equal((await driver.prepareRevision(active, context)).ready, true);
+  assert.equal(get("HTTPRoute").metadata.uid, route.metadata.uid);
+  // Recovery must not retain an exception for a replaced snapshot whose
+  // effective hook would intercept an otherwise valid callback.
+  snapshot.data["openclaw.json"] = JSON.stringify({
+    ...rendered,
+    hooks: { enabled: true, path: "/api" },
+  });
+  await assert.rejects(
+    driver.activateRevision(active, context),
+    /does not match the serving revision/,
+  );
+  assert.equal(get("HTTPRoute"), undefined);
+  assert.equal(get("SecurityPolicy"), undefined);
+  snapshot.data["openclaw.json"] = JSON.stringify(rendered);
+  await driver.activateRevision(active, context);
+  const restored = get("HTTPRoute");
+
+  // A failed candidate cannot revoke the serving revision's policy.
+  await assert.rejects(
+    driver.prepareRevision(
+      {
+        ...active,
+        id: "candidate",
+        revision: 2,
+        configuration: { ...configuration, hooks: { enabled: true, path: "/api" } },
+      },
+      context,
+    ),
+    /hooks.path/,
+  );
+  assert.equal(get("HTTPRoute").metadata.uid, restored.metadata.uid);
+  assert.ok(get("SecurityPolicy"));
+
+  driver.options.gatewayRouting = { ...gatewayRouting };
+  await assert.rejects(driver.prepareRevision(active, context), /purpose channels/);
+  assert.equal(get("HTTPRoute"), undefined);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.ok(get("HTTPRoute", name));
+
+  driver.options.gatewayRouting = { ...gatewayRouting, public: { domains } };
+  await driver.activateRevision(active, context);
+  assert.ok(get("HTTPRoute"));
 });

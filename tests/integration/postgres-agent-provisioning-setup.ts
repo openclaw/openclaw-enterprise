@@ -58,7 +58,7 @@ export function handedOff(status: AgentProvisioningStatusWire) {
 }
 
 export type FixtureOptions = Parameters<typeof createProvisioningFixture>[1];
-export type ProvisioningSecrets = Record<"modelKey" | "externalServiceToken", SecretWire>;
+export type ProvisioningSecrets = { modelKey: SecretWire };
 export type WorkerEvent = Parameters<NonNullable<FixtureOptions["onWorkerEvent"]>>[0];
 export type ProvisioningPhase = AgentProvisioningRecord["completedPhase"];
 
@@ -180,13 +180,7 @@ export async function createProvisioningSecrets(
   fixture: Pick<Fixture, "requestChecked">,
   namespaceId: string,
 ) {
-  const modelKey = await createNamespaceSecret(fixture, namespaceId, "model-api-key");
-  const externalServiceToken = await createNamespaceSecret(
-    fixture,
-    namespaceId,
-    "external-service-token",
-  );
-  return { modelKey, externalServiceToken };
+  return { modelKey: await createNamespaceSecret(fixture, namespaceId, "model-api-key") };
 }
 
 export function provisioningBody(
@@ -202,11 +196,6 @@ export function provisioningBody(
       kind: "agent",
       values: {
         agents: { defaults: agentDefaults() },
-      },
-      secretBindings: {
-        EXTERNAL_SERVICE_TOKEN: {
-          source: secretRef(namespaceId, secrets.externalServiceToken.id),
-        },
       },
     },
     harnessAuth: {
@@ -353,7 +342,7 @@ export async function assertProvisionedSecretAccess(
   );
   assert.deepEqual(
     persistedSecrets.rows.map(({ name }) => name),
-    ["external-service-token", "model-api-key"],
+    ["model-api-key"],
   );
   const grantRoleId = `role_${namespace.id}_agent_secret_operate`;
   const grantRole = await fixture.pool.query<{ permissions: unknown }>(
@@ -380,20 +369,13 @@ export async function assertProvisionedSecretAccess(
   assert.deepEqual(
     grants.rows.map(({ resource_id: resourceId }) => resourceId),
     persistedSecrets.rows.map(({ id }) => id).sort(),
-    "provisioning must grant the Agent service principal exact operate access to each referenced Secret",
+    "provisioning must grant the Agent service principal exact operate access to the referenced Harness Secret",
   );
-  const configuration = await fixture.pool.query<{
-    generation: number | string;
-    secret_bindings: unknown;
-  }>(
-    "SELECT generation, secret_bindings FROM occ.configurations WHERE namespace_id = $1 AND id = $2",
+  const configuration = await fixture.pool.query<{ generation: number | string }>(
+    "SELECT generation FROM occ.configurations WHERE namespace_id = $1 AND id = $2",
     [namespace.id, status.configurationId],
   );
-  assert.equal(configuration.rowCount, 1);
   assert.equal(Number(required(configuration.rows[0]).generation), 1);
-  const bindings = required(configuration.rows[0]).secret_bindings;
-  assert.ok(typeof bindings === "object" && bindings !== null);
-  assert.deepEqual(Object.keys(bindings), ["EXTERNAL_SERVICE_TOKEN"]);
 }
 
 export async function provisioningRow(pool: pg.Pool, namespaceId: string, requestId: string) {

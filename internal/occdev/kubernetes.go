@@ -452,6 +452,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		"sandboxNetworkPolicyCeiling": s.SandboxNetworkPolicyCeiling,
 		"occ":                         map[string]string{"cluster": s.Cluster}, "backend": []any{},
 		"drivers": map[string]any{
+			"token_service": map[string]any{"id": "occ", "configuration": map[string]any{}},
 			"configuration": map[string]any{"id": "config-kubernetes", "configuration": map[string]any{"authentication": auth}},
 			"iam":           map[string]any{"id": "native-iam", "configuration": map[string]any{}},
 			"secret":        map[string]any{"id": "secret-kubernetes", "configuration": map[string]any{"authentication": auth}},
@@ -501,8 +502,8 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"port":    8080,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
-		config["drivers"].(map[string]any)["token_service"] = map[string]any{
-			"id": "occ", "configuration": map[string]any{},
+		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
+			"id": openShellSandboxID, "implementation": "openshell",
 		}
 		config["backend"] = []any{openShellBackendConfiguration(s)}
 	}

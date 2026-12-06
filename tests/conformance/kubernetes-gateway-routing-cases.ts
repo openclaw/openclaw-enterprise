@@ -899,11 +899,7 @@ async function checkGatewayRefusalsBeforeClusterAccess(
           throw new Error("unexpected cluster access");
         };
         const label = `${configure.name}.${operation}: ${refusal.source}`;
-        await assert.rejects(
-          driver[operation](candidate, { ...authContext(candidate), secretEnvironment: [] }),
-          refusal,
-          label,
-        );
+        await assert.rejects(driver[operation](candidate, authContext(candidate)), refusal, label);
         assert.equal(accessed, false, label);
       }
     }
@@ -1947,21 +1943,19 @@ export async function checkPodFacingGatewayListeners() {
       // Preparation refuses it like any other gateway setting, not as an admission conflict.
       if (settingFailure === undefined) {
         const other = routedRevision(driver, { configuration: { gateway: { auth: null } } });
-        settingFailure = await driver
-          .prepareRevision(other, { ...authContext(other), secretEnvironment: [] })
-          .then(
-            () => assert.fail("gateway.auth null must be refused"),
-            (error: unknown) => {
-              assert.ok(error instanceof Error);
-              return error;
-            },
-          );
+        settingFailure = await driver.prepareRevision(other, authContext(other)).then(
+          () => assert.fail("gateway.auth null must be refused"),
+          (error: unknown) => {
+            assert.ok(error instanceof Error);
+            return error;
+          },
+        );
         assert.match(settingFailure.message, /gateway\.auth /);
       }
       const SettingFailure = settingFailure.constructor;
       for (const operation of ["prepareRevision", "activateRevision"] as const) {
         await assert.rejects(
-          driver[operation](candidate, { ...authContext(candidate), secretEnvironment: [] }),
+          driver[operation](candidate, authContext(candidate)),
           (error) =>
             error instanceof Error &&
             error.constructor === SettingFailure &&

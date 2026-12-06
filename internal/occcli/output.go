@@ -70,7 +70,6 @@ func secretConsumersText(value any) any {
 	parts := []string{}
 	for _, kind := range []struct{ key, label string }{
 		{"agents", "agent"},
-		{"configurations", "configuration"},
 		{"credentialSources", "credential-source"},
 		{"provisioningRequests", "provisioning"},
 	} {
