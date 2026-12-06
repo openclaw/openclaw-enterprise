@@ -21,7 +21,6 @@ import type {
   ConfigurationWire,
   CredentialSourceWire,
   NamespaceWire,
-  SecretWire,
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -163,8 +162,8 @@ async function plainAgent(
 }
 
 // A credential binding as the API stores it.
-const envBinding = (secret: Pick<SecretWire | CredentialSourceWire, "ref">) => ({
-  source: secret.ref,
+const envBinding = (source: Pick<CredentialSourceWire, "ref">) => ({
+  source: source.ref,
   delivery: { type: "env" },
 });
 
@@ -1103,18 +1102,18 @@ async function changeElsewhere(c: Draft) {
   assert.equal(changed.status, 200);
 }
 
-// Another browser binds `secret` to the Slack token `token`, and may change the values too.
+// Another browser binds `source` to the Slack token `token`, and may change the values too.
 async function rebindElsewhere(
   c: Draft,
   token: "SLACK_APP_TOKEN" | "SLACK_BOT_TOKEN",
-  secret: Pick<SecretWire | CredentialSourceWire, "ref">,
+  source: Pick<CredentialSourceWire, "ref">,
   values: (current: SlackValues) => SlackValues = (current) => current,
 ) {
   const current = (await c.fixture.request("GET", configurationPath(c))).data;
   const changed = await c.fixture.request("PATCH", configurationPath(c), {
     body: {
       values: values(current.values),
-      secretBindings: { ...current.secretBindings, [token]: envBinding(secret) },
+      secretBindings: { ...current.secretBindings, [token]: envBinding(source) },
     },
   });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));

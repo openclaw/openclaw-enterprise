@@ -71,9 +71,8 @@ const forbidden = [
   "/app/dist/repository-credentials.js",
   "/app/dist/composition",
   "/app/dist/backends",
-  "/app/dist/drivers/repo/github/access/driver",
-  "/app/dist/drivers/repo/github/access/driver.js",
-  "/app/dist/drivers/repo/github/access/factory.js",
+  "/app/dist/drivers/repo/github/access/prepared-owner.js",
+  "/app/dist/drivers/repo/github/access/warm-registry-factory.js",
   "/app/dist/drivers/repo/github/access/material.js",
 ];
 const present: string[] = [];

@@ -18,11 +18,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import {
-  exactConfiguration,
-  requireDedicatedGatewaySources,
-  storedSecretBindings,
-} from "./configuration-operations.ts";
+import { exactConfiguration, storedSecretBindings } from "./configuration-operations.ts";
 import { enabledChannelEntries } from "./channel-secret-bindings.ts";
 import { configurationSettingMessage, keyedSettingPath } from "./environment-references.ts";
 import {
@@ -126,10 +122,11 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     if (agent === undefined) {
       throw new ScopeViolationError("The Agent does not belong to the exact Namespace.");
     }
-    requireDedicatedGatewaySources(
-      deployment.prepared.configuration.secretBindings,
-      agent.executionMode,
-    );
+    if (agent.executionMode !== "dedicated") {
+      throw new ResourceStateConflictError(
+        "Channel Source bindings require a dedicated Agent workload.",
+      );
+    }
     const configuration = await state.configurations.findConfiguration(
       deployment.target.namespaceId,
       agent.configurationId,

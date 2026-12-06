@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-05 01:12"
-last_updated_session: "authoring-run/69f73a0a-3e63-4526-8751-a1d156499c49"
+updated: "2026-12-06 00:51"
+last_updated_session: "authoring-run/9eee29b1-55d9-48dd-979b-426fb7c3c559"
 ---
 
 # Compose development startup
@@ -318,13 +318,18 @@ engine access; host kubeconfig stays private.
 [build CA](../../reference/settings/development.md) secret for source builds;
 selected images skip building.
 
-`internal/occdev/kubernetes.go:engineImageReference` requires one matching engine
-name (default `:latest`). `importDevelopmentImage` pulls recognized development
-registry digests directly. Otherwise, `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild`
-prefers the platform child. Only Docker filters exports without a distinct child.
-The importer reserves the export path. `prepareDevelopmentImageArchive` creates the
-named archive exclusively and checks cancellation between reads. Cleanup tracks
-which paths it acquired and released. Import preserves host tags and records node digests.
+`internal/occdev/kubernetes.go:importDevelopmentImage` pulls recognized development
+registry digests directly. For local tags, `engineImageReference` requires one
+matching name (default tag `:latest`). The importer exports that image by ID.
+For other digests, `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild`
+uses the platform child when available. Otherwise it keeps the pinned reference.
+Docker filters exports by platform when the importer uses the original source.
+
+The importer reserves the export path. `prepareDevelopmentImageArchive` sets
+the import name in a private archive and checks cancellation between reads.
+Host tags stay unchanged. Cleanup skips paths the importer never acquired or
+already released. The importer reads the resulting digest from the node.
+
 `internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` reads node
 inventory with caller context before `writeInstallation`.
 
@@ -338,10 +343,11 @@ Configuration, and Secret Drivers, native IAM, OpenClaw and curated Codex
 catalogs, default Presets (without OpenShell), transport Secret prefix, Gateway
 storage class, and 4 GiB Gateway / 6 GiB Harness memory limits.
 
-With OpenShell, `Up` creates `oce-installation-secrets` for the OCC TokenService
-custody marker after kubeconfig and before API startup (failure aborts; cluster
-deletion removes it), installing operator workspace mode
-([OpenShell provisioning](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane)).
+`internal/occdev/up.go:Up` writes the kubeconfig, then creates
+`oce-installation-secrets` for the OCC TokenService custody marker before API
+startup. Creation failure aborts startup. Deleting the owned cluster removes the
+Namespace. With OpenShell, `Up` also installs the Gateway in
+[operator workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected
 services before `--no-build` startup, assigning `0600` browser TLS files to the
@@ -429,10 +435,13 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-06 00:51: Explain how startup selects the image for export. (authoring-run/9eee29b1-55d9-48dd-979b-426fb7c3c559 - ceef298080e62c46ffe8c25a1c3794596c9f5974)
+
 - 2026-12-05 01:12: Preserve competing image archive files during import cleanup. (authoring-run/69f73a0a-3e63-4526-8751-a1d156499c49 - c2d7da68f8c8de8bd1dd2150e9de678297a2ea96)
 
 - 2026-12-04 23:24: Keep image archive cancellation and build CA forwarding in the startup flow. (authoring-run/dabb6cd5-3f74-4956-b2cf-10f5eb4f274c - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
 
+- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.
