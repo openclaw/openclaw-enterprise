@@ -162,9 +162,6 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	required := []string{"k3d", "kubectl", "helm", "python3", "yq", "git"}
-	if sandboxDriver == "none" {
-		required = append(required, "node")
-	}
 	for _, name := range required {
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
