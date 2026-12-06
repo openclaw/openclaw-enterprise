@@ -124,13 +124,19 @@ function codexConfiguration(): OpenClawConfigurationDocument {
       },
     },
     gateway: { ...routedGatewayConfiguration(), controlUi: { enabled: false } },
-    logging: { level: "info" },
   };
 }
 
 /** The Gateway's skill directories and its Pod's skills copy, as Compute renders them. */
 async function gatewaySkills(configuration: OpenClawConfigurationDocument) {
-  const { objects } = await preparedHarnessFixture(configuration);
+  // Admit the Configuration through the Sandbox Driver, as the Agent workflow does.
+  const driver = new StrandsBoxSandboxDriver(selection("oce-tenant"), {
+    id: "strands",
+    authentication: { mode: "inCluster" },
+    dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+    routing: gatewayRouting,
+  });
+  const { objects } = await preparedHarnessFixture(configuration, driver);
   const rendered = [...objects.values()];
   const document = rendered.find(
     (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
