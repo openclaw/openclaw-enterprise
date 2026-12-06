@@ -4532,9 +4532,15 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
     backendRef,
     createdAt: tenant.createdAt,
   };
+  const assertSecretValue = async (expected) => {
+    const ref = await secretDriver.resolve(secret);
+    assert.deepEqual(ref, backendRef);
+    const stored = secrets.secrets.get(`${ref.namespaceName}/${ref.name}`);
+    assert.equal(stored?.data[ref.key], Buffer.from(expected).toString("base64"));
+  };
   assert.deepEqual(await configurationDriver.create(config), config);
   assert.deepEqual(await configurationDriver.read(config), config);
-  assert.equal(await secretDriver.withValue(secret, async (value) => value), "one");
+  await assertSecretValue("one");
 
   const namespacedCalls = () => {
     const { listNamespace: _configList, ...configCalls } = configs.calls;
@@ -4554,7 +4560,7 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
     }
     for (const run of [
       () => secretDriver.create({ ...identity, id: "sec_other" }, "unused"),
-      () => secretDriver.withValue(secret, async () => assert.fail("must not reveal a value")),
+      () => secretDriver.resolve(secret),
       () => secretDriver.update(secret, "unused"),
       () => secretDriver.delete(secret),
     ]) {
@@ -4634,7 +4640,7 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
   reset();
   assert.deepEqual(await configurationDriver.update(nextConfig), nextConfig);
   await secretDriver.update(secret, "two");
-  assert.equal(await secretDriver.withValue(secret, async (value) => value), "two");
+  await assertSecretValue("two");
   await configurationDriver.delete(nextConfig);
   await secretDriver.delete(secret);
   assert.equal(configs.configMaps.size, 0);
