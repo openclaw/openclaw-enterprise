@@ -431,7 +431,6 @@ export async function verifyNativeGitAgent(
             ? [
                 {
                   binaries: rule?.binaries,
-                  path: endpoint.path,
                   ports: endpoint.ports,
                   rules: endpoint.rules,
                 },
@@ -440,15 +439,18 @@ export async function verifyNativeGitAgent(
         });
       },
     );
+    const createsPullRequest = (value: unknown) => {
+      const allow = asRecord(asRecord(value)?.allow);
+      return allow?.method === "POST" && allow.path === publicationPath;
+    };
     // Every process in the Sandbox may create the pull request; gh is only the documented client.
-    assert.deepEqual(publicationRules, [
-      {
-        binaries: [{ path: "/**" }],
-        path: publicationPath,
-        ports: [443],
-        rules: [{ allow: { method: "POST", path: publicationPath } }],
-      },
-    ]);
+    // The same Provider also serves the issue and pull request reads, so pick the creation rule.
+    assert.deepEqual(
+      publicationRules
+        .filter(({ rules }) => Array.isArray(rules) && rules.some(createsPullRequest))
+        .map(({ binaries, ports }) => ({ binaries, ports })),
+      [{ binaries: [{ path: "/**" }], ports: [443] }],
+    );
     const proof = {
       repository: writableRepository,
       repositoryId: target.repositoryId,
