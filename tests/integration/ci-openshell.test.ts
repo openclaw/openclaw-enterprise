@@ -37,6 +37,7 @@ import {
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
+  OpenShellDeploymentFailedError,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
   outageAttemptRead,
@@ -755,6 +756,55 @@ test("OpenShell worker completion reports committed failure after an unavailable
     { code, message: `OpenShell revision rev deployment failed (${code}).` },
   );
   assert.equal(reads, 2);
+});
+
+test("OpenShell worker completion reports only a matching model probe cause", async (t) => {
+  const canary = "private probe output";
+  const failure = {
+    state: "failed_permanent",
+    reason_code: "RUNTIME_MODEL_PROBE_FAILED",
+    runtime_code: "MODEL_PROBE_FAILED",
+    runtime_cause: { kind: "PROBE_STATUS", detail: "rate_limit-attempt2" },
+  };
+  const cases = [
+    [failure, ": PROBE_STATUS rate_limit-attempt2"],
+    [{ ...failure, runtime_cause: { kind: "WRAPPER_ERROR" } }, ": WRAPPER_ERROR"],
+    [
+      { ...failure, runtime_cause: { kind: "PROCESS_EXIT", detail: "UNRECOGNIZED" } },
+      ": PROCESS_EXIT",
+    ],
+    [{ ...failure, runtime_cause: null }, ""],
+    [{ ...failure, runtime_cause: { kind: "PROBE_STATUS", detail: canary } }, ""],
+    [{ ...failure, runtime_cause: { ...failure.runtime_cause, extra: canary } }, ""],
+    [{ ...failure, runtime_code: canary }, ""],
+    [{ ...failure, reason_code: "DEPENDENCY_UNAVAILABLE" }, ""],
+    [{ ...failure, state: "succeeded" }, ""],
+  ] as const;
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const options = {
+    namespaceId: "ns",
+    agentId: "agent",
+    revisionId: "rev",
+    description: "worker completion for rev",
+    events: [],
+    pool,
+  };
+  for (const [row, suffix] of cases) {
+    t.mock.method(pool, "query", async () => ({ rows: [row] }), { times: 1 });
+    await assert.rejects(
+      waitForOpenShellWorkerCompletion((_, read) => read(), options),
+      (error: unknown) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error.code, row.reason_code);
+        assert.equal(
+          error.message,
+          `OpenShell revision rev deployment failed (${row.reason_code}${suffix}).`,
+        );
+        return true;
+      },
+    );
+  }
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
