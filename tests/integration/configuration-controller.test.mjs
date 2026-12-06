@@ -4344,20 +4344,6 @@ test("embedded custom provider deploys through the existing Secret binding workf
     assert.equal(edited.status, 400, JSON.stringify(edited.body));
     assert.match(JSON.stringify(edited.body), /OCE_MODEL_API_KEY/);
   }
-  const competing = await request(context.app, "PATCH", agentPath, {
-    body: {
-      secretBindings: {
-        OCE_MODEL_API_KEY: {
-          source: {
-            kind: "secret",
-            namespaceId: namespace.id,
-            id: "sec_00000000-0000-4000-8000-000000000001",
-          },
-        },
-      },
-    },
-  });
-  assert.equal(competing.status, 400, JSON.stringify(competing.body));
 });
 
 test("Configuration and Preset save refuse utilityModel shapes the pinned OpenClaw Gateway rejects", async (t) => {

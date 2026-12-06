@@ -274,11 +274,6 @@ particular command is available. The [prepared native profile](prepared-native-g
 operations; `git-and-draft-pr` also permits one draft PR for the approved head and base. The
 worker requests only the provider permissions needed for that selected transport.
 
-The separately selected [development token authority](development-token.md) retains the token's
-own GitHub permissions. Its profile controls forwarded REST write routes, and its configured
-allowlist bounds Git pushes. GraphQL is denied unless explicitly enabled for an eligible token;
-when enabled it remains read-only and is unavailable to `git-read`.
-
 The Console starts with Contributor as the Agent default. Added repositories
 inherit it until customized by expanding their card. Turning off issue management
 selects `git-write`; each repository must permit its resulting profile.
@@ -316,8 +311,7 @@ A lost response does not authorize repeating a push or draft creation.
 Use ordinary `git clone` and `git fetch` on approved repositories. Write
 grants permit `git push`. The prepared native sender limits pushes to its
 approved ref. With a prepared draft grant, use
-`oce-github pr-create --draft` with the approved head and base. The explicit development-token
-profile can also use `gh api` for permitted REST routes; it does not establish production GitHub
-App behavior.
+`oce-github pr-create --draft` with the approved head and base. For a Source
+that permits [pull request creation](#pull-request-creation), use `gh api`.
 
 For Agent setup, use the [repository access guide](../../guides/repository-credentials.md#create-and-deploy-an-agent).

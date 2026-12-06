@@ -207,7 +207,6 @@ test("prepared projection loads without an App key and refuses an authority mism
     "tls.key": f.values["tls.key"],
   });
   const loaded = await f.prepare();
-  assert.equal(loaded.authority, "github-prepared-git-registry");
   assert.equal(asRecord(loaded)?.repositoryDescriptions, undefined);
   assert.equal(loaded.config.gateway.controlSocket, f.options.controlSocket);
   loaded.close();
@@ -228,14 +227,19 @@ test("prepared projection loads without an App key and refuses an authority mism
     prepareProjectedInputs({ ...f.options, authority: "github-app" }, f.clock),
     /signing gateway retired/,
   );
-  await project(f.options.inputsDirectory, "..wrong-authority", {
-    ...f.values,
-    "config.json": JSON.stringify({
-      ...f.config,
-      backend: { ...f.config.backend, kind: "github-app-registry" },
-    }),
-  });
-  await assert.rejects(f.prepare(), /signing gateway retired/);
+  for (const [kind, diagnostic] of [
+    ["github-app-registry", /signing gateway retired/],
+    ["github-token", /GitHub development token mode is retired/],
+  ] as const) {
+    await project(f.options.inputsDirectory, `..retired-${kind}`, {
+      ...f.values,
+      "config.json": JSON.stringify({
+        ...f.config,
+        backend: { ...f.config.backend, kind },
+      }),
+    });
+    await assert.rejects(f.prepare(), diagnostic);
+  }
 });
 
 test("projection startup derives the broker origin from the trusted deployment argument", async (t) => {
@@ -320,21 +324,7 @@ test("projection startup rejects mismatched deployment bindings and invalid actu
     { ...f.config, gateway: { ...f.config.gateway, listen: "0.0.0.0:443" } },
     { ...f.config, gateway: { ...f.config.gateway, controlSocket: "/tmp/other.sock" } },
     { ...f.config, backend: { ...f.config.backend, backendId: "different-provider" } },
-    // The development token authority has no Kubernetes path; the projection
-    // composition never passes the process opt-in and requires the registry kind.
-    {
-      ...f.config,
-      backend: {
-        kind: "github-token",
-        providerInstanceId: "github-production",
-        configVersion: "1",
-        repositoryId: "789",
-        repository: "example/repo",
-        tokenFile: join(f.options.privateDirectory, "tls.key"),
-        developmentOnly: true,
-        pushRefAllowlist: ["refs/heads/agent/*"],
-      },
-    },
+    { ...f.config, backend: { ...f.config.backend, kind: "unsupported" } },
   ]) {
     await project(f.options.inputsDirectory, `..invalid-${generation++}`, {
       ...f.values,

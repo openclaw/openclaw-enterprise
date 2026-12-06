@@ -11,7 +11,7 @@ import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { OpenShellNetworkPolicyRule } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { createOpenShellInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
+import { createOpenShellTokenServiceInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -25,9 +25,12 @@ const example = loadYaml(
   ),
 ) as { networkPolicies: OpenShellNetworkPolicyRule[] };
 
-type OpenShellInstallationFixture = ReturnType<typeof createOpenShellInstallationConfiguration> & {
+type OpenShellInstallationFixture = ReturnType<
+  typeof createOpenShellTokenServiceInstallationConfiguration
+> & {
   backend: Parameters<typeof createOpenShellBackend>[0][];
   drivers: {
+    credential_proxy: { id: string; implementation: "openshell" };
     sandbox: {
       id: string;
       configuration: ConstructorParameters<typeof OpenShellSandboxDriver>[0];
@@ -37,7 +40,7 @@ type OpenShellInstallationFixture = ReturnType<typeof createOpenShellInstallatio
 
 function installation(artifactRules: readonly OpenShellNetworkPolicyRule[]) {
   const image = "registry.example/runtime@sha256:" + "a".repeat(64);
-  const base = createOpenShellInstallationConfiguration({
+  const base = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "inCluster" },
     platformNamespace: "oce-system",
     gatewayImage: image,
@@ -87,6 +90,10 @@ test("quickstart retains the native Codex artifact network rule without permitti
   const result = edit(directory);
   assert.equal(result.status, 0, result.stderr);
   const output = loadYaml(await readFile(file, "utf8")) as ReturnType<typeof installation>;
+  assert.deepEqual(output.drivers.credential_proxy, {
+    id: input.drivers.sandbox.id,
+    implementation: "openshell",
+  });
   assert.equal(
     output.drivers.sandbox.configuration.policy.networkPolicies.some(
       (rule) => rule.name === "source-control",

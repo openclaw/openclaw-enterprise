@@ -6,6 +6,7 @@ import {
 import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
+import { resolveChannelCallbacks, type ChannelCallback } from "./channel-callbacks.ts";
 import { resolveChannelRouting } from "../../channel/routing.ts";
 import {
   ChannelPublicEgressPolicyConflict,
@@ -45,6 +46,7 @@ import {
 } from "../../kubernetes/request.ts";
 import {
   assertExecutionAdmission,
+  embeddedModelSourceAuth,
   codexProxiesRepositoryBroker,
   codexRepositoryBrokerNetworkProxy,
 } from "@openclaw-enterprise/contracts";
@@ -706,6 +708,7 @@ interface GatewayRuntimeAuditTarget {
 }
 
 interface GatewayConfigurationSnapshot {
+  readonly hasConfiguredSecretBindings: boolean;
   readonly name: string;
   readonly revision: number;
   readonly revisionId: string;
@@ -1372,6 +1375,9 @@ function prepareHarnessAuth(
         resolvedAuth.backendRef,
       ),
     );
+  } else if (embeddedModelSourceAuth(harness, resolvedAuth)) {
+    // The Gateway's revision Secret supplies the same provider environment as an API key.
+    return { loginMode: "api_key", environment };
   } else if (
     resolvedAuth.method === "credential_source" &&
     resolvedAuth.tokenServiceInstanceId !== undefined &&
@@ -4582,13 +4588,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     this.credentialDeliveryRegistration = selection.credentialDeliveryRegistration;
     this.sandboxDriver = selection.sandboxDriver;
-    if (
-      this.credentialDeliveryRegistration !== undefined &&
-      this.credentialDeliveryRegistration.require("sandbox") !== this.sandboxDriver
-    ) {
-      throw new ConfigurationFailure(
-        "Staged credential delivery requires the selected Sandbox owner.",
-      );
+    if (this.credentialDeliveryRegistration !== undefined && this.sandboxDriver === undefined) {
+      throw new ConfigurationFailure("Staged credential delivery requires a selected Sandbox.");
     }
     const harnessResources: HarnessResources<ManagedKubernetesObject> = {
       ensureWorkspace: (owner, namespace) =>
@@ -5079,9 +5080,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       sandboxDriverId !== undefined &&
       sandboxDriverId === this.sandboxDriver?.id &&
       this.selectedHarness.kind === "sandbox" &&
-      this.credentialDeliveryRegistration?.require("sandbox") === this.sandboxDriver &&
-      this.credentialDeploymentProxyDriver?.capability === "credential_proxy" &&
-      this.credentialDeploymentProxyDriver.id === sandboxDriverId
+      this.credentialDeploymentProxyDriver?.capability === "credential_proxy"
     );
   }
 
@@ -5253,11 +5252,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
         "Harness authentication credential does not match the admitted account.",
       );
     }
-    if (auth.method === "credential_source") {
+    if (dedicated && auth.method === "credential_source") {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
         auth.tokenServiceInstanceId === undefined ||
-        !dedicated ||
         this.sandboxDriver?.provisionHarness === undefined ||
         this.sandboxDriver?.provisionStagedHarness === undefined ||
         this.sandboxDriver.prepareStagedHarness === undefined ||
@@ -5381,6 +5379,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       callerSettingError,
     );
     if (!agentSave && stage === "admission" && providers.length > 0) {
+      this.requireChannelCallbacks(configuration);
       try {
         requireSupportedChannelDestinations(
           resolveChannelRouting(providers, this.channelDrivers).destinations,
@@ -5446,6 +5445,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     options?: ConfigurationValidationOptions,
   ): void {
     this.validateConfigurationContent(configuration, options);
+    resolveChannelCallbacks(configuration, this.channelDrivers);
     const harnessId = requireConfiguredModelProviders(configuration, options);
     refuseUnreadablePluginSecretInputs(configuration, callerSettingError, options);
     // A Configuration whose model policy selects Codex runs only as Dedicated Codex.
@@ -6757,7 +6757,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   validateExecutionAdmission(
     revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
-      Partial<Pick<AgentRevision, "harnessAuth" | "credentialSources" | "repositoryCredentials">>,
+      Partial<
+        Pick<
+          AgentRevision,
+          "harness" | "harnessAuth" | "credentialSources" | "repositoryCredentials"
+        >
+      >,
     source?: SelectedDriverRegistration | "stored",
   ): void {
     assertExecutionAdmission(revision);
@@ -7091,6 +7096,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("AgentRevision Configuration ownership is invalid.");
     }
     this.validateGatewayManagedMode(revision);
+    await this.prepareChannelCallbacks(revision);
     if (execution === "withdraw-public-reader") {
       const { name: namespace, external } = await this.resolveNamespace(revision.namespaceId);
       const observed = await this.getNamespace(namespace);
@@ -7156,7 +7162,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.options.executionCluster === undefined
         ? namespace
         : await this.controlNamespace(revision.namespaceId);
-    const secretEnvironment = this.secretEnvironmentForRevision(revision, context, sourceNamespace);
+    this.validateGatewayBindings(revision, context);
     const harnessAuth = this.harnessAuthForRevision(admittedRevision, context, sourceNamespace);
     const credentialSources = this.credentialSourcesForRevision(admittedRevision, context);
     if (credentialSources.length > 0 && sandboxDriver?.provisionHarness === undefined) {
@@ -7594,10 +7600,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       () =>
         this.deliverGatewaySecrets(
           admittedRevision,
-          namespace,
           gatewayNamespace,
-          secretEnvironment,
-          context,
+          context?.gatewayStartupCredentials,
         ),
     );
     if (!embedded && pluginRuntime !== undefined) {
@@ -8565,6 +8569,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new ConfigurationFailure("AgentRevision Compute ownership is invalid.");
     }
     this.validateGatewayManagedMode(revision);
+    const callbacks = await this.prepareChannelCallbacks(revision);
     if (revision.credentialDeployment && context?.existingHarnessOnly) {
       // Worker reauthorized the published revision. Never activate it again
       // from a maintenance pass, even if a release receipt has gone missing.
@@ -8610,7 +8615,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.options.executionCluster === undefined
         ? namespace
         : await this.controlNamespace(revision.namespaceId);
-    const secretEnvironment = this.secretEnvironmentForRevision(revision, context, sourceNamespace);
+    this.validateGatewayBindings(revision, context);
     const harnessAuth = this.harnessAuthForRevision(admittedRevision, context, sourceNamespace);
     const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
     const nativeRuntime = nativeRuntimeSnapshot(admittedRevision);
@@ -8684,10 +8689,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
         const gatewaySecretEnvironment = await this.deliverGatewaySecrets(
           admittedRevision,
-          namespace,
           gatewayNamespace,
-          secretEnvironment,
-          context,
+          context?.gatewayStartupCredentials,
         );
         await this.reconcileHarnessRoute(revision, namespace);
         const launch = await this.lifecycle.beforeWorkloadStart(revision);
@@ -8925,10 +8928,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     });
     const gatewaySecretEnvironment = await this.deliverGatewaySecrets(
       admittedRevision,
-      namespace,
       gatewayNamespace,
-      secretEnvironment,
-      context,
+      context?.gatewayStartupCredentials,
     );
     await this.reconcileChannelNetworkPolicy(revision, channels, gatewayNamespace, context);
     await this.harnessForRevision(revision).workspace.ensure({ revision, namespace });
@@ -9028,9 +9029,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     if (channels?.binding && this.channelEgress) {
       await this.channelEgress.retire(revision, channels.binding.id);
     }
-    // Preparation can still fail after creating a Gateway. Publish preview
-    // traffic only after activation has verified the serving workload and node.
-    await this.publishGatewayPreview(revision, gatewayOwnership, gatewayNamespace);
+    // Publish public traffic only after activation verifies the serving workload and node.
+    await this.publishPublicGatewayRoutes(revision, gatewayOwnership, gatewayNamespace, callbacks);
   }
 
   async deactivateRevision(revision: AgentRevision): Promise<void> {
@@ -9400,12 +9400,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         await this.shutdownRevisionRuntime(revision, namespace);
       }
       if (gatewayNamespace !== namespace) {
-        await this.deleteOwnedNamespacedResource(
-          "Secret",
-          this.gatewaySecretsName(revision.agentId, revision.id),
-          this.pluginRuntimeOwnership(revision),
-          gatewayNamespace,
-        );
+        await this.deleteStagedGatewaySecret(revision, gatewayNamespace);
       }
       if (enabledChannelEntries(revision.configuration).length > 0) {
         await this.channelEgress?.retire(revision);
@@ -9496,12 +9491,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         await this.shutdownRevisionRuntime(revision, namespace);
       }
       if (gatewayNamespace !== namespace) {
-        await this.deleteOwnedNamespacedResource(
-          "Secret",
-          this.gatewaySecretsName(revision.agentId, revision.id),
-          this.pluginRuntimeOwnership(revision),
-          gatewayNamespace,
-        );
+        await this.deleteStagedGatewaySecret(revision, gatewayNamespace);
       }
       if (enabledChannelEntries(revision.configuration).length > 0) {
         await this.channelEgress?.retire(revision);
@@ -9539,9 +9529,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   private hasMixedGatewayExecutionSource(revision: AgentRevision): boolean {
     const gatewaySources = new Set(
-      Object.values(revision.secretBindings ?? {}).flatMap(({ source }) =>
-        source.kind === "credential_source" ? [source.id] : [],
-      ),
+      Object.values(revision.secretBindings ?? {}).map(({ source }) => source.id),
     );
     return (
       (revision.harnessAuth.method === "credential_source" &&
@@ -9890,7 +9878,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     unknownPredecessor = false,
   ): Promise<void> {
     const gatewayNamespace = this.gatewayNamespace(revision, namespace);
-    const chatName = `chat-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
+    const chatName = this.revisionGatewayServiceName(revision);
     const chatOwnership = {
       namespaceId: revision.namespaceId,
       agentId: revision.agentId,
@@ -9921,7 +9909,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     await this.deleteOwnedNamespacedResource(
       "ConfigMap",
-      `gateway-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`,
+      this.gatewaySnapshotName(revision),
       { namespaceId: revision.namespaceId, agentId: revision.agentId },
       gatewayNamespace,
     );
@@ -9959,12 +9947,24 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.pluginRuntimeOwnership(revision),
       namespace,
     );
-    await this.deleteOwnedNamespacedResource(
+    await this.deleteStagedGatewaySecret(revision, gatewayNamespace);
+  }
+
+  private async deleteStagedGatewaySecret(
+    revision: AgentRevision,
+    namespace: KubernetesNamespaceAddress,
+  ): Promise<void> {
+    const name = this.gatewaySecretsName(revision.agentId, revision.id);
+    const ownership = this.pluginRuntimeOwnership(revision);
+    const requested = await this.deleteOwnedNamespacedResource(
       "Secret",
-      this.gatewaySecretsName(revision.agentId, revision.id),
-      this.pluginRuntimeOwnership(revision),
-      gatewayNamespace,
+      name,
+      ownership,
+      namespace,
     );
+    if (requested && (await this.getOwned("Secret", name, namespace, ownership)) !== undefined) {
+      throw new DependencyUnavailableError("The revision's Gateway credentials are still staged.");
+    }
   }
 
   // Agent-scoped policies have one name per Agent and every revision applies its
@@ -10087,7 +10087,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     // A surviving route protects a shared Service even when the Deployment
     // disappeared and the Service predates revision annotations.
     let withdrawn = true;
-    for (const suffix of ["node", "sandbox"] as const) {
+    for (const suffix of ["node", "sandbox", "channels"] as const) {
       const removed = await this.withdrawGatewayException(
         gatewayName,
         suffix,
@@ -10099,6 +10099,46 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     const removed = await this.deleteGatewayRoute(gatewayName, ownership, namespace, revisionId);
     return withdrawn && removed;
+  }
+
+  // Installation changes can make the stored revision inadmissible before
+  // Compute writes a Deployment. Revoke this revision's stale exception first.
+  // A failed candidate must leave the serving predecessor alone.
+  private async prepareChannelCallbacks(revision: AgentRevision) {
+    const providers = enabledChannelEntries(revision.configuration);
+    if (
+      !this.options.gatewayRouting ||
+      !providers.length ||
+      (!this.channelHostname() && !this.hasCallbackDriver(providers))
+    ) {
+      return this.revisionCallbacks(revision);
+    }
+    const { name: tenant } = await this.resolveNamespace(revision.namespaceId);
+    const namespace = this.gatewayNamespace(revision, tenant);
+    const ownership = { namespaceId: revision.namespaceId, agentId: revision.agentId };
+    const name = this.gatewayRouteName(revision.agentId);
+    let callbacks: readonly ChannelCallback[] = [];
+    try {
+      callbacks = this.revisionCallbacks(revision);
+      return callbacks;
+    } finally {
+      await this.withdrawGatewayException(
+        name,
+        "channels",
+        ownership,
+        namespace,
+        async (current) => {
+          if (gatewayRevision(current).id !== revision.id) {
+            return false;
+          }
+          if (current.kind !== "HTTPRoute" || !callbacks.length) {
+            return true;
+          }
+          const desired = await this.callbackRoute(revision, ownership, namespace, callbacks);
+          return !desired || !matchesExceptionRoute(current, desired);
+        },
+      );
+    }
   }
 
   private async withdrawObsoleteGatewayRoutes(
@@ -10120,6 +10160,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     // Neither a predecessor's private routes nor its authentication exceptions
     // may follow the shared Service to a replacement Gateway. An interrupted
     // withdrawal can leave only a policy or ingress grant for the retry.
+    await this.withdrawGatewayException(name, "channels", ownership, namespace, superseded);
     for (const access of ["node", "sandbox"] as const) {
       await this.withdrawGatewayException(name, access, ownership, namespace, async (existing) => {
         if (
@@ -10148,7 +10189,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   private async withdrawGatewayException(
     gatewayName: string,
-    suffix: "node" | "sandbox",
+    suffix: "node" | "sandbox" | "channels",
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
     shouldWithdraw: GatewayWithdrawal,
@@ -10165,9 +10206,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return false;
     }
     const kinds =
-      suffix === "node"
-        ? (["SecurityPolicy"] as const)
-        : (["SecurityPolicy", "NetworkPolicy"] as const);
+      suffix === "sandbox"
+        ? (["SecurityPolicy", "NetworkPolicy"] as const)
+        : (["SecurityPolicy"] as const);
     for (const kind of kinds) {
       if (
         !(await this.deleteGatewayRoutingResource(kind, name, ownership, namespace, shouldWithdraw))
@@ -10342,15 +10383,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return !preserveShared;
   }
 
+  /** Return whether Kubernetes accepted a delete. An absent object needs no further check. */
   private async deleteOwnedNamespacedResource(
     kind: "ConfigMap" | "ServiceAccount" | "NetworkPolicy" | "Secret" | "Service",
     name: string,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const existing = await this.getOwned(kind, name, namespace, ownership);
     if (existing === undefined) {
-      return;
+      return false;
     }
     const request = {
       name,
@@ -10374,6 +10416,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       },
       { mutating: true },
     );
+    return true;
   }
 
   /**
@@ -14665,6 +14708,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
   }
 
+  private gatewaySnapshotName(revision: AgentRevision): string {
+    return `${this.gatewayRouteName(revision.agentId)}-rev-${sha256Hex(revision.id, 12)}`;
+  }
+
   private gatewayConfiguration(
     revision: AgentRevision,
     workspaceNodeId?: string,
@@ -14680,9 +14727,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       (setting, requirement) => new GatewaySettingFailure(setting, requirement),
     );
     return {
-      name: `gateway-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`,
+      name: this.gatewaySnapshotName(revision),
       revision: revision.revision,
       revisionId: revision.id,
+      hasConfiguredSecretBindings: Object.keys(revision.secretBindings ?? {}).length > 0,
       gatewayManagedMode: revision.gatewayManagedMode,
       ...(revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined &&
         this.sandboxDriver?.implementation !== "strands-box" && {
@@ -14802,6 +14850,45 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.options.runtime !== undefined &&
       this.options.gatewayRouting !== undefined
     );
+  }
+
+  private hasCallbackDriver(providers: readonly string[]): boolean {
+    return this.channelDrivers.some(
+      ({ provider, driver }) =>
+        driver.publicCallbackPath !== undefined && providers.includes(provider),
+    );
+  }
+
+  private channelHostname(): string | undefined {
+    return this.options.gatewayRouting?.public?.domains.find(
+      ({ purpose }) => purpose === "channels",
+    )?.hostname;
+  }
+
+  private requireChannelCallbacks(configuration: OpenClawConfigurationDocument) {
+    const result = resolveChannelCallbacks(configuration, this.channelDrivers);
+    if (result.length && !this.channelHostname()) {
+      throw callerSettingError(
+        "channels",
+        "requires a public Gateway domain with purpose channels",
+      );
+    }
+    return result;
+  }
+
+  private revisionCallbacks(revision: Readonly<AgentRevision>) {
+    const result = this.requireChannelCallbacks(revision.configuration);
+    if (
+      result.length &&
+      (!revision.gatewayManagedMode ||
+        revision.harness.mode !== "dedicated" ||
+        !this.options.runtime)
+    ) {
+      throw new ConfigurationHarnessError(
+        "Public channel callbacks require a Dedicated Gateway runtime with gatewayManagedMode enabled.",
+      );
+    }
+    return result;
   }
 
   private projectGatewayRevision(
@@ -15348,6 +15435,71 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     return `gateway-${sha256Hex(agentId, 12)}`;
   }
 
+  // Private chat and public callbacks both need a backend that cannot follow
+  // the Agent Service to a different revision while Envoy applies a withdrawal.
+  private revisionGatewayServiceName(revision: AgentRevision): string {
+    return `chat-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
+  }
+
+  private revisionGatewaySelector(revision: AgentRevision) {
+    return {
+      ...this.gatewayServiceSelector(revision, this.gatewayRouteName(revision.agentId)),
+      "openclaw.dev/revision": revision.id,
+    };
+  }
+
+  private async callbackRoute(
+    revision: AgentRevision,
+    ownership: Ownership,
+    namespace: KubernetesNamespaceAddress,
+    callbacks: readonly ChannelCallback[],
+  ) {
+    const service = await this.getOwned(
+      "Service",
+      this.revisionGatewayServiceName(revision),
+      namespace,
+      { ...ownership, revisionId: revision.id },
+    );
+    if (
+      !service?.metadata.uid ||
+      service.metadata.deletionTimestamp ||
+      service.spec?.type !== "ClusterIP" ||
+      !isDeepStrictEqual(service.spec.selector, this.revisionGatewaySelector(revision)) ||
+      !this.gatewayServicePortsMatch(service)
+    ) {
+      return undefined;
+    }
+    // A recovered snapshot must still dispatch to the same authenticated handlers.
+    const snapshot = await this.getOwned(
+      "ConfigMap",
+      this.gatewaySnapshotName(revision),
+      namespace,
+      ownership,
+    );
+    const document = snapshot?.data?.[CONFIGURATION_DOCUMENT];
+    if (!snapshot?.immutable || snapshot.metadata.deletionTimestamp || !document) {
+      return undefined;
+    }
+    try {
+      const rendered = JSON.parse(document) as OpenClawConfigurationDocument;
+      if (!isDeepStrictEqual(resolveChannelCallbacks(rendered, this.channelDrivers), callbacks)) {
+        return undefined;
+      }
+    } catch {
+      // Do not expose values from the rendered Configuration in diagnostics.
+      return undefined;
+    }
+    const rules = callbacks.map(({ provider, path }) =>
+      this.gatewayRewriteRouteRule(service.metadata.name, {
+        access: "channels",
+        method: "POST",
+        path: `${this.gatewayRoutePath(revision)}/channels/${provider}`,
+        target: path,
+      }),
+    );
+    return this.gatewayRoute(revision, ownership, namespace, service, { channels: rules });
+  }
+
   private gatewayRoutePath(revision: Pick<AgentRevision, "namespaceId" | "agentId">): string {
     return `/namespaces/${required(revision.namespaceId, "AgentRevision Namespace ID")}/agents/${required(
       revision.agentId,
@@ -15357,7 +15509,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   private gatewayRouteHeaderFilter(
     access:
-      "operator" | "chat" | "browser" | "audit-message" | "node" | "node-transfer" | "sandbox",
+      | "operator"
+      | "chat"
+      | "browser"
+      | "audit-message"
+      | "node"
+      | "node-transfer"
+      | "sandbox"
+      | "channels",
   ): KubernetesRecord {
     return {
       type: "RequestHeaderModifier",
@@ -15383,12 +15542,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           },
         ],
         remove: [
-          ...(access === "node-transfer" ? [] : ["authorization"]),
+          ...(access === "node-transfer" || access === "channels" ? [] : ["authorization"]),
           "cookie",
           "forwarded",
           "x-forwarded-for",
           ...(access === "browser" ? [] : [BROWSER_DELEGATION_HEADER]),
-          ...(access === "sandbox"
+          ...(access === "channels" ? ["upgrade"] : []),
+          ...(access === "sandbox" || access === "channels"
             ? [
                 "x-forwarded-host",
                 "x-forwarded-port",
@@ -15396,7 +15556,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
                 "x-forwarded-client-cert",
               ]
             : []),
-          ...(access === "node" || access === "node-transfer" || access === "sandbox"
+          ...(access === "node" ||
+          access === "node-transfer" ||
+          access === "sandbox" ||
+          access === "channels"
             ? [
                 TRUSTED_PROXY_SCOPES_HEADER,
                 TRUSTED_PROXY_HEADER,
@@ -15433,7 +15596,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       match = "Exact",
       method,
     }: {
-      readonly access: "operator" | "browser" | "audit-message" | "node" | "node-transfer" | "chat";
+      readonly access:
+        "operator" | "browser" | "audit-message" | "node" | "node-transfer" | "chat" | "channels";
       readonly path: string;
       readonly target?: string;
       readonly match?: "Exact" | "PathPrefix";
@@ -15645,15 +15809,22 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
     service: ManagedKubernetesObject<"Service">,
-    access: "operator" | "node" | "sandbox" = "operator",
+    target: "operator" | "node" | "sandbox" | { channels: KubernetesRecord[] } = "operator",
     publishUserRoutes = true,
   ): ManagedKubernetesObject<"HTTPRoute"> | undefined {
     const routing = this.options.gatewayRouting;
-    if (routing === undefined) {
+    if (!routing) {
       return undefined;
     }
-    const sandboxOrigin = this.gatewaySandboxOrigin(revision);
-    if (access === "sandbox" && sandboxOrigin === undefined) {
+    const access = typeof target === "string" ? target : "channels";
+    let hostname: string | undefined = gatewayRoutingHostname(routing);
+    if (access === "sandbox") {
+      const origin = this.gatewaySandboxOrigin(revision);
+      hostname = origin && new URL(origin).hostname;
+    } else if (access === "channels") {
+      hostname = this.channelHostname();
+    }
+    if (!hostname) {
       return undefined;
     }
     const name = `${this.gatewayRouteName(revision.agentId)}${access === "operator" ? "" : `-${access}`}`;
@@ -15682,25 +15853,27 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             }),
       },
       spec: {
-        hostnames: [
-          access === "sandbox" ? new URL(sandboxOrigin!).hostname : gatewayRoutingHostname(routing),
-        ],
+        hostnames: [hostname],
         parentRefs: [
           {
             group: "gateway.networking.k8s.io",
             kind: "Gateway",
             namespace: routing.gatewayNamespace,
             name: routing.gatewayName,
-            sectionName: access === "sandbox" ? "public" : GATEWAY_LISTENER_SECTION,
+            sectionName:
+              access === "sandbox" || access === "channels" ? "public" : GATEWAY_LISTENER_SECTION,
           },
         ],
-        rules: this.gatewayRouteRules(
-          revision,
-          namespace,
-          service.metadata.name,
-          access,
-          publishUserRoutes,
-        ),
+        rules:
+          typeof target === "string"
+            ? this.gatewayRouteRules(
+                revision,
+                namespace,
+                service.metadata.name,
+                target,
+                publishUserRoutes,
+              )
+            : target.channels,
       },
     };
   }
@@ -15723,14 +15896,22 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.requireGatewayServicePorts(service, revision);
     }
     const chatEndpoint = this.getChatCompletionsEndpoint(revision);
+    const chatName = this.revisionGatewayServiceName(revision);
+    const chatOwnership = { ...ownership, revisionId: revision.id };
+    if (
+      publishUserRoutes &&
+      (chatEndpoint.status === "available" ||
+        this.hasCallbackDriver(enabledChannelEntries(revision.configuration)))
+    ) {
+      const backend = this.service(
+        chatName,
+        chatOwnership,
+        namespace,
+        this.revisionGatewaySelector(revision),
+      );
+      await this.reconcile(backend, chatOwnership, namespace);
+    }
     if (publishUserRoutes && chatEndpoint.status === "available") {
-      const chatName = `chat-${sha256Hex(revision.agentId, 12)}-rev-${sha256Hex(revision.id, 12)}`;
-      const chatOwnership = { ...ownership, revisionId: revision.id };
-      const chatService = this.service(chatName, chatOwnership, namespace, {
-        ...this.gatewayServiceSelector(revision, name),
-        "openclaw.dev/revision": revision.id,
-      });
-      await this.reconcile(chatService, chatOwnership, namespace);
       const routing = this.options.gatewayRouting;
       const chatRoute = this.manifest(
         GATEWAY_API_VERSION,
@@ -15872,13 +16053,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
   }
 
-  private async publishGatewayPreview(
+  private async publishPublicGatewayRoutes(
     revision: AgentRevision,
     ownership: Ownership,
     namespace: KubernetesNamespaceAddress,
+    callbacks: readonly ChannelCallback[],
   ): Promise<void> {
     const routing = this.options.gatewayRouting;
-    if (routing === undefined || this.gatewaySandboxOrigin(revision) === undefined) {
+    const preview = this.gatewaySandboxOrigin(revision) !== undefined;
+    if (routing === undefined || (!preview && !callbacks.length)) {
       return;
     }
     const name = this.gatewayRouteName(revision.agentId);
@@ -15894,17 +16077,28 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       !isLiveGatewayRevision(service, revision.id)
     ) {
       throw new DependencyUnavailableError(
-        "The serving Gateway changed before preview publication.",
+        "The serving Gateway changed before public route publication.",
       );
     }
     this.requireGatewayServicePorts(service, revision);
-    const route = this.gatewayRoute(revision, ownership, namespace, service, "sandbox")!;
-    await this.reconcileGatewayException(route, ownership, namespace);
-    await this.reconcile(
-      this.gatewaySandboxNetworkPolicy(revision, route.metadata, routing),
-      ownership,
-      namespace,
-    );
+    if (preview) {
+      const route = this.gatewayRoute(revision, ownership, namespace, service, "sandbox")!;
+      await this.reconcileGatewayException(route, ownership, namespace);
+      await this.reconcile(
+        this.gatewaySandboxNetworkPolicy(revision, route.metadata, routing),
+        ownership,
+        namespace,
+      );
+    }
+    if (callbacks.length) {
+      const route = await this.callbackRoute(revision, ownership, namespace, callbacks);
+      if (!route) {
+        throw new OwnershipFailure(
+          "The callback Service or Gateway configuration does not match the serving revision.",
+        );
+      }
+      await this.reconcileGatewayException(route, ownership, namespace);
+    }
   }
 
   private async readExceptionTarget(
@@ -16173,7 +16367,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const applicable = !fixedPat && this.usesModelProvider(harness, auth, configuration);
     if (
       overrides.modelProvider !== undefined &&
-      (!applicable || auth.method !== "credential_source")
+      (!applicable || auth.method !== "credential_source" || harness.mode !== "dedicated")
     ) {
       throw new ConfigurationHarnessError(
         "An explicit modelProvider override requires source-backed OpenAI API-key authentication.",
@@ -16185,7 +16379,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (
       auth.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      harness.id !== "codex"
+      harness.id !== "codex" &&
+      harness.mode === "dedicated"
     ) {
       const selected = harnessModelAuthentication(configuration);
       const configured = asRecord(
@@ -16469,6 +16664,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   admitRevision(revision: Readonly<AgentRevision>): string | undefined {
     this.validateGatewayManagedMode(revision);
+    this.revisionCallbacks(revision);
     let runtime =
       this.publicGithubReadCandidate(revision) === undefined
         ? undefined
@@ -16541,7 +16737,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       isNativeStagedRepositoryRevision(revision) &&
       this.stagedRepositoryComposition(revision.sandboxDriverId) &&
       revision.sandboxPolicy?.implementation === this.sandboxDriver?.implementation &&
-      revision.credentialDeployment?.proxyDriverId === revision.sandboxDriverId;
+      revision.credentialDeployment?.proxyDriverId === this.credentialDeploymentProxyDriver?.id;
     if (
       revision.compute.id !== this.id ||
       revision.compute.implementation !== this.implementation ||
@@ -17344,7 +17540,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         this.channelDrivers.map(({ provider }) => provider),
         callerSettingError,
       ),
-      (name, requiresSource) => {
+      (name) => {
         if (bindings === undefined) {
           try {
             bindings = normalizeSecretBindings(secretBindings);
@@ -17352,10 +17548,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             throw new ConfigurationFailure("AgentRevision Secret bindings are invalid.");
           }
         }
-        return (
-          Object.hasOwn(bindings, name) &&
-          (!requiresSource || bindings[name]?.source.kind === "credential_source")
-        );
+        return Object.hasOwn(bindings, name);
       },
       callerSettingError,
     );
@@ -17975,57 +18168,30 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     };
   }
 
-  private secretEnvironmentForRevision(
+  private validateGatewayBindings(
     revision: AgentRevision,
     context: ComputeRevisionContext | undefined,
-    namespace: KubernetesNamespaceAddress,
-  ): readonly SecretEnvironmentProjection[] {
+  ): void {
     let bindings: ReturnType<typeof normalizeSecretBindings>;
     try {
       bindings = normalizeSecretBindings(revision.secretBindings);
     } catch {
       throw new ConfigurationFailure("AgentRevision Secret bindings are invalid.");
     }
-    const entries = Object.entries(bindings);
+    const entries = Object.values(bindings);
+    if (entries.some(({ source }) => source.namespaceId !== revision.namespaceId)) {
+      throw new ConfigurationFailure("AgentRevision credential binding ownership is invalid.");
+    }
+    const hasEmbeddedModel =
+      embeddedModelSourceAuth(revision.harness, revision.harnessAuth) !== undefined;
     if (
-      entries.some(([, binding]) => binding.source.namespaceId !== revision.namespaceId) ||
-      (entries.some(([, binding]) => binding.source.kind === "secret") &&
-        !isNonEmptyString(revision.secretDriverId))
+      (entries.length > 0 || hasEmbeddedModel) !==
+      (context?.gatewayStartupCredentials !== undefined)
     ) {
-      throw new ConfigurationFailure("AgentRevision Secret binding ownership is invalid.");
-    }
-    const projected = context?.secretEnvironment ?? [];
-    const seen = new Set<string>();
-    for (const projection of projected) {
-      const binding = bindings[projection.name];
-      if (
-        binding?.source.kind !== "secret" ||
-        seen.has(projection.name) ||
-        projection.secretId !== binding.source.id ||
-        projection.namespaceId !== binding.source.namespaceId ||
-        projection.namespaceId !== revision.namespaceId ||
-        projection.agentId !== revision.agentId ||
-        projection.backendRef.namespaceName !== namespace.name ||
-        !isNonEmptyString(projection.backendRef.name) ||
-        !isNonEmptyString(projection.backendRef.key) ||
-        !isNonEmptyString(projection.backendRef.uid)
-      ) {
-        throw new ConfigurationFailure(
-          "Secret delivery context does not match AgentRevision bindings.",
-        );
-      }
-      seen.add(projection.name);
-    }
-    const hasExported = entries.some(([name]) => !seen.has(name));
-    if (hasExported !== (context?.gatewayStartupCredentials !== undefined)) {
       throw new ConfigurationFailure(
         "Gateway startup credential context does not match AgentRevision bindings.",
       );
     }
-    if (hasExported && revision.harness.mode !== "dedicated") {
-      throw new ConfigurationFailure("Exported Gateway credentials require a dedicated Harness.");
-    }
-    return Object.freeze([...projected]);
   }
 
   private gatewaySecretsName(agentId: string, revisionId: string): string {
@@ -18234,66 +18400,19 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   private async deliverGatewaySecrets(
     revision: AgentRevision,
-    harnessNamespace: KubernetesNamespaceAddress,
-    gatewayNamespace: KubernetesNamespaceAddress,
-    projections: readonly SecretEnvironmentProjection[],
-    context?: ComputeRevisionContext,
-  ): Promise<readonly GatewaySecretEnvironmentProjection[]> {
-    // Dedicated Gateways consume canonical Namespace Secrets directly, including Slack.
-    if (revision.harness.mode === "dedicated") {
-      for (const projection of projections) {
-        const ref = projection.backendRef;
-        if (
-          ref.namespaceName !== gatewayNamespace.name ||
-          projection.namespaceId !== revision.namespaceId ||
-          projection.agentId !== revision.agentId
-        ) {
-          throw new OwnershipFailure("Gateway credential source is outside the admitted scope.");
-        }
-        const source = await this.get("Secret", ref.name, gatewayNamespace);
-        if (
-          source === undefined ||
-          source.metadata.uid !== ref.uid ||
-          source.metadata.deletionTimestamp !== undefined ||
-          !source.data?.[ref.key]
-        ) {
-          throw new DependencyUnavailableError("Gateway credential source is unavailable.");
-        }
-      }
-      const delivery = context?.gatewayStartupCredentials;
-      if (delivery === undefined) {
-        return projections;
-      }
-      const canonical = new Set(projections.map(({ name }) => name));
-      const exported = Object.entries(normalizeSecretBindings(revision.secretBindings)).filter(
-        ([name]) => !canonical.has(name),
-      );
-      const staged = await this.stageGatewayStartupCredentials(
-        revision,
-        gatewayNamespace,
-        exported,
-        delivery,
-      );
-      return [...projections, ...staged];
-    }
-    if (context?.gatewayStartupCredentials !== undefined) {
-      throw new ConfigurationFailure("Exported Gateway credentials require a dedicated Harness.");
-    }
-    // Embedded execution retains its preexisting copy semantics.
-    return this.projectRuntimeSecrets(
-      revision,
-      harnessNamespace,
-      this.gatewaySecretsName(revision.agentId, revision.id),
-      projections,
-    );
-  }
-
-  private async stageGatewayStartupCredentials(
-    revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
-    exported: readonly (readonly [string, SecretBindings[string]])[],
-    delivery: NonNullable<ComputeRevisionContext["gatewayStartupCredentials"]>,
+    delivery: ComputeRevisionContext["gatewayStartupCredentials"],
   ): Promise<readonly GatewaySecretEnvironmentProjection[]> {
+    if (delivery === undefined) {
+      return [];
+    }
+    const modelEnvironment = embeddedModelSourceAuth(revision.harness, revision.harnessAuth)
+      ? harnessModelAuthentication(revision.configuration, true).environmentName
+      : undefined;
+    const destinations = Object.keys(revision.secretBindings ?? {});
+    if (modelEnvironment !== undefined) {
+      destinations.push(modelEnvironment);
+    }
     const ownership = this.pluginRuntimeOwnership(revision);
     const name = this.gatewaySecretsName(revision.agentId, revision.id);
     const existing = await this.getOwned("Secret", name, namespace, ownership);
@@ -18309,17 +18428,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       gateway?.metadata.annotations?.[AGENT_REVISION_ID_ANNOTATION] === revision.id ||
       (await this.revisionPods(revision, namespace, "gateway")).length > 0;
     if (launched) {
-      if (existing === undefined || !this.validStagedGatewayCredentials(existing, exported)) {
+      if (existing === undefined || !this.validStagedGatewayCredentials(existing, destinations)) {
         throw new DependencyUnavailableError(
           "The launched Gateway's staged credentials are unavailable.",
         );
       }
     } else {
-      const resolved = await delivery.resolve(this.operationSignal());
+      const resolved = await delivery.resolve(this.operationSignal(), modelEnvironment);
       let aggregateBytes = 0;
       if (
-        Object.keys(resolved).length !== exported.length ||
-        exported.some(([destination, binding]) => {
+        Object.keys(resolved).length !== destinations.length ||
+        destinations.some((destination) => {
           const item = resolved[destination];
           const bytes = typeof item?.value === "string" ? Buffer.byteLength(item.value) : 0;
           aggregateBytes += bytes;
@@ -18328,9 +18447,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             typeof item.value !== "string" ||
             bytes === 0 ||
             bytes > MAX_RUNTIME_CREDENTIAL_BYTES ||
-            (binding.source.kind === "credential_source"
-              ? !isNonEmptyString(item.sourceVersion)
-              : item.sourceVersion !== undefined)
+            !isNonEmptyString(item.sourceVersion)
           );
         })
       ) {
@@ -18345,17 +18462,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         );
       }
       const data = Object.fromEntries(
-        exported.map(([destination]) => [
+        destinations.map((destination) => [
           destination,
           Buffer.from(resolved[destination]!.value).toString("base64"),
         ]),
       );
       const versions = Object.fromEntries(
-        exported.flatMap(([destination, binding]) =>
-          binding.source.kind === "credential_source"
-            ? [[destination, resolved[destination]!.sourceVersion!]]
-            : [],
-        ),
+        destinations.map((destination) => [destination, resolved[destination]!.sourceVersion!]),
       );
       const serializedVersions = JSON.stringify(versions);
       if (
@@ -18400,7 +18513,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }
       }
     }
-    return exported.map(([destination]) => ({
+    return destinations.map((destination) => ({
       name: destination,
       backendRef: { name, key: destination },
     }));
@@ -18408,7 +18521,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
 
   private validStagedGatewayCredentials(
     secret: ManagedKubernetesObject<"Secret">,
-    exported: readonly (readonly [string, SecretBindings[string]])[],
+    destinations: readonly string[],
   ): boolean {
     if (secret.metadata.deletionTimestamp !== undefined || secret.type !== "Opaque") {
       return false;
@@ -18419,17 +18532,46 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     } catch {
       return false;
     }
-    const sourceDestinations = exported.filter(
-      ([, binding]) => binding.source.kind === "credential_source",
-    );
     const versionMap = asRecord(versions);
     return (
       versionMap !== undefined &&
-      Object.keys(versionMap).length === sourceDestinations.length &&
-      sourceDestinations.every(([destination]) => isNonEmptyString(versionMap[destination])) &&
-      Object.keys(secret.data ?? {}).length === exported.length &&
-      exported.every(([destination]) => isNonEmptyString(secret.data?.[destination]))
+      Object.keys(versionMap).length === destinations.length &&
+      destinations.every((destination) => isNonEmptyString(versionMap[destination])) &&
+      Object.keys(secret.data ?? {}).length === destinations.length &&
+      destinations.every((destination) => isNonEmptyString(secret.data?.[destination]))
     );
+  }
+
+  private async readRuntimeSecretData(
+    revision: AgentRevision,
+    projections: readonly SecretEnvironmentProjection[],
+  ): Promise<Readonly<Record<string, string>>> {
+    if (projections.length === 0) {
+      return {};
+    }
+    const sourceNamespace = await this.controlNamespace(revision.namespaceId);
+    const data: Record<string, string> = {};
+    for (const projection of projections) {
+      const ref = projection.backendRef;
+      if (
+        ref.namespaceName !== sourceNamespace.name ||
+        projection.namespaceId !== revision.namespaceId ||
+        projection.agentId !== revision.agentId
+      ) {
+        throw new OwnershipFailure("Runtime credential source is outside the admitted scope.");
+      }
+      const source = await this.get("Secret", ref.name, sourceNamespace);
+      if (
+        source === undefined ||
+        source.metadata.uid !== ref.uid ||
+        source.metadata.namespace !== sourceNamespace.name ||
+        source.metadata.deletionTimestamp !== undefined
+      ) {
+        throw new OwnershipFailure("The admitted Secret is unavailable.");
+      }
+      data[projection.name] = required(source.data?.[ref.key], "Admitted Secret value");
+    }
+    return data;
   }
 
   private async projectRuntimeSecrets(
@@ -18443,28 +18585,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     try {
       const ownership = this.pluginRuntimeOwnership(revision);
-      const sourceNamespace = await this.controlNamespace(revision.namespaceId);
-      const data: Record<string, string> = {};
-      for (const projection of projections) {
-        const ref = projection.backendRef;
-        if (
-          ref.namespaceName !== sourceNamespace.name ||
-          projection.namespaceId !== revision.namespaceId ||
-          projection.agentId !== revision.agentId
-        ) {
-          throw new OwnershipFailure("Runtime credential source is outside the admitted scope.");
-        }
-        const source = await this.get("Secret", ref.name, sourceNamespace);
-        if (
-          source === undefined ||
-          source.metadata.uid !== ref.uid ||
-          source.metadata.namespace !== sourceNamespace.name ||
-          source.metadata.deletionTimestamp !== undefined
-        ) {
-          throw new OwnershipFailure("The admitted Secret is unavailable.");
-        }
-        data[projection.name] = required(source.data?.[ref.key], "Admitted Secret value");
-      }
+      const data = await this.readRuntimeSecretData(revision, projections);
       const existing = await this.getOwned("Secret", name, namespace, ownership);
       const manifest = this.manifest("v1", "Secret", name, ownership, namespace);
       const body = {
@@ -18686,14 +18807,15 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     const dedicated = !embedded;
     // The first process to see the signing key must be the packaged launcher.
-    // Custom environment and repository tooling can alter how it is loaded.
+    // Custom bindings and repository tooling can alter how it is loaded. Compute
+    // fixes the model variable itself, even when it shares the staged Secret.
     const recordEmbeddedGatewayOwner =
       embedded &&
       role === "gateway" &&
       runtime !== undefined &&
       configuration !== undefined &&
       Object.keys(environment).length === 0 &&
-      secretEnvironment.length === 0 &&
+      !configuration.hasConfiguredSecretBindings &&
       repositoryMaterial === undefined;
     // Browser delegation has its own Secret mount. The inspected launcher must
     // start from the read-only revision snapshot even when Browser chat is enabled.
@@ -18701,6 +18823,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       role === "gateway" &&
       configuration !== undefined &&
       configuration.inspectedWorkspace !== true &&
+      // Start callbacks from the immutable revision even with browser delegation.
+      // Managed mode also denies native edits after the wrapper applies node updates.
+      !this.hasCallbackDriver(enabledChannels?.providers ?? []) &&
       (configuration.gatewayManagedMode === false ||
         (runtime !== undefined &&
           this.options.gatewayRouting !== undefined &&
@@ -19508,13 +19633,22 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     service: ManagedKubernetesObject<"Service">,
     revision: AgentRevision,
   ): void {
+    if (!this.gatewayServicePortsMatch(service, revision)) {
+      throw new OwnershipFailure("Gateway Service ports do not match the selected routing.");
+    }
+  }
+
+  private gatewayServicePortsMatch(
+    service: ManagedKubernetesObject<"Service">,
+    revision?: AgentRevision,
+  ): boolean {
     // Server-side apply retains list entries owned by another manager. Check the
     // actual forwarding targets before publishing or acknowledging withdrawal.
     const expected = this.gatewayServicePorts(revision);
     const observed = Array.isArray(service.spec?.ports) ? service.spec.ports.map(asRecord) : [];
-    if (
-      observed.length !== expected.length ||
-      !expected.every(({ name, port, targetPort }) =>
+    return (
+      observed.length === expected.length &&
+      expected.every(({ name, port, targetPort }) =>
         observed.some(
           (entry) =>
             entry?.name === name &&
@@ -19523,9 +19657,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             (entry.protocol ?? "TCP") === "TCP",
         ),
       )
-    ) {
-      throw new OwnershipFailure("Gateway Service ports do not match the selected routing.");
-    }
+    );
   }
 
   private service(

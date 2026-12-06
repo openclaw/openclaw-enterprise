@@ -1,4 +1,5 @@
 import {
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ClientRegistrationRefusedError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
@@ -11,6 +12,7 @@ import {
 
 // Fixed static-update refusals that name only the step to take; any other state conflict text is redacted.
 const SOURCE_STATE_REFUSALS = new Set([
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   "Stop the approved Agent before replacing this static credential.",
   "Retire the target before replacing its credential.",
 ]);

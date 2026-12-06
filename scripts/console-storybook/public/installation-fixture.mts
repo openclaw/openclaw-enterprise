@@ -17,6 +17,7 @@ type InstallationScenario = {
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
   openclawExecutionModes?: NonNullable<InstallationCapabilities["openclaw"]>["executionModes"];
+  embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
@@ -149,6 +150,21 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
         actions: {},
       },
       {
+        capability: "credential_proxy",
+        driverId: "openshell-proxy",
+        implementation: "openshell",
+        scope: "installation",
+        key: "startup",
+        binding: "installation-startup",
+        configurationSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {},
+        },
+        startupConfiguration: {},
+        actions: {},
+      },
+      {
         capability: "iam",
         driverId: "native-iam",
         implementation: "native",
@@ -196,6 +212,7 @@ export function installationFixture(
         : {
             openclaw: {
               executionModes: scenario.openclawExecutionModes,
+              ...(scenario.embeddedModelSources ? { embeddedModelSources: true } : {}),
               ...(scenario.openclawSettingRefusal
                 ? { settingRefusals: { dedicated: scenario.openclawSettingRefusal } }
                 : {}),

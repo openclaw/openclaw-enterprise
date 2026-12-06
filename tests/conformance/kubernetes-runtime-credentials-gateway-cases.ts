@@ -55,7 +55,6 @@ export function registerGatewayPasswordProjection(): void {
     } satisfies AgentRevision;
     const target: NamespaceTarget = { name: namespaceName, plane: "execution" };
     const authContext: ComputeRevisionContext = {
-      secretEnvironment: [],
       harnessAuth: {
         ...revision.harnessAuth,
         backendRef: { namespaceName, name: "occ-secret-model", key: "value", uid: "model-uid" },

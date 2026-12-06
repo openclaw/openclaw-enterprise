@@ -324,7 +324,9 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
   } catch (error) {
     // A stored plan that no longer validates is not the caller's invalid request.
     if (error instanceof SecretBindingValidationError) {
-      throw new ScopeViolationError("The accepted provisioning plan is no longer valid.");
+      throw new ResourceStateConflictError(
+        "The accepted Configuration bindings are no longer valid. Select Credential Sources instead. Submit a new Agent provisioning request.",
+      );
     }
     throw error;
   }

@@ -54,6 +54,7 @@ import {
   registerBoundedTeardownRejectionCases,
   shortTeardownOptions,
 } from "./kubernetes-teardown-cases.ts";
+import { withPreviewRouteHold } from "../helpers/preview-route-hold.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { redactQaError, registerQaSecret } from "../helpers/qa-secrets.ts";
 
@@ -2605,3 +2606,99 @@ test("an inline deny check fails unless the probe reports a denial", async (t) =
     );
   }
 });
+
+function previewRoute() {
+  const metadata = { uid: "original", resourceVersion: "1", finalizers: ["example.org/other"] };
+  const calls: string[] = [];
+  const patch: Parameters<typeof withPreviewRouteHold>[1] = async ([uid, guard, change]) => {
+    assert.ok(change);
+    calls.push(change.op);
+    assert.deepEqual(uid, { op: "test", path: "/metadata/uid", value: metadata.uid });
+    if (change.op === "add") {
+      assert.deepEqual(guard, { op: "test", path: "/metadata/resourceVersion", value: "1" });
+      metadata.finalizers = change.value;
+      metadata.resourceVersion = "2";
+    } else {
+      assert.equal(change.op, "remove");
+      const index = Number(change.path.split("/").at(-1));
+      assert.equal(change.path, `/metadata/finalizers/${index}`);
+      assert.deepEqual(guard, { op: "test", path: change.path, value: metadata.finalizers[index] });
+      metadata.finalizers.splice(index, 1);
+    }
+  };
+  return { metadata, calls, patch, read: async () => ({ metadata: structuredClone(metadata) }) };
+}
+
+for (const staleRead of [false, true]) {
+  test(`preview route hold releases a committed add after a lost reply (stale read: ${staleRead})`, async () => {
+    const route = previewRoute();
+    const before = await route.read();
+    const failure = new Error("lost add reply");
+    let stale = staleRead;
+    await assert.rejects(
+      withPreviewRouteHold(
+        async () => {
+          if (stale && route.calls.length) {
+            stale = false;
+            return before;
+          }
+          return route.read();
+        },
+        async (patch) => {
+          await route.patch(patch);
+          if (patch[2]?.op === "add") {
+            throw failure;
+          }
+        },
+        async () => assert.fail("must not stop after a failed add"),
+      ),
+      (error: unknown) => error === failure,
+    );
+    assert.deepEqual(route.metadata.finalizers, ["example.org/other"]);
+    assert.deepEqual(route.calls, ["add", "remove"]);
+  });
+}
+
+test("preview route hold releases only its own entry when finalizers move during stop", async () => {
+  const route = previewRoute();
+  const prior = "tests.openclaw.dev/hold-preview";
+  route.metadata.finalizers.push(prior);
+  await withPreviewRouteHold(route.read, route.patch, async () => {
+    route.calls.push("stop");
+    assert.equal(new Set(route.metadata.finalizers).size, 3);
+    route.metadata.finalizers.reverse();
+  });
+  assert.deepEqual(route.calls, ["add", "stop", "remove"]);
+  assert.deepEqual(route.metadata.finalizers, [prior, "example.org/other"]);
+});
+
+for (const conflict of ["new version", "replacement"]) {
+  test(`preview route hold leaves a conflicting route alone after a failed add (${conflict})`, async () => {
+    const route = previewRoute();
+    const failure = new Error("unconfirmed add");
+    let attempts = 0;
+    let reads = 0;
+    const result = withPreviewRouteHold(
+      () => {
+        reads++;
+        return route.read();
+      },
+      async (patch) => {
+        attempts++;
+        if (conflict === "replacement") {
+          // Even a copy of our marker is not ours on a different object.
+          await route.patch(patch);
+          route.metadata.uid = "replacement";
+        } else {
+          route.metadata.resourceVersion = "2";
+          route.metadata.finalizers.push("tests.openclaw.dev/another-hold");
+        }
+        throw failure;
+      },
+      async () => assert.fail("unexpected stop"),
+    );
+    await assert.rejects(result, (error: unknown) => error === failure);
+    assert.equal(attempts, 1);
+    assert.equal(reads, 2);
+  });
+}

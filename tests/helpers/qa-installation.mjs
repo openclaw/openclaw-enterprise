@@ -34,8 +34,8 @@ export { imageBuildFailureOutput, recordImageBuildFailure, runQaCommand } from "
 
 const repository = resolve(import.meta.dirname, "../..");
 export function launcherEnvironment() {
-  // Runtime credentials are delivered later through the Secret API. Never pass
-  // the matrix's model, sender, or GitHub observer credentials to the launcher.
+  // Enroll credentials after startup. Keep model, sender and GitHub observer
+  // credentials out of the launcher.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => !/^(?:OCC_|OPENAI_|CODEX_|SLACK_|GH_|GITHUB_TOKEN|OPENCLAW_DEV_)/.test(name),
@@ -780,7 +780,7 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   const rendered = renderPresetTemplate(preset.template, {
     name: `qa-${f.suffix}-${presetName}${nameSuffix}`,
     model,
-    modelSecret: "provided-through-secret-api",
+    modelSecret: "provided-through-credential-api",
   });
   const values = rendered.configuration.values;
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
@@ -809,14 +809,18 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
     ...(browserOrigin ? { allowedOrigins: [browserOrigin] } : {}),
   };
   values.agents.defaults.skipBootstrap = true;
-  const secret = await f.api("POST", `/namespaces/${f.namespace.id}/secrets`, {
-    name: `${rendered.agent.name}-model`,
-    value: credential,
-  });
-  const auth = {
-    method: codexAccountLogin ? "codex_pat" : "api_key",
-    source: { kind: "secret", namespaceId: f.namespace.id, id: secret.id },
-  };
+  const name = `${rendered.agent.name}-model`;
+  const modelCredential = codex
+    ? await f.api("POST", `/namespaces/${f.namespace.id}/secrets`, { name, value: credential })
+    : await f.api("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
+        name,
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: credential,
+      });
+  const auth = codex
+    ? { method: codexAccountLogin ? "codex_pat" : "api_key", source: modelCredential.ref }
+    : { method: "credential_source", sourceId: modelCredential.id };
   const configuration = await f.api("POST", `/namespaces/${f.namespace.id}/configurations`, {
     ...rendered.configuration,
     kind: "agent",
@@ -832,6 +836,7 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       ...rendered.agent,
       configurationId: configuration.id,
       harnessAuth: auth,
+      ...(codex ? {} : { credentialSources: [{ sourceId: modelCredential.id }] }),
     });
     assert.ok(
       typeof agent?.id === "string" &&
@@ -870,7 +875,9 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       { values: nativeValues },
     );
   }
-  await grantQaCredential(f, agent, { kind: "secret", id: secret.id }, `${agent.name}-model`);
+  if (codex) {
+    await grantQaCredential(f, agent, modelCredential.ref, name);
+  }
   await f.api("POST", `/namespaces/${f.namespace.id}/agents/${agent.id}/runtime-credentials`, {});
   await f.deployAndWait(agent);
   agent.native = createNativePluginAssertions({
