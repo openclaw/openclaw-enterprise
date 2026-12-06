@@ -1399,6 +1399,21 @@ test(
           );
           assert.equal(withdrawal?.state, "revoked");
           assert.equal(withdrawal.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+          // These rules follow the Proxy recorded on the revision. A Worker without that
+          // selection refuses to start, so it never processes the revision without them.
+          const unselected = await loadInstallationFile(
+            subtest,
+            stockBoxInstallation({ namespace: "stock-bootstrap" }),
+          );
+          assert.ok(unselected);
+          assert.equal(unselected.credentialDeliveryRegistration, undefined);
+          await assert.rejects(
+            withWorker(unselected, async () => {}),
+            {
+              name: "ResourceStateConflictError",
+              message: /Restore the recorded Credential Proxy selection/,
+            },
+          );
         }
         // Rotate after publication but before the first activation checks its held seed.
         // The real Compute status failure must register retirement in the same commit as failure.
