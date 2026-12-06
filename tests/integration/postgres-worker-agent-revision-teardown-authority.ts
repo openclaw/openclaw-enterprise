@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ComputeDriver } from "../../packages/contracts/src/index.ts";
+import type { ComputeDriver, IAMDriver } from "../../packages/contracts/src/index.ts";
 import type { ControllerWorkState } from "../../packages/occ/src/controller-work.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { completedPasses, expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
+import { proxiedIAM } from "../helpers/postgres-worker-refused-candidate.ts";
 import {
   repositoryBoundary,
   withUnavailableIAM,
@@ -97,6 +98,90 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       assert.equal(next.rowCount, 1);
       const nextRow = required(next.rows[0], "next maintenance");
       assert.notEqual(nextRow.idempotency_key, outage.idempotencyKey);
+      await startWorker();
+      await fixture.work(
+        { id: candidate.id, idempotencyKey: nextRow.idempotency_key },
+        "succeeded",
+      );
+      await fixture.stop();
+      assert.deepEqual(stopped, []);
+    },
+  );
+
+  test(
+    "a lost deploy grant during repository maintenance keeps the active runtime",
+    requiresPostgres,
+    async (context) => {
+      const repository = repositoryBoundary();
+      const fixture = await setup(context, { repoDriver: repository.driver, maxAttempts: 1 });
+      const { owner, candidate } = await fixture.admitInitialRevision(
+        "repository-maintenance-authority",
+        { revision: { repositoryCredentials: repository.snapshot } },
+      );
+      const stopped: string[] = [];
+      let deny = false;
+      const compute: ComputeDriver = {
+        ...fixture.compute,
+        async stopRevision(revision) {
+          stopped.push(revision.id);
+          return fixture.compute.stopRevision(revision);
+        },
+      };
+      const events: WorkerEvent[] = [];
+      const startWorker = () =>
+        fixture.start(compute, {
+          emit: (event) => events.push(readWorkerEvent(event)),
+          pool: fixture.createWorkerPool(),
+          transformDrivers: proxiedIAM(async (iam: IAMDriver, request) => {
+            const decision = await iam.authorize(request);
+            return deny ? { ...decision, allowed: false } : decision;
+          }),
+        });
+      await startWorker();
+      await fixture.work(candidate, "succeeded");
+      await fixture.stop();
+
+      deny = true;
+      const maintenance = await fixture.advanceMaintenance(candidate);
+      assert.equal(maintenance.rowCount, 1);
+      const maintenanceRow = required(maintenance.rows[0], "scheduled maintenance");
+      const deniedWork = { id: candidate.id, idempotencyKey: maintenanceRow.idempotency_key };
+      await startWorker();
+      await fixture.work(deniedWork, "failed_permanent");
+      await fixture.stop();
+      const ended = required(
+        (await completedPasses(events, deniedWork, "retry")).at(-1),
+        "final retry event",
+      );
+      assert.equal(ended.code, "AUTHORIZATION_DENIED");
+      const failed = await fixture.observerPool.query<{ reason_code: string | null }>(
+        "SELECT reason_code FROM occ.controller_work WHERE idempotency_key = $1",
+        [deniedWork.idempotencyKey],
+      );
+      assert.equal(
+        required(failed.rows[0], "completed work result").reason_code,
+        "AUTHORIZATION_DENIED",
+      );
+      const retirement = await fixture.observerPool.query<{ idempotency_key: string }>(
+        `SELECT idempotency_key FROM occ.controller_work
+         WHERE revision_id = $1 AND idempotency_key LIKE $2`,
+        [candidate.id, `agent_revision:${candidate.id}:repository_cleanup:retire:%`],
+      );
+      assert.equal(
+        retirement.rowCount,
+        0,
+        "an authority denial must not retire the active runtime",
+      );
+      assert.deepEqual(stopped, []);
+      const agent = required(await fixture.currentAgent(owner), "fixture Agent");
+      assert.equal(agent.activeRevisionId, candidate.id);
+      assert.equal(agent.desiredRuntimeState, "running");
+
+      deny = false;
+      const next = await fixture.advanceMaintenance(candidate);
+      assert.equal(next.rowCount, 1);
+      const nextRow = required(next.rows[0], "next maintenance");
+      assert.notEqual(nextRow.idempotency_key, deniedWork.idempotencyKey);
       await startWorker();
       await fixture.work(
         { id: candidate.id, idempotencyKey: nextRow.idempotency_key },

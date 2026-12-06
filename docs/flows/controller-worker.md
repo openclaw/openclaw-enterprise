@@ -358,8 +358,7 @@ successor is harmless. Outages do not retire the serving version.
 `worker.completed` reports the target, outcome, and code. On `namespace.ensure`
 and `namespace.delete`, it can report a [Kubernetes access hint](../reference/drivers/kubernetes-compute.md#failure-conditions)
 from the current pass, outside the Driver observation. A failed pass also reports
-its bounded `reason`; the audit keeps it and any `participantCleanupSkipped` source.
-Results link to claims. Repeated pending states can record `controller_work.deferred`
+its bounded `reason`. Repeated pending states can record `controller_work.deferred`
 instead of `reconcile`. Scoped Agent deploy denials record a claim-protected
 `authorization_denial` with the action, exact resource and IAM reason.
 A lost claim logs `worker.pass-interrupted` during shutdown, including when
@@ -381,7 +380,8 @@ runtime on failure). So does a deployment whose predecessor stop yielded
   readiness and progress markers.
 - For queued work, compare API and worker database and Installation settings.
   Check `worker.completed` and `worker.error`. Check IAM for `ACTOR_REVOKED` or
-  `AUTHORIZATION_DENIED`. `DEPENDENCY_UNAVAILABLE` retries within
+  `AUTHORIZATION_DENIED`. An active repository-credential revision stays running
+  after either code. `DEPENDENCY_UNAVAILABLE` retries within
   `OCC_WORKER_MAX_ATTEMPTS`. `CLAIM_LOST` ends publication rights.
   A [dependency deferral](../reference/controller/reconciliation.md#deferred-namespace-and-agent-convergence)
   logs `dependency` and `cause` (`unreachable`, `timeout` or `unavailable`).
