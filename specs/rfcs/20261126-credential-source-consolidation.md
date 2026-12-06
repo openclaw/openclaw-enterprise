@@ -10,7 +10,7 @@ author: stevenlee-oai
 
 The [implementation plan](../plans/20261126-credential-source-consolidation.md)
 tracks Gateway delivery, [Channel proxy accounts](#per-agent-channel-proxy-accounts),
-the remaining callers and public Secret retirement.
+[Embedded delivery](#embedded-openclaw-delivery), remaining callers and public Secret retirement.
 The [storage amendment](20261203-secret-driver-storage.md) updates the Secret
 Driver proposal below.
 
@@ -39,13 +39,13 @@ Public and private Secrets can both use Kubernetes Secrets as their physical sto
 
 ## Consumers and recipients
 
-| Current use                                                             | Replacement                                                                           | Recipient                                    |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------- |
-| Slack bot/app, signing, user, relay credentials; other Gateway bindings | Explicit ready static Source in `Configuration.secretBindings`                        | Dedicated Gateway                            |
-| Slack preflight, directory, saved-ID hydration, Plugin approver lookup  | Authorized Source selected for the Channel operation                                  | OCC / Channel Driver                         |
-| Model authentication and guided provisioning                            | One model Source binding across supported providers and modes                         | Credential Proxy; Harness uses a placeholder |
-| Upstream channel proxy Basic authorization value                        | Ready static Source selected per Agent                                                | Envoy's proxy credential slot                |
-| Legacy Secret-backed issuer inputs                                      | Complete [approved legacy Sender retirement](20261124-credential-design-1-0/index.md) | Retired                                      |
+| Current use                                                             | Replacement                                                                           | Recipient                                         |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Slack bot/app, signing, user, relay credentials; other Gateway bindings | Explicit ready static Source in `Configuration.secretBindings`                        | Gateway where the Channel or setting is supported |
+| Slack preflight, directory, saved-ID hydration, Plugin approver lookup  | Authorized Source selected for the Channel operation                                  | OCC / Channel Driver                              |
+| Model authentication and guided provisioning                            | One model Source binding across supported providers and modes                         | Paired Credential Proxy or embedded Gateway       |
+| Upstream channel proxy Basic authorization value                        | Ready static Source selected per Agent                                                | Envoy's proxy credential slot                     |
+| Legacy Secret-backed issuer inputs                                      | Complete [approved legacy Sender retirement](20261124-credential-design-1-0/index.md) | Retired                                           |
 
 Dedicated OpenAI credentials and Codex PATs already support Sources. Remaining model paths must use that same selection and authorization interface; provider-specific routes and headers belong to model and Proxy admission. Existing Plugin OAuth and repository delivery already use Sources.
 
@@ -58,7 +58,7 @@ For every selection, OCC checks the caller's exact `credential_source:operate` a
 1. Alice binds a ready static Source to a Gateway environment variable. Explicit reuse is allowed; no Gateway-specific Source profile or field allowlist is required.
 2. Compute asks Worker to resolve the bound values. Worker authorizes and reads them through the selected TokenService, then returns them to Compute in memory.
 3. Kubernetes Compute stages one Secret per Agent revision. Before every managed start or retry, Compute calls Worker's authorization callback, including when reusing a staged copy. Only the Gateway container references the Secret and receives its values. The dedicated Harness receives no Gateway credential or Kubernetes Secret-read permission.
-4. A replacement Pod for the same revision reuses the Secret. On Stop, retirement, or candidate abandonment, Compute waits for that revision's Gateway Pods to stop, then deletes the copy. This amendment covers dedicated Gateways. Direct delivery of static Sources in embedded test mode is separate work.
+4. A replacement Pod for the same revision reuses the Secret. On Stop, retirement, or candidate abandonment, Compute waits for that revision's Gateway Pods to stop, then deletes the copy.
 
 ### OpenShell-owned Gateway credentials
 
@@ -81,10 +81,26 @@ export. Also refuse the read if the Provider identity changes. Only the bound
 value reaches the Gateway. Namespace workload managers can access the
 revision copy. See the [qualification plan](../plans/20261126-credential-source-consolidation.md#qualify-openshell-owned-gateway-credentials).
 
+### Embedded OpenClaw delivery
+
+Use embedded OpenClaw only for testing. Its Gateway runs the Harness and tools
+in the same Pod. Any of them can read the model key and other startup values.
+A Connection Template or Proxy rule cannot restrict how they use a copied key.
+
+For this mode, let operators select a static model Source in `harnessAuth`
+and bind other static Gateway values in Configuration. Before creating a
+revision or queuing deployment, OCC checks the exact grants, owner and type
+for each delivered Source. Refuse renewable credentials such as OAuth and
+GitHub App installation tokens. A startup copy cannot follow their renewal.
+
+Worker and Compute use the same revision Secret as other Gateway bindings.
+Keep the provider's existing input and endpoint. A managed redeploy picks
+up a changed value. Channel and Plugin placement rules still apply.
+
 ### Other consumers
 
 - **Slack validation:** Channel Driver uses authorized values transiently. Bot validation calls Slack `auth.test`; directory requests use the bot token. App-token validation checks its role locally without opening a socket. Preserve named accounts and HTTP mode.
-- **Dedicated models:** Credential Proxy enforces the admitted destination and credential presentation. Gateway export must not deliver model credentials to Harness.
+- **Dedicated models:** Keep model delivery separate from Gateway startup. For paired Sandbox deployments, Credential Proxy enforces the admitted destination and injects the credential.
 - **Guided provisioning:** A Preset can supply a fixed model Source. OCC checks the caller's exact access and the approved model policy again before resumed work creates resources.
 
 ### Per-Agent Channel proxy accounts
@@ -134,7 +150,7 @@ Use Source IAM and existing target permissions. Remove the public Secret IAM cat
 ### Driver contracts
 
 - **Channel:** Change `ChannelCredentialReader` from a Secret Driver callback to transient TokenService Source use. Recheck target, Source, and owner around provider I/O, outside the write transaction.
-- **Compute:** Keep Gateway startup delivery. For an authenticated proxy, the Worker supplies `networkProxyCredential.authorize(signal)` and `resolve(signal)` in the revision context. Compute calls the first before reuse and the second for the value and version when filling the slot. This replaces the Namespace Secret reference. Remove `secretEnvironment` after its callers have replacements.
+- **Compute:** Use Gateway startup delivery for explicit bindings and the embedded static model key. For an authenticated proxy, the Worker supplies `networkProxyCredential.authorize(signal)` and `resolve(signal)` in the revision context. Compute calls the first before reuse and the second for the value and version when filling the slot. This replaces the Namespace Secret reference. Remove `secretEnvironment` after its callers have replacements.
 - **Secret:** The [original proposal](https://github.com/openclaw/openclaw-enterprise/pull/7456) retained `SecretDriver.privateSecrets`. The [storage amendment](https://github.com/openclaw/openclaw-enterprise/pull/7939) proposes one top-level interface. Keep the public methods until their callers switch and cleanup succeeds.
 
 ## Delivery order
@@ -152,4 +168,5 @@ Hiding the Secret page while retaining its API would still leave duplicate crede
 - **Authorization:** Admission denial creates no revision or unauthorized provider request. A later Worker denial discards resolved values, stops delivery, and cleans an abandoned revision copy.
 - **Real callers:** Register regular Agent workflow integration for PostgreSQL Worker/Compute, Gateway Slack startup, model Proxy admission, authenticated channel egress, repair, and Namespace teardown.
 - **Lifecycle:** Verify redeploy, revocation, Stop, retirement, abandonment, and Pod-before-Secret cleanup. Distinguish fixtures or process-environment proof from native provider use; live Slack messages require separate authorization.
+- **Embedded model:** Refuse renewable material before creating work. Verify a static key reaches the intended model input and a new revision picks up its replacement. A native model turn is required to prove provider use.
 - **Removal:** Verify no supported caller or new work uses public Secret CRUD, references, IAM, or persistence. A backend identity mismatch prevents deletion; uncertain cleanup retains the record and blocks schema removal. Private Source/Client custody and Compute copies remain intact.

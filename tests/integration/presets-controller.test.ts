@@ -873,8 +873,8 @@ describe("Presets", { concurrency: 2 }, () => {
     }
   });
 
-  test("Preset admission rejects malformed templates and credential leaks while preserving Secret reference isolation", async () => {
-    const fixture = await shared();
+  test("Preset admission rejects malformed templates and enforces Source access when used", async (t) => {
+    const fixture = await createFixture(t);
     const alpha = await fixture.createNamespace("Credential owner", { ready: true });
     const beta = await fixture.createNamespace("Other credential owner", { ready: true });
     const secret = await fixture.createSecret(
@@ -883,6 +883,8 @@ describe("Presets", { concurrency: 2 }, () => {
       "synthetic-preset-secret-value",
     );
     const wrongSecret = await fixture.createSecret(beta.id, "Other key", "synthetic-other-secret");
+    const source = await fixture.createStaticSource(alpha.id, "Bot", "synthetic-bot-token");
+    const other = await fixture.createStaticSource(beta.id, "Other bot", "synthetic-other-token");
     const sentinel = "synthetic-preset-credential-must-not-persist";
     // A null list used to persist successfully, then crash the Console's Use Preset flow.
     const nullRepositoryTemplate = {
@@ -890,11 +892,12 @@ describe("Presets", { concurrency: 2 }, () => {
     };
     const unsafeTemplates = [
       nullRepositoryTemplate,
-      { configuration: { secretBindings: { OPENAI_API_KEY: { source: secret.ref } } } },
+      { configuration: { secretBindings: { OPENAI_API_KEY: { source: source.ref } } } },
       { agent: { namespaceId: beta.id } },
       { agent: { harnessAuth: { method: "api_key", source: wrongSecret.ref } } },
       { agent: { name: "{{ vars.undeclared }}" } },
-      { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: wrongSecret.ref } } } },
+      { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: secret.ref } } } },
+      { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: other.ref } } } },
       { configuration: { values: { models: { providers: { openai: { apiKey: sentinel } } } } } },
       presetVariableTemplate("key", {
         models: { providers: { openai: { apiKey: "{{ vars.key }}" } } },
@@ -909,13 +912,13 @@ describe("Presets", { concurrency: 2 }, () => {
     }
     assert.deepEqual(await listPresets(fixture, alpha.id), []);
 
-    const preset = await createPreset(fixture, alpha.id, "Secret reference", {
-      variables: { secretId: { type: "string", default: secret.ref.id } },
+    const preset = await createPreset(fixture, alpha.id, "Gateway Source", {
+      variables: { sourceId: { type: "string", default: source.id } },
       configuration: {
         values: {},
         secretBindings: {
           SLACK_BOT_TOKEN: {
-            source: { kind: "secret", id: "{{ vars.secretId }}" },
+            source: { kind: "credential_source", id: "{{ vars.sourceId }}" },
           },
         },
       },
@@ -927,18 +930,15 @@ describe("Presets", { concurrency: 2 }, () => {
     const unchanged = await readPreset(fixture, alpha.id, preset.id);
     assert.equal(unchanged.status, 200);
     assert.deepEqual(unchanged.data.template, preset.template);
-    const rendered = renderPresetTemplate(preset.template, { secretId: secret.ref.id });
-    const reader = await fixture.createAccountWithPolicy(
-      "preset-user-without-secret",
-      (principal) => {
-        grantRole(fixture.policy, principal.id, {
-          id: "preset-consumer",
-          resource: undefined,
-          namespaceId: alpha.id,
-          permissions: { preset: ["read"], configuration: ["create"] },
-        });
-      },
-    );
+    const rendered = renderPresetTemplate(preset.template, { sourceId: source.id });
+    const reader = await fixture.createAccountWithPolicy("preset-source-reader", (principal) => {
+      grantRole(fixture.policy, principal.id, {
+        id: "preset-consumer",
+        resource: undefined,
+        namespaceId: alpha.id,
+        permissions: { preset: ["read"], configuration: ["create"] },
+      });
+    });
     const session = await fixture.signIn(reader.credentials);
     const selected = await fixture.request("GET", presetPath(alpha.id, preset.id), { session });
     assert.equal(selected.status, 200);
@@ -953,10 +953,16 @@ describe("Presets", { concurrency: 2 }, () => {
     const denied = await createConfiguration(rendered.configuration, { session });
     assert.equal(denied.status, 403, JSON.stringify(denied.body));
     // Substitution is not an authorization grant, including for an ID from another Namespace.
-    const wrongScope = renderPresetTemplate(preset.template, { secretId: wrongSecret.ref.id });
+    const wrongScope = renderPresetTemplate(preset.template, { sourceId: other.id });
     const invalid = await createConfiguration(wrongScope.configuration);
     assert.equal(invalid.status, 404, JSON.stringify(invalid.body));
-    const admitted = await createConfiguration(rendered.configuration);
+    grantRole(fixture.policy, reader.principal.id, {
+      id: "use-preset-source",
+      namespaceId: alpha.id,
+      resource: { kind: "credential_source", id: source.id },
+      permissions: { credential_source: ["operate"] },
+    });
+    const admitted = await createConfiguration(rendered.configuration, { session });
     assert.equal(admitted.status, 201, JSON.stringify(admitted.body));
     assert.deepEqual(
       field(
@@ -965,15 +971,15 @@ describe("Presets", { concurrency: 2 }, () => {
         "SLACK_BOT_TOKEN",
         "source",
       ),
-      secret.ref,
+      source.ref,
     );
     assert.equal(JSON.stringify(fixture.audit.events).includes(sentinel), false);
     const presetMutations = fixture.audit.events.filter(
       (event) => event.resource.kind === "preset" && event.kind === "mutation",
     );
     assert.ok(presetMutations.length > 0);
-    assert.ok(presetMutations.every((event) => !JSON.stringify(event).includes("secretId")));
-    assert.ok(presetMutations.every((event) => !JSON.stringify(event).includes(secret.ref.id)));
+    assert.ok(presetMutations.every((event) => !JSON.stringify(event).includes("sourceId")));
+    assert.ok(presetMutations.every((event) => !JSON.stringify(event).includes(source.id)));
   });
 
   test("Preset write errors name the template field and the shape it expects", async () => {

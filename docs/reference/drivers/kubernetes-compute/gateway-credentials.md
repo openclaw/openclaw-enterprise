@@ -1,6 +1,15 @@
 # Gateway startup credentials
 
-Kubernetes Compute delivers ready static Credential Sources to dedicated Gateways, including Slack credentials. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
+Kubernetes Compute delivers ready static Credential Sources to Gateway containers. Channels such as Slack require dedicated execution. Bind each Source explicitly in the same Namespace through [Configuration secret bindings](../../configuration/secrets.md#secret-bindings). Use OCC TokenService or [OpenShell TokenService](#openshell-operator-access).
+
+## Embedded OpenClaw
+
+**Use embedded execution only for testing.** The Gateway, Harness and tools
+share a Pod and can read its credentials. Select a ready static model Source
+in [Harness authentication](../../harness-execution.md#harness-authentication).
+Use Configuration bindings for other Gateway settings such as webhook tokens.
+OCC rejects renewable credentials before it queues deployment. A startup copy
+cannot track OAuth refresh or GitHub App token renewal.
 
 ## Revision copy
 
@@ -8,7 +17,7 @@ The Worker checks the deploying actor's and Agent service principal's exact gran
 
 Compute rejects a resolved value above 65,536 bytes or a combined staged value size above 1 MiB before writing the Secret.
 
-A replacement Pod for a running revision reuses that revision's staged Secret. A new managed revision reads the current Source into a separate Secret. An unlaunched retry replaces values and versions together. Compute checks current authorization immediately before each Gateway launch operation. Canonical Namespace Secrets remain direct references.
+A replacement Pod for a running revision reuses that revision's staged Secret. A new managed revision reads the current Source into a separate Secret. An unlaunched retry replaces values and versions together. Compute checks current authorization immediately before each Gateway launch operation.
 
 On stop, retirement, or abandonment, Compute waits for the revision's Gateway Pods to stop, then deletes its staged Secret. Failed deletion can leave a copy until cleanup succeeds. Cleanup does not delete owner material or another revision's Secret. Withdrawal cannot erase an existing process environment; see [Source withdrawal](../../credential-sources/withdrawal.md).
 

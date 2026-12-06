@@ -178,14 +178,15 @@ OCC_TEST_HARNESS_K3D_REAL=1 OCC_TEST_SLACK_LIVE=0 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/harness-topology-k3d-real.test.mjs
 ```
 
-Seven non-Slack cases must pass: dedicated Codex, dedicated Skill source
-uploads, embedded OpenClaw, Secret lifecycle, Default user deploy, and
-startup-failure evidence with and without plugins. The Skill source case needs
-local `zip`. A
-selected suite fails on missing prerequisites; an unselected suite skips. The
-suite does not install OCC with Helm. Credentials belong only in the selected
-runtime Pods, not controllers, logs, or shell history. For private workspace
-routing, run the separate [gateway routing suite](#private-gateway-routing).
+Run all seven non-Slack cases. Embedded OpenClaw uses a static Credential
+Source. Dedicated Codex uses a Namespace Secret. Pod restarts retain the
+revision’s key. Each Agent gets the updated shared value on redeploy.
+
+The suite covers Default user deployment, startup failures with and without
+plugins, and Skill uploads (requires local `zip`). It skips unless selected,
+then fails on missing prerequisites. It runs without Helm. Keep credentials
+out of logs and shell history. Test private workspace access in the
+[gateway routing suite](#private-gateway-routing).
 
 For custom provider and image settings see the test's
 [source](../../tests/integration/harness-topology-k3d-real.test.mjs) and

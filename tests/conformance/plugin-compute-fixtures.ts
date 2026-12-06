@@ -132,7 +132,6 @@ export function revision({
     ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
     compute: { id: "compute-kubernetes", implementation: "kubernetes" },
     servicePrincipalId: agent.servicePrincipalId,
-    secretDriverId: "secret-kubernetes",
     createdAt: tenant.createdAt,
     ...overrides,
   };
@@ -140,7 +139,6 @@ export function revision({
 
 export function harnessAuthContext(candidate: ReturnType<typeof revision>): ComputeRevisionContext {
   return {
-    secretEnvironment: [],
     harnessAuth: {
       ...candidate.harnessAuth,
       backendRef: {

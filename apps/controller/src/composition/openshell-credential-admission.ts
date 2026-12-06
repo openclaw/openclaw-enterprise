@@ -6,8 +6,8 @@ import {
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
-  type DeploymentRequestMatch,
   type DeploymentPolicy,
+  type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
@@ -18,7 +18,7 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
   repositoryGitRestOperations,
@@ -164,22 +164,19 @@ function directRouteWorkspaceReason(
 }
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
-export const supportsOpenShellCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy, gatewayEndpoint, explain }): boolean => {
-  if (
-    !(sandbox instanceof OpenShellSandboxDriver) ||
-    !(proxy instanceof OpenShellCredentialProxyDriver) ||
-    sandbox.id !== proxy.id ||
-    sandbox.implementation !== proxy.implementation ||
-    typeof sandbox.provisionStagedHarness !== "function" ||
-    typeof sandbox.prepareStagedHarness !== "function" ||
-    typeof sandbox.activateStagedHarness !== "function" ||
-    typeof sandbox.applyNetworkPolicy !== "function" ||
-    typeof sandbox.observeNetworkPolicy !== "function"
-  ) {
-    return false;
-  }
+export function supportsOpenShellCredentialDeployment({
+  sandbox,
+  proxy,
+  policy,
+  gatewayEndpoint,
+  explain,
+}: {
+  sandbox: OpenShellSandboxDriver;
+  proxy: OpenShellCredentialProxyDriver;
+  policy: DeploymentPolicy;
+  gatewayEndpoint?: string;
+  explain?: (reason: string) => void;
+}): boolean {
   try {
     const defaults = sandbox.admitNetworkPolicy([], 1).defaults;
     let credentialRoutes: ReturnType<typeof compileOpenShellCredentialPolicy>["credentialRoutes"];
@@ -228,7 +225,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
   } catch {
     return false;
   }
-};
+}
 
 type OpenShellRepositorySourceSelection = {
   readonly namespaceId: string;

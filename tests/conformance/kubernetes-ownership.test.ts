@@ -127,7 +127,6 @@ function admittedRevision(driver: KubernetesComputeDriver): {
         uid: "model-key-uid",
       },
     },
-    secretEnvironment: [],
   };
   const configuration = {
     agents: { defaults: { model: "openai/fixture-model" } },

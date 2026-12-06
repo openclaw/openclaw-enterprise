@@ -6,11 +6,11 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import type { AgentRevision, ComputeRevisionContext } from "../../packages/contracts/src/index.ts";
+import type { AgentRevision } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import {
   admitRevisionHarness,
-  authContext,
+  authContext as computeAuthContext,
   digest,
   labelSelectorLabels,
   options,
@@ -47,10 +47,6 @@ type ObservedResource = {
   data?: Record<string, string>;
   type?: string;
 };
-
-function computeAuthContext(revision: AgentRevision): ComputeRevisionContext {
-  return { ...authContext(revision), secretEnvironment: [] };
-}
 
 export async function checkGatewayRolloutReadiness() {
   const driver = new KubernetesComputeDriver(options());
