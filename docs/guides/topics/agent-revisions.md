@@ -44,6 +44,11 @@ The commands below also use `jq`.
    occ configuration update "$CONFIGURATION_ID" --file configuration-update.json
    ```
 
+   For a first deployment, you can [use `deploy-first`](#guarded-first-deployment-and-receipt-recovery)
+   instead of the `deploy` commands below. It checks the Configuration ID and
+   generation you reviewed. If OCC accepts the request, it saves a receipt you
+   can look up after a timeout.
+
    To use current Installation defaults, run the command below. To retain or
    change a provider override, run one command from
    [Choose a Harness destination](#choose-a-harness-destination) instead.

@@ -784,7 +784,17 @@ func (app *application) agentCommand() *cobra.Command {
 	deploy := &cobra.Command{
 		Use:   "deploy ID",
 		Short: "Deploy an Agent and create an immutable revision",
-		Args:  idArgs(agentIDArg),
+		Long: "Deploy an Agent. Each accepted request creates an immutable revision.\n\n" +
+			"For a first deployment, deploy-first checks the Configuration ID and generation\n" +
+			"you reviewed. See \"occ agent deploy-first --help\" before you deploy.\n\n" +
+			"If deploy-first times out, follow its recovery instructions or see\n" +
+			"\"occ agent recover-first-deployment --help\". Use the original caller,\n" +
+			"Installation, Namespace and deployment inputs. A missing receipt can mean\n" +
+			"the request is still in progress.\n\n" +
+			"If ordinary deploy times out, OCC may still create the revision. Do not retry\n" +
+			"while the outcome is unknown. Run \"occ agent revisions ID\". If you can identify\n" +
+			"your revision, run \"occ agent deployment-status ID REVISION_ID\".",
+		Args: idArgs(agentIDArg),
 		RunE: func(command *cobra.Command, args []string) error {
 			namespace, err := app.requiredNamespace()
 			if err != nil {
