@@ -14,11 +14,10 @@ and do not require the legacy egress proxy.
 ## Set GitHub App access for an OpenShell Agent
 
 New OpenShell Agent revisions can clone and fetch public GitHub repositories
-over HTTPS by default. Public reads require no App.
-
-The local OpenShell guide selects the Console-managed GitHub Backend when
-you apply its configuration script. Running `occ dev up` alone skips that step.
-The Kubernetes and EKS guides select the Backend in their shared template.
+over HTTPS by default. For example, run `git clone https://github.com/octocat/Hello-World.git`.
+Public reads require no App. For private repositories or writes, register an App
+and grant access below. Fresh OpenShell installations from `occ dev up` and
+the Kubernetes and EKS guides already select the Console-managed GitHub Backend.
 For other setups, follow the
 [native Git walkthrough](repository-credentials/openshell-git-push.md).
 

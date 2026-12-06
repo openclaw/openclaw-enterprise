@@ -49,6 +49,7 @@ type developmentState struct {
 	DatabaseName                string `json:"databaseName,omitempty"`
 	OpenShellHostGatewayIP      string `json:"openShellHostGatewayIP,omitempty"`
 	SandboxNetworkPolicies      []any  `json:"sandboxNetworkPolicies,omitempty"`
+	AllowPublicGitReads         *bool  `json:"allowPublicGitReads,omitempty"`
 	SandboxNetworkPolicyCeiling []any  `json:"sandboxNetworkPolicyCeiling,omitempty"`
 	// ImageRegistryContainer and ImageRegistryNetwork record a development
 	// image registry attached to the cluster network, from just before the

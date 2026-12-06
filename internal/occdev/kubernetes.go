@@ -505,7 +505,13 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
-		config["backend"] = []any{openShellBackendConfiguration(s)}
+		// Console assignments supply GitHub credentials only after App registration.
+		const repo = "repository-credentials"
+		config["backend"] = []any{
+			openShellBackendConfiguration(s),
+			map[string]any{"id": "github-primary", "type": "github", "configuration": map[string]any{}, "drivers": map[string]string{"repo": repo}},
+		}
+		config["repository"] = map[string]any{"id": repo, "configuration": map[string]int{"sessionDurationSeconds": 600}}
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {
@@ -566,6 +572,13 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 		"app.kubernetes.io/name":     "openshell",
 		"app.kubernetes.io/instance": openShellGatewayService,
 	}
+	policy := map[string]any{
+		"process":         map[string]string{"runAsUser": "1000", "runAsGroup": "1000"},
+		"networkPolicies": append([]any{}, s.SandboxNetworkPolicies...),
+	}
+	if s.AllowPublicGitReads != nil {
+		policy["allowPublicGitReads"] = *s.AllowPublicGitReads
+	}
 	return map[string]any{
 		"id": openShellSandboxID,
 		"configuration": map[string]any{
@@ -601,14 +614,7 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 				"serviceAccount":   map[string]string{"mode": "gatewayConfigured"},
 				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/enterprise", "readOnly": false},
 			},
-			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "1000", "runAsGroup": "1000"},
-				"networkPolicies": append([]any{
-					// Model egress comes from the credential source's OpenShell profile, which
-					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
-					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
-				}, s.SandboxNetworkPolicies...),
-			},
+			"policy":            policy,
 			"sandboxNamePrefix": "os",
 		},
 	}

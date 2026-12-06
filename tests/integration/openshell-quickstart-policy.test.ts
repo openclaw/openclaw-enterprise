@@ -55,24 +55,21 @@ function installation(artifactRules: readonly OpenShellNetworkPolicyRule[]) {
     cluster: "quickstart-policy",
   }) as OpenShellInstallationFixture;
   const sandbox = base.drivers.sandbox;
-  const networkPolicies: OpenShellNetworkPolicyRule[] = [
-    ...sandbox.configuration.policy.networkPolicies,
-    {
-      name: "source-control",
-      binaries: [{ path: "/usr/bin/git" }],
-      endpoints: [{ host: "github.com", ports: [443], tls: "skip" }],
-    },
-    ...artifactRules,
-  ];
+  const repo = "repository-credentials";
   return {
     ...base,
+    backend: [
+      ...base.backend,
+      { id: "github-primary", type: "github", configuration: {}, drivers: { repo } },
+    ],
+    repository: { id: repo, configuration: { sessionDurationSeconds: 600 } },
     drivers: {
       ...base.drivers,
       sandbox: {
         ...sandbox,
         configuration: {
           ...sandbox.configuration,
-          policy: { ...sandbox.configuration.policy, networkPolicies },
+          policy: { ...sandbox.configuration.policy, networkPolicies: artifactRules },
         },
       },
       plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
@@ -151,16 +148,12 @@ test("quickstart retains the native Codex artifact network rule without permitti
     id: input.drivers.sandbox.id,
     implementation: "openshell",
   });
-  assert.equal(
-    output.drivers.sandbox.configuration.policy.networkPolicies.some(
-      (rule) => rule.name === "source-control",
-    ),
-    false,
-  );
+  assert.deepEqual(output.backend, input.backend);
+  assert.deepEqual(output.repository, input.repository);
   const { driver, modelOnly } = await quickstartSandbox(t, output);
   const admitted = driver.admitNetworkPolicy([], 1);
   assert.ok(Object.hasOwn(admitted.defaults, "codex-plugin-artifacts"));
-  assert.equal(Object.hasOwn(admitted.defaults, "source-control"), false);
+  assert.deepEqual(Object.keys(modelOnly.defaults), ["oce-public-git-reads"]);
   assert.deepEqual(admitted.additions, []);
 
   // Agents without plugin package access drop the Installation's package rules; the others
@@ -181,23 +174,44 @@ test("quickstart retains the native Codex artifact network rule without permitti
   );
 });
 
-test("quickstart refuses to replace existing repository settings", async (t) => {
+test("quickstart preserves the operator's Git opt-out and repository settings", async (t) => {
   const directory = await temporaryDirectory(t, "oce-quickstart-repository-");
   const file = join(directory, "installation.yaml");
   const input = installation(example.networkPolicies);
-  for (const settings of [
-    { repository: { id: "existing", configuration: { sessionDurationSeconds: 900 } } },
-    { repositoryNetworkPolicyCeiling: [] },
-    { backend: [...input.backend, { id: "existing", type: "github" }] },
-    { backend: [...input.backend, { id: "github-primary", type: "chatgpt" }] },
-  ]) {
-    const original = dumpYaml({ ...input, ...settings });
-    await writeFile(file, original, { mode: 0o600 });
-    const result = edit(directory);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /without existing GitHub or repository settings/);
-    assert.equal(await readFile(file, "utf8"), original);
-  }
+  input.drivers.sandbox.configuration.policy.allowPublicGitReads = false;
+  input.repository.configuration.sessionDurationSeconds = 900;
+  await writeFile(file, dumpYaml(input), { mode: 0o600 });
+  const result = edit(directory);
+  assert.equal(result.status, 0, result.stderr);
+  const output = loadYaml(await readFile(file, "utf8")) as ReturnType<typeof installation>;
+  assert.deepEqual(output.repository, input.repository);
+  const { modelOnly } = await quickstartSandbox(t, output);
+  assert.deepEqual(Object.keys(modelOnly.defaults), []);
+});
+
+test("quickstart refuses an earlier Installation without rewriting its Git policy", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-quickstart-legacy-");
+  const file = join(directory, "installation.yaml");
+  const input = installation(example.networkPolicies);
+  const policy = input.drivers.sandbox.configuration.policy;
+  policy.networkPolicies = [
+    ...example.networkPolicies,
+    {
+      name: "source-control",
+      binaries: [{ path: "/usr/bin/git" }],
+      endpoints: [{ host: "github.com", ports: [443], tls: "skip" }],
+    },
+  ];
+  const original = dumpYaml({
+    ...input,
+    backend: input.backend.slice(0, 1),
+    repository: undefined,
+  });
+  await writeFile(file, original, { mode: 0o600 });
+  const result = edit(directory);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /fresh OpenShell Installation/);
+  assert.equal(await readFile(file, "utf8"), original);
 });
 
 test("quickstart configuration script refuses a missing or ambiguous supplied artifact rule without changing the Installation", async (t) => {

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,15 +33,17 @@ func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T)
 		yamlError                  bool
 	}{
 		"unknown root":             {input: "filesystem: {}\n" + pythonNetworkPolicy, yamlError: true},
-		"unknown endpoint":         {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: skip\n        hostname: ignored", 1), path: "/policy/networkPolicies/1/endpoints/0", code: "UNKNOWN_FIELD"},
-		"unknown binary":           {input: strings.Replace(pythonNetworkPolicy, "path: /usr/bin/python3.11", "path: /usr/bin/python3.11\n        executable: ignored", 1), path: "/policy/networkPolicies/1/binaries/0", code: "UNKNOWN_FIELD"},
+		"unknown endpoint":         {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: skip\n        hostname: ignored", 1), path: "/policy/networkPolicies/0/endpoints/0", code: "UNKNOWN_FIELD"},
+		"unknown binary":           {input: strings.Replace(pythonNetworkPolicy, "path: /usr/bin/python3.11", "path: /usr/bin/python3.11\n        executable: ignored", 1), path: "/policy/networkPolicies/0/binaries/0", code: "UNKNOWN_FIELD"},
 		"invalid port":             {input: strings.Replace(pythonNetworkPolicy, "443", "70000", 1), code: "INVALID_VALUE"},
-		"invalid TLS":              {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: invalid", 1), path: "/policy/networkPolicies/1/endpoints/0/tls", code: "INVALID_VALUE"},
-		"reserved rule":            {input: strings.Replace(pythonNetworkPolicy, "python-web", "workspace-node-enrollment", 1), path: "/policy/networkPolicies/1/name", code: "INVALID_VALUE"},
-		"generated rule collision": {input: strings.Replace(pythonNetworkPolicy, "python-web", "source-control", 1), path: "/policy/networkPolicies/1/name", code: "INVALID_VALUE"},
-		"duplicate rule":           {input: pythonNetworkPolicy + strings.TrimPrefix(pythonNetworkPolicy, "networkPolicies:\n"), path: "/policy/networkPolicies/2/name", code: "INVALID_VALUE"},
-		"multiple documents":       {input: pythonNetworkPolicy + "---\n" + pythonNetworkPolicy, message: "requires one document with a nonempty networkPolicies list"},
-		"empty list":               {input: "networkPolicies: []\n", message: "requires one document with a nonempty networkPolicies list"},
+		"invalid TLS":              {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: invalid", 1), path: "/policy/networkPolicies/0/endpoints/0/tls", code: "INVALID_VALUE"},
+		"reserved rule":            {input: strings.Replace(pythonNetworkPolicy, "python-web", "workspace-node-enrollment", 1), path: "/policy/networkPolicies/0/name", code: "INVALID_VALUE"},
+		"generated rule collision": {input: "allowPublicGitReads: true\n" + strings.Replace(pythonNetworkPolicy, "python-web", "oce-public-git-reads", 1), path: "/policy/networkPolicies", code: "INVALID_VALUE"},
+		"duplicate rule":           {input: pythonNetworkPolicy + strings.TrimPrefix(pythonNetworkPolicy, "networkPolicies:\n"), path: "/policy/networkPolicies/1/name", code: "INVALID_VALUE"},
+		"multiple documents":       {input: pythonNetworkPolicy + "---\n" + pythonNetworkPolicy, message: "requires one document with a networkPolicies list"},
+		"missing list":             {input: "allowPublicGitReads: false\n", message: "requires one document with a networkPolicies list"},
+		"null public Git choice":   {input: "allowPublicGitReads: null\n" + pythonNetworkPolicy, message: "allowPublicGitReads"},
+		"overlapping Git rule":     {input: "allowPublicGitReads: true\n" + strings.Replace(pythonNetworkPolicy, "example.com", "github.com", 1), path: "/policy/networkPolicies", code: "INVALID_VALUE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -101,6 +104,51 @@ func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T)
 	}
 }
 
+func TestLocalOpenShellGitDefaults(t *testing.T) {
+	repository, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Controller startup must select Console assignments even when the operator
+	// declines public reads and supplies no other network grants.
+	const program = `
+import assert from "node:assert/strict";
+import { loadInstallationConfiguration } from "./apps/controller/src/composition/installation-config.ts";
+const runtime = await loadInstallationConfiguration({
+  mode: "development", environment: { OCC_CONFIG_PATH: process.argv[1] },
+});
+assert.ok(runtime.repositoryAdmission?.live, "Console repository assignments must be available");
+const { defaults } = runtime.nativeCredentialDelivery.sandbox.admitNetworkPolicy([], 1);
+assert.deepEqual(Object.keys(defaults), process.argv.slice(2));
+`
+	for _, disable := range []bool{false, true} {
+		state := &developmentState{SandboxDriver: "openshell", Cluster: "occ-test", directory: t.TempDir()}
+		args := []string{"--input-type=module", "-e", program, filepath.Join(state.directory, "installation.yaml")}
+		if disable {
+			path := filepath.Join(state.directory, "policy.yaml")
+			if err := os.WriteFile(path, []byte("allowPublicGitReads: false\nnetworkPolicies: []\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			r := newRunner(Options{Repository: repository, SandboxNetworkPolicyFile: path})
+			policy, err := r.loadSandboxNetworkPolicies(context.Background(), "openshell")
+			if err != nil {
+				t.Fatal(err)
+			}
+			state.setSandboxNetworkPolicy(policy)
+		} else {
+			args = append(args, "oce-public-git-reads")
+		}
+		if err := writeInstallation(state, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command("node", args...)
+		command.Dir = repository
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("load local OpenShell Installation: %v\n%s", err, output)
+		}
+	}
+}
+
 func TestSandboxNetworkPolicySnapshotPreservesGeneratedRules(t *testing.T) {
 	repository, err := filepath.Abs("../..")
 	if err != nil {
@@ -119,7 +167,8 @@ func TestSandboxNetworkPolicySnapshotPreservesGeneratedRules(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.ReplaceAll(pythonNetworkPolicy, "example.com", "example.org")), 0600); err != nil {
 		t.Fatal(err)
 	}
-	state := &developmentState{SandboxDriver: "openshell", SandboxNetworkPolicies: policies, directory: t.TempDir()}
+	state := &developmentState{SandboxDriver: "openshell", directory: t.TempDir()}
+	state.setSandboxNetworkPolicy(policies)
 	if err := writeInstallation(state, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +180,12 @@ func TestSandboxNetworkPolicySnapshotPreservesGeneratedRules(t *testing.T) {
 	if err := yaml.Unmarshal(data, &installation); err != nil {
 		t.Fatal(err)
 	}
-	rules := installation["drivers"].(map[string]any)["sandbox"].(map[string]any)["configuration"].(map[string]any)["policy"].(map[string]any)["networkPolicies"].([]any)
-	if len(rules) != 2 || rules[0].(map[string]any)["name"] != "source-control" || rules[1].(map[string]any)["name"] != "python-web" {
+	policy := installation["drivers"].(map[string]any)["sandbox"].(map[string]any)["configuration"].(map[string]any)["policy"].(map[string]any)
+	rules := policy["networkPolicies"].([]any)
+	if _, explicit := policy["allowPublicGitReads"]; explicit || len(rules) != 1 || rules[0].(map[string]any)["name"] != "python-web" {
 		t.Fatalf("generated and supplied rules were not retained: %v", rules)
 	}
-	endpoint := rules[1].(map[string]any)["endpoints"].([]any)[0].(map[string]any)
+	endpoint := rules[0].(map[string]any)["endpoints"].([]any)[0].(map[string]any)
 	if endpoint["host"] != "example.com" {
 		t.Fatalf("source file edits changed the snapshot: %v", endpoint)
 	}

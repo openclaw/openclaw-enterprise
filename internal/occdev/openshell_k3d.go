@@ -53,7 +53,7 @@ func validDevelopmentCodexSeccompResult(mode, profileName string) bool {
 	}
 }
 
-func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolicies []any, ceiling []any) (result error) {
+func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolicies *sandboxNetworkPolicy, ceiling []any) (result error) {
 	r := newRunner(opts)
 	defer func() {
 		if result != nil {
@@ -120,7 +120,6 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	state := &developmentState{
-		SandboxNetworkPolicies:      networkPolicies,
 		SandboxNetworkPolicyCeiling: ceiling,
 		Version:                     3,
 		DatabaseName:                databaseName,
@@ -137,6 +136,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		SignIn:                      signIn,
 		directory:                   directory,
 	}
+	state.setSandboxNetworkPolicy(networkPolicies)
 	if err := validateClusterName(state.Cluster); err != nil {
 		return err
 	}

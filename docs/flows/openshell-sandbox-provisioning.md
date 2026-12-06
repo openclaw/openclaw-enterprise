@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
 updated: 2026-12-06
-last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
+last_updated_session: authoring-run/badd0f9e-3798-45cf-ab70-2a1d4c42d9e0
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -137,15 +137,16 @@ persisted policies (maximum 1 MiB) before adding them to generated rules.
 Cleanup verifies cluster, project and volume ownership.
 See [startup network policy](../guides/deploy/local-sandbox-network-policy.md).
 
-The documented local quickstart runs
-`docs/snippets/openshell-quickstart/configure-installation.mts` before the Helm
-reload. It selects the Console-managed GitHub Backend and Repo Driver and
-removes the generated GitHub Git inspection bypass. The EKS quickstart renders
-the same repository configuration from
-`docs/snippets/openshell-quickstart/kubernetes/installation.jq`. Both start
-without a GitHub App key or repository grants. OCC TokenService owns GitHub
-credential custody. The paired Credential Proxy delivers credentials after an
-operator registers a Client and an Agent deployment admits its repository selections.
+`writeInstallation` selects the Console-managed GitHub Backend and Repo Driver
+for fresh local OpenShell installs. The guided setup scopes Codex package rules
+without changing Git settings. Kubernetes and EKS use
+`docs/snippets/openshell-quickstart/kubernetes/installation.jq`. All start
+without an App key or repository grants.
+
+At revision admission, the OpenShell Driver adds an inspected GitHub read rule
+unless the operator disables it or supplies a conflicting rule. Saved revisions
+keep their defaults. For managed access, OCC TokenService holds the credentials.
+The paired Credential Proxy delivers them for admitted repository selections.
 
 ### 0.1. Check Harness mode support
 
@@ -406,6 +407,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 03:01: Trace local GitHub setup and public Git reads at admission. (authoring-run/badd0f9e-3798-45cf-ab70-2a1d4c42d9e0 - 410ca7c18)
 
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)
 
