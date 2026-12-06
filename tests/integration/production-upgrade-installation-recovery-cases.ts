@@ -8,6 +8,7 @@ import {
   loseHelmResponseWithCompletedHook,
   recoverHelm,
 } from "../helpers/production-upgrade-completed-hook.ts";
+import { managedBoxDrivers } from "../helpers/production-upgrade-box.ts";
 import { registerDispatchRestoreTests } from "../helpers/production-upgrade-dispatch-restore.ts";
 import {
   assertHelmIntent,
@@ -640,6 +641,72 @@ export function registerInstallationRecoveryCases({
     assert.equal((await f.state()).rollbackSubmissions, 1);
     assert.equal((await f.events()).filter((event) => event === "migration").length, 1);
     assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  test("the native upgrade preserves the managed Box grant when naming its existing Proxy", async (t) => {
+    for (const change of [
+      "same owner",
+      "different grant",
+      "ambiguous placement",
+      "ambiguous label",
+    ]) {
+      await t.test(change, async (t) => {
+        const f = await fixture(t, { controllerOnly: true });
+        const before = await f.state();
+        const data = mapping(mapping(before.secret).data);
+        const installation = mapping(JSON.parse(decodedInstallation(data["installation.yaml"])));
+        const drivers = mapping(installation.drivers);
+        const box = managedBoxDrivers();
+        Object.assign(box.sandbox.configuration.kubernetes.nodeSelector, { "0x10": "pool" });
+        Object.assign(drivers, box);
+        const original =
+          change === "ambiguous label"
+            ? JSON.stringify(installation).replace('"pool"', "! 0x10")
+            : JSON.stringify(installation);
+        data["installation.yaml"] = Buffer.from(original).toString("base64");
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(before));
+        await writeFile(join(f.directory, "installation.json"), original);
+
+        drivers.credential_proxy = { id: "strands-box-sandbox", implementation: "strands-box" };
+        if (change === "different grant") {
+          box.sandbox.configuration.kubernetes.stockLauncher.agentGrants[0]!.sourceId =
+            "cs_00000000-0000-4000-8000-000000000003";
+        }
+        const candidate = join(f.directory, "explicit.json");
+        let contents = JSON.stringify(installation);
+        if (change === "ambiguous placement") {
+          contents = contents.replace('"0x10":', "0x10: ");
+        } else if (change === "ambiguous label") {
+          contents = contents.replace('"pool"', "! 16");
+        }
+        if (change.startsWith("ambiguous")) {
+          assert.notDeepEqual(
+            mappingAt(loadYaml(contents), "drivers", "sandbox"),
+            mappingAt(loadYaml(original), "drivers", "sandbox"),
+          );
+        }
+        await writeFile(candidate, contents, { mode: 0o600 });
+        const run = () => f.run("--candidate-installation", candidate);
+        if (change !== "same owner") {
+          await assert.rejects(
+            run(),
+            change === "different grant"
+              ? /candidate Installation changes a protected setting/
+              : /startup YAML/,
+          );
+          assert.deepEqual(await f.events(), []);
+          assert.deepEqual((await f.state()).secret, before.secret);
+          return;
+        }
+        await run();
+        const installed = mapping(mapping((await f.state()).secret).data);
+        assert.deepEqual(
+          loadYaml(decodedInstallation(installed["installation.yaml"])),
+          installation,
+        );
+        assert.equal(await f.readEvidence("before-installation.yaml"), original);
+      });
+    }
   });
 
   test("an image upgrade can select curated Codex while preserving both plugin registrations", async (t) => {

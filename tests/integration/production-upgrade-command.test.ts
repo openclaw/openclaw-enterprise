@@ -20,6 +20,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
+import { managedBoxDrivers } from "../helpers/production-upgrade-box.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -1591,6 +1592,89 @@ test("fresh image upgrades refuse retired channel settings before dispatch", asy
         `${label} directory contents changed`,
       );
     }
+  }
+});
+
+test("an upgrade can name only the existing managed Box Credential Proxy", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const drivers = {
+    compute: { id: "compute-kubernetes", configuration: {} },
+    ...managedBoxDrivers(),
+  };
+  const { sandbox } = drivers;
+  const launcher = sandbox.configuration.kubernetes.stockLauncher;
+  const grant = launcher.agentGrants[0]!;
+  const proxy = { id: sandbox.id, implementation: "strands-box" };
+  const baseline = join(f.rendered, "installation.yaml");
+  const candidate = join(f.rendered, "candidate.yaml");
+  const plan = async (before: object, after: object) => {
+    await writeFile(baseline, JSON.stringify({ drivers: before }));
+    await writeFile(candidate, JSON.stringify({ drivers: after }), { mode: 0o600 });
+    return run("plan", f, ["--", "--candidate-installation", candidate]);
+  };
+  const explicit = { ...drivers, credential_proxy: proxy };
+  const accepted = await plan(drivers, explicit);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /Installation change: explicit Strands Box Credential Proxy/);
+  assert.deepEqual(JSON.parse(await readFile(baseline, "utf8")), { drivers });
+
+  Object.assign(sandbox.configuration.kubernetes.nodeSelector, { "0x10": "pool" });
+  // yq projects both of these different string labels to the same number.
+  const label = (input: object, value: string) =>
+    JSON.stringify({ drivers: input }).replace('"pool"', ` ${value}`);
+  await writeFile(baseline, label(drivers, "0XCA"));
+  await writeFile(candidate, label(explicit, "0Xca"));
+  const differentLabel = await run("plan", f, ["--", "--candidate-installation", candidate]);
+  assert.notEqual(differentLabel.status, 0);
+  assert.match(differentLabel.stderr, /startup YAML/);
+
+  // A bare hexadecimal key names a different placement label at startup.
+  await writeFile(baseline, JSON.stringify({ drivers }));
+  await writeFile(candidate, JSON.stringify({ drivers: explicit }).replace('"0x10":', "0x10: "));
+  const ambiguous = await run("plan", f, ["--", "--candidate-installation", candidate]);
+  assert.notEqual(ambiguous.status, 0);
+  assert.match(ambiguous.stderr, /startup YAML/);
+
+  const other = { ...proxy, id: "another-proxy" };
+  const changed = (stockLauncher: object) => ({
+    ...drivers,
+    sandbox: {
+      ...sandbox,
+      configuration: {
+        ...sandbox.configuration,
+        kubernetes: { ...sandbox.configuration.kubernetes, stockLauncher },
+      },
+    },
+  });
+  for (const before of [
+    { ...drivers, credential_proxy: null },
+    { ...drivers, credential_proxy: other },
+    { ...drivers, token_service: { id: "openshell", configuration: {} } },
+    { ...drivers, sandbox: { ...sandbox, package: "./external" } },
+    { ...drivers, sandbox: { ...sandbox, id: "openshell" } },
+    { ...drivers, compute: { ...drivers.compute, package: "./external" } },
+    changed({ namespace: launcher.namespace }),
+    changed({ ...launcher, agentGrants: [] }),
+  ]) {
+    const refused = await plan(before, { ...before, credential_proxy: proxy });
+    assert.match(refused.stderr, /candidate Installation changes a protected setting/);
+  }
+  for (const after of [
+    { ...explicit, credential_proxy: other },
+    { ...explicit, credential_proxy: { ...proxy, implementation: "openshell" } },
+    { ...explicit, credential_proxy: { ...proxy, configuration: {} } },
+    {
+      ...explicit,
+      plugin: [{ id: "codex-plugin", configuration: { catalogSource: "openai-curated" } }],
+    },
+    ...[true, 0].map((allowRepositoryAccess) => ({
+      ...changed({ ...launcher, agentGrants: [{ ...grant, allowRepositoryAccess }] }),
+      credential_proxy: proxy,
+    })),
+  ]) {
+    const refused = await plan(drivers, after);
+    assert.match(refused.stderr, /candidate Installation changes a protected setting/);
   }
 });
 

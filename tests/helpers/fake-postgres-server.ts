@@ -2,16 +2,14 @@ import { createServer, type Socket } from "node:net";
 import type { TestContext } from "node:test";
 import { listen } from "./listen.ts";
 
-// A PostgreSQL server for the CI preparation and cleanup tests (ci-prepare test suites,
-// ci-cleanup-postgres-cases.ts): scripts/ci/postgres-admin.ts connects to a lane server's
-// published port, and this listens on one in the test process. It speaks just enough of the frontend/
-// backend protocol for node-postgres: startup, a cleartext password request, and simple
-// queries, each answered with an empty CommandComplete. It records every session's user,
-// password and database and each query it receives, in order.
+// The CI preparation, cleanup and upgrade command fixtures use this loopback server.
+// It speaks just enough PostgreSQL for node-postgres startup, a cleartext password
+// request, and simple or unnamed parameterized queries. It records every session's
+// user, password and database and each query it receives, in order.
 //
 // `onQuery(query, session)` decides an answer: undefined (success), `{ error: "message" }`
 // (an ErrorResponse; the session stays usable, as on a real server), `{ hang: true }` (no
-// answer until the client goes away), `{ rows: [{ column: "text" }] }` (text results),
+// answer until the client goes away), `{ rows: [{ column: "text" }] }` (text or boolean results),
 // or a promise of one of these (a slow statement).
 // The server must be running on the event loop: drive the code under test with an
 // asynchronous child process, never spawnSync.
@@ -24,10 +22,12 @@ type FakePostgresSession = {
   queries: string[];
 };
 
+type FakePostgresRow = Record<string, string | boolean>;
+
 type FakePostgresAnswer = {
   error?: string;
   hang?: boolean;
-  rows?: Record<string, string>[];
+  rows?: FakePostgresRow[];
 };
 
 export type FakePostgresQuery = (
@@ -119,7 +119,7 @@ function int32(...values: number[]) {
 const cstring = (value: string) => Buffer.from(`${value}\0`, "utf8");
 const readyForQuery = () => message("Z", Buffer.from("I", "latin1"));
 
-function textRows(rows: Record<string, string>[]) {
+function textRows(rows: FakePostgresRow[]) {
   const columns = Object.keys(rows[0] ?? {});
   const count = (value: number) => {
     const bytes = Buffer.alloc(2);
@@ -136,7 +136,7 @@ function textRows(rows: Record<string, string>[]) {
             cstring(column),
             int32(0),
             count(0),
-            int32(25),
+            int32(typeof rows[0]?.[column] === "boolean" ? 16 : 25),
             count(-1),
             int32(-1),
             count(0),
@@ -150,11 +150,14 @@ function textRows(rows: Record<string, string>[]) {
         Buffer.concat([
           count(columns.length),
           ...columns.map((column) => {
-            const text = row[column];
-            if (typeof text !== "string") {
-              throw new Error(`PostgreSQL fixture row is missing text column ${column}`);
+            const field = row[column];
+            if (field === undefined) {
+              throw new Error(`PostgreSQL fixture row is missing column ${column}`);
             }
-            const value = Buffer.from(text, "utf8");
+            if (typeof field === "boolean") {
+              return Buffer.concat([int32(1), Buffer.from(field ? "t" : "f")]);
+            }
+            const value = Buffer.from(field, "utf8");
             return Buffer.concat([int32(value.length), value]);
           }),
         ]),
@@ -181,6 +184,7 @@ function errorResponse(text: string) {
 function serveSession(socket: Socket, sessions: FakePostgresSession[], onQuery: FakePostgresQuery) {
   let buffer: Buffer = Buffer.alloc(0);
   let session: FakePostgresSession | undefined;
+  let unnamed = "";
   let queue = Promise.resolve();
   socket.on("data", (chunk) => {
     if (!Buffer.isBuffer(chunk)) {
@@ -251,8 +255,13 @@ function serveSession(socket: Socket, sessions: FakePostgresSession[], onQuery: 
             readyForQuery(),
           ]),
         );
-      } else if (type === "Q") {
-        const query = body.toString("utf8").replace(/\0$/, "");
+      } else if (type === "P" && body[0] === 0) {
+        // node-postgres sends Parse, Bind, Describe, Execute and Sync together for a
+        // parameterized read. The fixture answers by statement, without evaluating bindings.
+        unnamed = body.toString("utf8", 1, body.indexOf(0, 1));
+      } else if (type === "Q" || (type === "E" && unnamed)) {
+        const query = type === "Q" ? body.toString("utf8").replace(/\0$/, "") : unnamed;
+        unnamed = "";
         session.queries.push(query);
         const activeSession = session;
         queue = queue.then(async () => {
@@ -262,8 +271,11 @@ function serveSession(socket: Socket, sessions: FakePostgresSession[], onQuery: 
           }
           socket.write(
             Buffer.concat([
+              ...(type === "E" ? [message("1"), message("2")] : []),
               ...(answer?.rows ? textRows(answer.rows) : []),
-              answer?.error ? errorResponse(answer.error) : message("C", cstring("OK")),
+              answer?.error
+                ? errorResponse(answer.error)
+                : message("C", cstring(query === "COMMIT" ? "COMMIT" : "OK")),
               readyForQuery(),
             ]),
           );

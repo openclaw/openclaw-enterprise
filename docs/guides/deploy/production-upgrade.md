@@ -133,15 +133,16 @@ cp /secure/occ/installation.yaml /secure/occ/candidate-installation.yaml
 chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.yaml
 ```
 
-[Convert flat routing](gateway-routing-upgrade.md).
-Candidates support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+Review [flat routing](gateway-routing-upgrade.md),
+[separate migrations](separate-database-upgrade.md),
+[immutable Secrets](immutable-installation-upgrade.md),
+[explicit Box Proxy selection](production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery)
+and [curated plugins](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
 See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
 A candidate can wrap one existing `drivers.plugin` registration in an array
 with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.
-The helper preserves the baseline during preparation. Other configuration
-changes are unsupported.
+Preparation preserves the baseline. Change other settings separately.
 Review image, draft and credential compatibility before maintenance; startup
 preflight does not prove external access.
 Candidate files cannot change IAM, authentication, Installation identity, database credentials,

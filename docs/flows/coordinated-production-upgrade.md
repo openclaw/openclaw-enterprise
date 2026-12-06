@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-06
-last_updated_session: authoring-run/53138a6b-663a-4686-8320-df5a0836f13e
+last_updated_session: authoring-run/2048317b-c286-4aea-8b17-818402eb7f4c
 ---
 
 # Production image upgrade flow
@@ -104,18 +104,19 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
-`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
-before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
-Other exceptions cover curated Codex plugins, registration wrapping and
-retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
+and live mappings. Both commands reject retired Slack settings.
+`scripts/upgrade-gateway-routing.py:upgrade_baseline` compares copies for equivalent
+Gateway routing and [explicit managed Box selection](../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
+`require_box_projection` checks startup decoding against yq. Immutable switches
+require string keys. Prepared evidence binds `box-proxy-conversion`. Before
+shutdown, including resume, both Jobs call `requireCredentialProxySelection`
+during read-only identity verification. Operators verify retirement.
+Other exceptions cover curated plugins, registration wrapping and retired
+`agentNativeAdmin.sharedCookieDomain`.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For separate stock Box images, `preview_inputs` and `check_stock_box_images`
+refuse runtime replacement. The native helper rechecks the live Secret.
+Controller-only upgrades and prepared recovery continue.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
@@ -379,6 +380,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 03:16: Verify the retained managed Box Proxy before shutdown. (authoring-run/2048317b-c286-4aea-8b17-818402eb7f4c - d6c8ea17f3f58f45b3fec2752c21c1d26d125245)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
