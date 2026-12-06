@@ -15,6 +15,7 @@ import {
 import { tokenLifetimeMs } from "../drivers/repo/github/access/driver/lifetime.ts";
 import type { GitHubRepositoryRegistry } from "../drivers/repo/github/access/registry.ts";
 import { githubProviderOrigin } from "../drivers/repo/github/access/origin.ts";
+import { gitHubRateLimit } from "../drivers/repo/github/public-read/rate-limit.ts";
 import {
   createRepositorySlugPattern,
   isGitHubRepositoryPermissions,
@@ -30,7 +31,7 @@ const minimumValidityMs = 60_000;
 /** A refused grant waits a minute before the next mint, like a refused OAuth client. */
 export const refusedMintRetryMs = 60_000;
 
-/** GitHub answered the mint with a 4xx, so retrying before `retryAfterMs` cannot help. */
+/** GitHub refused (4xx) or throttled the mint, so retrying before `retryAfterMs` cannot help. */
 export class GitHubTokenRefusedError extends Error {
   constructor(readonly retryAfterMs: number) {
     super("GitHub did not issue a usable installation token.");
@@ -162,6 +163,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         }
         return {
           status: response.statusCode,
+          headers: response.headers,
           link: response.headers.link,
           body: Buffer.from(await response.body.arrayBuffer()),
         };
@@ -246,7 +248,15 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   async function mint(id: string, jwt: string, body: object, signal: AbortSignal) {
     const reply = await request("POST", tokenPath(id), jwt, signal, body);
     try {
-      return { status: reply.status, ...parseInstallationTokenResponse(reply.body) };
+      return {
+        status: reply.status,
+        // Set only for a throttled reply, which carries no token.
+        throttledMs:
+          reply.status >= 400
+            ? gitHubRateLimit(reply.status, reply.headers, reply.body, now())?.waitMs
+            : undefined,
+        ...parseInstallationTokenResponse(reply.body),
+      };
     } finally {
       reply.body.fill(0);
     }
@@ -290,7 +300,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       mode: "due" | "forced" = "due",
     ) {
       let candidate: string | undefined;
-      let refused = false;
+      let retryAfterMs: number | undefined;
       try {
         const appId = parseGitHubNumericId(scope.appId);
         const installationId = parseGitHubNumericId(scope.installationId);
@@ -331,7 +341,11 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const { expected, body } = selectedScope(selection);
         const reply = await mint(scope.installationId, jwt, body, signal);
         candidate = reply.token;
-        refused = reply.status >= 400 && reply.status < 500;
+        if (reply.status >= 400 && reply.status < 500) {
+          // Wait as long as GitHub asks for a throttle, but at most one token lifetime
+          // (an hour, GitHub's longest quota window), so a wrong value cannot park the Source.
+          retryAfterMs = Math.min(reply.throttledMs ?? refusedMintRetryMs, tokenLifetimeMs);
+        }
         if (
           projection?.expiresAt === invalidGitHubGrantExpiry &&
           candidate === projection.credential
@@ -410,9 +424,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       if (isGitHubWireCredential(candidate)) {
         await revoke(candidate, AbortSignal.timeout(3_000)).catch(() => false);
       }
-      throw refused
-        ? new GitHubTokenRefusedError(refusedMintRetryMs)
-        : new Error("GitHub did not issue a usable installation token.");
+      throw retryAfterMs === undefined
+        ? new Error("GitHub did not issue a usable installation token.")
+        : new GitHubTokenRefusedError(retryAfterMs);
     },
     revoke,
   };
