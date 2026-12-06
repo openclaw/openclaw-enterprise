@@ -389,6 +389,7 @@ import {
   withoutNetworkProfile,
 } from "./resources/network.ts";
 import {
+  BOX_SKILLS_DIRECTORY,
   includeDirectCredentialSkill,
   includeRepositoryRestSkill,
   REPOSITORY_CLIENT_BIN,
@@ -14900,6 +14901,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       repositoryRole !== "gateway"
         ? revision.configuration
         : repositoryNativeConfiguration(revision.configuration);
+    // Box's Shell cannot open image paths, so a Box Harness reads the Pod's copy.
+    const skillsDirectory =
+      revision.credentialDeployment?.driver.implementation === "strands-box"
+        ? BOX_SKILLS_DIRECTORY
+        : undefined;
     if (isNativeStagedRepositoryRevision(revision)) {
       const injection = revision.credentialDeployment?.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
@@ -14928,6 +14934,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
+        skillsDirectory,
       );
     } else if (
       revision.harness.id === "codex" &&
@@ -14936,7 +14943,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.repositoryCredentials !== undefined &&
       revision.repositoryCredentials.authorization === undefined
     ) {
-      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration);
+      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration, skillsDirectory);
     }
     // Dedicated OpenClaw tools on OpenShell reach direct credentials only through the packaged reader.
     const deployment = revision.credentialDeployment;

@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { inflateRawSync } from "node:zlib";
 import {
   admitRepositoryNetworkPolicy,
   type RepositoryNetworkGrant,
@@ -1006,7 +1007,23 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.ok(policy.includes('context.input.program_path == "/usr/local/bin/gh"'));
   assert.ok(policy.includes('context.input.program_path == "/usr/bin/curl"'));
   assert.ok(policy.includes('@id("oce_skills")'));
-  assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
+  // Box's Shell serves only the home and the workspace: the skills are copied into the home at
+  // start, granted to the Harness read-only, and permitted to the Shell by the spelling it reports.
+  assert.ok(policy.includes('context.input.path like "~/.oce/skills/*"'));
+  assert.doesNotMatch(policy, /\/usr\/local\/lib\/oce\/skills/u);
+  assert.match(toml, /^read = \[[^\n]*"\/home\/node\/\.oce\/skills"/mu);
+  assert.doesNotMatch(toml, /^write = \[[^\n]*\.oce/mu);
+  const initialize = pod.initContainers!.find(
+    ({ name }) => name === "initialize-workspace-directories",
+  )!;
+  const program = inflateRawSync(
+    Buffer.from(initialize.command!.slice(6).join(""), "base64"),
+  ).toString("utf8");
+  assert.ok(
+    program.includes(
+      'fs.cpSync("/usr/local/lib/oce/skills","/home/node/.oce/skills",{recursive:true})',
+    ),
+  );
 
   // inner.mjs writes /home/node/tmp/gitconfig with phantom Basic extraHeader (no /bin/sh).
   assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
