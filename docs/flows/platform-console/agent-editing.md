@@ -69,8 +69,8 @@ block editing/deployment. **Selected for service** uses `activeRevisionId`; **Vi
 switches `revision=draft`/`revision=<id>` without activation. Configuration `read` opens
 **Draft credentials**/**Draft repositories** without copying snapshots. **Load older versions**
 keeps the selection. If the last page removes the focused button, focus returns to
-the picker. When history identifies a version that could not be opened, its
-explanation changes. Page **Refresh** checks access again.
+the picker. If history identifies the linked version after a denied read, the
+alert directs the reader to **Refresh** to check access again.
 `deploymentStatus`/`deploymentErrorCode` mark reload failures except superseded/stopped versions.
 
 `agents/deployment-evidence.mts` renders activity, records, and diagnostics. Open panels hold
