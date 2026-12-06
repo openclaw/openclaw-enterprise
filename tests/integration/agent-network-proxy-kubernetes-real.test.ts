@@ -22,7 +22,7 @@ test(
   },
   async (t) => {
     const { context } = boundedTeardown(t, { label: "Agent Network proxy topology cleanup" });
-    // A controlled endpoint lets the scenario prove that a no-channel Agent never contacts it.
+    // Count TCP connections even when the peer closes before sending a CONNECT request.
     const proxy = await createControlledChannelProxy(context, { forward: false });
     const { url, address, port } = proxy;
     // This focused no-channel case uses supported embedded execution; dedicated Slack/Codex proof is a separate lane.
@@ -255,7 +255,7 @@ test(
     topology.revision = revision.data;
     await assertActualModelTurn(topology);
 
-    // No enabled Channel Driver means no binding, no private proxy grant, and no proxy connection.
+    // No enabled Channel Driver means no binding or private proxy grant.
     const policies = JSON.parse(
       await kubectl("get", "envoypatchpolicy", "-n", topology.platformNamespace, "-o", "json"),
     );
@@ -282,12 +282,14 @@ test(
       ),
       false,
     );
-    assert.equal(proxy.observations.length, 0);
 
     const cleared = await topology.request("PATCH", agentPath, { networkProxy: null });
     assert.equal(cleared.status, 200);
     assert.equal(cleared.data.networkProxy, undefined);
     const retained = await topology.request("GET", `${agentPath}/revisions/${deploy.data.id}`);
     assert.deepEqual(retained.data.networkProxy, { url, credentialSourceId: sourceId });
+
+    await proxy.stop();
+    assert.equal(proxy.acceptedConnections(), 0, "The no-channel proxy accepted a TCP connection.");
   },
 );
