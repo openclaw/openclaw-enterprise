@@ -1056,17 +1056,6 @@ func (app *application) agentCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			idle, stopping := false, false
-			if expectedActiveRevisionID == "" {
-				// A readable Agent can distinguish an idle Agent from an earlier
-				// stop with a still-active revision. A failed read keeps the plain notice.
-				if before, readErr := client.GetAgent(namespace, args[0]); readErr == nil {
-					resource, _ := before.(map[string]any)
-					active, _ := resource["activeRevisionId"].(string)
-					idle = resource["desiredRuntimeState"] == "stopped" && active == ""
-					stopping = resource["desiredRuntimeState"] == "stopped" && active != ""
-				}
-			}
 			agent, err := client.StopAgent(namespace, args[0], expectedActiveRevisionID)
 			if err != nil {
 				return err
@@ -1077,14 +1066,6 @@ func (app *application) agentCommand() *cobra.Command {
 				return fmt.Errorf("OCC returned an invalid Agent stop response; the stop outcome is unknown. Run \"occ --namespace %s agent get %s\" to check the Agent's state", namespace, args[0])
 			}
 			if err := app.printAgent(agent, false); err != nil {
-				return err
-			}
-			if idle {
-				_, err := fmt.Fprintf(command.ErrOrStderr(), "notice: No version is running, so there is nothing to stop. Run \"occ --namespace %s agent deploy %s\" to start the Agent.\n", namespace, args[0])
-				return err
-			}
-			if stopping {
-				_, err := fmt.Fprintf(command.ErrOrStderr(), "notice: a stop of Agent %s was already requested and has not finished; run \"occ --namespace %s agent get %s\" to see its state, or \"occ --namespace %s agent deploy %s\" to start it again\n", args[0], namespace, args[0], namespace, args[0])
 				return err
 			}
 			_, err = fmt.Fprintf(command.ErrOrStderr(), "notice: stop requested; run \"occ --namespace %s agent deploy %s\" to start the Agent again\n", namespace, args[0])

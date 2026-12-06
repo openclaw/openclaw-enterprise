@@ -293,6 +293,10 @@ func TestOrdinaryDeployRefusalKeepsAPIError(t *testing.T) {
 	assertMutationRefusalKeepsAPIError(t, post, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
 }
 
+func TestOrdinaryStopRefusalKeepsAPIError(t *testing.T) {
+	assertMutationRefusalKeepsAPIError(t, stopRequest, "--namespace", testNamespaceID, "agent", "stop", testAgentID)
+}
+
 func TestNamespaceCreateRefusalKeepsAPIError(t *testing.T) {
 	assertMutationRefusalKeepsAPIError(t, "POST /namespaces", "namespace", "create", "team-support")
 }
@@ -308,34 +312,6 @@ func assertMutationRefusalKeepsAPIError(t *testing.T, post string, args ...strin
 	}
 	if out != "" || notices != "" {
 		t.Errorf("stdout = %q, stderr = %q; a refusal should carry only the API error", out, notices)
-	}
-}
-
-func TestStopOnAnAgentThatNeverRanSaysNothingRuns(t *testing.T) {
-	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	stopped := `{"id":"` + testAgentID + `","name":"draft","namespaceId":"` + testNamespaceID + `","desiredRuntimeState":"stopped"}`
-	deploy := `"occ --namespace ` + testNamespaceID + ` agent deploy ` + testAgentID + `"`
-	for _, test := range []struct {
-		name   string
-		before string
-		want   string
-	}{
-		{"never ran", stopped, "notice: No version is running, so there is nothing to stop. Run " + deploy + " to start the Agent.\n"},
-		// A first deployment in progress has no active revision yet, but it runs.
-		{"first deploy", `{"id":"` + testAgentID + `","desiredRuntimeState":"running"}`, "notice: stop requested; run " + deploy + " to start the Agent again\n"},
-		// A second stop while the first still shuts down says so (finding D765).
-		// The earlier stop may still run or may have failed, so the notice claims neither.
-		{"stopping", `{"id":"` + testAgentID + `","desiredRuntimeState":"stopped","activeRevisionId":"` + testRevision1ID + `"}`, "notice: a stop of Agent " + testAgentID + ` was already requested and has not finished; run "occ --namespace ` + testNamespaceID + ` agent get ` + testAgentID + `" to see its state, or ` + deploy + " to start it again\n"},
-		// A caller who cannot read the Agent learns nothing from the read.
-		{"unreadable", `raw:403 {"error":{"code":"FORBIDDEN","message":"Not authorized: this needs Agent read on Agent ` + testAgentID + `."}}`, "notice: stop requested; run " + deploy + " to start the Agent again\n"},
-	} {
-		_, errOut, _, err := runOCCWithNotices(t, map[string]string{
-			"GET " + agentPath:            test.before,
-			"POST " + agentPath + "/stop": stopped,
-		}, "--namespace", testNamespaceID, "agent", "stop", testAgentID)
-		if err != nil || errOut != test.want {
-			t.Errorf("%s: stop = %q, %v; want %q", test.name, errOut, err, test.want)
-		}
 	}
 }
 
