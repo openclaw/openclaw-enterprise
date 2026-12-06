@@ -300,31 +300,47 @@ function readProcFile(path: string, read: ProcReader) {
   }
 }
 
-export function readProcStat(pid: number, read: ProcReader = readFileSync) {
-  const text = readProcFile(`/proc/${pid}/stat`, read);
+function observeProcStat(pid: number, read: ProcReader) {
+  const path = `/proc/${pid}/stat`;
+  const text = readProcFile(path, read);
   if (text === undefined) {
     return undefined;
   }
 
-  // The process name can contain spaces and parentheses. Fields 3, 5 and 22
-  // are the state, process group and start time. Require a delimiter after
-  // each identity field so a short read cannot turn it into a different number.
+  const invalid = `Invalid process group or start time in ${path}`;
+  assert.ok(text.startsWith(`${pid} (`), invalid);
+  // The process name can contain spaces and parentheses.
   const fields = text.slice(text.lastIndexOf(")") + 1);
-  const identity = /^ ([a-zA-Z]) \d+ ([1-9]\d*) (?:-?\d+ ){16}(\d+) /u.exec(fields);
+
+  // Linux can lose the task after sampling its state. In that case do_task_stat
+  // prints default parent, group and session IDs. Require the full record through
+  // field 52 so a short read cannot masquerade as this transition.
+  if (/^ [RSDTtXZPI] 0 -1 -1(?: -?\d+){15} \d+(?: -?\d+){30,}\n$/u.test(fields)) {
+    return "reaping" as const;
+  }
+
+  // Fields 3, 5 and 22 are the state, process group and start time. Require a
+  // delimiter after each identity field so a short read cannot change its value.
+  const identity = /^ ([a-zA-Z]) \d+ ([1-9]\d*) \d+ (?:-?\d+ ){15}(\d+) /u.exec(fields);
   const state = identity?.[1];
   const pgid = Number(identity?.[2]);
   const start = identity?.[3];
-  assert.ok(
-    text.startsWith(`${pid} (`) && state && start && pgid <= 0x7fffffff,
-    `Invalid process group or start time in /proc/${pid}/stat`,
-  );
+  assert.ok(state && start && pgid <= 0x7fffffff, invalid);
   return { state, pgid, start };
 }
 
-// Best effort only. An unknown identity cannot authorize a signal or prove exit.
+export function readProcStat(pid: number, read: ProcReader = readFileSync) {
+  const first = observeProcStat(pid, read);
+  const stat = first === "reaping" ? observeProcStat(pid, read) : first;
+  assert.ok(stat !== "reaping", `Invalid process group or start time in /proc/${pid}/stat`);
+  return stat;
+}
+
+// Teardown must never retry a numeric PID that could now belong to another task.
 export function procStat(pid: number, read: ProcReader = readFileSync) {
   try {
-    return readProcStat(pid, read);
+    const stat = observeProcStat(pid, read);
+    return stat === "reaping" ? undefined : stat;
   } catch {
     return undefined;
   }

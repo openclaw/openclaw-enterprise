@@ -352,6 +352,7 @@
       "path": "tests/integration/ci-runner-process-ownership.test.ts",
       "expectedTests": [
         "run records timeout cancellation without leaking child output",
+        "cleanup assertions distinguish process exit from failed /proc reads",
         "run kills what a passing file left in its process group",
         "run kills every live test group on SIGTERM and exits by that signal",
         "run kills every live test group on SIGINT and exits by that signal",

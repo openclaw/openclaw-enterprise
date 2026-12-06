@@ -169,10 +169,13 @@ test("cleanup assertions distinguish process exit from failed /proc reads", () =
   // Supply just the kernel records so either read can fail independently of process timing.
   const tail = `42${" 0".repeat(15)} 123 0`; // Fields 6–23, including start time 123.
   const live = `43 (worker ) name) S 1 42 ${tail}`;
-  function reader(stat: string | Error, status: string | Error = "ShdPnd:\t0\n") {
+  type RecordOrError = string | Error;
+  function reader(stat: RecordOrError | RecordOrError[], status: RecordOrError = "ShdPnd:\t0\n") {
+    const current = () => (Array.isArray(stat) ? stat.shift() : stat);
     return (path: string) => {
       assert.ok(path === "/proc/43/stat" || path === "/proc/43/status");
-      const record = path === "/proc/43/stat" ? stat : status;
+      const record = path === "/proc/43/stat" ? current() : status;
+      assert.ok(record !== undefined, "unexpected extra stat read");
       if (record instanceof Error) {
         throw record;
       }
@@ -189,9 +192,38 @@ test("cleanup assertions distinguish process exit from failed /proc reads", () =
   assert.throws(() => survivors(io), io);
   assert.throws(() => survivors(live, io), io);
   assert.throws(() => detachedProcessLive(detached, "assert", reader(io)), io);
+
+  // Reaping can race a stat read even after Linux sampled a live state. Only
+  // the next observation can establish exit or identify a replacement process.
+  const reaping = `43 (worker) R 0 -1 -1 0 -1${" 0".repeat(13)} 123${" 0".repeat(30)}\n`;
+  const replacement = live.replace(" 123 ", " 456 ");
+  assert.deepEqual(readProcStat(43, reader([reaping, replacement])), {
+    state: "S",
+    pgid: 42,
+    start: "456",
+  });
+  assert.equal(detachedProcessLive(detached, "assert", reader([reaping, live])), true);
+  assert.equal(detachedProcessLive(detached, "assert", reader([reaping, replacement])), false);
+  const observations = [reaping, live];
+  assert.equal(detachedProcessLive(detached, "teardown", reader(observations)), false);
+  assert.deepEqual(observations, [live]);
+  assert.throws(() => readProcStat(43, reader([reaping, io])), io);
+  assert.throws(() => readProcStat(43, reader([reaping, reaping])), /Invalid process group/u);
+  for (const invalid of [
+    reaping.slice(0, -1),
+    `${reaping.slice(0, -3)}\n`,
+    reaping.replace("43 (", "44 ("),
+    reaping.replace(" 0 -1 -1 ", " 1 -1 -1 "),
+    reaping.replace(" 0 -1 -1 ", " 0 -1 42 "),
+    reaping.replace(" 0 -1 -1 ", " 0 42 -1 "),
+  ]) {
+    assert.throws(() => readProcStat(43, reader([invalid, live])), /Invalid process group/u);
+  }
+
   for (const code of ["ENOENT", "ESRCH"]) {
     const gone = Object.assign(new Error(code), { code });
     assert.deepEqual(survivors(gone), []);
+    assert.deepEqual(unkilled([43], 42, reader([reaping, gone])), []);
     assert.deepEqual(survivors(live, gone), []);
     assert.equal(detachedProcessLive(detached, "assert", reader(gone)), false);
   }
