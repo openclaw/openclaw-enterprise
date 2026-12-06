@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { machine } from "node:os";
 import { join, resolve } from "node:path";
@@ -527,98 +527,105 @@ test("tool reuse, --force-tools, and --skip-tools control pinned tool downloads"
   const { origin, requests } = await startFixtureServer(t, standardRoutes(artifacts, platform));
   const minimalPath = await createMinimalToolPath(dir);
   const binDir = join(dir, "bin");
-  const baseEnv = { ...mirrorEnv(origin), PATH: minimalPath };
-
-  const first = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
-    baseEnv,
-  );
-  assert.equal(first.code, 0, first.stderr);
-  assert.equal(requests.filter((u) => !u.startsWith("/releases/")).length, 3);
-
-  // Re-running reuses all three exact-version tools with zero tool downloads.
-  requests.length = 0;
-  const second = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
-    baseEnv,
-  );
-  assert.equal(second.code, 0, second.stderr);
-  assert.deepEqual(
-    requests.filter((u) => !u.startsWith("/releases/")),
-    [],
-  );
-  assert.match(second.stdout, /Reusing kubectl v1\.35\.0/);
-  assert.match(second.stdout, /Reusing k3d v5\.8\.3/);
-  assert.match(second.stdout, /Reusing helm v3\.19\.2/);
-
-  // --force-tools re-downloads all three pinned tools even when matching versions exist.
-  requests.length = 0;
-  const forced = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--force-tools", "--no-start"],
-    baseEnv,
-  );
-  assert.equal(forced.code, 0, forced.stderr);
-  assert.equal(requests.filter((u) => !u.startsWith("/releases/")).length, 3);
-
-  // --skip-tools installs only occ.
-  requests.length = 0;
-  const binSkip = join(dir, "bin-skip");
-  const skipped = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binSkip, "--skip-tools", "--no-start"],
-    baseEnv,
-  );
-  assert.equal(skipped.code, 0, skipped.stderr);
-  assert.deepEqual(await readdir(binSkip), ["occ"]);
-  assert.deepEqual(
-    requests.filter((u) => !u.startsWith("/releases/")),
-    [],
-  );
-
-  // A stale version in bin-dir is replaced even if a matching version exists on PATH.
-  requests.length = 0;
-  const binStale = join(dir, "bin-stale");
-  await mkdir(binStale, { recursive: true });
-  await writeFile(join(binStale, "k3d"), "#!/bin/sh\nprintf 'k3d version v5.0.0\\n'\n", {
-    mode: 0o755,
-  });
-  const replaced = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binStale, "--no-start"],
-    { ...mirrorEnv(origin), PATH: `${binDir}:${minimalPath}` },
-  );
-  assert.equal(replaced.code, 0, replaced.stderr);
-  assert.deepEqual(
-    requests.filter((u) => !u.startsWith("/releases/")),
-    [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`],
-  );
-  assert.deepEqual(await readFile(join(binStale, "k3d")), artifacts.k3dBytes);
-
-  // Near-miss tool versions (e.g. v1.35.00, v1.35.0-rc.1) are NOT reused.
-  for (const nearVersion of ["v1.35.00", "v1.35.0-rc.1"]) {
+  const withInstalledTools = `${binDir}:${minimalPath}`;
+  async function install(destination: string, path = minimalPath, ...flags: string[]) {
     requests.length = 0;
-    const binNear = join(dir, `bin-near-${nearVersion}`);
-    await mkdir(binNear, { recursive: true });
+    const result = await runBash(
+      patchedScript,
+      ["--version", "v0.1.0", "--bin-dir", destination, "--no-start", ...flags],
+      { ...mirrorEnv(origin), PATH: path },
+    );
+    assert.equal(result.code, 0, result.stderr);
+    return {
+      stdout: result.stdout,
+      downloads: requests.filter((url) => !url.startsWith("/releases/")),
+    };
+  }
+
+  const first = await install(binDir);
+  assert.equal(first.downloads.length, 3);
+  const reused = await install(binDir);
+  assert.deepEqual(reused.downloads, []);
+  assert.match(reused.stdout, /Reusing kubectl v1\.35\.0/);
+  assert.match(reused.stdout, /Reusing k3d v5\.8\.3/);
+  assert.match(reused.stdout, /Reusing helm v3\.19\.2/);
+
+  const forced = await install(binDir, minimalPath, "--force-tools");
+  assert.deepEqual(forced.downloads, first.downloads);
+  const binSkip = join(dir, "bin-skip");
+  assert.deepEqual((await install(binSkip, minimalPath, "--skip-tools")).downloads, []);
+  assert.deepEqual(await readdir(binSkip), ["occ"]);
+
+  async function writeKubectl(
+    destination: string,
+    textVersion: string,
+    { textExit = 0, yamlExit = 0 } = {},
+  ) {
     await writeFile(
-      join(binNear, "kubectl"),
-      `#!/bin/sh\nprintf 'Client Version: ${nearVersion}\\n'\n`,
+      join(destination, "kubectl"),
+      `#!/bin/sh
+case "$*" in
+  "version --client=true") echo 'Client Version: ${textVersion}'; exit ${textExit} ;;
+  "version --client -o yaml") echo 'gitVersion: "v1.35.0"'; exit ${yamlExit} ;;
+  *) exit 1 ;;
+esac
+`,
       { mode: 0o755 },
     );
-    const nearRes = await runBash(
-      patchedScript,
-      ["--version", "v0.1.0", "--bin-dir", binNear, "--no-start"],
-      { ...mirrorEnv(origin), PATH: `${binDir}:${minimalPath}` },
-    );
-    assert.equal(nearRes.code, 0, nearRes.stderr);
-    assert.deepEqual(
-      requests.filter((u) => !u.startsWith("/releases/")),
-      [`/kubectl/v1.35.0/bin/${platform.os}/${platform.arch}/kubectl`],
-    );
+  }
+
+  // A matching line before an error cannot authorize reuse. The destination
+  // takes precedence over working tools later on PATH.
+  const broken = join(dir, "broken");
+  await mkdir(broken);
+  await writeKubectl(broken, "v1.35.0", { textExit: 7, yamlExit: 7 });
+  await writeFile(join(broken, "k3d"), "#!/bin/sh\necho 'k3d version v5.8.3'\nexit 7\n", {
+    mode: 0o755,
+  });
+  await writeFile(join(broken, "helm"), "#!/bin/sh\necho 'v3.19.2+g8766e71'\nexit 7\n", {
+    mode: 0o755,
+  });
+  const repaired = await install(broken, withInstalledTools);
+  assert.deepEqual(repaired.downloads, first.downloads);
+  assert.doesNotMatch(repaired.stdout, /Reusing /);
+  assert.deepEqual(await readFile(join(broken, "kubectl")), artifacts.kubectlBytes);
+  assert.deepEqual(await readFile(join(broken, "k3d")), artifacts.k3dBytes);
+  assert.deepEqual(await readFile(join(broken, "helm")), artifacts.helmBytes);
+
+  // A stale destination still takes precedence over matching tools on PATH.
+  const binStale = join(dir, "bin-stale");
+  await mkdir(binStale);
+  await writeFile(join(binStale, "k3d"), "#!/bin/sh\necho 'k3d version v5.0.0'\n", { mode: 0o755 });
+  assert.deepEqual((await install(binStale, withInstalledTools)).downloads, [
+    `/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`,
+  ]);
+  assert.deepEqual(await readFile(join(binStale, "k3d")), artifacts.k3dBytes);
+
+  // A successful text probe is decisive, even if YAML would report the pin.
+  for (const nearVersion of ["v1.35.00", "v1.35.0-rc.1"]) {
+    const binNear = join(dir, `bin-near-${nearVersion}`);
+    await mkdir(binNear);
+    await writeKubectl(binNear, nearVersion);
+    assert.deepEqual((await install(binNear, withInstalledTools)).downloads, [
+      `/kubectl/v1.35.0/bin/${platform.os}/${platform.arch}/kubectl`,
+    ]);
     assert.deepEqual(await readFile(join(binNear, "kubectl")), artifacts.kubectlBytes);
   }
+
+  // kubectl can reject text but support YAML. k3d must finish writing more
+  // than a pipe buffer after its first version line without hitting SIGPIPE.
+  await writeKubectl(binDir, "unsupported", { textExit: 7 });
+  await writeFile(
+    join(binDir, "k3d"),
+    `#!/bin/sh
+exec awk 'BEGIN {
+  print "k3d version v5.8.3"
+  for (i = 0; i < 200000; i++) print "more output"
+  print "k3d version v0.0.0"
+}'
+`,
+  );
+  assert.deepEqual((await install(binDir)).downloads, []);
 });
 
 test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed without temp debris", async (t) => {
@@ -642,7 +649,7 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   const asset = `occ-v0.1.0-${platform.os}-${platform.arch}`;
   const minimalPath = await createMinimalToolPath(dir);
   let overrides: Record<string, Buffer | string | { status: number; location?: string }> = {};
-  const { origin } = await startFixtureServer(t, (req, res) =>
+  const { origin, requests } = await startFixtureServer(t, (req, res) =>
     standardRoutes(artifacts, platform, overrides)(req, res),
   );
   const env = { ...mirrorEnv(origin), PATH: minimalPath };
@@ -651,10 +658,18 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   await mkdir(binDir, { recursive: true });
   const prevOcc = Buffer.from("#!/bin/sh\necho previous-occ\n");
   const prevK3d = Buffer.from("#!/bin/sh\necho 'k3d version v5.0.0'\n");
-  const prevHelm = Buffer.from("#!/bin/sh\necho 'v3.10.0+old'\n");
+  // Even a matching version needs a verified replacement if its probe fails.
+  const prevHelm = Buffer.from("#!/bin/sh\necho 'v3.19.2+old'\nexit 7\n");
   await writeFile(join(binDir, "occ"), prevOcc, { mode: 0o755 });
   await writeFile(join(binDir, "k3d"), prevK3d, { mode: 0o755 });
   await writeFile(join(binDir, "helm"), prevHelm, { mode: 0o755 });
+
+  async function assertOriginalInstall() {
+    assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+    assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
+    assert.deepEqual(await readFile(join(binDir, "k3d")), prevK3d);
+    assert.deepEqual(await readFile(join(binDir, "helm")), prevHelm);
+  }
 
   // occ checksum mismatch preserves existing occ and leaves no temp files.
   overrides = { [`/releases/download/v0.1.0/${asset}`]: "tampered-occ-bytes" };
@@ -665,39 +680,11 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   );
   assert.notEqual(badOcc.code, 0);
   assert.match(badOcc.stderr, /SHA-256 mismatch/);
-  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+  await assertOriginalInstall();
 
-  // Missing entry in SHA256SUMS.
-  overrides = {
-    "/releases/download/v0.1.0/SHA256SUMS": `${"a".repeat(64)}  occ-v0.1.0-other-arch\n`,
-  };
-  const missingEntry = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
-    env,
-  );
-  assert.notEqual(missingEntry.code, 0);
-  assert.match(missingEntry.stderr, /Missing SHA-256 entry/);
-  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
-
-  // Duplicate entries in SHA256SUMS.
-  overrides = {
-    "/releases/download/v0.1.0/SHA256SUMS": `${artifacts.sumsText}${artifacts.sumsText}`,
-  };
-  const dupEntry = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
-    env,
-  );
-  assert.notEqual(dupEntry.code, 0);
-  assert.match(dupEntry.stderr, /Duplicate SHA-256 entries/);
-  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
-
-  // CRLF, uppercase hex, single-space separator, and binary-mode '*' entries are rejected.
   for (const [label, body, expectedErr] of [
+    ["missing", `${"a".repeat(64)}  occ-v0.1.0-other-arch\n`, /Missing SHA-256 entry/],
+    ["duplicate", artifacts.sumsText.repeat(2), /Duplicate SHA-256 entries/],
     ["CRLF", `${artifacts.occSha}  ${asset}\r\n`, /Missing SHA-256 entry/],
     ["uppercase hex", `${artifacts.occSha.toUpperCase()}  ${asset}\n`, /Malformed SHA-256 entry/],
     ["single space", `${artifacts.occSha} ${asset}\n`, /Missing SHA-256 entry/],
@@ -711,50 +698,63 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
     );
     assert.notEqual(badSums.code, 0, `expected rejection for SHA256SUMS ${label}`);
     assert.match(badSums.stderr, expectedErr, `unexpected stderr for ${label}`);
-    assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-    assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+    await assertOriginalInstall();
   }
 
-  // k3d checksum mismatch preserves existing k3d and leaves no temp files.
-  overrides = { [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`]: "tampered-k3d" };
-  const badK3d = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
-    env,
-  );
-  assert.notEqual(badK3d.code, 0);
-  assert.match(badK3d.stderr, /SHA-256 mismatch for k3d/);
-  assert.deepEqual(await readFile(join(binDir, "k3d")), prevK3d);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "kubectl", "occ"]);
+  // Even the last tool can fail. Keep the old CLI and tools, and do not add kubectl.
+  const helmUrl = `/helm/helm-v3.19.2-${platform.os}-${platform.arch}.tar.gz`;
+  for (const [url, response, error] of [
+    [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`, "tampered-k3d", /SHA-256 mismatch for k3d/],
+    [helmUrl, "tampered-helm", /SHA-256 mismatch for helm/],
+    [helmUrl, { status: 404 }, /404/],
+  ] as const) {
+    overrides = { [url]: response };
+    const result = await runBash(
+      patchedScript,
+      ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+      env,
+    );
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, error);
+    await assertOriginalInstall();
+  }
 
-  // helm archive checksum mismatch preserves existing helm and leaves no temp files.
-  overrides = { [`/helm/helm-v3.19.2-${platform.os}-${platform.arch}.tar.gz`]: "tampered-helm" };
-  const badHelm = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
-    env,
-  );
-  assert.notEqual(badHelm.code, 0);
-  assert.match(badHelm.stderr, /SHA-256 mismatch for helm/);
-  assert.deepEqual(await readFile(join(binDir, "helm")), prevHelm);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "kubectl", "occ"]);
-
-  // Symlink target at destination is refused without overwriting its target file.
+  // An invalid CLI destination must stop installation before any local tool runs.
   overrides = {};
-  const binLink = join(dir, "bin-link");
-  await mkdir(binLink, { recursive: true });
   const target = join(dir, "sentinel");
   await writeFile(target, "untouched");
-  await symlink(target, join(binLink, "occ"));
-  const symlinkRes = await runBash(
+  const probe = join(dir, "kubectl-ran");
+  const linkedCli = join(dir, "linked-cli");
+  await mkdir(linkedCli);
+  await symlink(target, join(linkedCli, "occ"));
+  await writeFile(join(linkedCli, "kubectl"), '#!/bin/sh\n: > "$PROBE"\nexit 1\n', { mode: 0o755 });
+  requests.length = 0;
+  const badCli = await runBash(
     patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binLink, "--skip-tools", "--no-start"],
+    ["--version", "v0.1.0", "--bin-dir", linkedCli, "--no-start"],
+    { ...env, PROBE: probe },
+  );
+  assert.notEqual(badCli.code, 0);
+  assert.match(badCli.stderr, /Refusing to overwrite symlink/);
+  await assert.rejects(stat(probe), { code: "ENOENT" });
+  assert.ok(requests.every((url) => url.startsWith("/releases/")));
+  assert.deepEqual((await readdir(linkedCli)).sort(), ["kubectl", "occ"]);
+  assert.equal(await readlink(join(linkedCli, "occ")), target);
+
+  // Refuse a linked tool even after preparing the other downloads.
+  const linkedTool = join(dir, "linked-tool");
+  await mkdir(linkedTool);
+  await symlink(target, join(linkedTool, "helm"));
+  const badTarget = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", linkedTool, "--no-start"],
     env,
   );
-  assert.notEqual(symlinkRes.code, 0);
-  assert.match(symlinkRes.stderr, /Refusing to overwrite symlink/);
+  assert.notEqual(badTarget.code, 0);
+  assert.match(badTarget.stderr, /Refusing to overwrite symlink/);
+  assert.deepEqual(await readdir(linkedTool), ["helm"]);
+  assert.equal(await readlink(join(linkedTool, "helm")), target);
   assert.equal(await readFile(target, "utf8"), "untouched");
-  assert.deepEqual(await readdir(binLink), ["occ"]);
 
   // Helm archive containing a symlink binary is rejected even with matching archive SHA-256.
   const symlinkArtifacts = await createSyntheticArtifacts(dir, platform, { helmSymlink: true });
@@ -780,7 +780,7 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   );
   assert.notEqual(symHelmRes.code, 0);
   assert.match(symHelmRes.stderr, /not a regular file/);
-  assert.deepEqual((await readdir(binSymHelm)).sort(), ["k3d", "kubectl", "occ"]);
+  assert.deepEqual(await readdir(binSymHelm), []);
 });
 
 test("security validations reject invalid URLs, versions, bin-dirs, flags, and platforms", async (t) => {

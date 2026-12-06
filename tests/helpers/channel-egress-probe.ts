@@ -2,7 +2,94 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { getCACertificates } from "node:tls";
-import { asRecord } from "../../packages/utils/src/objects.ts";
+import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
+
+function records(value: unknown) {
+  return Array.isArray(value) ? value.map(asRecord) : [];
+}
+
+export function assertSingleRetriedGateway(
+  pods: readonly Record<string, unknown>[],
+  expectedBinding: unknown,
+) {
+  if (pods.length === 1) {
+    return;
+  }
+
+  // A deleting Pod can still report Ready. Neither observation establishes traffic.
+  const podUids: string[] = [];
+  const controllerUids: string[] = [];
+  let ready = 0;
+  let deleting = 0;
+  let readyWithoutDeletion = 0;
+  let knownBindings = 0;
+  let matches = 0;
+  let unknownReady = 0;
+  let unknownDeletion = 0;
+  let multipleReady = 0;
+  let multipleControllers = 0;
+  for (const pod of pods) {
+    const metadata = asRecord(pod.metadata);
+    const podUid = metadata?.uid;
+    if (isNonEmptyString(podUid)) {
+      podUids.push(podUid);
+    }
+    const controllers = records(metadata?.ownerReferences).filter(
+      (ref) => ref?.controller === true,
+    );
+    const controllerUid = controllers[0]?.uid;
+    if (controllers.length > 1) {
+      multipleControllers++;
+    } else if (isNonEmptyString(controllerUid)) {
+      controllerUids.push(controllerUid);
+    }
+
+    const binding = asRecord(metadata?.labels)?.["openclaw.dev/channel-egress-binding"];
+    if (isNonEmptyString(binding)) {
+      knownBindings++;
+      if (binding === expectedBinding) {
+        matches++;
+      }
+    }
+
+    const timestamp = metadata?.deletionTimestamp;
+    const nondeleting = metadata !== undefined && (timestamp === undefined || timestamp === null);
+    if (typeof timestamp === "string" && Number.isFinite(Date.parse(timestamp))) {
+      deleting++;
+    } else if (!nondeleting) {
+      unknownDeletion++;
+    }
+    const conditions = records(asRecord(pod.status)?.conditions).filter((c) => c?.type === "Ready");
+    if (conditions.length > 1) {
+      multipleReady++;
+    } else if (conditions[0]?.status === "True") {
+      ready++;
+      if (nondeleting) {
+        readyWithoutDeletion++;
+      }
+    } else if (conditions[0]?.status !== "False") {
+      unknownReady++;
+    }
+  }
+
+  // The test runner can publish the message and both assertion operands.
+  const distinct = (ids: string[]) => `${new Set(ids).size} distinct of ${ids.length} known`;
+  const binding = isNonEmptyString(expectedBinding)
+    ? `Earlier binding ID matched ${matches} of ${knownBindings} known Pod labels`
+    : `Earlier binding ID unavailable (${knownBindings} known Pod labels)`;
+  const details = [
+    `Expected one retried Gateway Pod, found ${pods.length}.`,
+    `Ready ${ready}, deleting ${deleting}, Ready without deletion ${readyWithoutDeletion}.`,
+    `${binding}. Pod UIDs ${distinct(podUids)}. Controller UIDs ${distinct(controllerUids)}.`,
+  ];
+  if (unknownReady || unknownDeletion || multipleReady || multipleControllers) {
+    details.push(
+      `Unknown Ready ${unknownReady}, unknown deletion ${unknownDeletion}, ` +
+        `multiple Ready conditions ${multipleReady}, multiple controllers ${multipleControllers}.`,
+    );
+  }
+  assert.equal(pods.length, 1, details.join(" "));
+}
 
 const entered = "channel-probe: entered\n";
 const inputReceived = "channel-probe: input received\n";

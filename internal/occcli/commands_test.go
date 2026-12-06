@@ -112,8 +112,7 @@ func runOCCWithArgs(args ...string) (string, string, error) {
 }
 
 func TestAgentStopRejectsAnAcceptedResponseWithoutTheStoppedAgent(t *testing.T) {
-	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	wantRequests := []string{"GET " + agentPath, "POST " + agentPath + "/stop"}
+	wantRequests := []string{stopRequest}
 	for _, test := range []struct {
 		name string
 		data string
@@ -125,8 +124,7 @@ func TestAgentStopRejectsAnAcceptedResponseWithoutTheStoppedAgent(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			out, errOut, requested, err := runOCCWithNotices(t, map[string]string{
-				wantRequests[0]: `{"id":"` + testAgentID + `","namespaceId":"` + testNamespaceID + `","desiredRuntimeState":"running"}`,
-				wantRequests[1]: `raw:202 {"data":` + test.data + `,"meta":{"requestId":"req_00000000-0000-4000-8000-000000000001"}}`,
+				stopRequest: `raw:202 {"data":` + test.data + `,"meta":{"requestId":"req_00000000-0000-4000-8000-000000000001"}}`,
 			}, "--namespace", testNamespaceID, "agent", "stop", testAgentID, "-o", "json")
 			if !slices.Equal(requested, wantRequests) {
 				t.Fatalf("requests = %v, want %v", requested, wantRequests)
@@ -2181,7 +2179,7 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 						}
 					}
 					w.WriteHeader(http.StatusAccepted)
-					data = map[string]any{"id": testRevision2ID, "revision": 2, "agentId": testAgentID, "configurationId": "cfg_55555555-5555-4555-8555-555555555555"}
+					data = map[string]any{"id": testRevision2ID, "revision": 2, "namespaceId": testNamespaceID, "agentId": testAgentID, "configurationId": "cfg_55555555-5555-4555-8555-555555555555"}
 				case "GET " + base + "/deployments/" + testRevision2ID:
 					data = map[string]any{"deploymentId": testRevision2ID, "namespaceId": testNamespaceID, "agentId": testAgentID, "status": "queued"}
 				default:

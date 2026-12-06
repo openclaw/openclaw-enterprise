@@ -1109,6 +1109,10 @@ test("Agent repository recovery with empty current policy requires an explicit n
   ]);
   await page.getByRole("button", { name: "Reload repository choices" }).click();
   await page.getByText(/Repository choices reloaded/).waitFor();
+  await openCreateTab(page, "repositories");
+  const empty = page.getByText(/No approved repositories are available/);
+  await empty.waitFor();
+  assert.doesNotMatch(await empty.innerText(), /You can continue/);
   assert.equal(await page.locator(".repository-options input").count(), 0);
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   await page
@@ -1121,7 +1125,8 @@ test("Agent repository recovery with empty current policy requires an explicit n
   await page.getByRole("button", { name: "Start a new draft" }).click();
   await useDefaultPreset(page);
   await openCreateTab(page, "repositories");
-  await page.getByText(/No approved repositories are available/).waitFor();
+  await empty.waitFor();
+  assert.match(await empty.innerText(), /You can continue without repository grants/);
   await openCreateTab(page, "basics");
   await selectSecret(page, "API key Secret", modelSecret);
   // The Create Agent form has no Save changes control; Create Agent applies the binding.
