@@ -134,8 +134,8 @@ The worker emits fixed operational event classes through the same logger:
   Check `outcome` for a queued retry (`retry`) or exhausted attempts (`permanent`).
   Check the active version separately. A failed work item can leave a version running.
 
-  Failed or deferred version passes add `cause` (error class or transient dependency
-  failure code). For transient failures, `dependency` names the dependency.
+  A failed or deferred pass can include the error class in `cause`. For a transient
+  dependency error, `dependency` names the service and `cause` gives its failure code.
   HTTP failures add `status` and any retained Kubernetes Status `reason`, such as
   `403` and `Forbidden` for a refused Secret write. If bundled Compute cleanup also
   fails after a preparation or activation failure, `cleanupCause` gives the first
