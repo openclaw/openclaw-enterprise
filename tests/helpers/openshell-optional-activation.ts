@@ -56,36 +56,50 @@ export function observeOptionalActivation(target: {
       seen = true;
     },
 
-    async wait(waitFor: Activation[0], options: Activation[1]) {
-      let detail: string | undefined;
+    async wait(
+      waitFor: Activation[0],
+      options: Activation[1],
+      afterCleanup?: (report: () => void) => void,
+    ) {
+      let atRead: string | undefined;
+      let matchingFailure = false;
       try {
         return await waitForOpenShellRevisionActivation(waitFor, {
           ...options,
           async request(method, url) {
             const response = await options.request(method, url);
             const data = asRecord(response.data);
-            // The status read can win the race with emit. Never wait for a diagnostic.
-            detail =
+            matchingFailure =
               url === path &&
               response.status === 200 &&
               data?.namespaceId === namespaceId &&
               data.agentId === agentId &&
               data.deploymentId === revisionId &&
               data.status === "failed" &&
-              asRecord(data.error)?.code === "DEPENDENCY_UNAVAILABLE"
-                ? observation
-                : undefined;
+              asRecord(data.error)?.code === "DEPENDENCY_UNAVAILABLE";
+            atRead = observation;
             return response;
           },
         });
       } catch (error) {
         if (
-          detail &&
-          detail === observation &&
+          matchingFailure &&
           error instanceof OpenShellDeploymentFailedError &&
           error.code === "DEPENDENCY_UNAVAILABLE"
         ) {
-          error.message += ` Worker observed ${detail}.`;
+          const report = () => {
+            if (observation && Object.getOwnPropertyDescriptor(error, "message")?.writable) {
+              error.message += ` Worker observed ${observation}.`;
+            }
+          };
+          if (afterCleanup) {
+            // Node reports the standalone failure after its cleanup hooks.
+            afterCleanup(report);
+          } else if (atRead === observation) {
+            // The QA stage saves its reason before the parent stops the Worker.
+            // Use only evidence already present at the failed read.
+            report();
+          }
         }
         throw error;
       }
