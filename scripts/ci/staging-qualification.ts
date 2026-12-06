@@ -130,6 +130,14 @@ async function trustedSource(sourceSha = env.SOURCE_SHA) {
   return root;
 }
 
+function imageBuildTree(root: string, revision: string) {
+  const entry = git(root, ["ls-tree", revision, "--", "deploy/runtime/image-build"]);
+  const tree = /^040000 tree ([a-f0-9]{40})\tdeploy\/runtime\/image-build\n$/.exec(entry)?.[1];
+  assert.ok(tree, `Require a deploy/runtime/image-build tree at ${revision}.`);
+  assert.equal(git(root, ["cat-file", "-t", tree]), "tree\n");
+  return tree;
+}
+
 async function releaseProfile(root: string, sourceSha = env.SOURCE_SHA) {
   // Historical objects are data only. Never check out or import release code.
   const entry = git(root, ["ls-tree", sourceSha!, "--", "deploy/runtime/Dockerfile"]);
@@ -162,6 +170,12 @@ async function releaseProfile(root: string, sourceSha = env.SOURCE_SHA) {
       `Source ${sourceSha} has a different deploy/runtime/Dockerfile. ` +
         "For Codex 0.164.0, staging requires an exact match with the workflow revision. " +
         "Select an Enterprise Containers publication with a matching Dockerfile or request review of this recipe.",
+    );
+    assert.equal(
+      imageBuildTree(root, sourceSha!),
+      imageBuildTree(root, env.GITHUB_WORKFLOW_SHA!),
+      `Source ${sourceSha} has a different deploy/runtime/image-build tree. ` +
+        "Select an Enterprise Containers publication with matching build inputs or request review of this recipe.",
     );
   }
   const suites = loadTestSuites(join(root, "scripts/ci/test-suites.json"));
