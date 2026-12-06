@@ -12,7 +12,7 @@
 - [Example](#example)
 
 Set these fields under `drivers.compute.configuration` in the Installation
-startup YAML. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
+startup YAML, except [routing](#private-routing) when Helm runs OCC. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
 both after changes. The [schema and validator](../../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 reject unknown fields and invalid combinations before provisioning.
 [Selection fields](../compute.md#configuration) are shared with other Drivers.
@@ -48,6 +48,12 @@ The [installation profiles](../../../guides/deploy/installation-profiles.md) exp
 the measured memory defaults. Invalid resource pairs, quotas, and selector labels
 fail before resource creation.
 
+Size `pods` by the Agents in one tenant namespace. An embedded OpenClaw Agent
+uses one Pod and a dedicated Codex Agent two; with a Strands Box Sandbox, a
+dedicated Agent uses two, and with an OpenShell Sandbox three, plus one
+short-lived workspace preparation Pod while a native OpenClaw Agent deploys.
+The example `"20"` fits six OpenShell Agents with one deploy in flight.
+
 Object-count quotas, such as `pods`, `services`, and `count/deployments.apps`,
 must satisfy Kubernetes integer precision. Use whole counts such as `"4"`;
 quantity suffixes that represent a whole count, such as `"1000m"` or `"1.5Ki"`,
@@ -71,7 +77,13 @@ for label constraints, egress rules, and source-address verification.
 | `network.pluginStatusProxySourceCidrs` | string array | Optional    | API-server Pod-proxy sources, preferably `/32` or `/128`. Omission adds no diagnostics ingress.                                            |
 | `network.repositoryCredentials`        | object       | Optional    | Broker peer plus `port` (`1`–`65535`). Omission adds no broker peer rule.                                                                  |
 | `network.publicGithubRead`             | object       | Optional    | Reader peer plus IPv4 ClusterIP `address`; single-cluster only. No reader rule by default.                                                 |
-| `network.providerHarness`              | object       | Optional    | Provider peer plus IP `address` and `port` (`1`–`65535`). No bridge by default; supported only for the documented local OpenShell profile. |
+| `network.providerHarness`              | object       | Optional    | Revision-specific `namespace` route for the same cluster, or a fixed peer with an IP address. A port is required. No route set by default. |
+
+For a same-cluster, revision-specific Harness Pod, set `mode: namespace` and
+`port` (`1`–`65535`). For a fixed peer, set `namespace`, `podLabels`, IP
+`address`, and `port`. The mode defaults to `fixed` for that peer. The ClusterIP bridge
+is limited to the documented local OpenShell profile. See
+[provider routing](networking-and-isolation.md#networking) and the [Strands Box configuration](../strands-box.md#configure-the-sandbox-without-credential-proxy).
 
 ## Workload identity
 
@@ -87,18 +99,18 @@ for label constraints, egress rules, and source-address verification.
 Omission selects the verification runtime. Storage requirements are defined in
 [storage and credentials](storage-and-credentials.md).
 
-| Setting                                 | Type         | Requirement | Value, default, and constraints                                                                                                                                        |
-| --------------------------------------- | ------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime.transportSecretPrefix`         | string       | Required    | Must form a DNS-safe Secret name with `-` and a 12-character suffix.                                                                                                   |
-| `runtime.gatewayStorageClassName`       | string       | Required    | DNS-safe StorageClass name for private RWO Gateway disks with filesystem locking and durability.                                                                       |
-| `runtime.gatewayStorageSizeGiB`         | integer      | Optional    | `1`–`65536` GiB, default `10`. Choose before creating claims and keep fixed until they are removed; see [Gateway storage](storage-and-credentials.md#gateway-storage). |
-| `runtime.nodeSelector`                  | string map   | Optional    | Compute-owned Harness and embedded Pod placement. Omission adds no selector. OpenShell does not forward it.                                                            |
-| `runtime.gatewayNodeSelector`           | string map   | Optional    | Required for dedicated real Gateways, including their state initializer. Use separate trusted and tenant node pools.                                                   |
-| `runtime.nativeOpenClawSessionCapacity` | integer      | Optional    | `1`–`1024`, default `8` retained native session workers per AgentRevision Sandbox.                                                                                     |
-| `runtime.codexSeccompProfile`           | string       | Optional    | Relative localhost profile installed on every eligible node. Omission uses `RuntimeDefault`.                                                                           |
-| `runtime.modelProvider`                 | object       | Optional    | Default OpenAI-compatible provider for new revisions. Requires `protocol` and `baseUrl`; see [model providers](model-provider.md).                                     |
-| `runtime.channelEgress`                 | object       | Optional    | Managed fleet, listener range, reserved OCC and inspection ports, and installation address exclusions. Disabled by default. See [channel egress](channel-egress.md).   |
-| `runtime.scratchVolumes`                | object array | Optional    | Exclusive per-Agent bindings to existing scratch PVCs. Omission adds no scratch mount; see [scratch volumes](#scratch-volumes).                                        |
+| Setting                                 | Type         | Requirement | Value, default, and constraints                                                                                                                                                                             |
+| --------------------------------------- | ------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime.transportSecretPrefix`         | string       | Required    | Must form a DNS-safe Secret name with `-` and a 12-character suffix.                                                                                                                                        |
+| `runtime.gatewayStorageClassName`       | string       | Required    | DNS-safe StorageClass name for private RWO Gateway disks with filesystem locking and durability.                                                                                                            |
+| `runtime.gatewayStorageSizeGiB`         | integer      | Optional    | `1`–`65536` GiB, default `10`. Choose before creating claims and keep fixed until they are removed; see [Gateway storage](storage-and-credentials.md#gateway-storage).                                      |
+| `runtime.nodeSelector`                  | string map   | Optional    | Compute-owned Harness and embedded Pod placement. Omission adds no selector. OpenShell does not forward it.                                                                                                 |
+| `runtime.gatewayNodeSelector`           | string map   | Optional    | Required for dedicated real Gateways, including their state initializer. Use separate trusted and tenant node pools.                                                                                        |
+| `runtime.nativeOpenClawSessionCapacity` | integer      | Optional    | `1`–`1024`, default `8` retained native session workers per AgentRevision Sandbox.                                                                                                                          |
+| `runtime.codexSeccompProfile`           | string       | Optional    | Relative localhost profile installed on every eligible node. Omission uses `RuntimeDefault`.                                                                                                                |
+| `runtime.modelProvider`                 | object       | Optional    | Default OpenAI-compatible provider for new revisions. Requires `protocol` and `baseUrl`; see [model providers](model-provider.md).                                                                          |
+| `runtime.channelEgress`                 | object       | Optional    | Managed fleet, listener range, reserved OCC and inspection ports, exclusions, installed `upstreamProxies`, and optional `proxyTrust`. See [channel egress](channel-egress.md#upstream-proxy-configuration). |
+| `runtime.scratchVolumes`                | object array | Optional    | Exclusive per-Agent bindings to existing scratch PVCs. Omission adds no scratch mount; see [scratch volumes](#scratch-volumes).                                                                             |
 
 Stopping a hosted native session releases its slot; saved history does not consume
 capacity. OpenClaw does not retire idle paired-node workers, so size capacity
@@ -153,21 +165,31 @@ also applies to failed scratch checks.
 
 ## Private routing
 
+Helm supplies the fields below. Omit the **entire** `gatewayRouting` object
+from the Installation when Helm runs OCC, even if routing is disabled.
+Outside Helm, set it here to use an external Gateway. Supply equivalent
+[listeners, TLS and access controls](../../gateway-routing.md#routing-configuration).
+For public domains, set `OCC_AUTH_BASE_URL`, `OCC_AGENT_NATIVE_ADMIN_DOMAIN`
+and the same session mode on each startup consumer so it can check host isolation.
+Omit it for direct access.
+
 With `runtime` configured, dedicated Harnesses require `gatewayRouting` and
 node enrollment. Direct gateway clients cannot satisfy this requirement.
 When using private routing, omit `network.gatewayClients`;
 Compute derives the Envoy peer. See [private routes](networking-and-isolation.md)
 for deployment and authentication requirements.
 
-| Setting                               | Type    | Requirement | Value, default, and constraints                                                                                                                   |
-| ------------------------------------- | ------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gatewayRouting.gatewayName`          | string  | Required    | Existing Gateway name.                                                                                                                            |
-| `gatewayRouting.gatewayNamespace`     | string  | Required    | Namespace containing the Gateway.                                                                                                                 |
-| `gatewayRouting.envoyNamespace`       | string  | Required    | Namespace containing the Envoy proxy.                                                                                                             |
-| `gatewayRouting.hostname`             | string  | Optional    | DNS hostname without port/path. Omission derives an internal hostname from Gateway identity; two-cluster execution requires an explicit hostname. |
-| `gatewayRouting.endpointPort`         | integer | Optional    | External endpoint port, `1`–`65535`; default `443`.                                                                                               |
-| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional    | Envoy target port, `1`–`65535`; default `10443`.                                                                                                  |
-| `gatewayRouting.sandbox`              | object  | Optional    | Requires `domain`; `publicPort` defaults to `443`. Requires `runtime` and a valid, unreserved gateway port plus one. No sandbox route by default. |
+| Setting                               | Type    | Requirement            | Value, default, and constraints                                                                                                                                     |
+| ------------------------------------- | ------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gatewayRouting.gatewayName`          | string  | Required               | Existing Gateway name.                                                                                                                                              |
+| `gatewayRouting.gatewayNamespace`     | string  | Required               | Namespace containing the Gateway.                                                                                                                                   |
+| `gatewayRouting.envoyNamespace`       | string  | Required               | Namespace containing the Envoy proxy.                                                                                                                               |
+| `gatewayRouting.hostname`             | string  | Optional               | Omit for Service DNS. Two clusters require an explicit host. Outside Helm, Compute also accepts canonical IPv4. Verify Gateway support and IP certificate coverage. |
+| `gatewayRouting.endpointPort`         | integer | Optional               | External endpoint port, `1`–`65535`; default `443`.                                                                                                                 |
+| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional               | Envoy target port, `1`–`65535`; default `10443`.                                                                                                                    |
+| `gatewayRouting.public`               | object  | Optional               | Omit for private access alone.                                                                                                                                      |
+| `gatewayRouting.public.domains`       | array   | Required with `public` | Use `[]` for private access alone. See [domain rules](../../gateway-routing.md#public-domains).                                                                     |
+| `gatewayRouting.public.externalPort`  | integer | Optional               | Advertised public HTTPS port, `1`–`65535`. Defaults to `443`.                                                                                                       |
 
 ## Experimental execution cluster
 
@@ -210,7 +232,7 @@ drivers:
           requests: { cpu: 100m, memory: 768Mi }
           limits: { cpu: "4", memory: 6Gi }
         namespace:
-          quota: { pods: "10" }
+          quota: { pods: "20" }
           containerDefaults:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { cpu: "4", memory: 256Mi }

@@ -1,26 +1,25 @@
 import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
-import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import {
+  callbackGatewayFixture,
+  workspaceSetupFixture,
+} from "../helpers/kubernetes-workspace-setup.ts";
 import {
   openShellPolicyOptions,
   openShellPolicySandbox,
 } from "../helpers/kubernetes-openshell-network-policy.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
+import { runOpenClawRuntimeHelper } from "../helpers/plugin-runtime.ts";
 import {
-  runOpenClawRuntimeHelper,
-  workspaceNodeBinding,
-  WORKSPACE_NODE_BINDING_PATH,
-} from "../helpers/plugin-runtime.mjs";
-import { pluginRuntimeSpecForRevision } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
-import { openShellRepositoryAccess } from "../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts";
-import { ConfigurationValidationError as SharedConfigurationValidationError } from "../../packages/contracts/src/index.ts";
+  admitRepositoryNetworkPolicy,
+  ConfigurationValidationError as SharedConfigurationValidationError,
+} from "../../packages/contracts/src/index.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { inspect } from "node:util";
 import test from "node:test";
+import { inflateRawSync } from "node:zlib";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { admitLoggingConfiguration } from "../../packages/contracts/src/index.ts";
 import {
@@ -28,21 +27,40 @@ import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,
   kubernetesGatewayNamespaceName,
+  sameStagedDriverAcrossConfiguration,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import {
+  NETWORK_PROFILE_LABEL,
+  ORDINARY_NETWORK_PROFILE,
+} from "../../apps/controller/src/drivers/compute/kubernetes/resources/network.ts";
+import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   ActivationPendingError,
   ConfigurationHarnessError,
   DependencyUnavailableError,
   SandboxGatewayUnavailableError,
+  SandboxPodQuotaExceededError,
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
 } from "../../packages/occ/src/index.ts";
-import { captureNamespaceHint } from "../../apps/controller/src/drivers/compute/operation-context.ts";
-import { normalizeSecretBindings } from "../../packages/contracts/src/index.ts";
-import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
+import { withYieldingComputeStop } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import {
+  decodeReplacementRuntime,
+  encodeReplacementRuntime,
+} from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
+import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
+import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
+import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
+import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
+import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
+import { inspectOpenShellCodexCommand } from "../fixtures/openshell-codex-command.ts";
+import { createCodexStartup, login, probe } from "../fixtures/codex-native-startup.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import { conformanceKubeconfig } from "../helpers/kubernetes-compute.ts";
 import {
@@ -62,6 +80,7 @@ import {
   options,
   digest,
   gatewayRouting,
+  routedGatewayConfiguration,
   routedOptions,
   routedRevision,
   admitRevisionHarness,
@@ -83,6 +102,7 @@ import {
   nativeSandboxRevision,
   readyNativeHarnessPod,
   recordingNativeSandbox,
+  refusingNativeSandbox,
 } from "./kubernetes-dedicated-deploy-fixture.ts";
 import {
   checkPendingScheduling,
@@ -120,23 +140,13 @@ import {
   checkActivationWithoutStatusProxy,
 } from "./kubernetes-workspace-node-activation-cases.ts";
 import { createEmbeddedReplacementKubernetesFixture } from "./kubernetes-embedded-replacement-fixture.ts";
+import { checkManagedReleaseDelivery } from "./kubernetes-managed-release-cases.ts";
 import { checkChannelPolicyDiagnostic } from "./kubernetes-channel-policy-diagnostic-case.ts";
 import {
-  checkAccountSecretInput,
-  checkAccountSecretRollback,
-  checkDirectPatPlacement,
-  checkIssuanceRollbackKeepsLaterSecret,
-  checkLeftoverAccountSecretReclaim,
-  checkManagedPatPreparation,
-  checkUnconfirmedAccountSecretCreate,
-} from "./kubernetes-account-secret-cases.ts";
-import {
-  checkCanonicalGatewayChannelSecret,
+  checkGatewayCredentialBindings,
+  checkGatewayCredentialAggregateLimit,
   checkDedicatedModelCredentialPreparation,
   checkExactAccountTokenEgress,
-  checkExactSandboxCredentialWithdrawal,
-  checkExternalChatgptCredentialDelivery,
-  checkPairedCredentialSourceAuthentication,
   checkPodModelCredentialPlacement,
   checkStoppedRevisionCredentialCleanup,
 } from "./kubernetes-credential-delivery-cases.ts";
@@ -172,21 +182,23 @@ import {
 } from "./kubernetes-gateway-replacement-cases.ts";
 import {
   checkActivationPolicyNamespace,
-  checkGatewayConfigurationMounts,
-  checkGatewayRefusalsBeforeClusterAccess,
+  checkGatewayEndpointsAndRoutes,
   checkGatewayRoutingNameLimits,
   checkHarnessRoutingHostnames,
   checkHarnessRoutingSettings,
+  checkHttpCompletionResolution,
   checkKubernetesConfigurationRequirements,
   checkMcpAppsListenerPorts,
   checkNativeGatewayListenerPorts,
+  checkNetworkPolicyPeerNamespaces,
+  checkPeerAndNodeSelectors,
   checkPodFacingGatewayListeners,
   checkRenderedGatewaySettingsAdmission,
+  checkPublicRoutingDomains,
   checkSandboxPreviewRouting,
   checkSandboxRoutingDomainLimits,
   checkTrustedProxyIdentities,
   checkTrustedProxyProvisioningAdmission,
-  trustedProxyRefusalConfiguration,
   twoClusterOptions,
 } from "./kubernetes-gateway-routing-cases.ts";
 import {
@@ -216,8 +228,16 @@ import {
   checkSharedTenantPreparationOwnership,
   checkSharedWorkspaceClaimOwnership,
   namespaceListClient,
-  previousTenantNamespaceName,
 } from "./kubernetes-namespace-placement-cases.ts";
+import {
+  checkSandboxCleanupBeforeNamespaceDeletion,
+  checkNamespaceDeletionPermissionHint,
+  checkNeverReadyNamespaceDeletion,
+  checkRepositoryWorkloadPermissionHint,
+  checkBrokerIngressDenialHasNoTenantHint,
+  checkExistingNamespaceAdoption,
+  checkAdoptedNamespaceOrphanTeardown,
+} from "./kubernetes-namespace-teardown-cases.ts";
 import {
   ORDINARY_PROFILE,
   ORDINARY_PROFILE_LABEL,
@@ -241,6 +261,7 @@ import {
   checkDiagnosticsIngressWithoutPlugins,
   checkPreparationGatewayFailure,
   checkPreparationTimeoutAndApiStatuses,
+  checkPreparedNativeRuntimeReadback,
   checkPrivateRuntimeDiagnostics,
   checkPrivateSecretWriteApiAnswers,
   checkPrivateSecretWriteTransportFailures,
@@ -255,6 +276,7 @@ import {
   checkProviderActivationBeforeRouting,
   checkProviderReadinessErrorsAndCancellation,
 } from "./kubernetes-provider-observation-cases.ts";
+import * as providerObservation from "./kubernetes-provider-observation-cases.ts";
 import {
   checkCountedQuotaPrecision,
   checkGatewayAndHarnessStorage,
@@ -271,12 +293,20 @@ import {
 import {
   checkContainmentRetirementRetry,
   checkContainmentStopOrder,
+  checkFailedHarnessStopEndsWait,
   checkForeignWorkloadPodRefusal,
   checkGatewayDrainYield,
+  checkNativeHarnessStopsAtOnce,
+  checkOtherHarnessStopsDoNotWait,
   checkProviderStopTermination,
   checkRefusedCandidateStopOrder,
+  checkServingHarnessStopsAtOnce,
+  checkStartingHarnessStopBound,
+  checkStartingHarnessStopWaitsForServing,
+  checkStartingHarnessStopYields,
   checkStopPreservesReplacement,
   checkStopRetainsAgentStorage,
+  checkUnreadHarnessStopsAtOnce,
   lifecycleNamespaceReads,
 } from "./kubernetes-revision-stop-cases.ts";
 import {
@@ -312,96 +342,11 @@ import {
   checkWorkspacePreparation,
 } from "./kubernetes-workspace-storage-cases.ts";
 
-const { kubeconfigPath, context: contextName } = conformanceKubeconfig;
-test("Kubernetes peer Pod selectors and node selectors reject labels the API refuses before provisioning", () => {
-  // Node selectors reach the API server only in a deployment's Deployment, after a dedicated
-  // deployment stopped its predecessors (finding 2357).
-  // Startup names the selector's own path.
-  const nodeSelector = (setting) => [
-    `runtime.${setting}`,
-    (configured, labels) => {
-      configured.runtime = {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-        [setting]: labels,
-      };
-    },
-    `/runtime/${setting}`,
-  ];
-  const peers = [
-    nodeSelector("nodeSelector"),
-    nodeSelector("gatewayNodeSelector"),
-    ["DNS peer", (configured, podLabels) => (configured.network.dns.podLabels = podLabels)],
-    [
-      "Gateway client",
-      (configured, podLabels) => (configured.network.gatewayClients[0].podLabels = podLabels),
-    ],
-    [
-      "Repository credential gateway",
-      (configured, podLabels) => {
-        configured.network.repositoryCredentials = {
-          namespace: "controller",
-          podLabels,
-          port: 8443,
-        };
-      },
-    ],
-    [
-      "Provider Harness gateway",
-      (configured, podLabels) => {
-        configured.network.providerHarness = {
-          namespace: "provider",
-          podLabels,
-          address: "127.0.0.1",
-          port: 8443,
-        };
-      },
-    ],
-  ];
-  for (const [description, configure, path] of peers) {
-    for (const podLabels of [
-      { app: "kube/dns" },
-      { app: "a".repeat(64) },
-      { app: "value\n" },
-      { "k8s.io/name/extra": "dns" },
-      { "example.com/": "dns" },
-      { "Example.com/Name": "dns" },
-      { ["a".repeat(64)]: "dns" },
-      { [`${"a".repeat(254)}/Name`]: "dns" },
-      { "example.com\n/Name": "dns" },
-    ]) {
-      const configured = options();
-      configure(configured, podLabels);
-      assert.throws(
-        () => createKubernetesComputeDriver(configured),
-        (error) => {
-          assert.ok(error instanceof SharedConfigurationValidationError, description);
-          if (path !== undefined) {
-            assert.deepEqual(
-              error.error.details.map((detail) => detail.path),
-              [path],
-              description,
-            );
-          }
-          return true;
-        },
-      );
-    }
-    // Kubernetes accepts empty values and DNS-subdomain key prefixes up to253
-    // characters; the prefix need not follow Namespace's single-label rule.
-    for (const podLabels of [
-      { app: "" },
-      { "example.com/Name": "v.1_A-2" },
-      { [`example.com/${"a".repeat(63)}`]: "b".repeat(63) },
-      { [`${"a".repeat(253)}/Name`]: "" },
-      { 123: "0" },
-    ]) {
-      const configured = options();
-      configure(configured, podLabels);
-      assert.doesNotThrow(() => createKubernetesComputeDriver(configured), description);
-    }
-  }
-});
+const { context: contextName } = conformanceKubeconfig;
+test(
+  "Kubernetes peer Pod selectors and node selectors reject labels the API refuses before provisioning",
+  checkPeerAndNodeSelectors,
+);
 
 test("repository capability admits only configured Compute-owned native topologies", () => {
   const configured = options({
@@ -502,10 +447,6 @@ test("repository capability admits only configured Compute-owned native topologi
   }
 });
 
-function defaultGatewayHostname(routing) {
-  return `occ-gateway-${digest(`${routing.gatewayNamespace}/${routing.gatewayName}`)}.${routing.envoyNamespace}.svc`;
-}
-
 test(
   "gateway readiness waits for the updated replica to replace the old ready pod",
   checkGatewayRolloutReadiness,
@@ -571,15 +512,30 @@ function dedicatedFirstDeployFixture({
   standaloneWebSearch,
   sandboxDriver,
   openShellGit,
-  credentialGatewayDriver,
+  credentialDeliveryRegistration,
+  images,
+  servicePrincipalCredentials,
+  network,
   context,
   splitCluster = false,
+  executionClusterCa,
+  gatewayRuntimeAudit,
+  gatewayRuntimeAuditTarget,
   revision: revisionOverrides = {},
 } = {}) {
   const { state, nodeEnrollment } = createDedicatedDeployEnrollmentFixture(clock);
   const driver = new KubernetesComputeDriver(
     routedOptions({
-      ...(splitCluster ? { executionCluster: twoClusterOptions().executionCluster } : {}),
+      ...(images === undefined ? {} : { images }),
+      ...(servicePrincipalCredentials === undefined ? {} : { servicePrincipalCredentials }),
+      ...(splitCluster
+        ? {
+            executionCluster: {
+              ...twoClusterOptions().executionCluster,
+              ...(executionClusterCa === undefined ? {} : { caBundle: executionClusterCa }),
+            },
+          }
+        : {}),
       runtime: {
         transportSecretPrefix: "transport",
         gatewayStorageClassName: "local-path",
@@ -597,13 +553,26 @@ function dedicatedFirstDeployFixture({
       },
       // The API server proxy can reach private status, so activation reads the
       // node OpenClaw applied.
-      ...(statusProxy ? { network: { pluginStatusProxySourceCidrs: ["192.0.2.20/32"] } } : {}),
+      ...(statusProxy || network !== undefined
+        ? {
+            network: {
+              ...(statusProxy && { pluginStatusProxySourceCidrs: ["192.0.2.20/32"] }),
+              ...network,
+            },
+          }
+        : {}),
     }),
     {
       sandboxDriver,
       ...(openShellGit === undefined ? {} : { openShellGit }),
-      credentialGatewayDriver,
+      credentialDeliveryRegistration,
       nodeEnrollment,
+      ...(gatewayRuntimeAudit === undefined
+        ? {}
+        : {
+            gatewayRuntimeAudit: { exists: async () => false, ...gatewayRuntimeAudit },
+            gatewayRuntimeAuditTarget,
+          }),
     },
   );
   if (clock === undefined) {
@@ -726,25 +695,2266 @@ function dedicatedFirstDeployFixture({
   };
 }
 
+function gatewayAuditSecretName(revision) {
+  return `runtime-audit-${createHash("sha256")
+    .update(JSON.stringify([revision.agentId, revision.id]))
+    .digest("hex")
+    .slice(0, 24)}`;
+}
+
+test("dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry", async (t) => {
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const executionClusterCa = (await harnessTlsFixture(t)).caBundle;
+  for (const statusCode of [409, 503]) {
+    await t.test(`Secret create answers ${statusCode} after the Secret exists`, async () => {
+      const registered = [];
+      let grantsAvailable = false;
+      const fixture = dedicatedFirstDeployFixture({
+        splitCluster: true,
+        executionClusterCa,
+        gatewayRuntimeAuditTarget: target,
+        gatewayRuntimeAudit: {
+          async register(grant) {
+            registered.push(grant);
+            if (!grantsAvailable) {
+              throw new DependencyUnavailableError("Runtime audit grant store is unavailable.");
+            }
+          },
+          async remove() {},
+        },
+      });
+      const { driver, gateway, gatewayName, gatewayNamespace, namespace, revision } = fixture;
+      const name = gatewayAuditSecretName(revision);
+      const create = gateway.clients.core.createNamespacedSecret;
+      let creates = 0;
+      gateway.clients.core.createNamespacedSecret = async (request) => {
+        if (request.body.metadata.name !== name) {
+          return await create(request);
+        }
+        creates += 1;
+        if (statusCode === 409) {
+          // A competing request stored different bytes first. Only its token can be accepted.
+          request = structuredClone(request);
+          request.body.stringData.token = Buffer.alloc(32, 123).toString("base64url");
+        }
+        await create(request);
+        throw Object.assign(new Error("Create result was not acknowledged"), { statusCode });
+      };
+
+      await assert.rejects(fixture.prepare(), (error) => {
+        const failure = driver.describePrepareRevisionFailure(error);
+        assert.equal(failure.stage, "gateway_runtime_audit");
+        assert.equal(failure.message, "Runtime audit grant store is unavailable.");
+        return true;
+      });
+      assert.ok(!gateway.templates.some(({ name }) => name === gatewayName));
+      const stored = gateway.read("Secret", name);
+      const winningToken = Buffer.from(stored.data.token, "base64").toString("utf8");
+      const grant = {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        agentRevisionId: revision.id,
+        runtimeSource: "codex",
+        tokenDigest: createHash("sha256").update(winningToken).digest("hex"),
+      };
+      assert.deepEqual(registered, [grant]);
+      assert.equal(stored.metadata.namespace, gatewayNamespace);
+      assert.equal(stored.immutable, true);
+      assert.equal(stored.type, "Opaque");
+      assert.deepEqual(Object.keys(stored.data), ["token"]);
+      assert.equal(stored.metadata.labels["openclaw.dev/revision"], revision.id);
+      assert.equal(
+        stored.metadata.annotations["openclaw.dev/service-principal-id"],
+        revision.servicePrincipalId,
+      );
+      assert.ok(!fixture.objects.has(fixture.key("Secret", name, namespace)));
+
+      grantsAvailable = true;
+      await fixture.prepare();
+      assert.equal(creates, 1);
+      assert.deepEqual(registered, [grant, grant]);
+      assert.equal(gateway.read("Secret", name).metadata.uid, stored.metadata.uid);
+      const gatewayDeployment = gateway.read("Deployment", gatewayName);
+      const gatewayPod = gatewayDeployment.spec.template.spec;
+      assert.equal(
+        gatewayDeployment.spec.template.metadata.annotations[
+          "openclaw.dev/runtime-audit-credential"
+        ],
+        stored.metadata.uid,
+      );
+      const harnessPod = fixture.read("Deployment", fixture.agentName).spec.template.spec;
+      assert.equal(
+        gatewayPod.volumes.find(({ name }) => name === "runtime-audit")?.secret.secretName,
+        name,
+      );
+      assert.ok(!JSON.stringify(gatewayPod).includes(winningToken));
+      assert.ok(!JSON.stringify(harnessPod).includes("runtime-audit"));
+      const gatewayContainer = gatewayPod.containers[0];
+      assert.deepEqual(
+        gatewayContainer.volumeMounts.find(({ name }) => name === "runtime-audit"),
+        { name: "runtime-audit", mountPath: "/var/run/openclaw-runtime-audit", readOnly: true },
+      );
+      assert.match(
+        gatewayContainer.env.find(({ name }) => name === "NODE_EXTRA_CA_CERTS")?.value,
+        /^\/etc\/openclaw(?:-managed)?\/execution-ca\.pem$/,
+      );
+      assert.deepEqual(
+        gatewayContainer.volumeMounts.find(({ name }) => name === "runtime-audit-ca"),
+        { name: "runtime-audit-ca", mountPath: "/etc/openclaw-runtime-audit", readOnly: true },
+      );
+      const destination = gateway.read("ConfigMap", `${name}-ca`);
+      assert.equal(destination.immutable, true);
+      assert.equal(destination.data["ca.pem"], target.caBundle);
+      assert.deepEqual(JSON.parse(destination.data["destination.json"]), {
+        url: target.endpoint,
+        source: grant.runtimeSource,
+        revisionId: revision.id,
+      });
+      assert.equal(destination.data["openclaw.json"], undefined);
+      // The audit plugin is folded into the single immutable revision ConfigMap.
+      const configVolume = "openclaw-configuration";
+      assert.equal(
+        gatewayContainer.volumeMounts.find(({ name }) => name === configVolume).readOnly,
+        true,
+      );
+      const configMapVolume = gatewayPod.volumes.find(({ name }) => name === configVolume);
+      assert.equal(configMapVolume?.projected, undefined);
+      assert.ok(configMapVolume?.configMap?.name);
+      assert.equal(
+        configMapVolume.configMap.items.find(({ key }) => key === "openclaw.json")?.path,
+        "openclaw.json",
+      );
+      const plugin = "oce-runtime-audit";
+      const { plugins } = JSON.parse(
+        gateway.read("ConfigMap", configMapVolume.configMap.name).data["openclaw.json"],
+      );
+      assert.equal(plugins.entries[plugin].enabled, true);
+      assert.ok(plugins.load.paths.includes(`/app/oce-plugins/${plugin}`));
+      assert.deepEqual(gateway.read("NetworkPolicy", `allow-${name}`).spec, {
+        podSelector: {
+          matchLabels: {
+            "openclaw.dev/workload-role": "gateway",
+            "openclaw.dev/namespace": revision.namespaceId,
+            "openclaw.dev/agent": revision.agentId,
+            "openclaw.dev/revision": revision.id,
+            [NETWORK_PROFILE_LABEL]: ORDINARY_NETWORK_PROFILE,
+          },
+        },
+        policyTypes: ["Egress"],
+        egress: [
+          {
+            to: [
+              {
+                namespaceSelector: {
+                  matchLabels: { "kubernetes.io/metadata.name": target.peer.namespace },
+                },
+                podSelector: { matchLabels: target.peer.podLabels },
+              },
+            ],
+            ports: [{ protocol: "TCP", port: "runtime-audit" }],
+          },
+        ],
+      });
+      assert.ok(!fixture.objects.has(fixture.key("NetworkPolicy", `allow-${name}`, namespace)));
+
+      fixture.markWorkloadsReady();
+      fixture.state.connected = true;
+      assert.equal((await fixture.prepare()).ready, true);
+      const beforeActivation = registered.length;
+      await driver.activateRevision(revision, authContext(revision, gatewayNamespace));
+      assert.deepEqual(registered.slice(beforeActivation), [grant]);
+      assert.equal(creates, 1);
+    });
+  }
+});
+
+test("staged Codex account and PAT authentication use fixed routing while static OpenAI retains provider settings", () => {
+  const driver = new KubernetesComputeDriver(routedOptions());
+  const harness = { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {} };
+  const accountAuth = {
+    method: "credential_source",
+    sourceId: "cs_codex_account",
+    tokenServiceInstanceId: "tokens",
+    sourceType: "oauth2-refresh-token",
+  };
+  const staticAuth = { ...accountAuth, sourceType: "static" };
+  const configuration = { agents: { defaults: { model: "codex/model-fixture" } } };
+  const withProvider = {
+    ...harness,
+    overrides: {
+      modelProvider: {
+        protocol: "openai-responses",
+        baseUrl: "https://other.example.test/v1",
+      },
+    },
+  };
+  for (const [auth, preset] of [
+    [accountAuth, undefined],
+    [staticAuth, "codex-pat"],
+  ]) {
+    assert.deepEqual(driver.resolveHarnessConfiguration(harness, auth, configuration, preset), {});
+    assert.throws(
+      () => driver.resolveHarnessConfiguration(withProvider, auth, configuration, preset),
+      /explicit modelProvider override requires/,
+    );
+  }
+  const openAi = driver.resolveHarnessConfiguration(
+    withProvider,
+    staticAuth,
+    configuration,
+    "openai",
+  );
+  assert.equal(openAi.modelProvider.protocol, "openai-responses");
+  assert.equal(openAi.modelProvider.baseUrl, "https://other.example.test/v1");
+});
+
+async function verifyNativeCodexStartup(t, { sourceType, loginMode, providerPat }) {
+  // The admission snapshot has a Source type and TokenService owner, but no duplicated loginMode.
+  // Controlled Sandbox/Proxy transports capture Compute's launch; no native deployment is claimed.
+  const auth = {
+    method: "credential_source",
+    sourceId: "cs_codex_account",
+    tokenServiceInstanceId: "tokens",
+    sourceType,
+  };
+  const preset = resolveModelCredentialPreset({
+    presetId: providerPat ? "codex-pat" : "builtin_codex",
+    configuration: { agents: { defaults: { model: "codex/gpt-5" } } },
+    harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
+  });
+  assert.ok(preset);
+  const accountDestinations = [
+    "POST chatgpt.com:443/backend-api/codex/responses",
+    "GET chatgpt.com:443/backend-api/wham/accounts/check",
+    "GET chatgpt.com:443/backend-api/wham/config/bundle",
+  ];
+  const expectedDestinations = providerPat
+    ? [
+        "GET auth.openai.com:443/api/accounts/v1/user-auth-credential/whoami",
+        "GET chatgpt.com:443/backend-api/codex/models",
+        ...accountDestinations,
+        "GET chatgpt.com:443/backend-api/wham/settings/user",
+        "GET chatgpt.com:443/backend-api/wham/usage",
+      ]
+    : accountDestinations;
+  assert.deepEqual(
+    preset.destinations
+      .map(({ method, host, port, path }) => `${method} ${host}:${port}${path}`)
+      .toSorted(),
+    expectedDestinations.toSorted(),
+  );
+  const binary = OPEN_SHELL_CODEX_BINARIES[0];
+  const grants = [...new Set(preset.destinations.map(({ host }) => host))].map((host, index) => ({
+    id: `codex-model-${index}`,
+    binary,
+    host,
+    ports: [{ from: 443, to: 443 }],
+  }));
+  const requests = preset.destinations.map(({ method, path, host, port }) => ({
+    binary,
+    host,
+    ports: [{ from: port, to: port }],
+    requestPolicy: { type: "http", method, path },
+  }));
+  const binding = {
+    bindingRef: "model",
+    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
+    consumer: { kind: "model", providerId: "codex" },
+    projection: { environment: "CODEX_ACCESS_TOKEN" },
+  };
+  const captured = new Error("captured staged Codex launch");
+  let requirements;
+  const sandbox = {
+    ...nativeSandboxIdentity(),
+    supportsHarnessExecutionMode: { codex: { dedicated: { supported: true } } },
+    async provisionHarness() {
+      assert.fail("staged credentials require the idle Sandbox path");
+    },
+    async provisionStagedHarness(context) {
+      requirements = context.requirements;
+      throw captured;
+    },
+    async prepareStagedHarness() {},
+    async activateStagedHarness() {},
+    async observeNetworkPolicy() {
+      return { state: "applied", matches: true };
+    },
+    async harnessStatus() {
+      return { state: "starting" };
+    },
+  };
+  const proxy = {
+    id: sandbox.id,
+    implementation: sandbox.implementation,
+    capability: "credential_proxy",
+    async deployProxy() {
+      return {};
+    },
+    async configureDeployment() {
+      assert.fail("Worker configures the credential binding");
+    },
+    async getDeploymentStatus() {
+      return { state: "ready" };
+    },
+    async removeDeployment() {},
+  };
+  const owner = {
+    ref: {
+      id: sandbox.id,
+      implementation: sandbox.implementation,
+      configurationId: "a".repeat(64),
+    },
+    require(capability) {
+      return capability === "sandbox" ? sandbox : proxy;
+    },
+  };
+  const fixture = dedicatedFirstDeployFixture({
+    sandboxDriver: sandbox,
+    credentialDeliveryRegistration: owner,
+    context: {
+      harnessAuth: auth,
+      async configureCredentialDeployment() {
+        assert.fail("launch captured before binding configuration");
+      },
+    },
+    revision: {
+      sandboxDriverId: sandbox.id,
+      plugins: undefined,
+      harness: {
+        id: "codex",
+        version: "1.0.0",
+        mode: "dedicated",
+        overrides: {},
+        configuration: {},
+      },
+      harnessAuth: auth,
+      credentialSources: [
+        {
+          sourceId: auth.sourceId,
+          sourceType: auth.sourceType,
+          tokenServiceInstanceId: auth.tokenServiceInstanceId,
+        },
+      ],
+      sandboxPolicy: {
+        driverId: sandbox.id,
+        implementation: sandbox.implementation,
+        version: 1,
+        defaults: {},
+        additions: grants,
+      },
+      executionAdmission: { version: 8, mode: "standalone" },
+      credentialDeployment: {
+        proxyDriverId: proxy.id,
+        driver: owner.ref,
+        networkAccessPolicy: {
+          allowed: grants.map(({ binary, host, ports }) => ({ binary, host, ports })),
+        },
+        bindings: [binding],
+        injectionPolicies: [
+          {
+            bindingRef: binding.bindingRef,
+            allowedRequests: requests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
+      },
+    },
+  });
+  assert.equal((await fixture.prepare()).ready, false);
+  fixture.markReady(fixture.gatewayName);
+  await assert.rejects(fixture.prepare(), (error) => error === captured);
+  assert.equal(requirements.loginMode, loginMode);
+  assert.equal(
+    requirements.environment.some(
+      ({ name, value }) => name === "OCE_CODEX_CREDENTIAL_SOURCE" && value === "1",
+    ),
+    providerPat,
+  );
+  const { codex } = inspectOpenShellCodexCommand(t, requirements.command, { compact: true });
+  const runtime = createCodexStartup(t, {
+    loginMode,
+    providerPat,
+    native: [
+      ...(providerPat ? [login()] : []),
+      probe([
+        { type: "turn.started" },
+        { type: "item.completed", item: { type: "agent_message", text: "READY" } },
+        { type: "turn.completed" },
+      ]),
+    ],
+  });
+  runtime.start(codex);
+  runtime.assertNativeScriptConsumed();
+  assert.equal(runtime.appServerStarts, 1);
+  for (const { args } of [...runtime.probeSpawns, ...runtime.appServerSpawns]) {
+    const overrides = args.filter((_, index) => args[index - 1] === "-c");
+    if (!providerPat) {
+      assert.ok(overrides.includes('model_provider="oce-openai-https"'));
+      assert.ok(overrides.includes("model_providers.oce-openai-https.requires_openai_auth=true"));
+      assert.ok(overrides.includes("model_providers.oce-openai-https.supports_websockets=false"));
+    }
+    assert.equal(
+      overrides.some((value) => value.includes(".base_url=")),
+      false,
+    );
+  }
+  const authFile = JSON.parse(
+    await readFile(join(runtime.appServerSpawns[0].env.CODEX_HOME, "auth.json"), "utf8"),
+  );
+  if (providerPat) {
+    assert.deepEqual(Object.keys(authFile), ["personal_access_token"]);
+    assert.match(authFile.personal_access_token, /^openshell:resolve:env:/);
+    assert.equal(runtime.appServerSpawns[0].env.CODEX_ACCESS_TOKEN, undefined);
+  } else {
+    assert.equal(authFile.auth_mode, "chatgptAuthTokens");
+    assert.equal(authFile.tokens.account_id, "account-fixture");
+    assert.match(authFile.tokens.access_token, /^openshell:resolve:env:/);
+  }
+}
+
+for (const { name, ...auth } of [
+  {
+    name: "OAuth",
+    sourceType: "oauth2-refresh-token",
+    loginMode: "chatgptAuthTokens",
+    providerPat: false,
+  },
+  { name: "PAT", sourceType: "static", loginMode: "codex_pat", providerPat: true },
+]) {
+  test(`Compute selects native ${name} startup for an admitted Codex model`, (t) =>
+    verifyNativeCodexStartup(t, auth));
+}
+
+test("staged Repository Compute freezes and revalidates dedicated Harness runtime inputs", async (t) => {
+  for (const [harnessId, mode, publicationAllowed, direct = false] of [
+    ["codex", "legacy", false],
+    ["codex", "service", true],
+    ["openclaw", "service", true],
+    ["openclaw", "service", true, true],
+  ]) {
+    await t.test(`${harnessId} ${mode}${direct ? " direct" : ""}`, async (t) => {
+      const base = buildSandboxInstallation().drivers.sandbox.configuration;
+      const selection = {
+        id: "openshell-sandbox",
+        backend: backendFor({
+          async getSandbox() {
+            return undefined;
+          },
+        }),
+        stagedRepositoryPolicy: true,
+      };
+      const sandbox =
+        mode === "legacy"
+          ? new OpenShellSandboxDriver(base, selection)
+          : new ManagedOpenShellSandbox(
+              {
+                ...base,
+                integrationMode: "service",
+                gateway: {},
+                kubernetes: {
+                  ...base.kubernetes,
+                  sandboxDataMount: {
+                    ...base.kubernetes.sandboxDataMount,
+                    mountPath: "/sandbox/oce/workspace",
+                  },
+                },
+              },
+              selection,
+            );
+      const captured = new Error("captured fresh staged Harness requirements");
+      let requirements;
+      t.mock.method(sandbox, "provisionStagedHarness", async (context) => {
+        requirements = context.requirements;
+        throw captured;
+      });
+      const proxy = {
+        id: sandbox.id,
+        implementation: sandbox.implementation,
+        capability: "credential_proxy",
+        async deployProxy() {
+          return {};
+        },
+        async configureDeployment() {},
+        async getDeploymentStatus() {
+          return { state: "ready" };
+        },
+        async removeDeployment() {},
+      };
+      const registration = {
+        ref: {
+          id: sandbox.id,
+          implementation: sandbox.implementation,
+          configurationId: "a".repeat(64),
+        },
+        require(capability) {
+          return capability === "sandbox" ? sandbox : proxy;
+        },
+      };
+      const auth = {
+        method: "credential_source",
+        sourceId: "cs_model",
+        sourceType: harnessId === "codex" ? "oauth2-refresh-token" : "static",
+        tokenServiceInstanceId: "tokens",
+      };
+      const model = {
+        bindingRef: "model",
+        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
+        consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
+        projection: {
+          environment: harnessId === "codex" ? "CODEX_ACCESS_TOKEN" : "OPENAI_API_KEY",
+        },
+      };
+      const repository = {
+        bindingRef: "repository",
+        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_git" },
+        consumer: { kind: "repository" },
+        projection: { environment: "GITHUB_TOKEN" },
+      };
+      const reports = {
+        bindingRef: "reports",
+        sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: "cs_reports" },
+        consumer: { kind: "credential_source", sourceId: "cs_reports" },
+        projection: { environment: "REPORTS_TOKEN" },
+      };
+      const reportsRequest = {
+        binary: "/usr/bin/curl",
+        host: "reports.example.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path: "/v1/reports" },
+      };
+      const modelRequest = {
+        binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0] : "/usr/local/bin/node",
+        host: harnessId === "codex" ? "chatgpt.com" : "api.openai.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http",
+          method: "POST",
+          path: harnessId === "codex" ? "/backend-api/codex/responses" : "/v1/responses",
+        },
+      };
+      const grants = [
+        { repository: "octo/project", access: publicationAllowed ? "write" : "read" },
+        { repository: "octo/second", access: "read" },
+      ];
+      const repositoryRequests = [
+        ...openShellRepositoryCredentialRequests(grants),
+        ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
+      ];
+      const configuration = createHarnessConfiguration(harnessId, "gpt-5");
+      const makeFixture = () =>
+        dedicatedFirstDeployFixture({
+          images: { ...fixtureRelease, requireImmutableDigest: true },
+          servicePrincipalCredentials: { mode: "disabled" },
+          network: {
+            providerHarness: {
+              namespace: "openshell-system",
+              podLabels: { app: "openshell-gateway" },
+              address: "10.43.0.50",
+              port: 8080,
+            },
+          },
+          sandboxDriver: sandbox,
+          credentialDeliveryRegistration: registration,
+          context: { harnessAuth: auth, async configureCredentialDeployment() {} },
+          revision: {
+            ...nativeSandboxRevision(sandbox.id),
+            harness: { id: harnessId, version: "1.0.0", mode: "dedicated", overrides: {} },
+            configuration: {
+              ...configuration,
+              agents: {
+                ...configuration.agents,
+                defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
+              },
+              skills: { entries: { github: { enabled: true } } },
+            },
+            harnessAuth: auth,
+            credentialSources: [
+              {
+                sourceId: auth.sourceId,
+                sourceType: auth.sourceType,
+                tokenServiceInstanceId: "tokens",
+              },
+              {
+                sourceId: repository.sourceRef.id,
+                sourceType: "github-app-installation",
+                tokenServiceInstanceId: "tokens",
+              },
+              ...(direct
+                ? [
+                    {
+                      sourceId: "cs_reports",
+                      sourceType: "static",
+                      tokenServiceInstanceId: "tokens",
+                    },
+                  ]
+                : []),
+            ],
+            executionAdmission: { version: 8, mode: "standalone" },
+            repositoryCredentials: {
+              authorization: "credential_source",
+              driver: { id: "repository", implementation: "github" },
+              bindings: grants.map(({ repository }, index) => ({
+                repositoryRef: repository.split("/")[1],
+                profile: "github-repository",
+                backendId: "github-primary",
+                grant: {
+                  providerInstanceId: "github",
+                  repositoryId: String(42 + index),
+                  grantId: repository,
+                },
+              })),
+            },
+            sandboxPolicy: {
+              driverId: sandbox.id,
+              implementation: sandbox.implementation,
+              version: 1,
+              defaults: {},
+              additions: [],
+              repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants),
+            },
+            credentialDeployment: {
+              proxyDriverId: proxy.id,
+              driver: registration.ref,
+              bindings: [model, repository, ...(direct ? [reports] : [])],
+              networkAccessPolicy: {
+                allowed: [modelRequest, ...repositoryRequests, ...(direct ? [reportsRequest] : [])],
+              },
+              injectionPolicies: [
+                {
+                  bindingRef: model.bindingRef,
+                  allowedRequests: [{ ...modelRequest, presentation: { header: "authorization" } }],
+                },
+                ...(direct
+                  ? [
+                      {
+                        bindingRef: reports.bindingRef,
+                        allowedRequests: [
+                          { ...reportsRequest, presentation: { header: "authorization" } },
+                        ],
+                      },
+                    ]
+                  : []),
+                {
+                  bindingRef: repository.bindingRef,
+                  allowedRequests: repositoryRequests.map((request) => ({
+                    ...request,
+                    presentation: { header: "authorization" },
+                  })),
+                },
+              ],
+            },
+          },
+        });
+      // Both dedicated Harnesses can use the configured images without build-time approval.
+      const fixture = makeFixture();
+      const browserEnabled = harnessId === "codex" && mode === "legacy";
+      if (browserEnabled) {
+        fixture.revision.configuration = {
+          ...fixture.revision.configuration,
+          gateway: {
+            ...fixture.revision.configuration.gateway,
+            controlUi: { enabled: true, allowedOrigins: ["https://agent.example.test"] },
+            auth: {
+              mode: "trusted-proxy",
+              trustedProxy: {
+                userHeader: "x-occ-identity",
+                requiredHeaders: ["x-openclaw-scopes"],
+                allowUsers: ["occ-workspace-files"],
+              },
+              identityScopes: { "occ-workspace-files": ["operator.admin"] },
+            },
+          },
+        };
+      }
+      fixture.revision.compute.admission = fixture.driver.admitRevision(fixture.revision);
+      fixture.revision.compute.runtimeInputs = fixture.driver.snapshotRuntimeInputs(
+        fixture.revision,
+      );
+      const frozen = decodeReplacementRuntime(fixture.revision.compute.runtimeInputs);
+      assert.equal(frozen.scope, "repository-policy");
+      assert.equal(frozen.workspace.mode, mode);
+      assert.match(frozen.workspace.url, /\/node$/);
+      fixture.driver.validateRepositoryCredentials(fixture.revision.harness, sandbox.id);
+      // Revision activation must recheck the frozen route before it provisions the Sandbox.
+      const originalInputs = fixture.revision.compute.runtimeInputs;
+      fixture.revision.compute.runtimeInputs = encodeReplacementRuntime({
+        ...frozen,
+        workspace: { ...frozen.workspace, url: frozen.workspace.url + "/other" },
+      });
+      await assert.rejects(
+        fixture.prepare(),
+        /admitted repository runtime images or policy no longer match/,
+      );
+      fixture.revision.compute.runtimeInputs = originalInputs;
+      assert.equal((await fixture.prepare()).ready, false);
+      const pod = fixture.read("Deployment", fixture.gatewayName).spec.template.spec;
+      const [gateway] = pod.containers;
+      const config = pod.volumes.find(({ name }) => name === "openclaw-configuration");
+      const baseConfig = JSON.parse(
+        fixture.read("ConfigMap", config.configMap.name).data["openclaw.json"],
+      );
+      // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
+      assert.equal(baseConfig.skills.entries.github.enabled, false);
+      // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
+      if (publicationAllowed) {
+        assert.deepEqual(baseConfig.agents.defaults.skills, [
+          "github-repository-rest",
+          "slack",
+          ...(direct ? ["direct-credentials"] : []),
+        ]);
+        assert.deepEqual(baseConfig.skills.load.extraDirs, [
+          "/usr/local/lib/oce/skills/github-repository-rest",
+          ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
+        ]);
+      } else {
+        assert.equal(baseConfig.skills.entries["github-repository-rest"]?.enabled, false);
+        assert.doesNotMatch(JSON.stringify(baseConfig.skills.load ?? {}), /github-repository-rest/);
+      }
+      if (browserEnabled) {
+        assert.equal(gateway.volumeMounts.find(({ name }) => name === config.name)?.readOnly, true);
+        assert.equal(
+          gateway.volumeMounts.find(({ name }) => name === config.name)?.mountPath,
+          "/etc/openclaw",
+        );
+        const browser = await fixture.driver.getGatewayBrowserRequest(
+          fixture.revision,
+          { installationId: "installation-a", principalId: "principal-a", mode: "chat" },
+          AbortSignal.timeout(1000),
+        );
+        assert.match(browser.endpoint, /\/native-browser\//);
+        assert.equal(browser.headers["x-openclaw-scopes"], "operator.sessions.write");
+        assert.equal(
+          baseConfig.gateway.auth.trustedProxy.delegation.credentialFile,
+          "/var/run/openclaw/browser-delegation/browser-key",
+        );
+
+        // Run the generated launcher with the Pod config and revision identity. This
+        // fixture has no status server or mounted image assets.
+        const [, ...programPieces] = gateway.args;
+        const pluginVolume = pod.volumes.find(({ name }) => name === "openclaw-plugin-runtime");
+        const pluginConfig = fixture.read("ConfigMap", pluginVolume.configMap.name);
+        const manifest = gateway.env.find(
+          ({ name }) => name === "OPENCLAW_PLUGIN_RUNTIME_MANIFEST",
+        );
+        const launched = await runOpenClawRuntimeHelper(undefined, [], {
+          baseConfig,
+          files: [[manifest.value, pluginConfig.data["runtime.json"]]],
+          env: Object.fromEntries(
+            gateway.env
+              .filter(
+                ({ name, value }) =>
+                  name !== "OPENCLAW_RUNTIME_STATUS_PORT" &&
+                  name !== "OPENCLAW_WORKSPACE_DIR" &&
+                  value !== undefined,
+              )
+              .map(({ name, value }) => [name, value]),
+          ),
+          gatewayEntrypoint: inflateRawSync(Buffer.from(programPieces.join(""), "base64")).toString(
+            "utf8",
+          ),
+          setTimeout: () => ({ unref() {} }),
+        });
+        const spawned = launched.calls.find(({ args }) => args?.[1] === "gateway");
+        assert.equal(spawned?.options?.env?.OPENCLAW_CONFIG_READONLY, "1");
+      }
+      fixture.markReady(fixture.gatewayName);
+      // Capture the real Compute-to-Sandbox request before any native runtime is launched.
+      await assert.rejects(fixture.prepare(), (error) => error === captured);
+      assert.equal(
+        requirements.image,
+        harnessId === "openclaw" ? fixtureRelease.gateway : fixtureRelease.agent,
+      );
+      assert.equal(
+        requirements.environment.find(({ name }) => name === "OCE_INSPECTED_WORKSPACE_NODE_URL")
+          ?.value,
+        frozen.workspace.url,
+      );
+      // No worker holds this delivery: a controller-only upgrade may retain the revision.
+      const disposition = (revision, signal = AbortSignal.timeout(2_000)) =>
+        fixture.driver.repositoryWorkerRestartDisposition(revision, signal);
+      assert.equal(await disposition(fixture.revision), "not-applicable");
+      assert.equal(await disposition(fixture.revision, AbortSignal.abort()), "unknown");
+      const { driver, bindings } = fixture.revision.repositoryCredentials;
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          repositoryCredentials: { driver, bindings, deadlineWallMs: 1 },
+        }),
+        "unknown",
+        "a session-backed revision has no OpenShell owner here",
+      );
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            driver: { ...registration.ref, configurationId: "b".repeat(64) },
+          },
+        }),
+        "unknown",
+        "another credential delivery registration is not this owner",
+      );
+      assert.equal(
+        await disposition({
+          ...fixture.revision,
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            proxyDriverId: "other",
+          },
+        }),
+        "unknown",
+        "another Credential Proxy is not this owner",
+      );
+      const implementation = Object.getOwnPropertyDescriptor(sandbox, "implementation");
+      Object.defineProperty(sandbox, "implementation", { value: "strands-box" });
+      assert.equal(await disposition(fixture.revision), "unknown", "only OpenShell is assessed");
+      Object.defineProperty(sandbox, "implementation", implementation);
+      const [key, namespace] = [...fixture.objects].find(([, value]) => value.kind === "Namespace");
+      fixture.objects.delete(key);
+      assert.equal(await disposition(fixture.revision), "unknown", "the Namespace must be owned");
+      fixture.objects.set(key, namespace);
+      assert.equal(await disposition(fixture.revision), "not-applicable");
+    });
+  }
+});
+
+function gatewayAuditTarget(caBundle) {
+  return {
+    endpoint:
+      "https://openclaw-enterprise-runtime-audit.enterprise.svc:10445/internal/runtime-audit",
+    caBundle,
+    peer: {
+      namespace: "enterprise",
+      port: "runtime-audit",
+      podLabels: {
+        "app.kubernetes.io/name": "openclaw-enterprise",
+        "app.kubernetes.io/instance": "fixture",
+        "app.kubernetes.io/component": "api",
+      },
+    },
+  };
+}
+
+test("dedicated Gateway refuses a revision audit Secret owned by another revision", async (t) => {
+  const recorded = [];
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: {
+      async register(grant) {
+        recorded.push(grant);
+      },
+      async remove() {},
+    },
+  });
+  const { gateway, gatewayName, revision } = fixture;
+  const name = gatewayAuditSecretName(revision);
+  gateway.save({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name,
+      namespace: fixture.gatewayNamespace,
+      uid: "foreign-audit-secret",
+      labels: { "openclaw.dev/revision": "different-revision" },
+    },
+    type: "Opaque",
+    immutable: true,
+    data: { token: Buffer.from(Buffer.alloc(32, 123).toString("base64url")).toString("base64") },
+  });
+  const foreign = gateway.read("Secret", name);
+  await assert.rejects(fixture.prepare(), (error) => {
+    assert.equal(
+      fixture.driver.describePrepareRevisionFailure(error).code,
+      "KUBERNETES_OWNERSHIP_CONFLICT",
+    );
+    return true;
+  });
+  assert.deepEqual(gateway.read("Secret", name), foreign);
+  assert.deepEqual(recorded, []);
+  assert.ok(!gateway.templates.some(({ name }) => name === gatewayName));
+});
+
+test("dedicated Gateway suspends the audit grant on stop and retires the owned Secret", async (t) => {
+  const registered = [];
+  const removed = [];
+  let activeGrant;
+  let observedDrained = false;
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: {
+      async register(grant) {
+        registered.push(grant);
+        activeGrant = grant;
+      },
+      async remove(scope) {
+        assert.ok(observedDrained, "The Gateway must finish before its grant is withdrawn");
+        // Revocation names the revision, not a token: a stale grant goes too.
+        assert.deepEqual(scope, {
+          namespaceId: fixture.revision.namespaceId,
+          agentId: fixture.revision.agentId,
+          agentRevisionId: fixture.revision.id,
+          runtimeSource: "codex",
+        });
+        if (activeGrant !== undefined) {
+          removed.push(activeGrant);
+          activeGrant = undefined;
+        }
+      },
+      async exists(scope) {
+        assert.ok(observedDrained, "The Gateway must finish before checking for an orphan grant");
+        assert.deepEqual(scope, {
+          namespaceId: fixture.revision.namespaceId,
+          agentId: fixture.revision.agentId,
+          agentRevisionId: fixture.revision.id,
+          runtimeSource: "codex",
+        });
+        return activeGrant !== undefined;
+      },
+    },
+  });
+  const { driver, revision, clients, objects, key, read, save, gatewayName, agentName } = fixture;
+  const name = gatewayAuditSecretName(revision);
+
+  // Model Kubernetes deletion and observe when the exact Gateway Pods are gone.
+  const deleteResource =
+    (kind) =>
+    async ({ name, namespace, body }) => {
+      const resource = read(kind, name, namespace);
+      assert.equal(body.preconditions.uid, resource.metadata.uid);
+      objects.delete(key(kind, name, namespace));
+    };
+  for (const kind of ["ConfigMap", "Secret", "Service", "ServiceAccount"]) {
+    clients.core[`deleteNamespaced${kind}`] = deleteResource(kind);
+  }
+  clients.apps.deleteNamespacedDeployment = deleteResource("Deployment");
+  clients.networking.deleteNamespacedNetworkPolicy = deleteResource("NetworkPolicy");
+  clients.objects.patch = async (resource) => {
+    resource.metadata.uid ??= `${resource.metadata.name}-uid`;
+    resource.metadata.resourceVersion ??= "1";
+    save(resource);
+    return resource;
+  };
+  clients.objects.delete = async (...args) => {
+    const [{ kind, metadata }, , , , , , body] = args;
+    return deleteResource(kind)({ ...metadata, body });
+  };
+  const listPods = clients.core.listNamespacedPod;
+  clients.core.listNamespacedPod = async (request) => {
+    const labels = labelSelectorLabels(request.labelSelector);
+    const gateway = labels["openclaw.dev/workload-role"] === "gateway";
+    if (objects.has(key("Deployment", gateway ? gatewayName : agentName))) {
+      return await listPods(request);
+    }
+    if (gateway) {
+      assert.equal(labels["openclaw.dev/revision"], revision.id);
+      observedDrained = true;
+    }
+    return { items: [] };
+  };
+
+  await fixture.prepare();
+  const uid = read("Secret", name).metadata.uid;
+  const grant = registered[0];
+  await driver.stopRevision(revision);
+  assert.deepEqual(removed, [grant]);
+  assert.equal(read("Secret", name).metadata.uid, uid);
+  assert.ok(!objects.has(key("NetworkPolicy", `allow-${name}`)));
+  assert.ok(!objects.has(key("ConfigMap", `${name}-ca`)));
+  observedDrained = false;
+
+  await fixture.prepare();
+  assert.deepEqual(registered, [grant, grant]);
+  assert.equal(read("Secret", name).metadata.uid, uid);
+  assert.ok(objects.has(key("NetworkPolicy", `allow-${name}`)));
+  // The controller owns the Secret. When it is lost out of band, Stop still revokes the
+  // revision's grant, and the next start issues a fresh credential in a new Secret.
+  objects.delete(key("Secret", name));
+  await driver.stopRevision(revision);
+  assert.deepEqual(removed, [grant, grant]);
+  assert.equal(activeGrant, undefined);
+  observedDrained = false;
+  await fixture.prepare();
+  const reissued = registered.at(-1);
+  assert.equal(registered.length, 3);
+  assert.notEqual(reissued.tokenDigest, grant.tokenDigest);
+  // A grant whose token no longer matches the Secret is revoked on retirement too.
+  activeGrant = grant;
+  await driver.retireRevision(revision);
+  assert.deepEqual(removed, [grant, grant, grant]);
+  assert.ok(!objects.has(key("Secret", name)));
+  assert.ok(!objects.has(key("NetworkPolicy", `allow-${name}`)));
+  assert.ok(!objects.has(key("ConfigMap", `${name}-ca`)));
+});
+
+test("stopping a dedicated Gateway revokes its audit grant after Namespace loss", async (t) => {
+  let activeScope;
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: {
+      async register({ tokenDigest, ...scope }) {
+        assert.ok(tokenDigest);
+        activeScope = scope;
+      },
+      async remove(scope) {
+        assert.deepEqual(scope, activeScope);
+        activeScope = undefined;
+      },
+      async exists() {
+        return activeScope !== undefined;
+      },
+    },
+  });
+  const { clients, driver, objects, revision } = fixture;
+  await fixture.prepare();
+  assert.deepEqual(activeScope, {
+    namespaceId: revision.namespaceId,
+    agentId: revision.agentId,
+    agentRevisionId: revision.id,
+    runtimeSource: "codex",
+  });
+
+  // Kubernetes loses the Namespace and its Pods. The audit grant lives in the controller.
+  objects.clear();
+  clients.core.listNamespacedPod = async () => ({ items: [] });
+  await driver.stopRevision(revision);
+  assert.equal(activeScope, undefined);
+});
+
+test("replacing an embedded Gateway revokes the predecessor runtime audit grant and removes its audit artifacts", async (t) => {
+  const registered = [];
+  const removed = [];
+  const activeGrants = new Set(["rev_embedded_audit_old"]);
+  const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
+  const driver = new KubernetesComputeDriver(
+    routedOptions({
+      runtime: {
+        transportSecretPrefix: "transport",
+        gatewayStorageClassName: "local-path",
+      },
+      servicePrincipalCredentials: {
+        mode: "projectedServiceAccountToken",
+        audience: "openclaw-controller",
+        expirationSeconds: 900,
+      },
+    }),
+    {
+      gatewayRuntimeAuditTarget: target,
+      gatewayRuntimeAudit: {
+        async register(grant) {
+          registered.push(grant);
+          activeGrants.add(grant.agentRevisionId);
+        },
+        async remove(scope) {
+          removed.push(scope);
+          activeGrants.delete(scope.agentRevisionId);
+        },
+        async exists(scope) {
+          return activeGrants.has(scope.agentRevisionId);
+        },
+      },
+    },
+  );
+  const namespace = kubernetesNamespaceName(tenant.id);
+  const agentId = "agent-embedded-audit-predecessor";
+  const suffix = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
+  const gatewayName = `gateway-${suffix}`;
+  const agentName = `agent-${suffix}`;
+  const base = {
+    namespaceId: tenant.id,
+    agentId,
+    configurationId: "cfg_00000000-0000-4000-8000-000000000088",
+    configurationKind: "agent",
+    configurationGeneration: 1,
+    gatewayManagedMode: true,
+    harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
+    harnessAuth: apiKeyAuth,
+    compute: { id: driver.id, implementation: driver.implementation },
+    executionAdmission: { version: 2, mode: "unprotected" },
+    servicePrincipalId: "service-principal-embedded-audit-predecessor",
+    createdAt: tenant.createdAt,
+    configuration: {
+      agents: { defaults: { model: "openai/gpt-4.1" } },
+      logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
+      diagnostics: { otel: { logs: false } },
+      gateway: {
+        trustedProxies: ["10.42.0.0/16"],
+        allowRealIpFallback: true,
+        auth: {
+          mode: "trusted-proxy",
+          trustedProxy: { userHeader: "x-occ-identity", allowUsers: ["occ-workspace-files"] },
+          identityScopes: { "occ-workspace-files": ["operator.admin"] },
+        },
+      },
+    },
+  };
+  const oldRevision = { ...base, id: "rev_embedded_audit_old", revision: 7 };
+  const replacement = { ...base, id: "rev_embedded_audit_new", revision: 8 };
+  const tenantOwnership = { namespaceId: tenant.id };
+  const gatewayOwnership = { namespaceId: tenant.id, agentId };
+  const agentOwnership = {
+    namespaceId: tenant.id,
+    agentId,
+    servicePrincipalId: replacement.servicePrincipalId,
+  };
+  const execution = { name: namespace, plane: "execution" };
+  const { objects, key, save, clients } = createEmbeddedReplacementKubernetesFixture(
+    tenant.id,
+    gatewayName,
+  );
+  // Mirror Kubernetes stringData -> base64 data conversion and NetworkPolicy deletion.
+  const createSecret = clients.core.createNamespacedSecret;
+  clients.core.createNamespacedSecret = async ({ body }) => {
+    const converted = structuredClone(body);
+    if (converted.stringData) {
+      converted.data = Object.fromEntries(
+        Object.entries(converted.stringData).map(([k, v]) => [
+          k,
+          Buffer.from(String(v), "utf8").toString("base64"),
+        ]),
+      );
+      delete converted.stringData;
+    }
+    return createSecret({ body: converted });
+  };
+  clients.networking.deleteNamespacedNetworkPolicy = async ({ name, body }) => {
+    const objectKey = key("NetworkPolicy", name);
+    assert.equal(objects.get(objectKey)?.metadata.uid, body.preconditions.uid);
+    objects.delete(objectKey);
+  };
+  const patchConfigMap = clients.core.patchNamespacedConfigMap;
+  clients.core.patchNamespacedConfigMap = async ({ body }) =>
+    patchConfigMap({
+      body: { ...body, metadata: { ...body.metadata, uid: `${body.metadata.name}-uid` } },
+    });
+  const patchNetworkPolicy = clients.networking.patchNamespacedNetworkPolicy;
+  clients.networking.patchNamespacedNetworkPolicy = async ({ body }) =>
+    patchNetworkPolicy({
+      body: { ...body, metadata: { ...body.metadata, uid: `${body.metadata.name}-uid` } },
+    });
+
+  save({
+    ...driver.manifest("v1", "Namespace", namespace, tenantOwnership),
+    status: { phase: "Active" },
+  });
+  for (const policy of driver.networkPolicies(tenantOwnership, execution)) {
+    save(policy);
+  }
+  save({
+    ...driver.manifest("v1", "ServiceAccount", agentName, agentOwnership, execution),
+    automountServiceAccountToken: false,
+  });
+  const oldAuditName = gatewayAuditSecretName(oldRevision);
+  const newAuditName = gatewayAuditSecretName(replacement);
+  const oldAuditOwnership = { ...agentOwnership, revisionId: oldRevision.id };
+  const oldSecret = {
+    ...driver.manifest("v1", "Secret", oldAuditName, oldAuditOwnership, execution),
+    immutable: true,
+    type: "Opaque",
+    data: { token: Buffer.from(Buffer.alloc(32, 7).toString("base64url")).toString("base64") },
+  };
+  oldSecret.metadata.uid = `${oldAuditName}-uid`;
+  save(oldSecret);
+  for (const [apiVersion, kind, name] of [
+    ["v1", "ConfigMap", `${oldAuditName}-ca`],
+    ["networking.k8s.io/v1", "NetworkPolicy", `allow-${oldAuditName}`],
+  ]) {
+    const resource = driver.manifest(apiVersion, kind, name, oldAuditOwnership, execution);
+    resource.metadata.uid = `${name}-uid`;
+    save(resource);
+  }
+  const predecessorConfig = driver.gatewayConfiguration(oldRevision);
+  const predecessorDeployment = driver.deployment({
+    name: gatewayName,
+    ownership: gatewayOwnership,
+    namespace: execution,
+    images: {
+      runtime: "openclaw-enterprise/gateway-fixture:local",
+      workspaceSetup: driver.options.images.gateway,
+    },
+    serviceAccountName: agentName,
+    role: "gateway",
+    environment: {},
+    loggingLevel: predecessorConfig.loggingLevel,
+    configuration: predecessorConfig,
+    embedded: true,
+    workloadServicePrincipalId: oldRevision.servicePrincipalId,
+    runtimeAuditCredentialId: oldSecret.metadata.uid,
+    harnessAuth: driver.harnessAuthForRevision(oldRevision, authContext(oldRevision), {
+      name: namespace,
+      plane: "control",
+    }),
+  });
+  save({
+    ...predecessorDeployment,
+    metadata: { ...predecessorDeployment.metadata, generation: 2 },
+    status: { observedGeneration: 2, readyReplicas: 0 },
+  });
+  const gatewayService = driver.service(gatewayName, gatewayOwnership, execution, {
+    "app.kubernetes.io/name": gatewayName,
+  });
+  gatewayService.metadata.uid = "gateway-service-uid";
+  save(gatewayService);
+  const activeRoute = driver.gatewayRoute(oldRevision, gatewayOwnership, execution, gatewayService);
+  activeRoute.metadata.uid = "route-uid";
+  activeRoute.metadata.resourceVersion = "1";
+  save(activeRoute);
+
+  driver.apiClients = Promise.resolve(clients);
+  admitRevisionHarness(driver, oldRevision);
+  admitRevisionHarness(driver, replacement);
+
+  await driver.prepareRevision(replacement, authContext(replacement));
+  assert.deepEqual(
+    removed,
+    [],
+    "predecessor audit grant stays active before replacement activation",
+  );
+
+  // Replacing the Recreate Gateway must revoke the predecessor's runtime audit grant
+  // and delete its Secret, ConfigMap, and NetworkPolicy even if the new Gateway is not ready yet.
+  await assert.rejects(
+    driver.activateRevision(replacement, authContext(replacement)),
+    /gateway is not ready/i,
+  );
+  assert.deepEqual(removed, [
+    {
+      namespaceId: tenant.id,
+      agentId,
+      agentRevisionId: oldRevision.id,
+      runtimeSource: "openclaw",
+    },
+  ]);
+  for (const [kind, name] of [
+    ["Secret", oldAuditName],
+    ["ConfigMap", `${oldAuditName}-ca`],
+    ["NetworkPolicy", `allow-${oldAuditName}`],
+  ]) {
+    assert.equal(
+      objects.has(key(kind, name)),
+      false,
+      `predecessor ${kind}/${name} must be removed`,
+    );
+  }
+  for (const [kind, name] of [
+    ["Secret", newAuditName],
+    ["ConfigMap", `${newAuditName}-ca`],
+    ["NetworkPolicy", `allow-${newAuditName}`],
+  ]) {
+    assert.equal(objects.has(key(kind, name)), true, `replacement ${kind}/${name} must remain`);
+  }
+  assert.equal(registered.length, 2);
+  assert.deepEqual(registered[0], registered[1]);
+  assert.equal(registered[0].agentRevisionId, replacement.id);
+  assert.equal(
+    objects.get(key("Deployment", gatewayName)).spec.template.metadata.annotations[
+      "openclaw.dev/runtime-audit-credential"
+    ],
+    objects.get(key("Secret", newAuditName)).metadata.uid,
+  );
+});
+
+test("staged Compute prepares mixed model and HTTP Plugin credential projections", async () => {
+  // This exercises Compute with an admitted policy and controlled Drivers. It does not prove
+  // that the Agent API can admit a Plugin Source or that OpenShell enforces the request.
+  const google = managedGoogleInstall;
+  const slot = Object.keys(google.credentials)[0];
+  const pluginSource = {
+    id: "cs_staged_google",
+    namespaceId: tenant.id,
+    name: "Google credential",
+    ownerCapability: "token_service",
+    tokenServiceInstanceId: "tokens",
+    type: "oauth2-refresh-token",
+    config: {},
+    secrets: {},
+    state: "ready",
+    createdAt: tenant.createdAt,
+  };
+  const pluginGrant = {
+    id: "google-egress",
+    binary: google.binaryPath,
+    host: "www.googleapis.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const pluginRequest = {
+    binary: pluginGrant.binary,
+    host: pluginGrant.host,
+    ports: pluginGrant.ports,
+    requestPolicy: { type: "http", method: "GET", path: "/calendar/v3/colors" },
+  };
+  const pluginBinding = {
+    bindingRef: "google-default",
+    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: pluginSource.id },
+    consumer: { kind: "plugin", pluginId: google.id, requirement: slot, connection: "default" },
+    projection: {
+      environment: google.credentials[slot].delivery.env,
+    },
+  };
+  const stagedAuth = {
+    method: "credential_source",
+    sourceId: "cs_staged_model",
+    tokenServiceInstanceId: "tokens",
+    sourceType: "static",
+  };
+  const modelGrant = {
+    id: "model-egress",
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const modelBinding = {
+    bindingRef: "model",
+    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: stagedAuth.sourceId },
+    consumer: { kind: "model", providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  let target;
+  let prepared;
+  const removals = [];
+  const bindings = [pluginBinding, modelBinding];
+  const projections = bindings.map((binding) => ({
+    bindingRef: binding.bindingRef,
+    environment: binding.projection.environment,
+    placeholder: { kind: "proxy", value: `controlled-${binding.bindingRef}` },
+  }));
+  let activeProjections = projections;
+  const sandbox = {
+    ...nativeSandboxIdentity(),
+    async provisionHarness() {
+      assert.fail("staged deployment must use the idle Sandbox path");
+    },
+    async provisionStagedHarness({ revision }) {
+      target = {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        sandboxId: "mixed-sandbox",
+      };
+      return target;
+    },
+    async workspaceNodePeerLabels({ revision }) {
+      return target ? supervisorPeerLabels(revision.id) : undefined;
+    },
+    async observeNetworkPolicy() {
+      return { state: "applied", matches: true };
+    },
+    async prepareStagedHarness(_context, received) {
+      prepared = received;
+    },
+    async activateStagedHarness() {},
+    async harnessStatus() {
+      return { state: "starting" };
+    },
+  };
+  const proxy = {
+    id: sandbox.id,
+    implementation: sandbox.implementation,
+    capability: "credential_proxy",
+    async deployProxy() {
+      return {};
+    },
+    async configureDeployment() {
+      assert.fail("Worker owns credential configuration");
+    },
+    async getDeploymentStatus() {
+      return { state: "ready" };
+    },
+    async removeDeployment(_context, removal) {
+      removals.push(removal);
+    },
+  };
+  const registration = {
+    ref: {
+      id: sandbox.id,
+      implementation: sandbox.implementation,
+      configurationId: "a".repeat(64),
+    },
+    require(capability) {
+      return capability === "sandbox" ? sandbox : proxy;
+    },
+  };
+  const harnessAuth = stagedAuth;
+  const modelSource = {
+    ...pluginSource,
+    id: stagedAuth.sourceId,
+    type: stagedAuth.sourceType,
+    config: { provider_preset: "openai" },
+  };
+  const context = {
+    harnessAuth,
+    credentialSources: [pluginSource, modelSource],
+    async configureCredentialDeployment(configuration) {
+      assert.deepEqual(configuration.targetRef, target);
+      return { credentialProjections: activeProjections };
+    },
+  };
+  const fixture = dedicatedFirstDeployFixture({
+    sandboxDriver: sandbox,
+    credentialDeliveryRegistration: registration,
+    context,
+    revision: {
+      ...nativeSandboxRevision(sandbox.id),
+      agentId: "agent-mixed",
+      harnessAuth,
+      credentialSources: [
+        {
+          sourceId: pluginSource.id,
+          sourceType: pluginSource.type,
+          tokenServiceInstanceId: "tokens",
+        },
+        {
+          sourceId: stagedAuth.sourceId,
+          sourceType: "static",
+          tokenServiceInstanceId: "tokens",
+        },
+      ],
+      plugins: {
+        driver: { id: "openclaw-plugin", implementation: "occ/openclaw-plugin" },
+        plugins: {
+          [google.id]: {
+            enabled: true,
+            driverPolicy: {
+              releaseSha256: google.releaseSha256,
+              credentials: { [slot]: pluginSource.id },
+            },
+          },
+        },
+      },
+      sandboxPolicy: {
+        driverId: sandbox.id,
+        implementation: sandbox.implementation,
+        version: 1,
+        defaults: {},
+        additions: [modelGrant],
+      },
+      executionAdmission: { version: 8, mode: "standalone" },
+      credentialDeployment: {
+        proxyDriverId: proxy.id,
+        driver: registration.ref,
+        networkAccessPolicy: {
+          allowed: [
+            { binary: modelGrant.binary, host: modelGrant.host, ports: modelGrant.ports },
+            pluginRequest,
+          ],
+        },
+        bindings,
+        injectionPolicies: [
+          {
+            bindingRef: pluginBinding.bindingRef,
+            allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+          },
+          {
+            bindingRef: modelBinding.bindingRef,
+            allowedRequests: [
+              {
+                presentation: { header: "authorization" },
+                binary: modelGrant.binary,
+                host: modelGrant.host,
+                ports: modelGrant.ports,
+                requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  // Plugin injection does not supply the model Secret used by separate API-key auth.
+  assert.throws(
+    () =>
+      fixture.driver.validateExecutionAdmission(
+        {
+          ...fixture.revision,
+          harnessAuth: {
+            method: "api_key",
+            source: { kind: "secret", namespaceId: tenant.id, id: "sec_model" },
+            secretDriverId: "kubernetes",
+          },
+          credentialDeployment: {
+            ...fixture.revision.credentialDeployment,
+            bindings: [pluginBinding],
+            injectionPolicies: [
+              {
+                bindingRef: pluginBinding.bindingRef,
+                allowedRequests: [{ ...pluginRequest, presentation: { header: "authorization" } }],
+              },
+            ],
+          },
+        },
+        registration,
+      ),
+    /OpenShell cannot deliver the selected Harness authentication with staged credentials/,
+  );
+  await fixture.prepare();
+  fixture.markReady(fixture.gatewayName);
+  const result = await fixture.prepare();
+  assert.equal(result.preparedForCredentialActivation, true);
+  assert.deepEqual(prepared, projections);
+
+  // A Source withdrawal and a replay both cover only that Source's admitted bindings.
+  const { driver, revision } = fixture;
+  const signal = AbortSignal.timeout(5_000);
+  await assert.rejects(
+    driver.withdrawCredentialSource(revision, { ...pluginSource, namespaceId: "other" }, signal),
+    { code: "CREDENTIAL_WITHDRAWAL_OWNERSHIP_CONFLICT" },
+  );
+  const withdrawn = { sourceId: pluginSource.id, state: "revoked" };
+  assert.deepEqual(
+    await driver.withdrawCredentialSource(revision, pluginSource, signal),
+    withdrawn,
+  );
+  assert.deepEqual(
+    await driver.withdrawCredentialSource(revision, pluginSource, signal),
+    withdrawn,
+  );
+  const removal = {
+    targetRef: target,
+    bindingRefs: [pluginBinding.bindingRef],
+  };
+  assert.deepEqual(removals, [removal, removal]);
+
+  // The trusted Worker omits the withdrawn optional binding on the next reconciliation.
+  activeProjections = projections.filter(
+    ({ bindingRef }) => bindingRef !== pluginBinding.bindingRef,
+  );
+  const continued = await fixture.prepare();
+  assert.equal(continued.preparedForCredentialActivation, true);
+  assert.deepEqual(prepared, activeProjections);
+});
+
+test("staged Compute prepares an idle target, activates the Harness, and publishes only after readiness", async () => {
+  // The real Compute path uses controlled Sandbox and Proxy Drivers; these observations do not
+  // establish native Provider readiness, Kubernetes behavior, or a real Harness execution.
+  const auth = {
+    method: "credential_source",
+    sourceId: "cs_staged_model",
+    tokenServiceInstanceId: "tokens",
+    sourceType: "static",
+  };
+  const grant = {
+    id: "model-egress",
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const request = {
+    binary: grant.binary,
+    host: grant.host,
+    ports: grant.ports,
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  const binding = {
+    bindingRef: "model",
+    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
+    consumer: { kind: "model", providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const projection = {
+    bindingRef: binding.bindingRef,
+    environment: binding.projection.environment,
+    placeholder: { kind: "runtime" },
+  };
+  const events = [];
+  let sandboxReady = false;
+  let networkReady = true;
+  let networkMatches = false;
+  let proxyReady = true;
+  let proxyFailureCode;
+  let workspaceRefused = false;
+  let started = false;
+  let provisioned = false;
+  let workloadLabels;
+  let targetRef;
+  let boundRemovalFailure;
+  let removedTarget;
+  const auditEnrollments = [];
+  const sandboxDriver = {
+    ...nativeSandboxIdentity(),
+    async workspaceNodePeerLabels({ revision }) {
+      return provisioned ? supervisorPeerLabels(revision.id) : undefined;
+    },
+    async provisionHarness() {
+      assert.fail("staged deployment cannot use ordinary Sandbox provisioning");
+    },
+    validateWorkspaceSetup() {},
+    async provisionStagedHarness({ revision, requirements }) {
+      events.push("provision-idle");
+      provisioned = true;
+      workloadLabels = requirements.labels;
+      targetRef = {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        sandboxId: "sandbox-1",
+      };
+      return targetRef;
+    },
+    async enrollStagedHarnessAudit({ revision }, sandboxId) {
+      assert.equal(revision.id, targetRef.revisionId);
+      auditEnrollments.push(sandboxId);
+    },
+    async observeNetworkPolicy() {
+      events.push("network-status");
+      return {
+        state: networkReady ? "applied" : "pending",
+        matches: networkMatches,
+        resourceVersion: "1",
+        policyVersion: "1",
+      };
+    },
+    async applyNetworkPolicy() {
+      events.push("apply-network");
+      networkMatches = true;
+    },
+    async prepareStagedHarness(context, projections) {
+      if (started) {
+        return;
+      }
+      if (!sandboxReady) {
+        throw new ActivationPendingError(
+          "CREDENTIAL_ACTIVATION_PENDING",
+          "The idle Sandbox is still pending initial workspace setup.",
+        );
+      }
+      if (workspaceRefused) {
+        throw new SandboxWorkspaceSetupRefusedError("Initial workspace was refused.");
+      }
+      assert.ok(context.requirements.workspaceSetup);
+      events.push("workspace-setup");
+      events.push("prepare-launch");
+      assert.deepEqual(projections, [projection]);
+      assert.equal(started, false, "preparation must not start the Harness");
+    },
+    async activateStagedHarness() {
+      events.push("activate");
+      started = true;
+    },
+    async harnessStatus() {
+      // A native OpenClaw worker connects outward and never serves this inbound handshake.
+      return { state: "starting" };
+    },
+    async withdrawHarnessExposure() {
+      events.push("withdraw");
+    },
+    async cleanup() {
+      events.push("sandbox-cleanup");
+      state.providerPod = undefined;
+    },
+  };
+  const proxyDriver = {
+    id: sandboxDriver.id,
+    implementation: sandboxDriver.implementation,
+    capability: "credential_proxy",
+    async deployProxy() {
+      events.push("deploy-proxy");
+      return {};
+    },
+    async configureDeployment() {
+      assert.fail("only the Worker may configure credential bindings");
+    },
+    async getDeploymentStatus() {
+      events.push("proxy-status");
+      if (proxyFailureCode !== undefined) {
+        return { state: "failed", code: proxyFailureCode };
+      }
+      if (proxyReady) {
+        events.push("proxy-ready");
+      }
+      return { state: proxyReady ? "ready" : "pending" };
+    },
+    async removeDeployment(_context, removal) {
+      events.push("remove-bound");
+      removedTarget = removal.targetRef;
+      assert.equal(
+        removal.bindingRefs,
+        undefined,
+        "Stop removes the whole deployment after Sandbox cleanup",
+      );
+      if (boundRemovalFailure !== undefined) {
+        throw boundRemovalFailure;
+      }
+    },
+  };
+  const selectedOwner = {
+    ref: {
+      id: sandboxDriver.id,
+      implementation: sandboxDriver.implementation,
+      configurationId: "a".repeat(64),
+    },
+    require(capability) {
+      return capability === "sandbox" ? sandboxDriver : proxyDriver;
+    },
+  };
+  const context = {
+    harnessAuth: auth,
+    workspaceSetup: {
+      id: "setup-staged",
+      namespaceId: tenant.id,
+      agentId: "agent-staged",
+      files: { "AGENTS.md": "initial workspace" },
+      completed: false,
+    },
+    async configureCredentialDeployment(configuration) {
+      events.push("configure-proxy");
+      assert.deepEqual(configuration.targetRef, targetRef);
+      return { credentialProjections: [projection] };
+    },
+  };
+  const stagedRevision = {
+    ...nativeSandboxRevision(sandboxDriver.id),
+    agentId: context.workspaceSetup.agentId,
+    harnessAuth: auth,
+    sandboxPolicy: {
+      driverId: sandboxDriver.id,
+      implementation: sandboxDriver.implementation,
+      version: 1,
+      defaults: {},
+      additions: [grant],
+    },
+    executionAdmission: { version: 8, mode: "standalone" },
+    credentialDeployment: {
+      proxyDriverId: proxyDriver.id,
+      driver: selectedOwner.ref,
+      networkAccessPolicy: {
+        allowed: [{ binary: grant.binary, host: grant.host, ports: grant.ports }],
+      },
+      bindings: [binding],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
+    },
+  };
+  const mismatched = dedicatedFirstDeployFixture({
+    sandboxDriver,
+    credentialDeliveryRegistration: selectedOwner,
+    context,
+    revision: {
+      ...stagedRevision,
+      credentialDeployment: {
+        ...stagedRevision.credentialDeployment,
+        bindings: [{ ...binding, consumer: { kind: "model", providerId: "unselected" } }],
+      },
+    },
+  });
+  await assert.rejects(mismatched.prepare(), /staged model binding does not match/);
+
+  const replacementOwner = {
+    ...selectedOwner,
+    ref: { ...selectedOwner.ref, configurationId: "b".repeat(64) },
+  };
+  const replacement = dedicatedFirstDeployFixture({
+    sandboxDriver,
+    credentialDeliveryRegistration: replacementOwner,
+    context,
+    revision: stagedRevision,
+  });
+  await assert.rejects(
+    replacement.prepare(),
+    /admitted staged credential composition is unavailable/,
+  );
+  assert.equal(events.includes("deploy-proxy"), false);
+
+  const {
+    driver,
+    gatewayName,
+    key,
+    markReady,
+    namespace,
+    objects,
+    prepare,
+    read,
+    revision,
+    state,
+  } = dedicatedFirstDeployFixture({
+    sandboxDriver,
+    credentialDeliveryRegistration: selectedOwner,
+    context,
+    revision: stagedRevision,
+  });
+  const routedGateway = routedGatewayConfiguration();
+  revision.configuration = {
+    ...revision.configuration,
+    gateway: {
+      ...revision.configuration.gateway,
+      ...routedGateway,
+      auth: {
+        ...routedGateway.auth,
+        trustedProxy: {
+          ...routedGateway.auth.trustedProxy,
+          ...revision.configuration.gateway.auth.trustedProxy,
+        },
+      },
+      controlUi: { enabled: true, allowedOrigins: ["https://agent.example.test"] },
+    },
+  };
+  assert.ok(driver.getGatewayBrowserEndpoint(revision));
+  const chatName = `chat-${digest(revision.agentId)}-rev-${digest(revision.id)}`;
+  const createSetup = driver.nodeEnrollment.createSetup.bind(driver.nodeEnrollment);
+  driver.nodeEnrollment.createSetup = async (operatorUrl, nodeUrl, signal) => {
+    const route = objects.get(key("HTTPRoute", gatewayName));
+    assert.ok(route, "node enrollment needs the authenticated operator route");
+    assert.equal(operatorUrl, driver.getGatewayEndpoint(revision));
+    assert.equal(nodeUrl, `${operatorUrl}/node`);
+    assert.equal(route.spec.parentRefs[0].sectionName, "https");
+    assert.equal(objects.has(key("SecurityPolicy", gatewayName)), false);
+    assert.equal(
+      route.spec.rules.some((rule) =>
+        rule.matches.some(({ path }) => path.value.startsWith("/native-browser/")),
+      ),
+      false,
+    );
+    const headers = route.spec.rules[0].filters.find(
+      ({ type }) => type === "RequestHeaderModifier",
+    ).requestHeaderModifier;
+    assert.ok(
+      headers.set.some(
+        ({ name, value }) => name === "x-occ-identity" && value === "occ-workspace-files",
+      ),
+    );
+    assert.ok(
+      headers.set.some(
+        ({ name, value }) => name === "x-openclaw-scopes" && value === "operator.admin",
+      ),
+    );
+    assert.ok(
+      headers.set.some(
+        ({ name, value }) =>
+          name === "x-real-ip" && value === "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
+      ),
+    );
+    assert.ok(headers.remove.includes("authorization"));
+    assert.ok(headers.remove.includes("cookie"));
+    assert.equal(objects.has(key("HTTPRoute", chatName)), false);
+    events.push("node-setup-route");
+    return createSetup(operatorUrl, nodeUrl, signal);
+  };
+  assert.doesNotThrow(() => driver.validateExecutionAdmission(revision, selectedOwner));
+  assert.equal((await prepare()).ready, false);
+  assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
+  assert.equal(objects.has(key("HTTPRoute", chatName)), false);
+  markReady(gatewayName);
+
+  // Proxy and network readiness do not allow launch while the idle Sandbox cannot run setup.
+  const pendingSetup = await prepare();
+  assert.equal(pendingSetup.ready, false);
+  assert.equal(pendingSetup.pendingReason, "CREDENTIAL_ACTIVATION_PENDING");
+  assert.equal(pendingSetup.preparedForCredentialActivation, undefined);
+  assert.ok(events.includes("proxy-ready"));
+  assert.equal(events.includes("workspace-setup"), false, "the first Sandbox was pending");
+  proxyFailureCode = "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED";
+  await assert.rejects(prepare(), {
+    name: "CredentialDeploymentFailedError",
+    code: proxyFailureCode,
+  });
+  proxyFailureCode = undefined;
+  sandboxReady = true;
+  proxyReady = false;
+  assert.equal((await prepare()).ready, false);
+  networkReady = false;
+  proxyReady = true;
+  assert.equal((await prepare()).ready, false);
+  assert.equal(events.includes("prepare-launch"), false);
+  networkReady = true;
+  workspaceRefused = true;
+  assert.equal((await prepare()).runtimeFailure.code, "WORKSPACE_SETUP_REFUSED");
+  workspaceRefused = false;
+  const prepared = await prepare();
+  assert.equal(prepared.preparedForCredentialActivation, true);
+  assert.ok(events.includes("workspace-setup"), "the ready Sandbox must initialize its workspace");
+  assert.equal(started, false);
+  assert.deepEqual(events.slice(0, 4), [
+    "node-setup-route",
+    "deploy-proxy",
+    "provision-idle",
+    "configure-proxy",
+  ]);
+  assert.ok(events.indexOf("configure-proxy") < events.indexOf("network-status"));
+  assert.ok(events.indexOf("network-status") < events.indexOf("apply-network"));
+  assert.ok(events.indexOf("apply-network") < events.indexOf("proxy-ready"));
+  assert.ok(events.indexOf("apply-network") < events.lastIndexOf("prepare-launch"));
+  assert.ok(events.indexOf("workspace-setup") < events.lastIndexOf("prepare-launch"));
+  assert.ok(events.lastIndexOf("network-status") < events.lastIndexOf("prepare-launch"));
+  assert.ok(events.lastIndexOf("proxy-status") < events.lastIndexOf("prepare-launch"));
+  assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
+  assert.equal(objects.has(key("HTTPRoute", chatName)), false);
+  assert.equal(events.filter((event) => event === "provision-idle").length, 1);
+  // Later passes find the retained target and bind it for audit again (audit turned on again).
+  assert.ok(auditEnrollments.length >= 5);
+  assert.ok(auditEnrollments.every((sandboxId) => sandboxId === "sandbox-1"));
+
+  // Activation starts the Harness, but cannot publish until ordinary Harness and node readiness.
+  await assert.rejects(driver.activateRevision(revision, context), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.equal(started, true);
+  assert.ok(events.indexOf("workspace-setup") < events.indexOf("activate"));
+  assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
+  assert.equal(objects.has(key("HTTPRoute", chatName)), false);
+  state.providerPod = readyNativeHarnessPod(namespace, workloadLabels);
+  state.connected = true;
+  assert.equal(
+    read("Secret", driver.workspaceNodeName(revision)).data.enrolledRevisionId,
+    undefined,
+    "the connected node has not yet been credited to this revision",
+  );
+  await assert.rejects(driver.activateRevision(revision, context), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  const nodeSecret = read("Secret", driver.workspaceNodeName(revision));
+  assert.equal(
+    Buffer.from(nodeSecret.data.enrolledRevisionId ?? "", "base64").toString("utf8"),
+    revision.id,
+    "postactivation readiness must record the connected node for this revision",
+  );
+  assert.equal(objects.has(key("HTTPRoute", chatName)), false);
+  assert.equal((await prepare()).ready, false, "the Gateway must apply the node binding");
+  markReady(gatewayName);
+  state.gatewayWorkspaceNodeId = "node-1";
+  assert.equal((await prepare()).ready, true);
+  await driver.activateRevision(revision, context);
+  assert.equal(objects.has(key("HTTPRoute", gatewayName)), true);
+  assert.equal(objects.has(key("HTTPRoute", chatName)), true);
+  assert.ok(
+    objects
+      .get(key("HTTPRoute", gatewayName))
+      .spec.rules.some((rule) =>
+        rule.matches.some(({ path }) => path.value.startsWith("/native-browser/")),
+      ),
+  );
+  // The Gateway API CRD defaults HTTPRoute backend weights on reads from the API server.
+  for (const rule of objects.get(key("HTTPRoute", gatewayName)).spec.rules) {
+    for (const backend of rule.backendRefs) {
+      backend.weight = 1;
+    }
+  }
+  await prepare();
+  const reconciledOperatorRoute = objects.get(key("HTTPRoute", gatewayName));
+  const browserPath = new URL(driver.getGatewayBrowserEndpoint(revision)).pathname;
+  assert.equal(
+    reconciledOperatorRoute.metadata.annotations["openclaw.dev/agent-revision-id"],
+    revision.id,
+  );
+  for (const [type, value] of [
+    ["Exact", browserPath],
+    ["PathPrefix", `${browserPath}/`],
+  ]) {
+    assert.ok(
+      reconciledOperatorRoute.spec.rules.some((rule) =>
+        rule.matches.some(({ path }) => path.type === type && path.value === value),
+      ),
+      "reconciliation must preserve the published delegated browser route",
+    );
+  }
+
+  // Stop removes the Harness before its target-bound Proxy deployment. A real Proxy failure
+  // retains only the target ID so a later ordinary Stop can retry the removal.
+  const targetName = driver.credentialDeploymentTargetName(revision);
+  boundRemovalFailure = new Error("bound Proxy removal failed");
+  await assert.rejects(
+    withYieldingComputeStop(() => driver.stopRevision(revision)),
+    /bound Proxy removal failed/,
+  );
+  assert.equal(objects.has(key("HTTPRoute", gatewayName)), false);
+  assert.deepEqual(removedTarget, targetRef);
+  assert.equal(read("ConfigMap", targetName).data.sandboxId, targetRef.sandboxId);
+  assert.ok(events.lastIndexOf("sandbox-cleanup") < events.lastIndexOf("remove-bound"));
+  boundRemovalFailure = undefined;
+  await withYieldingComputeStop(() => driver.stopRevision(revision));
+  assert.equal(objects.has(key("ConfigMap", targetName)), false);
+});
+
+test("a recorded staged Driver survives a configuration change only with the same identity and implementation", () => {
+  const current = {
+    id: "openshell-sandbox",
+    implementation: "openshell",
+    configurationId: "a".repeat(64),
+  };
+  const reconfigured = { ...current, configurationId: "b".repeat(64) };
+  const matchesCurrent = (recorded) => sameStagedDriverAcrossConfiguration(recorded, current);
+  assert.equal(matchesCurrent(current), true);
+  assert.equal(matchesCurrent(reconfigured), true);
+  assert.equal(matchesCurrent({ ...reconfigured, id: "other-sandbox" }), false);
+  assert.equal(matchesCurrent({ ...reconfigured, implementation: "strands-box" }), false);
+  assert.equal(matchesCurrent({ ...current, configurationId: "B".repeat(64) }), false);
+  assert.equal(matchesCurrent({ ...current, configurationId: "a".repeat(63) }), false);
+  assert.equal(matchesCurrent(undefined), false);
+  assert.equal(sameStagedDriverAcrossConfiguration(reconfigured, undefined), false);
+});
+
+function stagedDriverSelection(sandboxDriver, proxyDriver, configurationId) {
+  return {
+    sandboxDriver,
+    credentialDeliveryRegistration: {
+      ref: {
+        id: sandboxDriver.id,
+        implementation: sandboxDriver.implementation,
+        configurationId,
+      },
+      require(capability) {
+        return capability === "sandbox" ? sandboxDriver : proxyDriver;
+      },
+    },
+  };
+}
+
+function stagedReconfigurationDrivers() {
+  const events = [];
+  const targets = { provisioned: undefined, removed: undefined };
+  const sandboxDriver = {
+    ...nativeSandboxIdentity(),
+    async workspaceNodePeerLabels({ revision }) {
+      return targets.provisioned ? supervisorPeerLabels(revision.id) : undefined;
+    },
+    async provisionHarness() {
+      assert.fail("staged deployment cannot use ordinary Sandbox provisioning");
+    },
+    validateWorkspaceSetup() {},
+    async provisionStagedHarness({ revision }) {
+      events.push("provision-idle");
+      targets.provisioned = {
+        namespaceId: revision.namespaceId,
+        agentId: revision.agentId,
+        revisionId: revision.id,
+        sandboxId: "sandbox-reconfig-1",
+      };
+      return targets.provisioned;
+    },
+    async observeNetworkPolicy() {
+      return { state: "applied", matches: true, resourceVersion: "1", policyVersion: "1" };
+    },
+    async applyNetworkPolicy() {},
+    async prepareStagedHarness() {
+      events.push("prepare-launch");
+    },
+    async activateStagedHarness() {
+      events.push("activate");
+    },
+    async harnessStatus() {
+      return { state: "starting" };
+    },
+    async observeHarness() {
+      events.push("observe");
+      return { state: "running" };
+    },
+    async withdrawHarnessExposure() {
+      events.push("withdraw-exposure");
+    },
+    async cleanup() {
+      events.push("sandbox-cleanup");
+    },
+  };
+  const proxyDriver = {
+    id: sandboxDriver.id,
+    implementation: sandboxDriver.implementation,
+    capability: "credential_proxy",
+    async deployProxy() {
+      events.push("deploy-proxy");
+      return {};
+    },
+    async configureDeployment() {
+      assert.fail("only the Worker may configure credential bindings");
+    },
+    async getDeploymentStatus() {
+      return { state: "ready" };
+    },
+    async removeDeployment(_context, removal) {
+      events.push("remove-bound");
+      targets.removed = removal.targetRef;
+    },
+  };
+  return { sandboxDriver, proxyDriver, events, targets };
+}
+
+function stagedReconfigurationFixture(sandboxDriver, proxyDriver) {
+  const auth = {
+    method: "credential_source",
+    sourceId: "cs_reconfig_model",
+    sourceType: "static",
+    tokenServiceInstanceId: "tokens",
+  };
+  const grant = {
+    binary: "/usr/local/bin/node",
+    host: "api.openai.com",
+    ports: [{ from: 443, to: 443 }],
+  };
+  const request = {
+    ...grant,
+    requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
+  };
+  const binding = {
+    bindingRef: "model-reconfig",
+    sourceRef: { kind: "credential_source", namespaceId: tenant.id, id: auth.sourceId },
+    consumer: { kind: "model", providerId: "openai" },
+    projection: { environment: "OPENAI_API_KEY" },
+  };
+  const projection = {
+    bindingRef: binding.bindingRef,
+    environment: binding.projection.environment,
+    placeholder: { kind: "proxy", value: "proxy-placeholder" },
+  };
+  const original = stagedDriverSelection(sandboxDriver, proxyDriver, "a".repeat(64));
+  const context = {
+    harnessAuth: auth,
+    async configureCredentialDeployment() {
+      return { credentialProjections: [projection] };
+    },
+  };
+  const revision = {
+    ...nativeSandboxRevision(sandboxDriver.id),
+    agentId: "agent-reconfig",
+    harnessAuth: auth,
+    sandboxPolicy: {
+      driverId: sandboxDriver.id,
+      implementation: sandboxDriver.implementation,
+      version: 1,
+      defaults: {},
+      additions: [grant],
+    },
+    executionAdmission: { version: 8, mode: "standalone" },
+    credentialDeployment: {
+      proxyDriverId: proxyDriver.id,
+      driver: original.credentialDeliveryRegistration.ref,
+      networkAccessPolicy: { allowed: [{ ...grant }] },
+      bindings: [binding],
+      injectionPolicies: [
+        {
+          bindingRef: binding.bindingRef,
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
+    },
+  };
+  return dedicatedFirstDeployFixture({ ...original, context, revision });
+}
+
+test("staged standalone driver reconfiguration refuses launch of older revisions while allowing stop, retire, and cleanup", async () => {
+  const { sandboxDriver, proxyDriver, events, targets } = stagedReconfigurationDrivers();
+  const {
+    driver,
+    gatewayName,
+    key,
+    markReady,
+    objects,
+    clients,
+    prepare,
+    read,
+    revision,
+    context,
+  } = stagedReconfigurationFixture(sandboxDriver, proxyDriver);
+  await prepare();
+  markReady(gatewayName);
+  const prepared = await prepare();
+  assert.equal(prepared.preparedForCredentialActivation, true);
+  const targetName = driver.credentialDeploymentTargetName(revision);
+  assert.equal(read("ConfigMap", targetName).data.sandboxId, targets.provisioned.sandboxId);
+  assert.equal(objects.has(key("Deployment", gatewayName)), true);
+
+  const makeDriver = (selection) => {
+    const next = new KubernetesComputeDriver(
+      routedOptions({
+        runtime: {
+          transportSecretPrefix: "transport",
+          gatewayStorageClassName: "local-path",
+        },
+      }),
+      selection,
+    );
+    next.apiClients = Promise.resolve(clients);
+    return next;
+  };
+
+  // A new configuration of the same Driver can clean up the recorded revision.
+  // Launch and observation still require the original registration.
+  const reconfiguredDriver = makeDriver(
+    stagedDriverSelection(sandboxDriver, proxyDriver, "b".repeat(64)),
+  );
+  const eventsBeforeRefused = events.length;
+  await assert.rejects(
+    reconfiguredDriver.prepareRevision(revision, context),
+    /admitted staged credential composition is unavailable/,
+  );
+  await assert.rejects(
+    reconfiguredDriver.activateRevision(revision, context),
+    /admitted staged credential composition is unavailable/,
+  );
+  await assert.rejects(
+    reconfiguredDriver.observeRevision(revision, new AbortController().signal),
+    /pinned to another staged Driver registration/,
+  );
+  assert.equal(events.length, eventsBeforeRefused);
+
+  await reconfiguredDriver.withdrawHarnessExposure(revision, new AbortController().signal);
+  assert.equal(events.at(-1), "withdraw-exposure");
+
+  await withYieldingComputeStop(() => reconfiguredDriver.stopRevision(revision));
+  assert.deepEqual(targets.removed, targets.provisioned);
+  assert.equal(objects.has(key("Deployment", gatewayName)), false);
+  assert.equal(objects.has(key("ConfigMap", targetName)), false);
+  assert.ok(events.includes("sandbox-cleanup"));
+  assert.ok(events.includes("remove-bound"));
+
+  const eventsBeforeRetire = events.length;
+  await reconfiguredDriver.retireRevision(revision);
+  assert.deepEqual(events.slice(eventsBeforeRetire), ["sandbox-cleanup"]);
+
+  const withIdentity = (identity, configurationId) =>
+    stagedDriverSelection(
+      { ...sandboxDriver, ...identity },
+      { ...proxyDriver, ...identity },
+      configurationId,
+    );
+  const assertCleanupRefused = async (selection, expected) => {
+    const next = makeDriver(selection);
+    await assert.rejects(next.stopRevision(revision), expected);
+    await assert.rejects(next.retireRevision(revision), expected);
+  };
+
+  await assertCleanupRefused(
+    withIdentity({ implementation: "strands-box" }, "c".repeat(64)),
+    /pinned to another staged Driver registration/,
+  );
+  await assertCleanupRefused(
+    withIdentity({ id: "other-sandbox-driver" }, "d".repeat(64)),
+    /pinned to another SandboxDriver/,
+  );
+  await assertCleanupRefused(
+    { sandboxDriver, credentialDeliveryRegistration: undefined },
+    /pinned to another staged Driver registration/,
+  );
+});
+
+function sharedOpenAiFixture(configuration, modelProtocol) {
+  return dedicatedFirstDeployFixture({
+    modelEndpoint: "https://models.example.test/v1",
+    modelProtocol,
+    revision: {
+      harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
+      configuration,
+      plugins: undefined,
+    },
+  });
+}
+
+async function prepareProviders(fixture) {
+  await fixture.prepare();
+  const rendered = [...fixture.objects.values()].filter(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.equal(rendered.length, 1);
+  return JSON.parse(rendered[0].data["openclaw.json"]).models.providers;
+}
+
 test("shared providers render OpenClaw adapters and refuse unsupported Codex protocols", async () => {
   for (const protocol of ["openai-responses", "openai-completions"]) {
     const configuration = createHarnessConfiguration("openclaw", "gpt-5");
     configuration.models.providers.openai.api = protocol;
-    const fixture = dedicatedFirstDeployFixture({
-      modelEndpoint: "https://models.example.test/v1",
-      modelProtocol: protocol,
-      revision: {
-        harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
-        configuration,
-        plugins: undefined,
-      },
-    });
-    await fixture.prepare();
-    const rendered = [...fixture.objects.values()].filter(
-      (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-    );
-    assert.equal(rendered.length, 1);
-    const provider = JSON.parse(rendered[0].data["openclaw.json"]).models.providers.openai;
+    const fixture = sharedOpenAiFixture(configuration, protocol);
+    const { openai: provider } = await prepareProviders(fixture);
     assert.equal(provider.baseUrl, "https://models.example.test/v1");
     assert.equal(provider.api, protocol);
     assert.equal(
@@ -762,15 +2972,35 @@ test("shared providers render OpenClaw adapters and refuse unsupported Codex pro
   );
 });
 
-test("embedded subagent model rows cannot override the shared provider destination", async () => {
+function subagentConfiguration(baseUrl) {
   const configuration = createHarnessConfiguration("openclaw", "gpt-5");
   configuration.agents.defaults.subagents = { model: "openai/gpt-4.1" };
   configuration.agents.defaults.models["openai/gpt-4.1"] = { agentRuntime: { id: "openclaw" } };
   configuration.models.providers.openai.models.push({
     ...configuration.models.providers.openai.models[0],
     id: "gpt-4.1",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl,
   });
+  return configuration;
+}
+
+test("embedded subagent model rows cannot override the shared provider destination", async () => {
+  // The primary inherits the provider URL. Only the subagent spells out the default endpoint.
+  const source = subagentConfiguration("https://API.OpenAI.com:443/v1/");
+  const authored = structuredClone(source.models.providers.openai);
+  const admitted = sharedOpenAiFixture(source, "openai-responses");
+  const { openai } = await prepareProviders(admitted);
+  assert.equal(openai.baseUrl, "https://models.example.test/v1");
+  assert.deepEqual(openai.models, [
+    authored.models[0],
+    { ...authored.models[1], baseUrl: "https://models.example.test/v1" },
+  ]);
+  assert.equal(Object.hasOwn(openai.models[0], "baseUrl"), false);
+  assert.deepEqual(source.models.providers.openai, authored);
+  assert.deepEqual(admitted.revision.configuration.models.providers.openai, authored);
+
+  // Tamper with a separately admitted revision before its first preparation.
+  const configuration = subagentConfiguration("https://api.openai.com/v1");
   const fixture = dedicatedFirstDeployFixture({
     modelEndpoint: "https://models.example.test/v1",
     revision: {
@@ -807,12 +3037,7 @@ test("shared OpenAI provider leaves a roster-selected Anthropic provider unchang
       plugins: undefined,
     },
   });
-  await fixture.prepare();
-  const document = [...fixture.objects.values()].find(
-    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
-  );
-  assert.ok(document);
-  const providers = JSON.parse(document.data["openclaw.json"]).models.providers;
+  const providers = await prepareProviders(fixture);
   assert.equal(providers.anthropic.baseUrl, "https://api.anthropic.com");
   assert.equal(providers.openai.baseUrl, "https://unselected.example.test/v1");
   assert.doesNotMatch(fixture.revision.compute.admission ?? "", /model-provider:/);
@@ -991,253 +3216,13 @@ test(
 );
 
 test("dedicated OpenClaw delivers managed releases and selected MCP tools without a Sandbox provider file", async () => {
-  await verifyManagedRelease(managedGoogleInstall);
-  for (const install of managedMcpInstalls) {
-    await verifyManagedRelease({
-      ...install,
-      toolNames: ["slack_search_public", "slack_send_message"],
-    });
-  }
+  await checkManagedReleaseDelivery(dedicatedFirstDeployFixture);
 });
 
 test(
   "the dedicated Gateway exposes reviewed MCP tools subject to its admitted allowlist",
   enforceDedicatedGatewayToolAllowlist,
 );
-
-async function verifyManagedRelease({
-  id,
-  kind,
-  packageName,
-  releaseSha256,
-  credentials,
-  toolNames,
-}) {
-  const slotId = Object.keys(credentials)[0];
-  const selectionCases = [{ enabled: true }, { enabled: false }];
-  if (toolNames !== undefined) {
-    for (const selectedNames of [toolNames, [], undefined]) {
-      selectionCases.push({
-        enabled: true,
-        driverPolicy: {
-          releaseSha256,
-          credentials: { [slotId]: "cs_test_account" },
-          ...(selectedNames === undefined ? {} : { toolNames: selectedNames }),
-        },
-      });
-    }
-    selectionCases.push({
-      enabled: true,
-      driverPolicy: {
-        releaseSha256,
-        credentials: { [slotId]: "cs_test_account" },
-        toolNames,
-      },
-      tools: { [toolNames[1]]: { approval: "all_actions" } },
-    });
-  }
-  for (const selection of selectionCases) {
-    const { enabled, driverPolicy } = selection;
-    const selections = {
-      ...(kind === "mcp" && { [managedGoogleInstall.id]: { enabled: true } }),
-      [id]: selection,
-    };
-    let worker;
-    const sandboxDriver = {
-      ...nativeSandboxIdentity(),
-      async workspaceNodePeerLabels() {
-        return undefined;
-      },
-      async provisionHarness({ requirements, namespace, revision }) {
-        worker = requirements;
-        return nativeHarnessResource({ namespace, revision });
-      },
-    };
-    const fixture = dedicatedFirstDeployFixture({
-      sandboxDriver,
-      credentialGatewayDriver: {
-        id: "openshell-credentials",
-        implementation: "openshell",
-        capability: "credential_gateway",
-      },
-      revision: {
-        harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
-        sandboxDriverId: sandboxDriver.id,
-        configuration: createHarnessConfiguration("openclaw", "gpt-5"),
-        plugins: {
-          driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
-          plugins: selections,
-        },
-      },
-    });
-    await fixture.prepare();
-    fixture.markReady(fixture.gatewayName);
-    await fixture.prepare();
-    assert.deepEqual(worker.files, []);
-    const gateway = fixture.read("Deployment", fixture.gatewayName).spec.template.spec;
-    const gatewayEnv = gateway.containers[0].env;
-    const variable = (environment, name) => environment.find((item) => item.name === name)?.value;
-    const google = {
-      kind: managedGoogleInstall.kind,
-      id: managedGoogleInstall.id,
-      packageName: managedGoogleInstall.packageName,
-      slotId: Object.keys(managedGoogleInstall.credentials)[0],
-      releaseSha256: managedGoogleInstall.releaseSha256,
-    };
-    const expected = [
-      ...(kind === "mcp" ? [google] : []),
-      {
-        id,
-        kind,
-        packageName,
-        slotId,
-        ...(enabled && { releaseSha256 }),
-        ...(driverPolicy?.toolNames?.length && { toolNames: driverPolicy.toolNames }),
-        ...(selection.tools && { approvalToolNames: [toolNames[1]] }),
-      },
-    ];
-    const workerSettings = variable(worker.environment, "OPENCLAW_MANAGED_PLUGIN_JSON");
-    assert.deepEqual(
-      JSON.parse(workerSettings ?? "[]"),
-      expected.filter((pkg) => pkg.releaseSha256).map(({ id, approvalToolNames, ...pkg }) => pkg),
-    );
-    assert.deepEqual(JSON.parse(variable(gatewayEnv, "OPENCLAW_MANAGED_PLUGIN_JSON")), expected);
-    if (selection.tools) {
-      // Execute the actual Gateway launcher with the revision inputs Compute just rendered.
-      // The VM supplies image files; a real-runtime test qualifies native registration.
-      const imageFiles = [];
-      for (const pkg of expected) {
-        const root = "/usr/local/lib/oce/plugin-catalog/" + pkg.packageName;
-        const release = await readFile(
-          new URL(
-            `../../apps/controller/plugins/${pkg.packageName}/ai.openclaw.oce/release.json`,
-            import.meta.url,
-          ),
-          "utf8",
-        );
-        imageFiles.push([root + "/ai.openclaw.oce/release.json", release]);
-        const reviewed = JSON.parse(release);
-        if (reviewed.skill) {
-          imageFiles.push([
-            root + "/skills/" + reviewed.skill + "/SKILL.md",
-            await readFile(
-              new URL(
-                `../../apps/controller/plugins/${pkg.packageName}/skills/${reviewed.skill}/SKILL.md`,
-                import.meta.url,
-              ),
-              "utf8",
-            ),
-          ]);
-        }
-      }
-      const policyRoot = "/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy";
-      for (const name of ["openclaw.plugin.json", "package.json", "index.mjs"]) {
-        imageFiles.push([
-          policyRoot + "/" + name,
-          await readFile(
-            new URL(`../../deploy/runtime/managed-mcp-policy/${name}`, import.meta.url),
-            "utf8",
-          ),
-        ]);
-      }
-      const env = {
-        OPENCLAW_MANAGED_PLUGIN_JSON: JSON.stringify(expected),
-        OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({
-          manifest: pluginRuntimeSpecForRevision(fixture.revision),
-        }),
-      };
-      const launched = await runOpenClawRuntimeHelper(undefined, [], {
-        workspaceNodeId: "native-worker",
-        baseConfig: {
-          gateway: { port: 8080 },
-          plugins: { allow: [] },
-          approvals: { plugin: { slack: { plugins: { dormant: { approvers: [] } } } } },
-        },
-        files: imageFiles,
-        env,
-      });
-      const configured = JSON.parse(launched.files.get("/home/node/.openclaw/openclaw.json"));
-      assert.equal(configured.plugins.entries["oce-managed-mcp-policy"].enabled, true);
-      assert.deepEqual(configured.plugins.entries["oce-managed-mcp-policy"].config, {
-        servers: { oce_mcp_slack: { [toolNames[0]]: "allow", [toolNames[1]]: "ask" } },
-        nodeId: "native-worker",
-      });
-      assert.ok(configured.plugins.load.paths.includes(policyRoot));
-      assert.ok(configured.plugins.allow.includes("oce-managed-mcp-policy"));
-      assert.ok(configured.plugins.allow.includes("file-transfer"));
-      assert.ok(configured.gateway.nodes.commands.allow.includes("mcp.tools.call.v1"));
-      // First deployment starts before the node is paired. Pairing hot-applies only
-      // the policy's exact node identity alongside the existing file-transfer binding.
-      const intervals = [];
-      const staged = await runOpenClawRuntimeHelper(undefined, [], {
-        workspaceNodeBindingPath: true,
-        files: imageFiles,
-        env,
-        intervals,
-        setTimeout: () => ({ unref() {} }),
-        gatewayCall: (method) =>
-          method === "plugins.list"
-            ? { generation: 1, plugins: [{ id: "file-transfer", runtime: { state: "disabled" } }] }
-            : undefined,
-      });
-      assert.equal(
-        JSON.parse(staged.files.get("/home/node/.openclaw/openclaw.json")).plugins.entries[
-          "oce-managed-mcp-policy"
-        ].config.nodeId,
-        undefined,
-      );
-      staged.files.set(WORKSPACE_NODE_BINDING_PATH, workspaceNodeBinding("paired-node"));
-      await intervals.find(({ ms }) => ms === 1000).callback();
-      assert.equal(
-        JSON.parse(staged.files.get("/home/node/.openclaw/openclaw.json")).plugins.entries[
-          "oce-managed-mcp-policy"
-        ].config.nodeId,
-        "paired-node",
-      );
-      const missingPolicy = imageFiles.filter(([path]) => path !== policyRoot + "/index.mjs");
-      const rejectedCalls = [];
-      await assert.rejects(
-        runOpenClawRuntimeHelper(undefined, [], {
-          workspaceNodeId: "native-worker",
-          files: missingPolicy,
-          env,
-          calls: rejectedCalls,
-        }),
-        /managed MCP approval policy is missing/,
-      );
-      assert.equal(
-        rejectedCalls.some(({ args }) => args?.[1] === "gateway"),
-        false,
-      );
-      await assert.rejects(
-        runOpenClawRuntimeHelper(undefined, [], {
-          workspaceNodeId: "native-worker",
-          baseConfig: {
-            gateway: { port: 8080 },
-            channels: { slack: { enabled: true } },
-            approvals: { plugin: { slack: { plugins: { another: { approvers: [] } } } } },
-          },
-          files: imageFiles,
-          env,
-        }),
-        /native Slack per-plugin approver overrides/,
-      );
-    }
-    // An Agent editor cannot replace deployment inputs with Secret bindings.
-    for (const { name } of gatewayEnv.filter(({ name }) => name.startsWith("OPENCLAW_MANAGED_"))) {
-      assert.throws(
-        () =>
-          normalizeSecretBindings({
-            [name]: { source: { kind: "secret", namespaceId: "ns", id: "secret" } },
-          }),
-        { destinationRule: "reserved_prefix" },
-      );
-    }
-    const volume = gateway.volumes.find(({ name }) => name === "openclaw-plugin-runtime");
-    const manifest = fixture.read("ConfigMap", volume.configMap.name).data["runtime.json"];
-    assert.deepEqual(JSON.parse(manifest).selections, selections);
-  }
-}
 
 test("provider-owned Harness preparation waits to renew expired setup until its Gateway is ready", async (t) => {
   const provisions = [];
@@ -1342,9 +3327,8 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   const withdrawals = [];
   let withdrawalFailure;
   const nativeConfiguration = createHarnessConfiguration("openclaw", "team/model");
-  nativeConfiguration.models.providers.openai.baseUrl = "https://models.example.test/inference/v1";
-  nativeConfiguration.models.providers.openai.models[0].baseUrl =
-    "https://models.example.test:443/inference/v1/";
+  nativeConfiguration.models.providers.openai.baseUrl = "https://api.openai.com/v1";
+  nativeConfiguration.models.providers.openai.models[0].baseUrl = "https://api.openai.com:443/v1/";
   nativeConfiguration.models.providers.openai.api = "openai-responses";
   const [selectedEntry] = nativeConfiguration.models.providers.openai.models;
   // The primary row names its own API; the worker and the startup probe use it, not the
@@ -1371,7 +3355,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
     ...selectedEntry,
     id: "team/fallback",
     name: "team/fallback",
-    baseUrl: "https://models.example.test/inference/v1",
+    baseUrl: "https://api.openai.com/v1",
   };
   delete fallbackEntry.api;
   nativeConfiguration.models.providers.openai.models.unshift(fallbackEntry);
@@ -1379,60 +3363,12 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
     id: "unselected",
     baseUrl: "https://other.example.test/v1",
   });
-  const sourceType = {
-    type: "openai",
-    config: [],
-    secrets: [{ name: "api_key", required: true }],
-    rotation: "none",
-    harnessAuth: { modelProvider: "openai", loginMode: "api_key" },
-  };
-  const snapshot = {
-    method: "credential_source",
-    sourceId: "cs_native_custom",
-    credentialGatewayId: "native-credentials",
-    sourceType: "openai",
-    loginMode: "api_key",
-  };
-  const source = {
-    id: snapshot.sourceId,
-    name: "Native model",
-    createdAt: tenant.createdAt,
-    namespaceId: tenant.id,
-    ownerCapability: "credential_gateway",
-    driverId: snapshot.credentialGatewayId,
-    type: "openai",
-    config: { authorized_base_url: "https://models.example.test/inference/v1" },
-    secrets: {},
-    state: "ready",
-  };
   const fixture = dedicatedFirstDeployFixture({
-    modelEndpoint: "https://models.example.test/inference/v1",
     sandboxDriver,
-    credentialGatewayDriver: {
-      id: snapshot.credentialGatewayId,
-      capability: "credential_gateway",
-      async listSourceTypes() {
-        return [sourceType];
-      },
-      async attachForRevision() {
-        return [{ sourceId: source.id, ref: "native-provider" }];
-      },
-      async attachmentStatus() {
-        return [{ sourceId: source.id, state: "ready" }];
-      },
-    },
-    context: { harnessAuth: { ...snapshot, source }, credentialSources: [source] },
     revision: {
       harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
       sandboxDriverId: sandboxDriver.id,
-      harnessAuth: snapshot,
-      credentialSources: [
-        {
-          sourceId: source.id,
-          credentialGatewayId: snapshot.credentialGatewayId,
-          sourceType: source.type,
-        },
-      ],
+      harnessAuth: apiKeyAuth,
       configuration: admitLoggingConfiguration(nativeConfiguration, "info"),
       plugins: undefined,
     },
@@ -1440,7 +3376,6 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   const {
     driver,
     revision,
-    context,
     state,
     namespace,
     gatewayName,
@@ -1495,10 +3430,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
       ({ name }) => name === "OPENCLAW_NATIVE_INFERENCE_CONFIG",
     ).value,
   );
-  assert.equal(
-    nativeConfig.models.providers.openai.baseUrl,
-    "https://models.example.test/inference/v1",
-  );
+  assert.equal(nativeConfig.models.providers.openai.baseUrl, "https://api.openai.com/v1");
   assert.deepEqual(nativeConfig.models.providers.openai.apiKey, {
     source: "env",
     provider: "model",
@@ -1508,8 +3440,8 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   assert.deepEqual(
     nativeConfig.models.providers.openai.models.map(({ id, api, baseUrl }) => [id, api, baseUrl]),
     [
-      ["team/model", "openai-responses", "https://models.example.test/inference/v1"],
-      ["team/fallback", "openai-responses", "https://models.example.test/inference/v1"],
+      ["team/model", "openai-responses", "https://api.openai.com/v1"],
+      ["team/fallback", "openai-responses", "https://api.openai.com/v1"],
     ],
   );
   // The startup probe gets only the primary model's entry (OpenClaw merges entries whose ids
@@ -1525,7 +3457,7 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   );
   const { baseUrl: workerEndpoint, ...workerPrimary } =
     nativeConfig.models.providers.openai.models[0];
-  assert.equal(workerEndpoint, "https://models.example.test/inference/v1");
+  assert.equal(workerEndpoint, "https://api.openai.com/v1");
   assert.deepEqual(
     [workerPrimary.contextWindow, workerPrimary.maxTokens],
     [128000, 8192],
@@ -1602,10 +3534,13 @@ test("native OpenClaw preparation and activation use only outbound Sandbox enrol
   assert.equal(withdrawals.length, 1);
   assert.deepEqual(read("NetworkPolicy", stale.metadata.name), stale);
   assert.deepEqual(deleted, []);
-  await assert.rejects(driver.activateRevision(revision, context), /gateway is not ready/);
+  await assert.rejects(
+    driver.activateRevision(revision, authContext(revision, namespace)),
+    /gateway is not ready/,
+  );
   markReady(gatewayName);
   assert.equal((await prepare()).ready, true);
-  await driver.activateRevision(revision, context);
+  await driver.activateRevision(revision, authContext(revision, namespace));
 
   assert.deepEqual(deleted, [stale.metadata.name]);
   assert.equal(objects.has(key("NetworkPolicy", `allow-gateway-agent-${suffix}`)), false);
@@ -1836,28 +3771,13 @@ test("Kubernetes Sandbox provisioning fails a revision at once when the provider
   let failure = new SandboxWorkspaceSetupRefusedError(
     "OpenShell workspace initialization refused.",
   );
-  const sandboxDriver = {
-    ...nativeSandboxIdentity(),
-    async workspaceNodePeerLabels() {
-      return undefined;
-    },
-    async provisionHarness(context) {
-      provisions.push(context);
-      throw failure;
-    },
-    async harnessEndpoint() {
-      assert.fail("native OpenClaw has no inbound Harness endpoint");
-    },
-    async harnessStatus() {
-      assert.fail("a refused setup is reported without a status read");
-    },
-    async withdrawHarnessExposure() {},
-  };
+  const sandboxDriver = refusingNativeSandbox(provisions, () => failure);
   const { gatewayName, markReady, prepare } = dedicatedFirstDeployFixture({
     sandboxDriver,
     revision: nativeSandboxRevision(sandboxDriver.id, "info"),
   });
   assert.equal((await prepare()).ready, false);
+  assert.equal(provisions.length, 0);
   markReady(gatewayName);
   const before = Date.now();
   const refused = await prepare();
@@ -1882,6 +3802,35 @@ test("Kubernetes Sandbox provisioning fails a revision at once when the provider
   );
   await assert.rejects(prepare(), (error) => error === failure);
   assert.equal(provisions.length, 3);
+});
+
+// A full Namespace Pod quota refused the Sandbox Driver's temporary workspace preparation Pod.
+// The revision waits with the reason Compute gives its own refused Pods, which the worker
+// renders as fixed text, instead of failing after configuration retries. Each later pass calls
+// the Driver again, so a freed Pod resumes the deployment.
+test("Kubernetes Sandbox provisioning keeps a revision pending when preparation Pods hit a full quota", async () => {
+  const provisions = [];
+  const sandboxDriver = refusingNativeSandbox(
+    provisions,
+    () => new SandboxPodQuotaExceededError("The Namespace Pod quota is full."),
+  );
+  const { gatewayName, markReady, prepare } = dedicatedFirstDeployFixture({
+    sandboxDriver,
+    revision: nativeSandboxRevision(sandboxDriver.id, "info"),
+  });
+  assert.equal((await prepare()).ready, false);
+  assert.equal(provisions.length, 0);
+  markReady(gatewayName);
+  const pending = await prepare();
+  assert.equal(provisions.length, 1);
+  assert.equal(pending.ready, false);
+  assert.equal(pending.pendingReason, "NAMESPACE_POD_QUOTA_EXCEEDED");
+  assert.equal(pending.runtimeFailure, undefined);
+  const retried = await prepare();
+  assert.equal(retried.ready, false);
+  assert.equal(retried.pendingReason, "NAMESPACE_POD_QUOTA_EXCEEDED");
+  assert.equal(retried.runtimeFailure, undefined);
+  assert.equal(provisions.length, 2);
 });
 
 // Finding 1671: the node Secret is the Agent's, so a redeploy found a recorded device from its
@@ -2139,6 +4088,7 @@ test("Kubernetes native Sandbox redeploy reads the held failure before its own n
         revisions: {
           findRevision: () => structuredClone(pendingRevision),
           listRevisionMetadata: () => [pendingRevision],
+          pageRevisionSummaries: async () => ({ revisions: [pendingRevision] }),
         },
         secrets: {
           findSecret: () => ({
@@ -2345,156 +4295,9 @@ test("activation waits for the Gateway to report the node preparation handed it"
 test("an unacknowledged workspace node binding costs at most one bounded wait across activations", () =>
   checkBoundedAcknowledgementAcrossActivations(dedicatedFirstDeployFixture));
 
-// The worker issues a version's first prepared Git token once the version is active, and
-// OpenShell resets every Sandbox connection when it installs it, the workspace node's
-// included (finding 2141). Activation names that wait, then the node's reconnection, so the
-// deployment does not report success a moment before the node drops.
-test("activation waits for the first repository Git credential install and the node's reconnection", async () => {
-  const clock = { now: 1_000_000 };
-  const provisions = [];
-  const sandboxDriver = {
-    ...nativeSandboxIdentity(),
-    async workspaceNodePeerLabels({ revision: target }) {
-      return provisions.some(({ revision: { id } }) => id === target.id)
-        ? supervisorPeerLabels(target.id)
-        : undefined;
-    },
-    repositoryAccess: openShellRepositoryAccess(
-      {
-        route: (id) => openShellGit.route(id),
-        materialInstalledAt: (id) => openShellGit.materialInstalledAt(id),
-      },
-      () => undefined,
-    ),
-    async provisionHarness(context) {
-      provisions.push(context);
-      return nativeHarnessResource(context);
-    },
-  };
-  const git = { route: { state: "pending", reason: "awaiting_material" }, installedAt: undefined };
-  const reads = { route: 0, installedAt: 0 };
-  const openShellGit = {
-    route(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.route++;
-      return git.route;
-    },
-    materialInstalledAt(revisionId) {
-      assert.equal(revisionId, revision.id);
-      reads.installedAt++;
-      const value = git.installedAt;
-      if (git.moveOnRead) {
-        // A renewal lands while this pass reads the node.
-        git.moveOnRead = false;
-        git.installedAt = clock.now;
-      } else if (git.closeOnRead) {
-        // The route closes while this pass reads the node (a failed read, lost material).
-        git.closeOnRead = false;
-        git.installedAt = undefined;
-      }
-      return value;
-    },
-  };
-  const { state, driver, revision, namespace, gatewayName, prepare, markReady } =
-    dedicatedFirstDeployFixture({
-      clock,
-      sandboxDriver,
-      openShellGit,
-      revision: {
-        sandboxDriverId: sandboxDriver.id,
-        repositoryCredentials: {
-          driver: { id: "repository", implementation: "github" },
-          bindings: [
-            {
-              repositoryRef: "project",
-              profile: "git-write",
-              backendId: "github-primary",
-              grant: { providerInstanceId: "github", repositoryId: "42", grantId: "write-project" },
-            },
-          ],
-          deadlineWallMs: Date.now() + 600_000,
-        },
-      },
-    });
-  assert.equal((await prepare()).ready, false);
-  markReady(gatewayName);
-  assert.equal((await prepare()).ready, false);
-  assert.equal(provisions.length, 1);
-  state.providerPod = readyNativeHarnessPod(namespace, provisions[0].requirements.labels);
-  assert.equal((await prepare()).pendingReason, "WORKSPACE_NODE_PENDING");
-  state.connected = true;
-  // A verified route still waiting for its first material is ready to activate (finding 2139).
-  const observation = await prepare();
-  assert.equal(observation.ready, true, inspect(observation));
-  assert.ok(reads.route > 0, "readiness consulted the route");
-  driver.now = () => clock.now;
-  const pending = (code, message) =>
-    assert.rejects(driver.activateRevision(revision, authContext(revision)), (error) => {
-      assert.ok(error instanceof ActivationPendingError);
-      assert.equal(error.code, code);
-      assert.match(error.message, message);
-      return true;
-    });
-  // Active, but the worker has not installed the token yet. The install is checked before
-  // the node is read: a node that is down meanwhile does not change the named wait.
-  state.connected = false;
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  assert.equal(reads.installedAt, 1);
-  state.connected = true;
-  // The route verified the install this instant: the Gateway may still show the connection
-  // the Sandbox is closing, so the node is not read inside the settle margin.
-  git.route = { state: "installed" };
-  git.installedAt = clock.now;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  clock.now += 1_999;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  assert.equal(reads.installedAt, 3);
-  // The margin passed and the node is still reconnecting: the node read holds the pass.
-  clock.now += 1;
-  state.connected = false;
-  await pending("WORKSPACE_NODE_PENDING", /is not ready/);
-  assert.equal(reads.installedAt, 4, "the install is read once before the node");
-  // The node is back, but a new install lands while it is read: that read may predate the
-  // new reset, so the pass waits again.
-  state.connected = true;
-  git.moveOnRead = true;
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /installed .* while its node was read/);
-  assert.equal(reads.installedAt, 6, "the install is read again after the node");
-  await pending("WORKSPACE_NODE_RECONNECT_PENDING", /is not read until .* has settled/);
-  // The route closes while the node is read (a failed read, lost material): the install is
-  // no longer verified, which is that wait, not a reconnection.
-  clock.now += 2_000;
-  git.closeOnRead = true;
-  await pending("REPOSITORY_GIT_MATERIAL_PENDING", /was not verified after its node was read/);
-  assert.equal(reads.installedAt, 9);
-  await pending(
-    "REPOSITORY_GIT_MATERIAL_PENDING",
-    /has not installed its repository Git credential/,
-  );
-  // Verified again, settled and reconnected after the newest install: the version activates.
-  git.installedAt = clock.now - 2_000;
-  await driver.activateRevision(revision, authContext(revision));
-  assert.equal(reads.installedAt, 12);
-  // A later pass (maintenance) with the same install does not wait again.
-  clock.now += 3_600_000;
-  await driver.activateRevision(revision, authContext(revision));
-});
-
-// The wait is for repository-bound versions only: the route is never consulted otherwise.
-test("activation of a version without repository credentials never consults the Git route", async () => {
-  const openShellGit = {
-    route() {
-      assert.fail("the route is consulted only for repository-bound versions");
-    },
-    materialInstalledAt() {
-      assert.fail("the install time is read only for repository-bound versions");
-    },
-  };
+test("Kubernetes Compute confirms repository-free Worker restart disposition only for owned revisions", async () => {
   const { state, driver, revision, objects, prepare, markWorkloadsReady } =
-    dedicatedFirstDeployFixture({ openShellGit });
+    dedicatedFirstDeployFixture();
   assert.equal(revision.repositoryCredentials, undefined);
   assert.equal((await prepare()).ready, false);
   markWorkloadsReady();
@@ -2695,765 +4498,40 @@ test("the two-cluster profile still refuses a tenant-labelled control namespace"
   });
 });
 
-test("Kubernetes namespace deletion waits for Sandbox namespace cleanup", async () => {
-  const calls = [];
-  let cleanupAttempts = 0;
-  let present = true;
-  const namespaceName = previousTenantNamespaceName;
-  const namespaceResource = {
-    apiVersion: "v1",
-    kind: "Namespace",
-    metadata: {
-      name: namespaceName,
-      uid: "namespace-cleanup-uid",
-      labels: {
-        "app.kubernetes.io/managed-by": "openclaw-enterprise",
-        "openclaw.dev/namespace": tenant.id,
-      },
-      annotations: { "openclaw.dev/namespace-id": tenant.id },
-    },
-    status: { phase: "Active" },
-  };
-  const sandboxDriver = {
-    id: "sandbox-namespace-cleanup",
-    implementation: "test/namespace-cleanup",
-    capability: "sandbox",
-    supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-    facets: ["networking"],
-    async cleanup(context) {
-      assert.equal(context.revision, undefined);
-      calls.push("sandbox-cleanup");
-      assert.equal(context.namespace.id, tenant.id);
-      assert.equal(context.namespace.name, namespaceName);
-      cleanupAttempts += 1;
-      if (cleanupAttempts === 1) {
-        throw new Error("workspace remains nonempty");
-      }
-    },
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
-  const notFound = () => Object.assign(new Error("Not found"), { code: 404 });
-  driver.apiClients = Promise.resolve({
-    core: {
-      async listNamespace() {
-        return { items: present ? [structuredClone(namespaceResource)] : [] };
-      },
-      async readNamespace({ name }) {
-        if (!present || name !== namespaceName) {
-          throw notFound();
-        }
-        return structuredClone(namespaceResource);
-      },
-      async deleteNamespace(request) {
-        calls.push("kubernetes-delete");
-        assert.equal(cleanupAttempts, 2);
-        assert.deepEqual(request, {
-          name: namespaceName,
-          body: { preconditions: { uid: namespaceResource.metadata.uid } },
-        });
-        present = false;
-      },
-    },
-    objects: {},
-  });
+test(
+  "Kubernetes namespace deletion waits for Sandbox namespace cleanup",
+  checkSandboxCleanupBeforeNamespaceDeletion,
+);
 
-  const { sandboxNamespaceLifecycleBinding } =
-    await import("../../apps/controller/src/composition/namespace-lifecycle.ts");
-  const { reconcileNamespaceLifecycle } =
-    await import("../../packages/occ/src/namespace-lifecycle.ts");
-  const binding = sandboxNamespaceLifecycleBinding(driver, sandboxDriver);
-  const remove = () =>
-    reconcileNamespaceLifecycle(
-      driver,
-      [{ id: sandboxDriver.id, hooks: binding.hooks }],
-      { ...tenant, status: "deleting" },
-      "deleted",
-      new AbortController().signal,
-      () => {},
-    );
+test(
+  "a Namespace deletion refused with HTTP 403 reports the tenant access hint",
+  checkNamespaceDeletionPermissionHint,
+);
 
-  // A provider cleanup failure must leave the Kubernetes Namespace intact for a safe retry.
-  assert.deepEqual(await remove(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: false,
-    failure: "retryable",
-  });
-  assert.equal(present, true);
-  assert.deepEqual(calls, ["sandbox-cleanup"]);
+test(
+  "a never-ready OCC-owned Namespace deletes without tenant grants or participant cleanup",
+  checkNeverReadyNamespaceDeletion,
+);
 
-  assert.deepEqual(await remove(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: true,
-  });
-  assert.deepEqual(calls, ["sandbox-cleanup", "sandbox-cleanup", "kubernetes-delete"]);
-});
+test(
+  "a 403 listing repository material workloads reports the tenant access hint",
+  checkRepositoryWorkloadPermissionHint,
+);
 
-test("a Namespace deletion refused with HTTP 403 reports the tenant access hint", async () => {
-  const { ApiException } = createRequire(
-    new URL("../../apps/controller/package.json", import.meta.url),
-  )("@kubernetes/client-node");
-  const deleteWith = (cleanupError) => {
-    const fixture = adoptedNamespaceTeardownFixture();
-    fixture.state.fail["delete ResourceQuota"] = cleanupError;
-    return captureNamespaceHint(() => fixture.teardown());
-  };
+test(
+  "a 403 reconciling broker ingress policy reports no tenant access hint",
+  checkBrokerIngressDenialHasNoTenantHint,
+);
 
-  // RBAC is checked before existence, so a Namespace that never received its tenant
-  // RoleBindings cannot clean up and needs a hint naming the missing grant.
-  assert.deepEqual(
-    await deleteWith(new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {})),
-    {
-      observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-      hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
-    },
-  );
-  // Any other failure keeps the plain observation, so the hint never hides a different cause.
-  assert.deepEqual(await deleteWith(Object.assign(new Error("unavailable"), { statusCode: 503 })), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "retryable" },
-  });
+test(
+  "explicit existing namespace adoption claims tenant identity only after security checks",
+  checkExistingNamespaceAdoption,
+);
 
-  // The Sandbox cleans its tenant resources before Compute deletes anything, so its denial needs the hint too.
-  const { sandboxNamespaceLifecycleBinding } =
-    await import("../../apps/controller/src/composition/namespace-lifecycle.ts");
-  const { reconcileNamespaceLifecycle } =
-    await import("../../packages/occ/src/namespace-lifecycle.ts");
-  const sandboxDeleteWith = (cleanupError) => {
-    const { driver, deleting, state } = adoptedNamespaceTeardownFixture();
-    const sandboxDriver = {
-      id: "sandbox-denied-cleanup",
-      implementation: "test/denied-cleanup",
-      capability: "sandbox",
-      supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-      facets: ["networking"],
-      async cleanup() {
-        throw cleanupError;
-      },
-    };
-    const { hooks } = sandboxNamespaceLifecycleBinding(driver, sandboxDriver);
-    return captureNamespaceHint(async () => {
-      const result = await reconcileNamespaceLifecycle(
-        driver,
-        [{ id: sandboxDriver.id, hooks }],
-        deleting,
-        "deleted",
-        new AbortController().signal,
-        () => {},
-      );
-      assert.ok(!state.calls.some((call) => call.startsWith("delete ")), "Compute never ran");
-      return result;
-    });
-  };
-  assert.deepEqual(
-    await sandboxDeleteWith(new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {})),
-    {
-      observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-      hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
-    },
-  );
-  assert.deepEqual(
-    await sandboxDeleteWith(Object.assign(new Error("unavailable"), { statusCode: 503 })),
-    { observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "retryable" } },
-  );
-
-  // Tenant RoleBindings cannot authorize the control-plane Gateway namespace, so its denial stays unhinted.
-  const twoCluster = new KubernetesComputeDriver(twoClusterOptions());
-  const gatewayNamespace = twoCluster.gatewayNamespaceManifest({ namespaceId: tenant.id });
-  gatewayNamespace.metadata.uid = "gateway-denied-uid";
-  gatewayNamespace.status = { phase: "Active" };
-  twoCluster.executionApiClients = Promise.resolve({
-    core: {
-      async listNamespace() {
-        return { items: [] };
-      },
-      async readNamespace() {
-        throw Object.assign(new Error("Not found"), { code: 404 });
-      },
-    },
-    objects: {},
-  });
-  twoCluster.apiClients = Promise.resolve({
-    core: {
-      async readNamespace() {
-        return structuredClone(gatewayNamespace);
-      },
-      async deleteNamespace() {
-        throw new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {});
-      },
-    },
-    objects: {},
-  });
-  assert.deepEqual(
-    await captureNamespaceHint(() => twoCluster.deleteNamespace({ ...tenant, status: "deleting" })),
-    { observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" } },
-  );
-});
-
-test("a 403 listing repository material workloads reports the tenant access hint", async () => {
-  const { ApiException } = createRequire(
-    new URL("../../apps/controller/package.json", import.meta.url),
-  )("@kubernetes/client-node");
-  const fixture = adoptedNamespaceTeardownFixture(
-    options({
-      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-      network: {
-        ...options().network,
-        repositoryCredentials: {
-          namespace: "repository-service",
-          podLabels: { app: "repository" },
-          port: 8443,
-        },
-      },
-    }),
-  );
-  // Teardown lists tenant Pods before it removes repository material, so that LIST needs the hint too.
-  const clients = await fixture.driver.apiClients;
-  clients.core.listNamespacedPod = async () => {
-    throw new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {});
-  };
-  assert.deepEqual(await captureNamespaceHint(() => fixture.teardown()), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-    hintCode: "KUBERNETES_TENANT_ACCESS_DENIED",
-  });
-});
-
-test("a 403 reconciling broker ingress policy reports no tenant access hint", async () => {
-  const { ApiException } = createRequire(
-    new URL("../../apps/controller/package.json", import.meta.url),
-  )("@kubernetes/client-node");
-  const fixture = adoptedNamespaceTeardownFixture();
-  fixture.driver.reconcileRepositoryIngress = async () => {
-    throw new ApiException(403, "Forbidden", JSON.stringify({ code: 403 }), {});
-  };
-  assert.deepEqual(await captureNamespaceHint(() => fixture.teardown()), {
-    observation: { namespaceId: tenant.id, namespaceDeleted: false, failure: "permanent" },
-  });
-});
-
-test("explicit existing namespace adoption claims tenant identity only after security checks", async () => {
-  const selection = { ...tenant, status: "provisioning", existingNamespace: "customer-support" };
-  const prepared = () => ({
-    apiVersion: "v1",
-    kind: "Namespace",
-    metadata: {
-      name: selection.existingNamespace,
-      resourceVersion: "7",
-      labels: {
-        "app.kubernetes.io/managed-by": "helm",
-        "pod-security.kubernetes.io/enforce": "restricted",
-        "pod-security.kubernetes.io/audit": "restricted",
-        "pod-security.kubernetes.io/warn": "restricted",
-      },
-      annotations: { "openclaw.dev/namespace-lifecycle": "external", "example.dev/keep": "yes" },
-    },
-    status: { phase: "Active" },
-  });
-  const httpError = (statusCode) => Object.assign(new Error(`HTTP ${statusCode}`), { statusCode });
-
-  const run = async ({
-    mutate,
-    policies,
-    conflict,
-    forbiddenPolicies,
-    claims,
-    deleting,
-    unselected,
-    computeOptions = options(),
-  } = {}) => {
-    let observed = prepared();
-    mutate?.(observed);
-    const patches = [];
-    const driver = createKubernetesComputeDriver(computeOptions);
-    // The fixture supplies transport responses only; adoption, validation, and mutation order
-    // are exercised through the production driver's real ensureNamespace implementation.
-    driver.apiClients = Promise.resolve({
-      core: {
-        async listNamespace({ labelSelector }) {
-          assert.equal(labelSelector, `openclaw.dev/namespace=${tenant.id}`);
-          return { items: claims ?? [] };
-        },
-        async readNamespace({ name }) {
-          if (name === kubernetesNamespaceName(tenant.id)) {
-            throw httpError(404);
-          }
-          assert.equal(name, selection.existingNamespace);
-          if (observed === undefined) {
-            throw httpError(404);
-          }
-          return structuredClone(observed);
-        },
-        async patchNamespace(request) {
-          patches.push(structuredClone(request));
-          if (conflict !== undefined) {
-            conflict(observed);
-            throw httpError(409);
-          }
-          const metadata = request.body.metadata;
-          observed.metadata = {
-            ...observed.metadata,
-            labels: { ...observed.metadata.labels, ...metadata.labels },
-            annotations: { ...observed.metadata.annotations, ...metadata.annotations },
-          };
-        },
-        async readNamespacedResourceQuota() {
-          // Stop at the first namespaced infrastructure request after successful adoption.
-          throw httpError(403);
-        },
-      },
-      networking: {
-        async listNamespacedNetworkPolicy({ namespace }) {
-          assert.equal(namespace, selection.existingNamespace);
-          if (forbiddenPolicies) {
-            throw httpError(403);
-          }
-          return { items: policies ?? [] };
-        },
-      },
-    });
-    driver.executionApiClients = driver.apiClients;
-    if (mutate === null) {
-      observed = undefined;
-    }
-    const result = deleting
-      ? await driver.deleteNamespace({ ...selection, status: "deleting" })
-      : await driver.ensureNamespace(
-          unselected ? { ...tenant, status: "provisioning" } : selection,
-        );
-    return { result, observed, patches };
-  };
-
-  const dual = await run({
-    computeOptions: routedOptions({
-      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-      executionCluster: {
-        authentication: { mode: "kubeconfig", kubeconfigPath, context: contextName },
-        harnessRouting: {
-          ...gatewayRouting,
-          gatewayName: "harnesses",
-          hostname: "harness.example.test",
-        },
-        network: {
-          dns: options().network.dns,
-          harnessEndpointCidrs: ["192.0.2.2/32"],
-          gatewayEndpointCidrs: ["192.0.2.1/32"],
-          pluginStatusProxySourceCidrs: ["192.0.2.2/32"],
-        },
-      },
-    }),
-  });
-  assert.equal(
-    dual.observed.metadata.labels["openclaw-enterprise.io/gateway"],
-    digest(`${gatewayRouting.gatewayNamespace}/harnesses`),
-  );
-  const adopted = await run();
-  assert.deepEqual(adopted.result, { namespaceId: tenant.id, namespaceReady: false });
-  assert.deepEqual(adopted.patches, [
-    {
-      name: selection.existingNamespace,
-      body: {
-        apiVersion: "v1",
-        kind: "Namespace",
-        metadata: {
-          name: selection.existingNamespace,
-          resourceVersion: "7",
-          labels: {
-            "openclaw.dev/namespace": tenant.id,
-            "openclaw.dev/gateway-namespace": tenant.id,
-          },
-          annotations: { "openclaw.dev/namespace-id": tenant.id },
-        },
-      },
-      fieldManager: "openclaw-enterprise-compute",
-      force: false,
-    },
-  ]);
-  assert.equal(adopted.observed.metadata.labels["app.kubernetes.io/managed-by"], "helm");
-  assert.equal(adopted.observed.metadata.annotations["example.dev/keep"], "yes");
-  assert.equal(
-    adopted.observed.metadata.annotations["openclaw.dev/namespace-lifecycle"],
-    "external",
-  );
-
-  const neverAdopted = await run({ deleting: true });
-  assert.deepEqual(neverAdopted.result, { namespaceId: tenant.id, namespaceDeleted: true });
-  assert.deepEqual(neverAdopted.patches, []);
-
-  for (const mutate of [
-    (namespace) => (namespace.metadata.labels["openclaw.dev/namespace"] = tenant.id),
-    (namespace) => (namespace.metadata.annotations["openclaw.dev/namespace-id"] = tenant.id),
-    (namespace) => (namespace.metadata.annotations["openclaw.dev/namespace-id"] = "ns_other"),
-  ]) {
-    const ambiguous = await run({ mutate, deleting: true });
-    assert.deepEqual(ambiguous.result, {
-      namespaceId: tenant.id,
-      namespaceDeleted: false,
-      failure: "permanent",
-    });
-    assert.deepEqual(ambiguous.patches, []);
-  }
-
-  const duplicateClaim = await run({ claims: [{ metadata: { name: "another-namespace" } }] });
-  assert.equal(duplicateClaim.result.failure, "permanent");
-  // The competing Kubernetes namespace stays unnamed; the tenant ID is this Namespace's own.
-  assert.equal(
-    duplicateClaim.result.reason,
-    `Another Kubernetes namespace already claims tenant ${tenant.id}.`,
-  );
-  assert.deepEqual(duplicateClaim.patches, []);
-
-  const implicitlyClaimedNamespace = prepared();
-  implicitlyClaimedNamespace.metadata.labels["openclaw.dev/namespace"] = tenant.id;
-  implicitlyClaimedNamespace.metadata.annotations["openclaw.dev/namespace-id"] = tenant.id;
-  const implicitAdoption = await run({ claims: [implicitlyClaimedNamespace], unselected: true });
-  assert.deepEqual(implicitAdoption.result, {
-    namespaceId: tenant.id,
-    namespaceReady: false,
-    failure: "permanent",
-    reason: "Existing Kubernetes namespace customer-support was not explicitly selected.",
-  });
-  assert.deepEqual(implicitAdoption.patches, []);
-
-  // Each refusal carries its reason for the worker log. A foreign tenant marker is named by
-  // its key; its value, another tenant's ID, never appears.
-  const existing = "Existing Kubernetes namespace customer-support";
-  for (const [mutate, reason] of [
-    [null, `${existing} does not exist.`],
-    [
-      (namespace) => delete namespace.metadata.annotations["openclaw.dev/namespace-lifecycle"],
-      `${existing} requires external ownership.`,
-    ],
-    [
-      (namespace) => (namespace.metadata.labels["pod-security.kubernetes.io/enforce"] = "baseline"),
-      `${existing} requires restricted Pod Security.`,
-    ],
-    [
-      (namespace) => (namespace.metadata.labels["openclaw.dev/namespace"] = "other-tenant"),
-      `${existing} belongs to another tenant: its openclaw.dev/namespace label names a different Namespace.`,
-    ],
-    [
-      (namespace) => (namespace.metadata.labels["openclaw.dev/gateway-namespace"] = "other-tenant"),
-      `${existing} belongs to another tenant: its openclaw.dev/gateway-namespace label names a different Namespace.`,
-    ],
-    [
-      (namespace) => (namespace.metadata.annotations["openclaw.dev/namespace-id"] = "ns_other"),
-      `${existing} belongs to another tenant: its openclaw.dev/namespace-id annotation names a different Namespace.`,
-    ],
-    [(namespace) => (namespace.status.phase = "Terminating"), `${existing} must be active.`],
-    [
-      (namespace) => (namespace.metadata.deletionTimestamp = "2026-08-26T00:00:00.000Z"),
-      `${existing} must be active.`,
-    ],
-    [
-      (namespace) => delete namespace.metadata.resourceVersion,
-      `${existing} requires a resource version.`,
-    ],
-  ]) {
-    const rejected = await run({ mutate });
-    assert.deepEqual(rejected.result, {
-      namespaceId: tenant.id,
-      namespaceReady: false,
-      failure: "permanent",
-      reason,
-    });
-    assert.deepEqual(rejected.patches, []);
-  }
-
-  // A NetworkPolicy left by another tenant is named after that tenant's Agents: the reason
-  // omits its name.
-  const foreignPolicies = await run({
-    policies: [
-      {
-        kind: "NetworkPolicy",
-        metadata: { name: "allow-agent-auth-0123456789ab", namespace: selection.existingNamespace },
-      },
-    ],
-  });
-  assert.deepEqual(foreignPolicies.result, {
-    namespaceId: tenant.id,
-    namespaceReady: false,
-    failure: "permanent",
-    reason:
-      "The existing Kubernetes namespace customer-support has a NetworkPolicy that this Namespace does not own.",
-  });
-  assert.deepEqual(foreignPolicies.patches, []);
-
-  const inaccessible = await run({ forbiddenPolicies: true });
-  assert.deepEqual(inaccessible.result, { namespaceId: tenant.id, namespaceReady: false });
-  assert.deepEqual(inaccessible.patches, []);
-
-  const competingTenant = await run({
-    conflict(namespace) {
-      namespace.metadata.labels["openclaw.dev/namespace"] = "another-tenant";
-      namespace.metadata.annotations["openclaw.dev/namespace-id"] = "ns_another";
-    },
-  });
-  assert.equal(competingTenant.result.failure, "permanent");
-  assert.equal(
-    competingTenant.result.reason,
-    `${existing} belongs to another tenant: its openclaw.dev/namespace label names a different Namespace.`,
-  );
-  assert.equal(competingTenant.patches.length, 1);
-
-  const sameTenant = await run({
-    conflict(namespace) {
-      namespace.metadata.labels["openclaw.dev/namespace"] = tenant.id;
-      namespace.metadata.labels["openclaw.dev/gateway-namespace"] = tenant.id;
-      namespace.metadata.annotations["openclaw.dev/namespace-id"] = tenant.id;
-    },
-  });
-  assert.deepEqual(sameTenant.result, { namespaceId: tenant.id, namespaceReady: false });
-  assert.equal(sameTenant.patches.length, 1);
-});
-
-// An adopted namespace whose OCC Namespace is being deleted: a transport-only fake of the
-// requests teardown makes, with label-selector lists and UID-fenced deletes.
-function adoptedNamespaceTeardownFixture(computeOptions = options()) {
-  const name = "customer-support";
-  const target = { name, plane: "execution" };
-  const ownership = { namespaceId: tenant.id };
-  const driver = createKubernetesComputeDriver(computeOptions);
-  driver.waitBeforeRetry = async () => {};
-  const namespace = {
-    apiVersion: "v1",
-    kind: "Namespace",
-    metadata: {
-      name,
-      uid: "customer-support-uid",
-      labels: {
-        "app.kubernetes.io/managed-by": "helm",
-        "openclaw.dev/namespace": tenant.id,
-        "openclaw.dev/gateway-namespace": tenant.id,
-        "pod-security.kubernetes.io/enforce": "restricted",
-        "pod-security.kubernetes.io/audit": "restricted",
-        "pod-security.kubernetes.io/warn": "restricted",
-      },
-      annotations: {
-        "openclaw.dev/namespace-lifecycle": "external",
-        "openclaw.dev/namespace-id": tenant.id,
-      },
-    },
-    status: { phase: "Active" },
-  };
-  const objects = new Map();
-  const save = (object) =>
-    objects.set(`${object.kind}:${object.metadata.name}`, {
-      ...structuredClone(object),
-      metadata: { uid: `${object.metadata.name}-uid`, ...structuredClone(object.metadata) },
-    });
-  const owned = (kind, objectName, owner = ownership) =>
-    save(driver.manifest("v1", kind, objectName, owner, target));
-  owned("ResourceQuota", "openclaw-quota");
-  owned("LimitRange", "openclaw-limits");
-  for (const policy of driver.networkPolicies(ownership, target)) {
-    save(policy);
-  }
-  // Orphans of a create whose OCC transaction failed: a Secret driver Secret, a Configuration
-  // ConfigMap and an Agent ServiceAccount, each with this Namespace's full ownership metadata.
-  owned("Secret", "secret-orphan");
-  owned("ConfigMap", "configuration-orphan");
-  owned("ServiceAccount", "agent-orphan", { ...ownership, agentId: "agt_orphan" });
-  // The operator's own objects, another tenant's, and one that copies OCE's labels without the
-  // Namespace-ID annotation OCE always writes, all stay.
-  const kept = [];
-  for (const kind of ["ConfigMap", "Secret", "ServiceAccount"]) {
-    const plain = {
-      apiVersion: "v1",
-      kind,
-      metadata: { name: `operator-${kind}`, namespace: name },
-    };
-    save(plain);
-    owned(kind, `other-tenant-${kind}`, { namespaceId: "ns_other" });
-    const lookalike = driver.manifest("v1", kind, `lookalike-${kind}`, ownership, target);
-    delete lookalike.metadata.annotations;
-    save(lookalike);
-    kept.push(
-      `${kind}:operator-${kind}`,
-      `${kind}:other-tenant-${kind}`,
-      `${kind}:lookalike-${kind}`,
-    );
-  }
-  // fail: errors by request; finalizer: an object that stays terminating; vanished: an object
-  // another actor deletes during the request; unselected: an object a list returns although its
-  // labels do not match the selector.
-  const state = { calls: [], fail: {}, finalizer: undefined, vanished: undefined, unselected: [] };
-  const notFound = () => Object.assign(new Error("not found"), { statusCode: 404 });
-  const api = (kind) => ({
-    async [`readNamespaced${kind}`]({ name: objectName, namespace: requested }) {
-      assert.equal(requested, name);
-      const object = objects.get(`${kind}:${objectName}`);
-      if (object === undefined) {
-        throw notFound();
-      }
-      return structuredClone(object);
-    },
-    async [`listNamespaced${kind}`]({ namespace: requested, labelSelector }) {
-      assert.equal(requested, name);
-      state.calls.push(`list ${kind}`);
-      // Repository material cleanup lists its own session Secrets first; fail only the sweep.
-      if (
-        state.fail[`list ${kind}`] !== undefined &&
-        !labelSelector.includes("openclaw.dev/repository-material")
-      ) {
-        throw state.fail[`list ${kind}`];
-      }
-      return {
-        apiVersion: "v1",
-        kind: `${kind}List`,
-        metadata: {},
-        items: [...objects.values()]
-          .filter(
-            (object) =>
-              object.kind === kind &&
-              selectorMatches(
-                { matchLabels: labelSelectorLabels(labelSelector) },
-                object.metadata.labels ?? {},
-              ),
-          )
-          .concat(state.unselected.filter((object) => object.kind === kind))
-          .map((object) => structuredClone(object)),
-      };
-    },
-    async [`deleteNamespaced${kind}`]({ name: objectName, namespace: requested, body }) {
-      assert.equal(requested, name);
-      state.calls.push(`delete ${kind}:${objectName}`);
-      if (state.fail[`delete ${kind}`] !== undefined) {
-        throw state.fail[`delete ${kind}`];
-      }
-      const object = objects.get(`${kind}:${objectName}`);
-      if (object === undefined) {
-        throw notFound();
-      }
-      assert.equal(body.preconditions.uid, object.metadata.uid);
-      if (state.vanished === `${kind}:${objectName}`) {
-        objects.delete(`${kind}:${objectName}`);
-        throw notFound();
-      }
-      if (state.finalizer === `${kind}:${objectName}`) {
-        object.metadata.deletionTimestamp = "2026-10-23T00:00:00Z";
-        return;
-      }
-      objects.delete(`${kind}:${objectName}`);
-    },
-  });
-  driver.apiClients = Promise.resolve({
-    core: {
-      ...namespaceListClient([namespace]),
-      async readNamespace({ name: requested }) {
-        if (requested !== name) {
-          throw notFound();
-        }
-        return structuredClone(namespace);
-      },
-      async deleteNamespace() {
-        assert.fail("an existing namespace must outlive its OCC Namespace");
-      },
-      // Repository material cleanup finds no workloads and no session material.
-      async listNamespacedPod() {
-        return { items: [] };
-      },
-      ...api("ConfigMap"),
-      ...api("Secret"),
-      ...api("ServiceAccount"),
-      ...api("ResourceQuota"),
-      ...api("LimitRange"),
-    },
-    apps: {
-      async listNamespacedDeployment() {
-        return { items: [] };
-      },
-    },
-    networking: api("NetworkPolicy"),
-    objects: {},
-  });
-  driver.executionApiClients = driver.apiClients;
-  const deleting = { ...tenant, status: "deleting", existingNamespace: name };
-  const teardown = () => driver.deleteNamespace(deleting);
-  const remaining = () => [...objects.keys()].sort();
-  return { driver, deleting, objects, state, kept, teardown, remaining };
-}
-
-// Finding 1400: an existing namespace outlives its OCC Namespace, so teardown removes the
-// orphans a failed create left there, matched by this Namespace's full ownership only.
-test("existing namespace teardown deletes OCE-owned orphans and keeps everything else", async () => {
-  const deleted = { namespaceId: tenant.id, namespaceDeleted: true };
-  const swept = adoptedNamespaceTeardownFixture();
-  assert.deepEqual(await swept.teardown(), deleted);
-  // Without repository credentials the worker may not list Secrets (finding 2201), so the
-  // Secret orphan stays: the documented gap. ConfigMaps and ServiceAccounts are swept.
-  assert.deepEqual(swept.remaining(), [...swept.kept, "Secret:secret-orphan"].sort());
-  assert.ok(!swept.state.calls.includes("list Secret"));
-
-  const repositoryOptions = options({
-    runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-    network: {
-      ...options().network,
-      repositoryCredentials: {
-        namespace: "repository-service",
-        podLabels: { app: "repository" },
-        port: 8443,
-      },
-    },
-  });
-  const all = adoptedNamespaceTeardownFixture(repositoryOptions);
-  assert.deepEqual(await all.teardown(), deleted);
-  assert.deepEqual(all.remaining(), [...all.kept].sort());
-  // Only the orphans and OCE's fixed infrastructure were deleted.
-  assert.deepEqual(all.state.calls.filter((call) => call.startsWith("delete ")).sort(), [
-    "delete ConfigMap:configuration-orphan",
-    "delete LimitRange:openclaw-limits",
-    "delete NetworkPolicy:allow-dns",
-    "delete NetworkPolicy:allow-gateway-ingress",
-    "delete NetworkPolicy:default-deny",
-    "delete ResourceQuota:openclaw-quota",
-    "delete Secret:secret-orphan",
-    "delete ServiceAccount:agent-orphan",
-  ]);
-
-  // A refused list or a failed delete is a failed teardown, never a clean one, and OCE's
-  // infrastructure stays until a retry finishes the sweep.
-  for (const [step, error, failure] of [
-    ["list Secret", Object.assign(new Error("forbidden"), { statusCode: 403 }), "permanent"],
-    ["list ConfigMap", Object.assign(new Error("unavailable"), { statusCode: 503 }), "retryable"],
-    ["delete ServiceAccount", Object.assign(new Error("failed"), { statusCode: 500 }), "retryable"],
-  ]) {
-    const failed = adoptedNamespaceTeardownFixture(repositoryOptions);
-    failed.state.fail[step] = error;
-    const result = await failed.teardown();
-    assert.equal(result.namespaceDeleted, false, step);
-    assert.equal(result.failure, failure, step);
-    assert.ok(failed.objects.has("ResourceQuota:openclaw-quota"), step);
-    delete failed.state.fail[step];
-    assert.deepEqual(await failed.teardown(), deleted, step);
-    assert.deepEqual(failed.remaining(), [...failed.kept].sort(), step);
-  }
-
-  // An orphan another actor deletes first is gone all the same.
-  const vanished = adoptedNamespaceTeardownFixture();
-  vanished.state.vanished = "ConfigMap:configuration-orphan";
-  assert.deepEqual(await vanished.teardown(), deleted);
-  assert.ok(!vanished.objects.has("ConfigMap:configuration-orphan"));
-
-  // A list answer with an object outside the selector is refused before anything is deleted.
-  const unselected = adoptedNamespaceTeardownFixture();
-  unselected.state.unselected.push({
-    apiVersion: "v1",
-    kind: "ServiceAccount",
-    metadata: { name: "operator-unlabelled", namespace: "customer-support", uid: "foreign-uid" },
-  });
-  assert.deepEqual(await unselected.teardown(), {
-    namespaceId: tenant.id,
-    namespaceDeleted: false,
-    failure: "permanent",
-  });
-  assert.ok(!unselected.state.calls.some((call) => call.startsWith("delete ServiceAccount")));
-  assert.ok(unselected.objects.has("ServiceAccount:agent-orphan"));
-  assert.ok(unselected.objects.has("ResourceQuota:openclaw-quota"));
-
-  // An orphan that is still terminating (a finalizer) keeps the teardown pending.
-  const pending = adoptedNamespaceTeardownFixture();
-  pending.state.finalizer = "ConfigMap:configuration-orphan";
-  assert.deepEqual(await pending.teardown(), { namespaceId: tenant.id, namespaceDeleted: false });
-  assert.ok(pending.objects.has("ResourceQuota:openclaw-quota"));
-});
+test(
+  "existing namespace teardown deletes OCE-owned orphans and keeps everything else",
+  checkAdoptedNamespaceOrphanTeardown,
+);
 
 // The worker logs a failed ensure's reason, so the reason never carries response text and stays
 // loggable: other failures map to fixed texts, and the Driver's own refusals are cleaned and cut.
@@ -3642,6 +4720,11 @@ test(
 test("two-cluster Compute rejects invalid harness routing settings", checkHarnessRoutingSettings);
 
 test(
+  "public Gateway domains reserve preview hosts and reject ambiguous routes",
+  checkPublicRoutingDomains,
+);
+
+test(
   "sandbox routing caps the domain length and requires two labels",
   checkSandboxRoutingDomainLimits,
 );
@@ -3657,41 +4740,7 @@ test(
 );
 
 test("HTTP completion resolution preserves scope, opt-out and revision-specific routing", () => {
-  const configured = routedOptions({
-    runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-  });
-  const driver = createKubernetesComputeDriver(configured);
-  const revision = routedRevision(driver);
-  // Auth and HTTP defaults are derived from the saved admission, not required in authored settings.
-  delete revision.configuration.gateway.auth.mode;
-  assert.equal(driver.getChatCompletionsEndpoint(revision).status, "available");
-  const old = structuredClone(revision);
-  delete old.compute.admission;
-  assert.deepEqual(driver.getChatCompletionsEndpoint(old), { status: "unavailable" });
-  revision.configuration.gateway.http = { endpoints: { chatCompletions: { enabled: false } } };
-  revision.configuration.gateway.auth.mode = "token";
-  // Opt-out cannot qualify an incompatible authentication mode.
-  assert.deepEqual(driver.getChatCompletionsEndpoint(revision), { status: "unsupported" });
-  revision.configuration.gateway.auth.mode = "trusted-proxy";
-  assert.deepEqual(driver.getChatCompletionsEndpoint(revision), { status: "disabled" });
-  revision.configuration.gateway.http.endpoints.chatCompletions.enabled = true;
-  const endpoint = driver.getChatCompletionsEndpoint(revision);
-  assert.equal(endpoint.status, "available");
-  assert.equal(endpoint.model, "openclaw:main");
-  assert.equal(
-    new URL(endpoint.url).pathname,
-    `/http-chat/namespaces/${tenant.id}/agents/${revision.agentId}/revisions/${revision.id}/v1/chat/completions`,
-  );
-  assert.notEqual(
-    driver.getChatCompletionsEndpoint({ ...revision, id: "replacement-revision" }).url,
-    endpoint.url,
-  );
-  assert.deepEqual(
-    createKubernetesComputeDriver(
-      options({ runtime: configured.runtime }),
-    ).getChatCompletionsEndpoint(revision),
-    { status: "unavailable" },
-  );
+  checkHttpCompletionResolution();
 });
 
 test("browser delegation uses stable native subjects and revision-owned Gateway-only credentials", async () => {
@@ -3872,398 +4921,7 @@ test("gateway browser routes preserve delegated authority while machine and node
 });
 
 test("gateway routing derives stable endpoints and exact Envoy HTTPRoutes", async () => {
-  const driver = createKubernetesComputeDriver(routedOptions());
-  const revision = routedRevision(driver);
-  const namespace = kubernetesNamespaceName(tenant.id);
-  const name = `gateway-${digest(revision.agentId)}`;
-  const ownership = { namespaceId: tenant.id, agentId: revision.agentId };
-  const nodeEgress = driver.workspaceNodeNetworkPolicy(
-    { namespaceId: tenant.id },
-    { name: namespace, plane: "execution" },
-  );
-  assert.equal(nodeEgress.metadata.annotations["openclaw.dev/namespace-id"], tenant.id);
-  assert.deepEqual(nodeEgress.spec, {
-    podSelector: {
-      matchLabels: { "openclaw.dev/workload-role": "agent" },
-      matchExpressions: [
-        {
-          key: "openclaw.dev/network-profile",
-          operator: "In",
-          values: ["broad-egress-v1", "provider-fenced-v1"],
-        },
-      ],
-    },
-    policyTypes: ["Egress"],
-    egress: [
-      {
-        to: [
-          {
-            namespaceSelector: {
-              matchLabels: { "kubernetes.io/metadata.name": gatewayRouting.envoyNamespace },
-            },
-            podSelector: {
-              matchLabels: {
-                "app.kubernetes.io/component": "proxy",
-                "app.kubernetes.io/managed-by": "envoy-gateway",
-                "app.kubernetes.io/name": "envoy",
-                "gateway.envoyproxy.io/owning-gateway-namespace": gatewayRouting.gatewayNamespace,
-                "gateway.envoyproxy.io/owning-gateway-name": gatewayRouting.gatewayName,
-              },
-            },
-          },
-        ],
-        ports: [{ protocol: "TCP", port: 10443 }],
-      },
-    ],
-  });
-  const customPortDriver = createKubernetesComputeDriver(
-    routedOptions({
-      gatewayRouting: { ...gatewayRouting, envoyHttpsTargetPort: 11443 },
-    }),
-  );
-  assert.deepEqual(
-    customPortDriver.workspaceNodeNetworkPolicy(
-      { namespaceId: tenant.id },
-      { name: namespace, plane: "execution" },
-    ).spec.egress[0].ports,
-    [{ protocol: "TCP", port: 11443 }],
-  );
-  const service = driver.service(
-    name,
-    ownership,
-    { name: namespace, plane: "execution" },
-    {
-      "app.kubernetes.io/name": name,
-    },
-  );
-  service.metadata.uid = "gateway-service-uid";
-
-  assert.equal(
-    driver.getGatewayEndpoint(revision),
-    `wss://${gatewayRouting.hostname}/namespaces/${tenant.id}/agents/${revision.agentId}`,
-  );
-  const alternateEndpointDriver = createKubernetesComputeDriver(
-    routedOptions({ gatewayRouting: { ...gatewayRouting, endpointPort: 18443 } }),
-  );
-  const alternateEndpointRevision = routedRevision(alternateEndpointDriver);
-  assert.equal(
-    alternateEndpointDriver.getGatewayEndpoint(alternateEndpointRevision),
-    `wss://${gatewayRouting.hostname}:18443/namespaces/${tenant.id}/agents/${alternateEndpointRevision.agentId}`,
-  );
-  assert.deepEqual(
-    alternateEndpointDriver.gatewayRoute(
-      alternateEndpointRevision,
-      ownership,
-      { name: namespace, plane: "execution" },
-      service,
-    ).spec.hostnames,
-    [gatewayRouting.hostname],
-  );
-
-  const route = driver.gatewayRoute(
-    revision,
-    ownership,
-    { name: namespace, plane: "execution" },
-    service,
-  );
-  assert.equal(route.apiVersion, "gateway.networking.k8s.io/v1");
-  assert.equal(route.kind, "HTTPRoute");
-  assert.equal(route.metadata.name, name);
-  assert.equal(route.metadata.namespace, namespace);
-  assert.equal(route.metadata.labels["openclaw.dev/agent"], revision.agentId);
-  assert.equal(
-    route.metadata.annotations["openclaw.dev/agent-revision"],
-    String(revision.revision),
-  );
-  assert.equal(route.metadata.annotations["openclaw.dev/agent-revision-id"], revision.id);
-  assert.deepEqual(route.metadata.ownerReferences, [
-    {
-      apiVersion: "v1",
-      kind: "Service",
-      name,
-      uid: "gateway-service-uid",
-      controller: false,
-      blockOwnerDeletion: false,
-    },
-  ]);
-  assert.deepEqual(route.spec.hostnames, [gatewayRouting.hostname]);
-  assert.deepEqual(route.spec.parentRefs, [
-    {
-      group: "gateway.networking.k8s.io",
-      kind: "Gateway",
-      namespace: gatewayRouting.gatewayNamespace,
-      name: gatewayRouting.gatewayName,
-      sectionName: "https",
-    },
-  ]);
-  assert.deepEqual(route.spec.rules[0].matches, [
-    { path: { type: "Exact", value: `/namespaces/${tenant.id}/agents/${revision.agentId}` } },
-  ]);
-  assert.deepEqual(route.spec.rules[1].matches, [
-    { path: { type: "PathPrefix", value: `/namespaces/${tenant.id}/agents/${revision.agentId}/` } },
-  ]);
-  assert.deepEqual(route.spec.rules[0].backendRefs, [
-    { group: "", kind: "Service", name, port: 8080 },
-  ]);
-  assert.deepEqual(route.spec.rules[1].backendRefs, [
-    { group: "", kind: "Service", name, port: 8080 },
-  ]);
-  assert.deepEqual(route.spec.rules[0].filters, [
-    {
-      type: "URLRewrite",
-      urlRewrite: { path: { type: "ReplaceFullPath", replaceFullPath: "/" } },
-    },
-    {
-      type: "RequestHeaderModifier",
-      requestHeaderModifier: {
-        set: [
-          { name: "x-occ-identity", value: "occ-workspace-files" },
-          // The machine identity's exact grant: required by the Gateway once humans are
-          // admitted, and never left to a client header (finding 2183).
-          { name: "x-openclaw-scopes", value: "operator.admin" },
-          { name: "x-real-ip", value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" },
-        ],
-        remove: ["authorization", "cookie", "forwarded", "x-forwarded-for", "x-occ-browser-key"],
-      },
-    },
-  ]);
-  assert.deepEqual(route.spec.rules[1].filters, [
-    {
-      type: "URLRewrite",
-      urlRewrite: {
-        path: { type: "ReplacePrefixMatch", replacePrefixMatch: "/" },
-      },
-    },
-    route.spec.rules[0].filters[1],
-  ]);
-
-  // Node enrollment and worker admission authenticate inside OpenClaw, while
-  // worker bundles use their own one-time bearer token instead of the administrative API key.
-  const nodeRoute = driver.gatewayRoute(
-    revision,
-    ownership,
-    { name: namespace, plane: "execution" },
-    service,
-    "node",
-  );
-  assert.equal(nodeRoute.spec.rules.length, 5);
-  assert.deepEqual(nodeRoute.spec.rules[0].matches, [
-    { path: { type: "Exact", value: `/namespaces/${tenant.id}/agents/${revision.agentId}/node` } },
-  ]);
-  const nodeHeaders = nodeRoute.spec.rules[0].filters.find(
-    (filter) => filter.type === "RequestHeaderModifier",
-  ).requestHeaderModifier;
-  assert.equal(
-    nodeHeaders.set.some(({ name }) => name === "x-occ-identity"),
-    false,
-  );
-  const sharedRemovedHeaders = ["cookie", "x-occ-identity", "x-api-key", "x-openclaw-scopes"];
-  for (const header of ["authorization", ...sharedRemovedHeaders, "tailscale-user-login"]) {
-    assert.ok(nodeHeaders.remove.includes(header), `node route must strip ${header}`);
-  }
-  assert.deepEqual(nodeRoute.spec.rules[1], {
-    matches: [
-      {
-        path: {
-          type: "Exact",
-          value: `/namespaces/${tenant.id}/agents/${revision.agentId}/node/__openclaw__/worker`,
-        },
-      },
-    ],
-    filters: [
-      {
-        type: "URLRewrite",
-        urlRewrite: {
-          path: { type: "ReplaceFullPath", replaceFullPath: "/__openclaw__/worker" },
-        },
-      },
-      nodeRoute.spec.rules[0].filters[1],
-    ],
-    backendRefs: [{ group: "", kind: "Service", name, port: 8080 }],
-  });
-  const hookRoute = nodeRoute.spec.rules[2];
-  assert.deepEqual(hookRoute.matches, [
-    {
-      method: "POST",
-      path: {
-        type: "PathPrefix",
-        value: `/namespaces/${tenant.id}/agents/${revision.agentId}/node/__openclaw__/native-hook/`,
-      },
-    },
-  ]);
-  assert.deepEqual(hookRoute.filters[0], {
-    type: "URLRewrite",
-    urlRewrite: {
-      path: { type: "ReplacePrefixMatch", replacePrefixMatch: "/__openclaw__/native-hook/" },
-    },
-  });
-  const hookHeaders = hookRoute.filters[1].requestHeaderModifier;
-  assert.equal(hookHeaders.remove.includes("authorization"), false);
-  for (const header of [...sharedRemovedHeaders, "tailscale-user-login"]) {
-    assert.ok(hookHeaders.remove.includes(header), `hook route must strip ${header}`);
-  }
-  for (const [rule, transferPath] of nodeRoute.spec.rules
-    .slice(3)
-    .map((rule, index) => [rule, ["worker-bundle/v1", "worker-transfer/v1"][index]])) {
-    assert.deepEqual(rule.matches, [
-      {
-        path: {
-          type: "PathPrefix",
-          value: `/namespaces/${tenant.id}/agents/${revision.agentId}/node/__openclaw__/${transferPath}/`,
-        },
-      },
-    ]);
-    assert.deepEqual(rule.filters[0], {
-      type: "URLRewrite",
-      urlRewrite: {
-        path: {
-          type: "ReplacePrefixMatch",
-          replacePrefixMatch: `/__openclaw__/${transferPath}/`,
-        },
-      },
-    });
-    const transferHeaders = rule.filters[1].requestHeaderModifier;
-    assert.equal(transferHeaders.remove.includes("authorization"), false);
-    for (const header of sharedRemovedHeaders) {
-      assert.ok(transferHeaders.remove.includes(header), `transfer route must strip ${header}`);
-    }
-  }
-
-  const ingress = driver
-    .networkPolicies(ownership, { name: namespace, plane: "execution" })
-    .find(({ metadata }) => metadata.name === "allow-gateway-ingress");
-  assert.deepEqual(ingress.spec.ingress, [
-    {
-      from: [
-        {
-          namespaceSelector: {
-            matchLabels: { "kubernetes.io/metadata.name": gatewayRouting.envoyNamespace },
-          },
-          podSelector: {
-            matchLabels: {
-              "gateway.envoyproxy.io/owning-gateway-namespace": gatewayRouting.gatewayNamespace,
-              "gateway.envoyproxy.io/owning-gateway-name": gatewayRouting.gatewayName,
-            },
-          },
-        },
-      ],
-      ports: [{ protocol: "TCP", port: 8080 }],
-    },
-  ]);
-
-  const omittedHostnameRouting = {
-    gatewayName: gatewayRouting.gatewayName,
-    gatewayNamespace: gatewayRouting.gatewayNamespace,
-    envoyNamespace: gatewayRouting.envoyNamespace,
-  };
-  const emptyHostnameRouting = { ...gatewayRouting, hostname: "" };
-  const alternateNamespaceRouting = {
-    ...omittedHostnameRouting,
-    gatewayNamespace: "openclaw-alt",
-  };
-  const derivedOutputs = [];
-  for (const routing of [omittedHostnameRouting, emptyHostnameRouting, alternateNamespaceRouting]) {
-    const derivedDriver = createKubernetesComputeDriver(routedOptions({ gatewayRouting: routing }));
-    const derivedRevision = routedRevision(derivedDriver);
-    const expectedHostname = defaultGatewayHostname(routing);
-    const endpoint = derivedDriver.getGatewayEndpoint(derivedRevision);
-    const hostnames = derivedDriver.gatewayRoute(
-      derivedRevision,
-      ownership,
-      { name: namespace, plane: "execution" },
-      service,
-    ).spec.hostnames;
-    assert.equal(
-      endpoint,
-      `wss://${expectedHostname}/namespaces/${tenant.id}/agents/${derivedRevision.agentId}`,
-    );
-    assert.deepEqual(hostnames, [expectedHostname]);
-    derivedOutputs.push({ endpoint, hostnames });
-  }
-  assert.notEqual(derivedOutputs[0].endpoint, derivedOutputs[2].endpoint);
-  assert.notDeepEqual(derivedOutputs[0].hostnames, derivedOutputs[2].hostnames);
-
-  checkGatewayConfigurationMounts(driver, revision);
-
-  for (const [configuration, expected] of [
-    [{ gateway: null }, /setting gateway must be an object/i],
-    [{ gateway: [] }, /setting gateway must be an object/i],
-    [{ gateway: { auth: null } }, /gateway\.auth must be an object/i],
-    [{ gateway: { auth: [] } }, /gateway\.auth must be an object/i],
-    [
-      {
-        gateway: {
-          auth: {
-            trustedProxy: null,
-          },
-        },
-      },
-      /trustedProxy/i,
-    ],
-    [
-      {
-        gateway: {
-          auth: {
-            identityScopes: null,
-          },
-        },
-      },
-      /identityScopes/i,
-    ],
-    [
-      {
-        gateway: {
-          auth: { mode: "oauth" },
-          allowRealIpFallback: true,
-          trustedProxies: ["10.42.0.0/16"],
-        },
-      },
-      /trusted-proxy/i,
-    ],
-    [
-      trustedProxyRefusalConfiguration({ unsupportedField: true }),
-      /gateway\.auth\.unsupportedField is not a supported/i,
-    ],
-    [trustedProxyRefusalConfiguration({ userHeader: "x-openclaw-operator" }), /userHeader/i],
-    [trustedProxyRefusalConfiguration({ allowUsers: ["another-user"] }), /allowUsers/i],
-    [trustedProxyRefusalConfiguration({ allowLoopback: true }), /allowLoopback/i],
-    [trustedProxyRefusalConfiguration({ allowLoopback: "false" }), /allowLoopback/i],
-    [trustedProxyRefusalConfiguration({ identityScopes: ["operator.read"] }), /identityScopes/i],
-    [trustedProxyRefusalConfiguration({ allowRealIpFallback: false }), /allowRealIpFallback/i],
-    [trustedProxyRefusalConfiguration({ trustedProxies: [] }), /trustedProxies/i],
-  ]) {
-    // Routed native access must come from the driver-rendered immutable native configuration.
-    await assert.rejects(
-      driver.prepareRevision({
-        ...revision,
-        configuration: { ...revision.configuration, ...configuration },
-      }),
-      expected,
-    );
-  }
-
-  await checkGatewayRefusalsBeforeClusterAccess(revision.configuration);
-
-  const multiProxyDriver = createKubernetesComputeDriver(
-    routedOptions({
-      network: { gatewayTrustedProxyCidrs: ["10.42.0.0/16", "10.43.0.0/16"] },
-    }),
-  );
-  const multiProxyRevision = routedRevision(multiProxyDriver, {
-    configuration: {
-      ...revision.configuration,
-      gateway: {
-        ...revision.configuration.gateway,
-        trustedProxies: ["10.43.0.0/16", "10.42.0.0/16"],
-      },
-    },
-  });
-  assert.doesNotThrow(() =>
-    multiProxyDriver.gatewayConfiguration(multiProxyRevision, undefined, {
-      name: kubernetesNamespaceName(tenant.id),
-      plane: "execution",
-    }),
-  );
+  await checkGatewayEndpointsAndRoutes();
 });
 
 test(
@@ -4584,84 +5242,10 @@ test(
   validateDedicatedCodexModelEndpoint,
 );
 
-test("every NetworkPolicy peer namespace must be a Kubernetes namespace name", () => {
-  const runtime = { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" };
-  const base = options({ runtime });
-  const peers = {
-    "DNS peer": (namespace) => ({
-      network: { ...base.network, dns: { ...base.network.dns, namespace } },
-    }),
-    "Gateway client 0": (namespace) => ({
-      network: {
-        ...base.network,
-        gatewayClients: [{ ...base.network.gatewayClients[0], namespace }],
-      },
-    }),
-    "Repository credential gateway": (namespace) => ({
-      network: {
-        ...base.network,
-        repositoryCredentials: { namespace, podLabels: { app: "repository" }, port: 8443 },
-      },
-    }),
-    "Provider Harness gateway": (namespace) => ({
-      network: {
-        ...base.network,
-        providerHarness: {
-          namespace,
-          podLabels: { app: "openshell-gateway" },
-          address: "10.43.0.50",
-          port: 8080,
-        },
-      },
-    }),
-  };
-  // Each peer becomes a kubernetes.io/metadata.name selector, which only ever holds a
-  // Namespace name: a DNS label of at most 63 characters. Anything else selects no Pods.
-  for (const [description, peer] of Object.entries(peers)) {
-    for (const namespace of ["openclaw-system", "a", "1abc", "a".repeat(63)]) {
-      assert.doesNotThrow(
-        () => createKubernetesComputeDriver({ ...base, ...peer(namespace) }),
-        `${description} ${namespace}`,
-      );
-    }
-    for (const namespace of [
-      "a".repeat(64),
-      "a".repeat(253),
-      "kube.system",
-      "Kube-System",
-      "-system",
-      "system-",
-      "kube/system",
-      "foo_bar",
-    ]) {
-      assert.throws(
-        () => createKubernetesComputeDriver({ ...base, ...peer(namespace) }),
-        SharedConfigurationValidationError,
-      );
-    }
-    assert.throws(
-      () => createKubernetesComputeDriver({ ...base, ...peer("") }),
-      SharedConfigurationValidationError,
-    );
-  }
-  // The execution cluster's DNS peer goes through the same check.
-  const twoCluster = twoClusterOptions();
-  assert.doesNotThrow(() => createKubernetesComputeDriver(twoCluster));
-  assert.throws(
-    () =>
-      createKubernetesComputeDriver({
-        ...twoCluster,
-        executionCluster: {
-          ...twoCluster.executionCluster,
-          network: {
-            ...twoCluster.executionCluster.network,
-            dns: { ...twoCluster.executionCluster.network.dns, namespace: "kube.system" },
-          },
-        },
-      }),
-    SharedConfigurationValidationError,
-  );
-});
+test(
+  "every NetworkPolicy peer namespace must be a Kubernetes namespace name",
+  checkNetworkPolicyPeerNamespaces,
+);
 
 test(
   "the canonical Kubernetes runtime validates native OpenClaw session capacity",
@@ -4671,134 +5255,6 @@ test(
 test(
   "dedicated Codex localhost seccomp profile is validated and rendered only on the Agent container",
   renderDedicatedCodexSeccompProfile,
-);
-
-test(
-  "account-owned Kubernetes Secrets reject invalid or foreign credentials before cluster access",
-  checkAccountSecretInput,
-);
-
-test("dedicated Codex projects the account-owned token through the common PAT login", () => {
-  const driver = createKubernetesComputeDriver(
-    options({
-      runtime: {
-        transportSecretPrefix: "transport",
-        gatewayStorageClassName: "local-path",
-        channelEgress: channelEgressOptions,
-      },
-    }),
-  );
-  const agentId = "agent-service-account";
-  const serviceAccountId = "sa_00000000-0000-4000-8000-000000000001";
-  const secretName = `service-account-${createHash("sha256")
-    .update(serviceAccountId)
-    .digest("hex")
-    .slice(0, 32)}`;
-  const account = {
-    method: "codex_pat",
-    source: { kind: "service_account", namespaceId: tenant.id, id: serviceAccountId },
-    backendBinding: {
-      backendId: "provider-chatgpt",
-      driverId: "chatgpt",
-      workspaceId: "ws_1",
-      credentialIssued: true,
-    },
-    credential: { kind: "access_token", secretRef: { name: secretName, key: "token" } },
-  };
-  const namespace = kubernetesNamespaceName(tenant.id);
-  const ownership = { namespaceId: tenant.id, agentId, revisionId: "revision-render" };
-  const workload = driver.deployment(
-    "codex-agent",
-    ownership,
-    { name: namespace, plane: "execution" },
-    { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
-    "codex-agent",
-    "agent",
-    {},
-    "info",
-    undefined,
-    false,
-    undefined,
-    preparedAuth(driver, namespace, false, account),
-  );
-  const agentEnvironment = Object.fromEntries(
-    workload.spec.template.spec.containers[0].env.map((entry) => [entry.name, entry]),
-  );
-
-  // Account tokens use the same native PAT login; workspace ownership stays in the control plane.
-  assert.deepEqual(agentEnvironment.CODEX_ACCESS_TOKEN.valueFrom.secretKeyRef, {
-    name: secretName,
-    key: "token",
-  });
-  assert.equal(agentEnvironment.CODEX_CHATGPT_WORKSPACE_ID, undefined);
-  assert.equal(agentEnvironment.CODEX_LOGIN_MODE.value, "codex_pat");
-  assert.equal(agentEnvironment.OPENAI_API_KEY, undefined);
-  assert.equal(agentEnvironment.SLACK_APP_TOKEN, undefined);
-  assert.equal(agentEnvironment.SLACK_BOT_TOKEN, undefined);
-  assert.equal(agentEnvironment.MSTEAMS_APP_PASSWORD, undefined);
-
-  const gateway = driver.deployment(
-    "codex-gateway",
-    ownership,
-    { name: namespace, plane: "execution" },
-    { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
-    "codex-gateway",
-    "gateway",
-    {},
-    "info",
-    driver.gatewayConfiguration(routedRevision(driver, { agentId: ownership.agentId }), undefined, {
-      name: namespace,
-      plane: "execution",
-    }),
-    false,
-    undefined,
-    undefined,
-    undefined,
-  );
-  const gatewayEnvironment = new Set(
-    gateway.spec.template.spec.containers[0].env.map(({ name }) => name),
-  );
-  assert.equal(gatewayEnvironment.has("CODEX_ACCESS_TOKEN"), false);
-  assert.equal(gatewayEnvironment.has("CODEX_CHATGPT_WORKSPACE_ID"), false);
-  assert.equal(gatewayEnvironment.has("OPENAI_API_KEY"), false);
-  assert.equal(gatewayEnvironment.has("SLACK_APP_TOKEN"), false);
-  assert.equal(gatewayEnvironment.has("SLACK_BOT_TOKEN"), false);
-  assert.equal(gatewayEnvironment.has("MSTEAMS_APP_PASSWORD"), false);
-});
-
-test(
-  "a ServiceAccount credential Secret create that applied but answered an error retains its recovery receipt",
-  checkUnconfirmedAccountSecretCreate,
-);
-
-test(
-  "a failed issuance's Secret rollback after the lock is released keeps a later issuance's Secret",
-  checkIssuanceRollbackKeepsLaterSecret,
-);
-
-test(
-  "an issuance that never committed leaves nothing a re-issue or the account delete keeps",
-  checkLeftoverAccountSecretReclaim,
-);
-
-test(
-  "a ServiceAccount credential rollback deletes only the Secret holding its own token",
-  checkAccountSecretRollback,
-);
-
-test(
-  "managed PAT preparation projects the account-owned token and rejects a changed owner",
-  checkManagedPatPreparation,
-);
-
-test(
-  "direct service account token is confined to the model container and exact admitted Secret",
-  checkDirectPatPlacement,
-);
-
-test(
-  "credential withdrawal revokes through the revision's exact Sandbox",
-  checkExactSandboxCredentialWithdrawal,
 );
 
 test(
@@ -4841,11 +5297,6 @@ test(
   rejectUnmanagedGatewayPasswordDuringPreparation,
 );
 
-test(
-  "credential-source authentication renders no model Secret and requires the paired gateway",
-  checkPairedCredentialSourceAuthentication,
-);
-
 test("non-model credential sources resolved at dispatch must match the revision's snapshots", () => {
   const sandboxDriver = {
     id: "sandbox-openshell",
@@ -4854,8 +5305,8 @@ test("non-model credential sources resolved at dispatch must match the revision'
     facets: ["networking", "filesystem", "process"],
     provisionHarness() {},
   };
-  const credentialGatewayDriver = { id: "credential-gateway", capability: "credential_gateway" };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const credentialGatewayId = "credential-gateway";
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const source = (id) => ({
     id,
     namespaceId: tenant.id,
@@ -4864,7 +5315,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     config: {},
     secrets: {},
     ownerCapability: "credential_gateway",
-    driverId: credentialGatewayDriver.id,
+    driverId: credentialGatewayId,
     state: "ready",
     createdAt: "2026-09-26T00:00:00.000Z",
   });
@@ -4875,7 +5326,7 @@ test("non-model credential sources resolved at dispatch must match the revision'
     namespaceId: tenant.id,
     credentialSources: [first, second].map(({ id }) => ({
       sourceId: id,
-      credentialGatewayId: credentialGatewayDriver.id,
+      credentialGatewayId,
       sourceType: "bearer-token",
     })),
   };
@@ -4967,23 +5418,18 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
   admitRevisionHarness(driver, revision);
   const snapshot = driver.pluginRuntimeSnapshot(revision);
   assert.deepEqual(snapshot?.runtime, { kind: "openclaw", selections: {}, pluginApprovers: [] });
-  const gateway = driver.deployment(
-    "gateway-native-approvers",
-    { namespaceId: tenant.id, agentId },
-    namespaceAddress,
-    { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
-    "gateway-native-approvers",
-    "gateway",
-    {},
-    "info",
-    undefined,
-    false,
-    undefined,
-    undefined,
-    [],
-    [],
-    snapshot,
-  );
+  const gateway = driver.deployment({
+    name: "gateway-native-approvers",
+    ownership: { namespaceId: tenant.id, agentId },
+    namespace: namespaceAddress,
+    images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
+    serviceAccountName: "gateway-native-approvers",
+    role: "gateway",
+    environment: {},
+    loggingLevel: "info",
+    enabledChannels: [],
+    pluginRuntime: snapshot,
+  });
   const pod = gateway.spec.template.spec;
   const env = pod.containers[0].env.map(({ name }) => name);
   assert.equal(
@@ -5350,45 +5796,34 @@ test("dedicated OpenClaw renders an enrolled Harness without exposing model cred
     secrets: { providers: { model: { source: "env", allowlist: ["OPENAI_API_KEY"] } } },
   };
   const deviceId = "a".repeat(64);
-  const gatewayDeployment = driver.deployment(
-    "gateway-native-worker",
+  const gatewayDeployment = driver.deployment({
+    name: "gateway-native-worker",
     ownership,
-    namespaceAddress,
-    { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
-    "gateway-native-worker",
-    "gateway",
-    {},
-    "info",
-    driver.gatewayConfiguration(revision, deviceId, namespaceAddress),
-    false,
-    undefined,
-    undefined,
-    undefined,
-    [],
-    undefined,
-    [],
-  );
-  const workerDeployment = driver.deployment(
-    "agent-native-worker",
-    { ...ownership, revisionId: revision.id },
-    namespaceAddress,
-    { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
-    "agent-native-worker",
-    "agent",
-    {},
-    "info",
-    undefined,
-    false,
-    undefined,
-    driver.harnessAuthForRevision(revision, authContext(revision, namespace), namespaceAddress),
-    [],
-    [],
-    undefined,
-    [],
-    undefined,
-    undefined,
-    { configuration: JSON.stringify(nativeInference) },
-  );
+    namespace: namespaceAddress,
+    images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
+    serviceAccountName: "gateway-native-worker",
+    role: "gateway",
+    environment: {},
+    loggingLevel: "info",
+    configuration: driver.gatewayConfiguration(revision, deviceId, namespaceAddress),
+  });
+  const workerDeployment = driver.deployment({
+    name: "agent-native-worker",
+    ownership: { ...ownership, revisionId: revision.id },
+    namespace: namespaceAddress,
+    images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
+    serviceAccountName: "agent-native-worker",
+    role: "agent",
+    environment: {},
+    loggingLevel: "info",
+    harnessAuth: driver.harnessAuthForRevision(
+      revision,
+      authContext(revision, namespace),
+      namespaceAddress,
+    ),
+    enabledChannels: [],
+    nativeRuntime: { configuration: JSON.stringify(nativeInference) },
+  });
   driver.addNativeWorker(workerDeployment, "workspace-node-native-worker", undefined, undefined);
   assertExecStringsWithinBudget([gatewayDeployment, workerDeployment]);
   const gateway = gatewayDeployment.spec.template.spec.containers[0];
@@ -5527,7 +5962,7 @@ test(
   checkChannelPolicyDiagnostic,
 );
 
-test("native channel settings require readable Secret bindings", async () => {
+test("native channel settings require readable Credential Source bindings", async () => {
   const driver = new KubernetesComputeDriver(
     routedOptions({
       runtime: {
@@ -5538,7 +5973,6 @@ test("native channel settings require readable Secret bindings", async () => {
     }),
     { nodeEnrollment: {}, channelDrivers: slackChannelDrivers },
   );
-  const namespace = kubernetesNamespaceName(tenant.id);
   const agentId = "agent-a";
   const revision = {
     id: "revision-a-1",
@@ -5557,51 +5991,27 @@ test("native channel settings require readable Secret bindings", async () => {
   };
   revision.configuration = createHarnessConfiguration("codex", "gpt-5");
   admitRevisionHarness(driver, revision);
-  const secretEnvironment = [
-    {
-      name: "SLACK_APP_TOKEN",
-      namespaceId: tenant.id,
-      agentId,
-      secretId: "sec_00000000-0000-4000-8000-000000000001",
-      backendRef: { namespaceName: namespace, name: "occ-slack-app", key: "value", uid: "app-uid" },
-    },
-    {
-      name: "SLACK_BOT_TOKEN",
-      namespaceId: tenant.id,
-      agentId,
-      secretId: "sec_00000000-0000-4000-8000-000000000002",
-      backendRef: { namespaceName: namespace, name: "occ-slack-bot", key: "value", uid: "bot-uid" },
-    },
-    {
-      name: "MSTEAMS_APP_PASSWORD",
-      namespaceId: tenant.id,
-      agentId,
-      secretId: "sec_00000000-0000-4000-8000-000000000003",
-      backendRef: {
-        namespaceName: namespace,
-        name: "occ-teams-password",
-        key: "value",
-        uid: "teams-uid",
-      },
-    },
-  ];
   const secretBindings = Object.freeze({
     SLACK_APP_TOKEN: {
-      source: { kind: "secret", namespaceId: tenant.id, id: secretEnvironment[0].secretId },
+      source: {
+        kind: "credential_source",
+        namespaceId: tenant.id,
+        id: "cs_00000000-0000-4000-8000-000000000001",
+      },
       delivery: { type: "env" },
     },
     SLACK_BOT_TOKEN: {
-      source: { kind: "secret", namespaceId: tenant.id, id: secretEnvironment[1].secretId },
-      delivery: { type: "env" },
-    },
-    MSTEAMS_APP_PASSWORD: {
-      source: { kind: "secret", namespaceId: tenant.id, id: secretEnvironment[2].secretId },
+      source: {
+        kind: "credential_source",
+        namespaceId: tenant.id,
+        id: "cs_00000000-0000-4000-8000-000000000002",
+      },
       delivery: { type: "env" },
     },
   });
 
-  // Real Gateway/Harness projection and revocation now run in the credentialed
-  // Kubernetes workflow. These cases retain the distinct Secret parsing boundary.
+  // Real Gateway/Harness projection and revocation run in the credentialed
+  // Kubernetes workflow. This case checks credential-reference admission only.
   await assert.rejects(
     driver.prepareRevision({
       ...revision,
@@ -5618,21 +6028,25 @@ test("native channel settings require readable Secret bindings", async () => {
     }),
     { message: unsupportedChannelRefusal("channels.discord") },
   );
+
+  const slackToken = (botToken) => ({
+    agents: { defaults: { model: "codex/gpt-5" } },
+    channels: {
+      slack: {
+        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
+        botToken,
+      },
+    },
+  });
+  const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
+
   assert.throws(
     () =>
       driver.validateHarnessAuth(
         revision.harness,
         revision.harnessAuth,
-        {
-          agents: { defaults: { model: "codex/gpt-5" } },
-          channels: {
-            slack: {
-              appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-              botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-            },
-          },
-        },
-        { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN },
+        slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
+        { ...appBinding },
       ),
     // A row stored before Configuration save checked it: admission names the setting and the
     // missing binding, as save does.
@@ -5645,15 +6059,7 @@ test("native channel settings require readable Secret bindings", async () => {
   driver.validateHarnessAuth(
     revision.harness,
     revision.harnessAuth,
-    {
-      agents: { defaults: { model: "codex/gpt-5" } },
-      channels: {
-        slack: {
-          appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-          botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-        },
-      },
-    },
+    slackToken({ source: "env", provider: "default", id: "SLACK_BOT_TOKEN" }),
     null,
   );
   // A binding name is an own key (an inherited one such as "constructor" binds nothing), and an
@@ -5681,7 +6087,7 @@ test("native channel settings require readable Secret bindings", async () => {
         assert.match(error.message, /^Configuration setting channels\.slack\.accounts/);
         assert.ok(
           error.message.endsWith(
-            ` references ${shown} without a Configuration Secret binding: bind ${shown} in secretBindings to an environment-backed Secret, or remove the reference.`,
+            ` references ${shown} without a Credential Source binding: bind ${shown} to a Credential Source in secretBindings, or remove the reference.`,
           ),
           error.message,
         );
@@ -5693,16 +6099,6 @@ test("native channel settings require readable Secret bindings", async () => {
   // Admission reads a string as the runtime substitutes it (finding 2475): a reference anywhere
   // in the text, or with a `:-fallback`, still needs a binding, since the fallback would replace
   // the unset name. The `$${NAME}` escape is literal text.
-  const slackToken = (botToken) => ({
-    agents: { defaults: { model: "codex/gpt-5" } },
-    channels: {
-      slack: {
-        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-        botToken,
-      },
-    },
-  });
-  const appBinding = { SLACK_APP_TOKEN: secretBindings.SLACK_APP_TOKEN };
   // In a secret-input field such as botToken, a whole `$NAME` is an environment SecretRef too
   // (finding 2476).
   for (const botToken of [
@@ -5822,6 +6218,11 @@ test("native channel settings require readable Secret bindings", async () => {
     driver.validateHarnessAuth(revision.harness, revision.harnessAuth, slackAccount({ name }), {});
   }
 });
+
+test(
+  "Kubernetes prepared native withdrawal rereads the ready Gateway and Harness",
+  checkPreparedNativeRuntimeReadback,
+);
 
 test(
   "Kubernetes runtime diagnostics read exact private Pod status without native sends",
@@ -5982,26 +6383,26 @@ async function exerciseEmbeddedReplacement(scenario) {
     automountServiceAccountToken: false,
   });
   const predecessorConfiguration = driver.gatewayConfiguration(oldRevision);
-  const predecessorDeployment = driver.deployment(
-    gatewayName,
-    gatewayOwnership,
-    { name: namespace, plane: "execution" },
-    {
+  const predecessorDeployment = driver.deployment({
+    name: gatewayName,
+    ownership: gatewayOwnership,
+    namespace: { name: namespace, plane: "execution" },
+    images: {
       runtime: "openclaw-enterprise/gateway-fixture:local",
       workspaceSetup: driver.options.images.gateway,
     },
-    agentName,
-    "gateway",
-    {},
-    predecessorConfiguration.loggingLevel,
-    predecessorConfiguration,
-    true,
-    oldRevision.servicePrincipalId,
-    driver.harnessAuthForRevision(oldRevision, authContext(oldRevision), {
+    serviceAccountName: agentName,
+    role: "gateway",
+    environment: {},
+    loggingLevel: predecessorConfiguration.loggingLevel,
+    configuration: predecessorConfiguration,
+    embedded: true,
+    workloadServicePrincipalId: oldRevision.servicePrincipalId,
+    harnessAuth: driver.harnessAuthForRevision(oldRevision, authContext(oldRevision), {
       name: kubernetesNamespaceName(tenant.id),
       plane: "control",
     }),
-  );
+  });
   save({
     ...predecessorDeployment,
     metadata: { ...predecessorDeployment.metadata, generation: 2 },
@@ -6024,6 +6425,7 @@ async function exerciseEmbeddedReplacement(scenario) {
     gatewayService,
   );
   activeRoute.metadata.uid = "route-uid";
+  activeRoute.metadata.resourceVersion = "1";
   save(activeRoute);
   const predecessor = structuredClone(objects.get(gatewayDeploymentKey));
 
@@ -6490,20 +6892,17 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
     serviceAccountId: "sa_00000000-0000-4000-8000-000000000001",
     servicePrincipalId: "service-agent-agt_00000000-0000-4000-8000-000000000001",
   };
-  const workload = driver.deployment(
-    "agent-projected-identity",
+  const workload = driver.deployment({
+    name: "agent-projected-identity",
     ownership,
-    { name: kubernetesNamespaceName(tenant.id), plane: "execution" },
-    { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
-    "agent-projected-identity",
-    "agent",
-    {},
-    "info",
-    undefined,
-    undefined,
-    undefined,
-    preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
-  );
+    namespace: { name: kubernetesNamespaceName(tenant.id), plane: "execution" },
+    images: { runtime: "agent:local", workspaceSetup: driver.options.images.gateway },
+    serviceAccountName: "agent-projected-identity",
+    role: "agent",
+    environment: {},
+    loggingLevel: "info",
+    harnessAuth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
+  });
 
   const launch = (selected) =>
     selected.harnessLaunch({
@@ -6517,19 +6916,15 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
       provider: true,
     });
   const requirements = launch(driver);
-  assert.equal(requirements.loginMode, "api_key");
-  // Backend requirements must carry readable identities unchanged into Pod labels and selectors.
-  for (const [key, value] of Object.entries({
-    "openclaw.dev/namespace": ownership.namespaceId,
-    "openclaw.dev/agent": ownership.agentId,
-    "openclaw.dev/revision": ownership.revisionId,
-    "openclaw.dev/service-account": ownership.serviceAccountId,
-    "openclaw.dev/service-principal": ownership.servicePrincipalId,
-  })) {
-    assert.equal(workload.metadata.labels[key], value);
-    assert.equal(workload.spec.template.metadata.labels[key], value);
-    assert.equal(requirements.labels[key], value);
-  }
+  /** @type {unknown} */
+  const observedWorkload = workload;
+  /** @type {unknown} */
+  const observedRequirements = requirements;
+  providerObservation.checkProviderProjectedLabels(
+    ownership,
+    observedWorkload,
+    observedRequirements,
+  );
   assert.deepEqual(requirements.workloadIdentity, {
     serviceAccountName: workload.spec.template.spec.serviceAccountName,
     token: {
@@ -6544,25 +6939,6 @@ test("provider-owned Harness requirements preserve the exact projected ServicePr
   const withoutProjection = createKubernetesComputeDriver(options({ runtime }));
   assert.equal(launch(withoutProjection).workloadIdentity, undefined);
 });
-
-// The pinned OpenShell gateway's allowed_pod_labels check, ported from NVIDIA/OpenShell
-// bdb956f2cd65a635f1294fccf1d138d263bf650f crates/openshell-driver-kubernetes/src/config.rs
-// (pod_metadata_key_allowed): an entry is an exact key or `<domain>/*`, and the openshell.ai
-// and agents.x-k8s.io domains (and their subdomains) are never admitted.
-function openShellPodLabelAllowed(allowlist, key) {
-  const domain = key.includes("/") ? key.slice(0, key.indexOf("/")) : undefined;
-  if (
-    domain !== undefined &&
-    ["openshell.ai", "agents.x-k8s.io"].some(
-      (reserved) => domain === reserved || domain.endsWith(`.${reserved}`),
-    )
-  ) {
-    return false;
-  }
-  return allowlist.some((entry) =>
-    entry.endsWith("/*") ? domain === entry.slice(0, -2) : entry === key,
-  );
-}
 
 test("the OpenShell gateway allowlist admits every label Compute puts on a Harness Pod", () => {
   const driver = createKubernetesComputeDriver(
@@ -6593,87 +6969,19 @@ test("the OpenShell gateway allowlist admits every label Compute puts on a Harne
     auth: preparedAuth(driver, kubernetesNamespaceName(tenant.id), false),
     provider: true,
   });
+  /** @type {unknown} */
   const requirements = driver.sandboxRequirements(launch, agentId);
-  // The OpenShell Sandbox Driver forwards these labels as CreateSandbox template.labels. A key
-  // the gateway does not admit fails every create, as app.kubernetes.io/managed-by once did.
-  const refused = Object.keys(requirements.labels).filter(
-    (key) => !openShellPodLabelAllowed(OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST, key),
+  providerObservation.checkOpenShellHarnessLabelAdmission(
+    requirements,
+    OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST,
   );
-  assert.deepEqual(refused, []);
-  assert.ok(Object.keys(requirements.labels).includes("app.kubernetes.io/managed-by"));
 });
 
-test("provider Harness readiness requires exactly one live matching Pod", async (t) => {
-  const fixture = providerReadinessFixture();
-  const ready = fixture.pod("harness-ready");
-  const unready = fixture.pod("harness-starting", "False");
-  const terminating = fixture.pod("harness-terminating");
-  terminating.metadata.deletionTimestamp = new Date("2026-08-25T00:00:00Z");
-  const cases = [
-    ["no Pods", [], false],
-    ["one Ready Pod", [ready], true],
-    ["one unready Pod", [unready], false],
-    ["one unknown Pod", [fixture.pod("harness-unknown", "Unknown")], false],
-    ["two Ready Pods", [ready, fixture.pod("harness-other")], false],
-    ["Ready then unready", [ready, unready], false],
-    ["unready then Ready", [unready, ready], false],
-    ["two unready Pods", [unready, fixture.pod("harness-other", "False")], false],
-    ["repeated Pod entry", [ready, ready], false],
-    ["only terminating", [terminating], false],
-    ["Ready plus terminating", [ready, terminating], true],
-    ["unready plus terminating", [unready, terminating], false],
-    ["all terminating", [terminating, terminating], false],
-  ];
-  for (const missing of ["status", "conditions"]) {
-    const waiting = fixture.pod(`harness-no-${missing}`);
-    if (missing === "status") {
-      delete waiting.status;
-    } else {
-      delete waiting.status.conditions;
-    }
-    cases.push([`missing optional ${missing}`, [waiting], false]);
-  }
-  for (const [field, value] of [
-    ["namespace", "another-namespace"],
-    ["openclaw.dev/agent", "another-agent"],
-    ["openclaw.dev/revision", "another-revision"],
-    ["openclaw.dev/workload-role", "gateway"],
-  ]) {
-    const unrelated = fixture.pod("unrelated");
-    if (field === "namespace") {
-      unrelated.metadata.namespace = value;
-    } else {
-      unrelated.metadata.labels[field] = value;
-    }
-    cases.push([`wrong ${field}`, [unrelated], false]);
-    cases.push([`Ready plus wrong ${field}`, [ready, unrelated], true]);
-  }
-  const unlabeled = fixture.pod("unlabeled");
-  delete unlabeled.metadata.labels;
-  cases.push(["no labels", [unlabeled], false]);
-  const noTypeMetadata = fixture.pod("typed-sdk-pod");
-  delete noTypeMetadata.apiVersion;
-  delete noTypeMetadata.kind;
-  cases.push(["optional Pod type metadata omitted", [noTypeMetadata], true]);
-  const stringTimestamp = structuredClone(terminating);
-  stringTimestamp.metadata.deletionTimestamp = "2026-08-25T00:00:00Z";
-  cases.push(["serialized deletion timestamp", [ready, stringTimestamp], true]);
-  for (const fraction of [".5", ".123456", ".123456789"]) {
-    const fractional = structuredClone(terminating);
-    fractional.metadata.deletionTimestamp = `2026-08-25T00:00:00${fraction}Z`;
-    cases.push([
-      `serialized deletion timestamp with ${fraction} fraction`,
-      [ready, fractional],
-      true,
-    ]);
-  }
+/** @type {unknown} */
+const providerObservationFactory = providerReadinessFixture;
 
-  for (const [name, items, expected] of cases) {
-    await t.test(name, async () => {
-      fixture.setObservation({ apiVersion: "v1", kind: "PodList", items });
-      assert.equal(await fixture.ready(), expected);
-    });
-  }
+test("provider Harness readiness requires exactly one live matching Pod", async (t) => {
+  await providerObservation.checkExactProviderHarnessReadiness(t, providerObservationFactory);
 });
 
 test(
@@ -6687,29 +6995,7 @@ test(
 );
 
 test("provider Harness requires its assigned network profile before readiness and activation", async () => {
-  const fixture = providerReadinessFixture();
-  // The provider receives the provider-fenced profile, derived from the ordinary template.
-  assert.equal(fixture.labels["openclaw.dev/network-profile"], "provider-fenced-v1");
-  fixture.setObservation({ items: [fixture.pod("approved")] });
-  assert.equal(await fixture.ready(), true);
-
-  // A provider may preserve identity and report Ready while losing the network
-  // classification, or gaining the ordinary one and with it Compute's egress grants.
-  // Reject that candidate before activation can change routing.
-  for (const profile of [undefined, "", "unknown-profile", "broad-egress-v1"]) {
-    const pod = fixture.pod("unapproved");
-    if (profile === undefined) {
-      delete pod.metadata.labels["openclaw.dev/network-profile"];
-    } else {
-      pod.metadata.labels["openclaw.dev/network-profile"] = profile;
-    }
-    fixture.setObservation({ items: [pod] });
-    await assert.rejects(fixture.ready(), /invalid or incomplete provider Harness Pod list/);
-    await assert.rejects(
-      fixture.driver.activateRevision(fixture.revision, authContext(fixture.revision)),
-      /invalid or incomplete provider Harness Pod list/,
-    );
-  }
+  await providerObservation.checkProviderAssignedNetworkProfile(providerObservationFactory);
 });
 
 test("provider Harness public trust rejects invalid material and composes with execution trust", async (t) => {
@@ -6740,28 +7026,21 @@ test("provider Harness public trust rejects invalid material and composes with e
       tls: { caBundle: provider.caBundle },
     };
     const render = (value) =>
-      driver.deployment(
-        `gateway-${digest(revision.agentId)}`,
+      driver.deployment({
+        name: `gateway-${digest(revision.agentId)}`,
         ownership,
-        target,
-        { runtime: configured.images.gateway, workspaceSetup: driver.options.images.gateway },
-        "gateway-account",
-        "gateway",
-        {},
-        "info",
+        namespace: target,
+        images: {
+          runtime: configured.images.gateway,
+          workspaceSetup: driver.options.images.gateway,
+        },
+        serviceAccountName: "gateway-account",
+        role: "gateway",
+        environment: {},
+        loggingLevel: "info",
         configuration,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        [],
-        undefined,
-        [],
-        undefined,
-        undefined,
-        undefined,
-        value,
-      );
+        providerEndpoint: value,
+      });
     const writes = [];
     driver.apiClients = Promise.resolve({
       core: {
@@ -6831,7 +7110,7 @@ test(
   checkKubernetesRetryOwnerCancellation,
 );
 
-test("revision lifecycle rejects invalid ownership and unsupported workloads before cluster access", async () => {
+test("revision lifecycle rejects invalid ownership and unsupported workloads before cluster access", async (t) => {
   const driver = createKubernetesComputeDriver(options());
   const revision = {
     id: "revision-a-1",
@@ -6884,7 +7163,23 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
   }
 
   const anotherCompute = { id: "another-driver", implementation: "another-implementation" };
+  // Vary each pin independently: two mismatches would hide a missing ownership check.
+  const mismatchedPins = [
+    { ...revision.compute, id: anotherCompute.id },
+    { ...revision.compute, implementation: anotherCompute.implementation },
+  ].map((compute) => ({ ...revision, compute }));
+  const clients = t.mock.method(driver, "clients", () => {
+    assert.fail("Invalid revision reached the Kubernetes client");
+  });
+  for (const invalid of mismatchedPins) {
+    await assert.rejects(driver.stopRevision(invalid), /Refusing to stop .*another Compute Driver/);
+    await assert.rejects(
+      driver.retireRevision(invalid),
+      /Refusing to retire .*another Compute Driver/,
+    );
+  }
   for (const invalid of [
+    ...mismatchedPins,
     { ...revision, compute: { ...revision.compute, ...anotherCompute } },
     { ...revision, servicePrincipalId: undefined },
     { ...revision, servicePrincipalId: " " },
@@ -6897,6 +7192,9 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
     });
   }
 
+  assert.equal(clients.mock.callCount(), 0);
+  clients.mock.restore();
+
   for (const invalid of [
     { ...revision, configurationId: " " },
     { ...revision, configurationKind: "gateway" },
@@ -6908,13 +7206,22 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
     await assert.rejects(driver.prepareRevision(invalid), /Configuration/i);
   }
 
+  const { id, version, mode } = revision.harness;
+  await assert.rejects(driver.prepareRevision({ ...revision, harness: { id, version, mode } }), {
+    message: "Saved Harness settings are missing, malformed, or unsupported.",
+  });
+
+  const harnessWithoutMode = { ...revision.harness };
+  delete harnessWithoutMode.mode;
   for (const harness of [
-    { id: "codex", version: "1.0.0", mode: "embedded" },
-    { id: "codex", version: "1.0.0" },
-    { id: "codex", version: "1.0.0", mode: "remote" },
+    { ...revision.harness, mode: "embedded" },
+    harnessWithoutMode,
+    { ...revision.harness, mode: "remote" },
   ]) {
     // Invalid explicit topology must fail before a missing kubeconfig can touch cluster resources.
-    await assert.rejects(driver.prepareRevision({ ...revision, harness }), /Harness|topology/i);
+    await assert.rejects(driver.prepareRevision({ ...revision, harness }), {
+      message: "AgentRevision Harness execution topology is unsupported.",
+    });
   }
 
   const production = new KubernetesComputeDriver(
@@ -6957,23 +7264,23 @@ test("revision lifecycle rejects invalid ownership and unsupported workloads bef
 
   const namespace = kubernetesNamespaceName(tenant.id);
   const agentHash = createHash("sha256").update(revision.agentId).digest("hex");
-  const gateway = production.deployment(
-    `gateway-${agentHash.slice(0, 12)}`,
-    { namespaceId: tenant.id, agentId: revision.agentId },
-    { name: namespace, plane: "execution" },
-    {
+  const gateway = production.deployment({
+    name: `gateway-${agentHash.slice(0, 12)}`,
+    ownership: { namespaceId: tenant.id, agentId: revision.agentId },
+    namespace: { name: namespace, plane: "execution" },
+    images: {
       runtime: "openclaw-enterprise/gateway-fixture:local",
       workspaceSetup: production.options.images.gateway,
     },
-    `agent-${agentHash.slice(0, 12)}`,
-    "gateway",
-    {},
-    production.gatewayConfiguration(embeddedRevision).loggingLevel,
-    production.gatewayConfiguration(embeddedRevision),
-    true,
-    revision.servicePrincipalId,
-    preparedAuth(production, namespace, true),
-  );
+    serviceAccountName: `agent-${agentHash.slice(0, 12)}`,
+    role: "gateway",
+    environment: {},
+    loggingLevel: production.gatewayConfiguration(embeddedRevision).loggingLevel,
+    configuration: production.gatewayConfiguration(embeddedRevision),
+    embedded: true,
+    workloadServicePrincipalId: revision.servicePrincipalId,
+    harnessAuth: preparedAuth(production, namespace, true),
+  });
   const pod = gateway.spec.template.spec;
   const environment = Object.fromEntries(pod.containers[0].env.map((entry) => [entry.name, entry]));
 
@@ -7178,7 +7485,7 @@ async function assertKubernetesOperatorCredentials(production, revision) {
   for (const [mode, accepted] of [
     [
       "embedded",
-      "api_key for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
+      "api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode",
     ],
     [
       "dedicated",
@@ -7460,6 +7767,46 @@ test(
   checkProviderStopTermination,
 );
 
+test(
+  "an ordinary stop lets a starting OpenShell Harness finish before its Sandbox is deleted",
+  checkStartingHarnessStopWaitsForServing,
+);
+
+test(
+  "an ordinary stop deletes an OpenShell Harness once it reports a held startup failure",
+  checkFailedHarnessStopEndsWait,
+);
+
+test(
+  "an ordinary stop deletes a serving OpenShell Harness at once",
+  checkServingHarnessStopsAtOnce,
+);
+
+test(
+  "a failed OpenShell Harness status read does not hold an ordinary stop",
+  checkUnreadHarnessStopsAtOnce,
+);
+
+test(
+  "the wait for a starting OpenShell Harness yields to due work",
+  checkStartingHarnessStopYields,
+);
+
+test(
+  "the wait for a starting OpenShell Harness ends 120 s after its first starting read",
+  checkStartingHarnessStopBound,
+);
+
+test(
+  "deleting an Agent and stopping a refused candidate do not wait for a starting Harness",
+  checkOtherHarnessStopsDoNotWait,
+);
+
+test(
+  "an ordinary stop deletes a dedicated OpenClaw worker's Sandbox without waiting for its Harness",
+  checkNativeHarnessStopsAtOnce,
+);
+
 test("stop and retirement end credential-source access through Sandbox cleanup", async () => {
   // Salvaged from #146: stop and retirement must still shut the workload down when credential
   // cleanup is uncertain, and must not report completion until it is confirmed. On main the
@@ -7485,23 +7832,11 @@ test("stop and retirement end credential-source access through Sandbox cleanup",
       }
     },
   };
-  const unexpected = (method) => async () => {
-    assert.fail(`stop and retirement must not call Credential Gateway ${method}`);
-  };
-  const credentialGatewayDriver = {
-    id: "credential-gateway-stop",
-    implementation: "test/credential-gateway",
-    capability: "credential_gateway",
-    attachForRevision: unexpected("attachForRevision"),
-    attachmentStatus: unexpected("attachmentStatus"),
-    withdraw: unexpected("withdraw"),
-    removeSource: unexpected("removeSource"),
-  };
-  const driver = new KubernetesComputeDriver(options(), { sandboxDriver, credentialGatewayDriver });
+  const driver = new KubernetesComputeDriver(options(), { sandboxDriver });
   const harnessAuth = {
     method: "credential_source",
     sourceId: "cs_00000000-0000-4000-8000-000000000146",
-    credentialGatewayId: credentialGatewayDriver.id,
+    credentialGatewayId: "credential-gateway-stop",
     sourceType: "openai",
     loginMode: "api_key",
   };
@@ -7621,6 +7956,7 @@ for (const stopped of [false, true]) {
     if (!stopped) {
       const gateway = driver.manifest("apps/v1", "Deployment", gatewayName, ownership, target);
       gateway.metadata.annotations["openclaw.dev/agent-revision-id"] = revision.id;
+      gateway.metadata.resourceVersion = "1";
       save(gateway);
     }
     const policies = [
@@ -7779,14 +8115,327 @@ test(
   checkActivationPolicyNamespace,
 );
 
+test("a service-key exception requires the exact stored route and cannot survive a foreign replacement", async () => {
+  const { driver, revision, namespace, objects, state, context, clients } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    {
+      gatewayRouting: {
+        ...gatewayRouting,
+        public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+      },
+    },
+  );
+  const name = `gateway-${digest(revision.agentId)}-sandbox`;
+  const get = (kind) => objects.get(`${kind}:${namespace}:${name}`);
+  const activate = () => driver.activateRevision(revision, context);
+  state.ready = true;
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+
+  // The API server can store a different rule than Compute submitted. A
+  // preview that points at the administrative port must never get an exemption.
+  const create = clients.objects.create;
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "HTTPRoute" && body.metadata.name === name) {
+      get("HTTPRoute").spec.rules[0].backendRefs[0].port = 8080;
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /does not match its service-key exception/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.equal(get("NetworkPolicy"), undefined);
+
+  // An ambiguous response and a concurrent creator can both leave the
+  // correct grant. Verify and retain it rather than undoing another pass.
+  for (const statusCode of [503, 409]) {
+    const policyKey = `SecurityPolicy:${namespace}:${name}`;
+    objects.delete(policyKey);
+    clients.objects.create = async (body) => {
+      const created = await create(body);
+      if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+        get("SecurityPolicy").metadata.uid = `winning-policy-${statusCode}`;
+        throw Object.assign(new Error("policy creation interrupted"), { statusCode });
+      }
+      return created;
+    };
+    await activate();
+    assert.equal(get("SecurityPolicy").metadata.uid, `winning-policy-${statusCode}`);
+  }
+  objects.delete(`SecurityPolicy:${namespace}:${name}`);
+
+  // A route replaced under the same name during policy creation cannot
+  // inherit the exception. Kubernetes may also default the backend weight.
+  clients.objects.create = async (body) => {
+    const created = await create(body);
+    if (body.kind === "SecurityPolicy" && body.metadata.name === name) {
+      get("HTTPRoute").metadata.uid = "changed-during-publication";
+    }
+    return created;
+  };
+  await assert.rejects(activate(), /target changed during publication/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  clients.objects.create = create;
+  await activate();
+  const route = get("HTTPRoute");
+  assert.equal(get("SecurityPolicy").metadata.ownerReferences[0].uid, route.metadata.uid);
+  route.spec.rules[0].backendRefs[0].weight = 1;
+  await driver.prepareRevision(revision, context);
+  assert.ok(get("SecurityPolicy"), "the API server's default weight preserves a valid exception");
+
+  // A stale, name-based policy cannot follow a replacement owned by another
+  // Agent. Revoke our grant, reject reconciliation and leave that route intact.
+  route.metadata.uid = "replacement-uid";
+  route.metadata.labels["openclaw.dev/agent"] = "foreign-agent";
+  route.metadata.annotations["openclaw.dev/agent-id"] = "foreign-agent";
+  await assert.rejects(activate(), /Refusing unowned Kubernetes HTTPRoute/);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.equal(get("HTTPRoute").metadata.uid, "replacement-uid");
+});
+
+test("preview publication follows activation and withdrawal survives a partial stop", async () => {
+  const routing = {
+    ...gatewayRouting,
+    public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+  };
+  const { driver, revision, namespace, objects, state, context, clients } = workspaceSetupFixture(
+    false,
+    true,
+    undefined,
+    { gatewayRouting: routing },
+  );
+  const name = `gateway-${digest(revision.agentId)}`;
+  const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+  const preview = (kind) => get(kind, "-sandbox");
+  state.ready = true;
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
+  assert.equal(preview("HTTPRoute"), undefined, "a prepared revision is not yet serving");
+  await driver.activateRevision(revision, context);
+
+  // Re-preparing a serving revision keeps its working preview. An installation
+  // upgraded from the old listener must withdraw that obsolete attachment,
+  // even when the revision and Service UID have not changed.
+  const serving = structuredClone(preview("HTTPRoute"));
+  await driver.prepareRevision(revision, context);
+  assert.deepEqual(preview("HTTPRoute"), serving);
+  preview("HTTPRoute").spec.parentRefs[0].sectionName = "sandbox";
+  await driver.prepareRevision(revision, context);
+  for (const kind of ["HTTPRoute", "SecurityPolicy", "NetworkPolicy"]) {
+    assert.equal(preview(kind), undefined, kind);
+  }
+  await driver.activateRevision(revision, context);
+  const active = preview("HTTPRoute");
+  assert.ok(active);
+  assert.equal(active.spec.parentRefs[0].sectionName, "public");
+  assert.equal(
+    preview("NetworkPolicy").spec.podSelector.matchLabels["openclaw.dev/revision"],
+    revision.id,
+  );
+  assert.ok(preview("SecurityPolicy"));
+
+  // A candidate with an origin for another Agent fails during preparation.
+  // The serving Deployment and all its public and private routes remain intact.
+  const candidate = admitRevisionHarness(driver, {
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+    configuration: {
+      ...revision.configuration,
+      mcp: { apps: { sandboxOrigin: `https://agent-${"0".repeat(32)}.previews.example.test` } },
+    },
+  });
+  const operator = get("HTTPRoute");
+  const service = get("Service");
+  await assert.rejects(driver.prepareRevision(candidate, context), /Compute-owned sandbox route/);
+  assert.deepEqual(preview("HTTPRoute"), active);
+  assert.deepEqual(get("HTTPRoute"), operator);
+  assert.deepEqual(get("Service"), service);
+
+  // Simulate a finalizer retaining the route after DELETE, then a retry once
+  // Kubernetes has removed it. The policy and ingress grant must outlive it.
+  const remove = clients.objects.delete;
+  clients.objects.delete = async (...args) => {
+    const [object] = args;
+    if (object.kind === "HTTPRoute" && object.metadata.name === active.metadata.name) {
+      assert.deepEqual(args[6].preconditions, {
+        uid: active.metadata.uid,
+        resourceVersion: active.metadata.resourceVersion,
+      });
+      return;
+    }
+    return remove(...args);
+  };
+  await assert.rejects(driver.stopRevision(revision), /still being withdrawn/);
+  assert.ok(preview("SecurityPolicy"));
+  assert.ok(preview("NetworkPolicy"));
+  assert.ok(get("Service"));
+  objects.delete(`HTTPRoute:${namespace}:${name}-sandbox`);
+  // Garbage collection can win the race after Compute reads the policy.
+  // Confirm absence and finish this stop without consuming another retry.
+  clients.objects.delete = async (...args) => {
+    const [object] = args;
+    if (object.kind === "SecurityPolicy" && object.metadata.name === active.metadata.name) {
+      objects.delete(`SecurityPolicy:${namespace}:${name}-sandbox`);
+      throw Object.assign(new Error("policy already collected"), { statusCode: 404 });
+    }
+    return remove(...args);
+  };
+  await driver.stopRevision(revision);
+  assert.equal(preview("SecurityPolicy"), undefined);
+  assert.equal(preview("NetworkPolicy"), undefined);
+  assert.equal(get("Service"), undefined);
+});
+
+for (const cleanup of ["stopRevision", "retireRevision"]) {
+  test(`${cleanup} removes the shared Gateway after an Embedded candidate only prepares`, async () => {
+    const { driver, revision, namespace, objects, state, context } = workspaceSetupFixture(true);
+    const name = `gateway-${digest(revision.agentId)}`;
+    const get = (kind) => objects.get(`${kind}:${namespace}:${name}`);
+    state.ready = true;
+    await driver.prepareRevision(revision, context);
+    await driver.activateRevision(revision, context);
+    const serving = structuredClone(get("HTTPRoute"));
+    assert.ok(serving);
+    const candidate = admitRevisionHarness(driver, {
+      ...revision,
+      id: "revision-routed-2",
+      revision: revision.revision + 1,
+    });
+    await driver.prepareRevision(candidate, context);
+    assert.deepEqual(get("HTTPRoute"), serving);
+    await driver[cleanup](revision);
+    await driver[cleanup](candidate);
+    for (const kind of ["Deployment", "Service", "HTTPRoute"]) {
+      assert.equal(get(kind), undefined, kind);
+    }
+  });
+}
+
+for (const interrupted of ["Service", "HTTPRoute"]) {
+  test(`an interrupted Embedded cutover at the ${interrupted} closes Dedicated enrollment and permits cleanup`, async () => {
+    const { driver, revision, namespace, objects, state, context, clients } =
+      workspaceSetupFixture(false);
+    const name = `gateway-${digest(revision.agentId)}`;
+    const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+    state.ready = true;
+    await driver.prepareRevision(revision, context);
+    await driver.activateRevision(revision, context);
+    const embedded = workspaceSetupFixture(true);
+    const candidate = admitRevisionHarness(driver, {
+      ...embedded.revision,
+      id: "revision-routed-2",
+      revision: revision.revision + 1,
+    });
+    await driver.prepareRevision(candidate, embedded.context);
+    assert.ok(get("SecurityPolicy", "-node"));
+    const patch = clients.objects.patch;
+    const update = clients.core.patchNamespacedService;
+    const interrupt = () => {
+      throw new Error("cutover interrupted");
+    };
+    if (interrupted === "Service") {
+      clients.core.patchNamespacedService = (request) =>
+        request.name === name ? interrupt() : update(request);
+    } else {
+      clients.objects.patch = (body) =>
+        body.kind === "HTTPRoute" && body.metadata.name === name ? interrupt() : patch(body);
+    }
+    await assert.rejects(
+      driver.activateRevision(candidate, embedded.context),
+      /cutover interrupted/,
+    );
+    assert.equal(
+      get("Deployment").metadata.annotations["openclaw.dev/agent-revision-id"],
+      candidate.id,
+    );
+    assert.equal(get("HTTPRoute", "-node"), undefined);
+    assert.equal(get("SecurityPolicy", "-node"), undefined);
+    assert.equal(get("HTTPRoute"), undefined);
+    // Exercise both sides of the Service handoff. Neither cleanup may
+    // depend on the other revision getting another turn.
+    const order = interrupted === "Service" ? [revision, candidate] : [candidate, revision];
+    for (const stopped of order) {
+      await driver.stopRevision(stopped);
+    }
+    assert.equal(get("Service"), undefined);
+    assert.equal(get("Deployment"), undefined);
+  });
+}
+
+test("removing previews preserves the serving revision until cutover and fences stale stops", async () => {
+  const before = workspaceSetupFixture(false, true, undefined, {
+    gatewayRouting: {
+      ...gatewayRouting,
+      public: { domains: [{ hostname: "*.previews.example.test", purpose: "sandbox" }] },
+    },
+  });
+  const { revision, namespace, objects, context } = before;
+  const name = `gateway-${digest(revision.agentId)}`;
+  const get = (kind, suffix = "") => objects.get(`${kind}:${namespace}:${name}${suffix}`);
+  before.state.ready = true;
+  assert.equal((await before.driver.prepareRevision(revision, context)).ready, true);
+  await before.driver.activateRevision(revision, context);
+  const preview = get("HTTPRoute", "-sandbox");
+  const service = get("Service");
+  assert.ok(preview);
+  assert.ok(service.spec.ports.some(({ name }) => name === "sandbox"));
+
+  // Restart the controller against the same cluster without the preview domain.
+  // Preparation must leave the serving predecessor's routes and Service alone.
+  const after = workspaceSetupFixture(false);
+  after.driver.apiClients = before.driver.apiClients;
+  after.state.ready = true;
+  const successor = admitRevisionHarness(after.driver, {
+    ...revision,
+    id: "revision-routed-2",
+    revision: 2,
+  });
+  const operator = get("HTTPRoute");
+  await after.driver.prepareRevision(successor, context);
+  assert.deepEqual(get("HTTPRoute", "-sandbox"), preview);
+  assert.deepEqual(get("HTTPRoute"), operator);
+  assert.deepEqual(get("Service"), service);
+  // Server-side apply can retain a port that another manager also owns.
+  // Keep the preview withdrawn and refuse cutover until the conflict is resolved.
+  const applyService = before.clients.core.patchNamespacedService;
+  before.clients.core.patchNamespacedService = async (request) => {
+    if (request.name !== name) {
+      return applyService(request);
+    }
+    const body = structuredClone(request.body);
+    body.spec.ports.push(service.spec.ports.find((port) => port.name === "sandbox"));
+    return applyService({ ...request, body });
+  };
+  await assert.rejects(after.driver.activateRevision(successor, context), /Gateway Service ports/);
+  assert.equal(get("HTTPRoute", "-sandbox"), undefined);
+  before.clients.core.patchNamespacedService = applyService;
+  await after.driver.activateRevision(successor, context);
+  for (const kind of ["HTTPRoute", "SecurityPolicy", "NetworkPolicy"]) {
+    assert.equal(get(kind, "-sandbox"), undefined, kind);
+  }
+  const current = get("Service");
+  assert.equal(current.metadata.uid, service.metadata.uid);
+  assert.equal(
+    current.spec.ports.some(({ name }) => name === "sandbox"),
+    false,
+  );
+  assert.equal(
+    get("HTTPRoute").metadata.annotations["openclaw.dev/agent-revision-id"],
+    successor.id,
+  );
+
+  // The successor's Deployment can disappear before a delayed stop of the
+  // predecessor retries. Its shared Service still belongs to the successor.
+  objects.delete(`Deployment:${namespace}:${name}`);
+  await after.driver.stopRevision(revision);
+  assert.deepEqual(get("Service"), current);
+  assert.ok(get("HTTPRoute"));
+});
+
 test(
   "retirement preserves active storage and node routing and deletes exact owned UIDs",
   checkGatewayRetirement,
-);
-
-test(
-  "external ChatGPT source preparation delivers the exact placeholder and account only to its Harness",
-  checkExternalChatgptCredentialDelivery,
 );
 
 test(
@@ -7826,6 +8475,12 @@ for (const embedded of [true, false]) {
     const initializer = pod.initContainers.find(({ name }) => name === "initialize-workspace");
     assert.equal(initializer.image, driver.options.images.gateway);
     assert.deepEqual(initializer.resources, driver.options.resources.gateway);
+    for (const container of [initializer, gateway.spec.template.spec.containers[0]]) {
+      assert.deepEqual(
+        container.env.filter(({ name }) => name === "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF"),
+        [{ name: "OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF", value: "1" }],
+      );
+    }
     // Container restarts do not rerun initContainers; the workspace owner checks its marker.
     assert.equal(containerProgram(pod.containers[0]).includes(setup.id), true);
     assert.equal(
@@ -8011,8 +8666,13 @@ test(
 );
 
 test(
-  "dedicated Gateway references canonical CP channel Secrets and rejects a replaced source",
-  checkCanonicalGatewayChannelSecret,
+  "Gateway rejects missing delivery, foreign Sources, and reserved bindings",
+  checkGatewayCredentialBindings,
+);
+
+test(
+  "Gateway credential staging refuses aggregate Secret data above 1 MiB",
+  checkGatewayCredentialAggregateLimit,
 );
 
 test(
@@ -8167,7 +8827,7 @@ test("every allow policy requires an explicit approved network profile", () => {
 });
 
 test(
-  "the sandbox preview ingress grant requires the profile once the serving Gateway carries it",
+  "the sandbox preview ingress grant selects only the serving revision and ordinary profile",
   checkSandboxPreviewIngressProfile,
 );
 
@@ -8378,31 +9038,16 @@ test("Namespace provider routing grants exact revision ingress peers and retires
     },
   );
   driver.apiClients = Promise.resolve({ objects: {} });
-  const revision = routedRevision(driver, {
-    id: "new-revision",
-    agentId: "namespace-agent",
-    sandboxDriverId: "namespace-provider",
-  });
+  const revision = routedRevision(driver, providerObservation.namespaceProviderRevisionOverrides);
   const namespace = { name: kubernetesNamespaceName(revision.namespaceId), plane: "control" };
   const render = async (preparation) =>
     (await driver.agentNetworkPoliciesWithPeers(revision, namespace, preparation)).find(
       ({ resource }) =>
         resource.metadata.name === `allow-gateway-agent-${digest(revision.agentId)}`,
     ).resource.spec.egress;
+  /** @type {unknown} */
   const grants = await render({ predecessorRevisionId: "old-revision" });
-  assert.equal(grants.length, 2);
-  assert.deepEqual(
-    new Set(grants.map((rule) => rule.to[0].podSelector.matchLabels["openclaw.dev/revision"])),
-    new Set(["new-revision", "old-revision"]),
-  );
-  for (const rule of grants) {
-    assert.equal(
-      rule.to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"],
-      namespace.name,
-    );
-    assert.equal(rule.to[0].podSelector.matchLabels["openclaw.dev/agent"], revision.agentId);
-    assert.deepEqual(rule.ports, [{ protocol: "TCP", port: 8080 }]);
-  }
+  providerObservation.checkNamespaceProviderGrants(grants, namespace.name, revision.agentId);
   assert.equal((await render()).length, 1, "activation removes the predecessor grant");
   missing = revision.id;
   // The predecessor alone cannot authorize switching the Gateway to the candidate.
@@ -8419,4 +9064,110 @@ test("Namespace provider routing grants exact revision ingress peers and retires
   missing = undefined;
   wrongOwner = true;
   await assert.rejects(render(), /exact revision/);
+});
+
+test("channel callbacks use only the active revision and withdraw when the domain disappears", async (t) => {
+  const { driver, revision, namespace, objects, context, domains } = callbackGatewayFixture(t);
+  const configuration = {
+    ...revision.configuration,
+    channels: { other: {}, example: {}, slack: {} },
+  };
+  assert.throws(
+    () =>
+      driver.validateConfiguration({
+        ...configuration,
+        channels: { other: {}, conflict: {} },
+      }),
+    /unique literal callback path/,
+  );
+  const active = admitRevisionHarness(driver, { ...revision, configuration });
+  assert.throws(
+    () => driver.admitRevision({ ...active, gatewayManagedMode: false }),
+    /gatewayManagedMode/,
+  );
+  const name = `gateway-${digest(active.agentId)}`;
+  const get = (kind, target = name + "-channels") => objects.get(`${kind}:${namespace}:${target}`);
+  assert.equal((await driver.prepareRevision(active, context)).ready, true);
+  assert.equal(get("HTTPRoute"), undefined);
+  const snapshot = get("ConfigMap", name + "-rev-" + digest(active.id));
+  const rendered = JSON.parse(snapshot.data["openclaw.json"]);
+  assert.deepEqual(rendered.channels.example, configuration.channels.example);
+  assert.deepEqual(rendered.channels.other, configuration.channels.other);
+  await driver.activateRevision(active, context);
+  const route = get("HTTPRoute");
+  assert.deepEqual(route.spec.hostnames, [domains[0].hostname]);
+  assert.equal(route.spec.parentRefs[0].sectionName, "public");
+  assert.equal(route.spec.rules.length, 2);
+  const [rule, other] = route.spec.rules;
+  assert.equal(
+    other.matches[0].path.value,
+    `/namespaces/${active.namespaceId}/agents/${active.agentId}/channels/other`,
+  );
+  assert.equal(other.filters[0].urlRewrite.path.replaceFullPath, "/events");
+  assert.deepEqual(other.backendRefs, rule.backendRefs);
+  assert.deepEqual(rule.matches, [
+    {
+      method: "POST",
+      path: {
+        type: "Exact",
+        value: `/namespaces/${active.namespaceId}/agents/${active.agentId}/channels/example`,
+      },
+    },
+  ]);
+  const [rewrite, headers] = rule.filters;
+  assert.deepEqual(rewrite.urlRewrite.path, {
+    type: "ReplaceFullPath",
+    replaceFullPath: "/api/messages",
+  });
+  for (const header of ["cookie", "x-api-key", "x-occ-identity", "forwarded"]) {
+    assert.ok(headers.requestHeaderModifier.remove.includes(header));
+  }
+  assert.ok(!headers.requestHeaderModifier.remove.includes("authorization"));
+  const [backend] = rule.backendRefs;
+  assert.equal(backend.port, driver.options.network.gatewayPort);
+  assert.equal(get("Service", backend.name).spec.selector["openclaw.dev/revision"], active.id);
+  assert.equal(get("SecurityPolicy").metadata.ownerReferences[0].uid, route.metadata.uid);
+  assert.equal((await driver.prepareRevision(active, context)).ready, true);
+  assert.equal(get("HTTPRoute").metadata.uid, route.metadata.uid);
+  // Recovery must not retain an exception for a replaced snapshot whose
+  // effective hook would intercept an otherwise valid callback.
+  snapshot.data["openclaw.json"] = JSON.stringify({
+    ...rendered,
+    hooks: { enabled: true, path: "/api" },
+  });
+  await assert.rejects(
+    driver.activateRevision(active, context),
+    /does not match the serving revision/,
+  );
+  assert.equal(get("HTTPRoute"), undefined);
+  assert.equal(get("SecurityPolicy"), undefined);
+  snapshot.data["openclaw.json"] = JSON.stringify(rendered);
+  await driver.activateRevision(active, context);
+  const restored = get("HTTPRoute");
+
+  // A failed candidate cannot revoke the serving revision's policy.
+  await assert.rejects(
+    driver.prepareRevision(
+      {
+        ...active,
+        id: "candidate",
+        revision: 2,
+        configuration: { ...configuration, hooks: { enabled: true, path: "/api" } },
+      },
+      context,
+    ),
+    /hooks.path/,
+  );
+  assert.equal(get("HTTPRoute").metadata.uid, restored.metadata.uid);
+  assert.ok(get("SecurityPolicy"));
+
+  driver.options.gatewayRouting = { ...gatewayRouting };
+  await assert.rejects(driver.prepareRevision(active, context), /purpose channels/);
+  assert.equal(get("HTTPRoute"), undefined);
+  assert.equal(get("SecurityPolicy"), undefined);
+  assert.ok(get("HTTPRoute", name));
+
+  driver.options.gatewayRouting = { ...gatewayRouting, public: { domains } };
+  await driver.activateRevision(active, context);
+  assert.ok(get("HTTPRoute"));
 });

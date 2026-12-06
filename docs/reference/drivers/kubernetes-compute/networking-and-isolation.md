@@ -106,17 +106,26 @@ Codex separately requires HTTPS interception, it retains platform and startup
 roots upstream and supplies child tools with its managed CA bundle. Preserve
 inherited `GIT_SSL_CAINFO`; TLS verification remains enabled in both paths.
 
-Model access uses TCP/443 egress to any address outside `10.0.0.0/8`,
-`100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16` and `169.254.0.0/16`; a
-restricted model proxy is not yet available. Confirm that your API server
-endpoint, Pod and Service CIDRs, and metadata endpoint fall inside them. A
-dedicated Agent has one authentication-only egress policy, pinned to its latest
-prepared Agent revision ID. Stop leaves it and the Agent's runtime and plugin-status
-policies, selecting no Pod, until the next preparation or Agent deletion.
-Channels require [managed channel egress](channel-egress.md) in
-`runtime.channelEgress`. Each Gateway uses its assigned Envoy listener;
-NetworkPolicies select its Agent revision and binding. Direct public
-channel-provider access is denied. OCC uses a separate provider listener.
+The model egress rule allows TCP/443 to any IPv4 address outside
+`10.0.0.0/8`, `100.64.0.0/10`, `172.16.0.0/12`, `192.168.0.0/16` and
+`169.254.0.0/16`. The rule selects the shared Gateway and Harness Pod in embedded
+mode or an ordinary Harness Pod in dedicated mode. The Sandbox provider controls
+egress for Harness Pods it provisions. A restricted model proxy is not yet
+available. Confirm that your API server endpoint, Pod and Service CIDRs, and
+metadata endpoint fall inside the excluded ranges.
+
+For an ordinary dedicated
+Harness, Compute pins the Agent's authentication egress policy to the prepared
+Agent revision ID. After stop, that policy and the Agent's runtime and
+plugin-status policies can remain without a matching Pod. Retiring the last
+revision removes the authentication policy when cleanup succeeds.
+
+Enabled channels require dedicated mode and
+[managed channel egress](channel-egress.md) in `runtime.channelEgress`.
+Each channel-enabled Gateway uses its assigned Envoy listener. NetworkPolicies
+select its Agent revision and binding. These policies grant the dedicated
+Gateway no direct access to public channel providers. OCC uses a separate
+provider listener.
 
 ## Explicit network profiles
 
@@ -147,9 +156,12 @@ retain their templates until Compute prepares a version for their Agent:
 - Preparing a version re-renders that Agent's grants and templates with the
   profile; other Agents are untouched. Preparing the selected version again (as
   repository-credential maintenance does) rolls its Pods once.
-- An unprofiled embedded or dedicated Gateway keeps serving with its Gateway
-  grants during the next preparation, exempt from the profile check. The stable
-  Agent Service stays unchanged. Activation replaces the predecessor.
+- When preparation finds an older Gateway Deployment with an unprofiled
+  template, Compute preserves its Gateway grants and skips the profile check
+  for that Gateway. The stable Agent Service, if present, keeps its selector
+  during this preparation. For a
+  dedicated replacement, the worker stops predecessors before preparing the
+  candidate.
 
 Existing OpenShell Sandboxes are not relabeled because Sandbox names use the
 Agent revision ID: redeploy the Agent. For development, follow the
@@ -179,10 +191,12 @@ service-key bootstrap, TLS, and network enforcement.
 
 Runtime-enabled dedicated Harnesses require private routing and node enrollment
 before Compute can prepare or activate them. Missing wiring raises a configuration
-error before changing workloads; there is no Gateway-local workspace fallback.
-Embedded Harnesses can still use direct access.
+error before changing workloads. A dedicated Codex Gateway started through the
+managed entry point refuses file reads and saves until its workspace node connects.
+Embedded Harnesses can use direct access.
 
-Installation Compute settings enable stable Agent routes:
+Helm supplies routing at startup. Only outside Helm, select your external
+Gateway in the Installation under `drivers.compute.configuration`.
 
 ```yaml
 gatewayRouting:
@@ -191,19 +205,13 @@ gatewayRouting:
   envoyNamespace: envoy-gateway-system
 ```
 
-Routing requires these three settings. Gateway name/namespace must match Helm's
-Gateway in its release namespace; `envoyNamespace` selects its data-plane Pods.
-`envoyHttpsTargetPort` defaults to `10443` and must match Helm. Compute grants
-Harness egress only to these Envoy Pods/port, including before enrollment.
-`endpointPort` defaults to `443`; it changes only generated WSS URLs. When set,
-configure the external load balancer to forward that port to the HTTPS listener.
-
-When `hostname` is omitted or empty, Compute and Helm derive the same Envoy
-Service hostname without a lookup; see
-[endpoint and route](../../gateway-routing.md#endpoint-and-route). Set the same
-explicit `hostname` in Compute and Helm for custom DNS or clients outside that
-cluster DNS context. Install Envoy Gateway and cert-manager and configure
-[private gateway infrastructure](../../../guides/deploy/workspace-routing.md#agent-workspace-files).
+Use the Gateway's actual name and namespace. `envoyNamespace` selects its
+proxy Pods. Compute permits Harness egress to those Pods on
+`envoyHttpsTargetPort` (default `10443`) before enrollment. Set `endpointPort`
+to the client port (default `443`) and arrange forwarding if necessary.
+Omit `hostname` for [Service DNS](../../gateway-routing.md#endpoint-and-route).
+Two clusters require an explicit name. For Helm, see
+[private routing setup](../../../guides/deploy/workspace-routing.md#agent-workspace-files).
 Do not put an Agent endpoint, service key, certificate, or file contents into
 native Configuration or an AgentRevision.
 
@@ -218,7 +226,7 @@ hostname and same-namespace Service:
   the suffix for native UI assets, deep links, and WebSocket paths.
 
 OCC bounds proxy requests to the selected Agent base. Public native UI browser
-traffic enters through OCC; Envoy and gateway Services remain private. See
+traffic enters through OCC. Keep the Envoy administrative listener and Agent Services private. See
 [Agent native admin UI](../../agent-native-admin.md#agent-host-identity).
 Namespaces receive the Gateway membership label used by `allowedRoutes`.
 Runtime-enabled dedicated versions receive a `/node` route and a
@@ -308,9 +316,14 @@ namespace with the Helm value
 Workload Pods use the restricted
 [Pod and container hardening](../../security.md#pod-and-container-hardening),
 including the optional `runtime.codexSeccompProfile`, which applies only to the
-dedicated Codex Agent container. Agents get identity from an
-audience-scoped, short-lived projected ServiceAccount token. Workloads never
-receive controller credentials.
+dedicated Codex Agent container. Workloads never receive controller credentials.
+
+For [dedicated Agents on OpenShell](../openshell-sandbox.md#workload-identity),
+set Kubernetes Compute's `servicePrincipalCredentials.mode` to `disabled`.
+Agent admission rejects token projection for this combination. On supported
+deployments, a projected ServiceAccount token is short-lived, audience-scoped
+evidence from the issuing cluster. OCC does not accept it to
+[authenticate Agent requests](../../authorization.md#principals).
 
 ## Related
 

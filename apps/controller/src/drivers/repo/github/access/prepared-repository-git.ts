@@ -1,5 +1,6 @@
 import type { RepositoryGitCustody } from "../../../../composition/repository-credentials/custody-selection.ts";
 import type {
+  AgentRevision,
   PreparedGitHubUseRequest,
   PreparedGitHubInstallationUseRequest,
   PreparedGitHubRepositoryUseRequest,
@@ -17,8 +18,10 @@ import type {
   ProtectedRepositoryGitMaterial,
   RepositoryGitInstallationFence,
   RepositoryGitSendDecision,
+  RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
+  type appendReceiptAuthorization,
   CredentialDeliveries,
   type PostgresClient,
   type PostgresPool,
@@ -99,11 +102,14 @@ function installationRecipient(proxy: Recipient) {
 
 const families = "occ.prepared_github_families";
 const attempts = "occ.prepared_github_attempts";
+const lockRepositoryGitIssuance = `SELECT FROM occ.agents WHERE (namespace_id,id) =
+  ($1::jsonb #>> '{session,namespaceId}', $1::jsonb #>> '{session,agentId}') FOR SHARE`;
 
 export interface PreparedRepositorySession {
   readonly standingApprovalId?: string;
   readonly standingApprovalGeneration?: number;
   readonly standingApprovalScopeFingerprint?: string;
+  readonly installationId: string;
   readonly agentId: string;
   readonly namespaceId: string;
   readonly revisionId: string;
@@ -175,7 +181,12 @@ function sessionQuery(proxy: Recipient): string {
       'standingApprovalScopeFingerprint',rev.admitted_spec #> '{repository_credentials,standingApprovalScopeFingerprint}')
       ELSE '{}'::jsonb END AS session,
   ${proxy ? "s.deadline_wall_ms" : "least(b.deadline_wall_ms, s.deadline_wall_ms)"} AS end_ms,
-  ${proxy ? "p.installation #>> '{plan,repositoryGitAuthorization}'" : "NULL"} AS authorization
+  ${proxy ? "p.installation #>> '{plan,repositoryGitAuthorization}'" : "NULL"} AS authorization,
+  CASE WHEN s.cleanup_context#>>'{binding,profile}'='github-repository'
+    AND rev.admitted_spec #>> '{egress_plan,repositoryGitAuthorization}' = 'network-policy'
+    AND rev.admitted_spec->'sandbox_policy' ? 'repositoryNetworkPolicy' THEN
+      rev.admitted_spec #> '{sandbox_policy,repositoryNetworkPolicy,grants}'
+    ELSE NULL END AS repository_network_grants
   FROM occ.repository_session_attempts s
   ${
     proxy
@@ -211,7 +222,7 @@ function sessionQuery(proxy: Recipient): string {
   AND s.cleanup_context #>> '{binding,profile}' = ${profile}
   AND (s.cleanup_context#>>'{binding,profile}'<>'github-repository' OR (s.repository_ref=rev.admitted_spec#>>'{repository_credentials,bindings,0,repositoryRef}'
     AND grant_state.all_current))
-  AND g.repository_bindings @> jsonb_build_array(jsonb_build_object('repositoryRef',s.repository_ref,'profile',s.cleanup_context #>> '{binding,profile}'))
+  AND occ.repository_access_contains_binding(g.repository_access,s.repository_ref,s.cleanup_context #>> '{binding,profile}')
   AND occ.repository_standing_approval_is_current(rev.admitted_spec->'repository_credentials',s.namespace_id,s.agent_id)
   AND NOT EXISTS (SELECT FROM occ.repository_standing_executions e WHERE e.revision_id=s.revision_id AND e.closed)
   AND (s.predecessor_admission_id IS NULL OR occ.repository_standing_execution_is_current(rev.admitted_spec->'repository_credentials',s.namespace_id,s.agent_id,s.revision_id))
@@ -241,7 +252,7 @@ const active = (sessions: string) =>
   `EXISTS (SELECT FROM (${sessions}) l WHERE l.session = f.source->'session')`;
 
 /** Identifies the actual installed sender observation to the transaction recording possible use. */
-export interface InstalledGitMaterial {
+interface InstalledGitMaterial {
   readonly preparationAttemptId: string;
   readonly materialVersion: string;
   readonly route?: RepositoryGitInstallationFence;
@@ -332,7 +343,8 @@ async function lockLiveSession(
 type LockedSession = {
   session: PreparedRepositorySession;
   end_ms: string;
-  authorization: "online-request" | "request-hook-observed" | null;
+  authorization: "online-request" | "request-hook-observed" | "network-policy" | null;
+  repository_network_grants: readonly RepositoryNetworkGrant[] | null;
 };
 type Authorization = LockedSession["authorization"];
 type GitUse = Pick<
@@ -360,10 +372,20 @@ export interface PreparedRepositoryGitSource {
   /** The registry's opt-out of the one-draft limit; honored by the protected sender only. */
   readonly draftPullLimit?: "none";
 }
-type Policy = (session: PreparedRepositorySession) => PreparedRepositoryGitSource | undefined;
+type Policy = (
+  session: PreparedRepositorySession,
+  repositoryNetworkGrants?: readonly RepositoryNetworkGrant[],
+) => PreparedRepositoryGitSource | undefined;
 
 /** A native revision's token state; `quarantined` is terminal for that revision. */
 export type PreparedRepositoryGitMaterialState = "ready" | "pending" | "quarantined";
+
+/** The durable broker identity for a native repository session. */
+export type NativeRepositoryWithdrawalSession = Readonly<{
+  admissionId: string;
+  sessionId: string;
+  generation: string;
+}>;
 
 /** An ended admission is withdrawn. Incomplete recipient or material evidence is unprepared. */
 export interface RepositoryGitMaterialAbsence {
@@ -379,6 +401,7 @@ export interface PreparedRepositoryGitForeignRetirement {
 }
 
 export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
+  private readonly auditAuthorization: typeof appendReceiptAuthorization | undefined;
   private readonly deliveryWorker = randomUUID();
   private readonly authority: string;
   private readonly policy: Policy;
@@ -391,6 +414,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
     authority: string,
     policy: Policy,
     custody: RepositoryGitCustody,
+    auditAuthorization?: typeof appendReceiptAuthorization,
   ) {
     if (custody === undefined) {
       throw new Error("REPOSITORY_GIT_CUSTODY_REQUIRED");
@@ -407,8 +431,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       active: active(sessionQuery(proxy)),
       // Fence an issuance intent against a concurrently replaced active revision. After the
       // Agent lock is acquired, store() checks live authority at a new READ COMMITTED snapshot.
-      lockIssuance: `SELECT FROM occ.agents WHERE (namespace_id,id) =
-        ($1::jsonb #>> '{session,namespaceId}', $1::jsonb #>> '{session,agentId}') FOR SHARE`,
+      lockIssuance: lockRepositoryGitIssuance,
       adoption,
       owns: driver
         ? repositoryGitOwnerPredicate
@@ -418,9 +441,43 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       ...(driver && { driver }),
     });
     this.proxy = proxy;
+    this.auditAuthorization = auditAuthorization;
     this.adoption = adoption;
     this.authority = authority;
     this.policy = policy;
+  }
+
+  /** Monotonically narrow an active pre-narrowing selected-repository family to match live policy. */
+  private async narrowExistingFamily(
+    c: PostgresClient,
+    source: PreparedRepositoryGitSource,
+    live: string,
+  ): Promise<void> {
+    if (source.adoption !== selectedGitAdoption) {
+      return;
+    }
+    const familyId = source.key.source.id;
+    const { rows } = await c.query(
+      `SELECT f.admission
+       FROM ${families} f
+       WHERE f.source_id=$1 AND f.enabled AND f.source->>'adoption'=$2
+         AND f.admission->>'issuerAuthority'=$3
+         AND f.source IS DISTINCT FROM $4::jsonb AND ${live}`,
+      [familyId, selectedGitAdoption, this.authority, source],
+    );
+    const existing = rows[0] as { admission: GitHubPreparationAdmission } | undefined;
+    if (!existing) {
+      return;
+    }
+    const narrowedAdmission: GitHubPreparationAdmission = {
+      ...existing.admission,
+      grant: source.grant,
+    };
+    await c.query("SELECT occ.narrow_prepared_github_family($1, $2::jsonb, $3::jsonb)", [
+      familyId,
+      source,
+      narrowedAdmission,
+    ]);
   }
 
   /** Background discovery only. Admission and key lookup are not reachable from use().
@@ -452,10 +509,19 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         [this.adoption, this.authority],
       );
       const { rows } = await c.query(sessions);
+      const discovered: PreparedRepositoryGitSource[] = [];
+      for (const { session, repository_network_grants } of rows as {
+        session: PreparedRepositorySession;
+        repository_network_grants?: readonly RepositoryNetworkGrant[] | null;
+      }[]) {
+        const source = this.policy(session, repository_network_grants ?? undefined);
+        if (source) {
+          await this.narrowExistingFamily(c, source, live);
+          discovered.push(source);
+        }
+      }
       return {
-        sources: (rows as { session: PreparedRepositorySession }[]).flatMap(
-          ({ session }) => this.policy(session) ?? [],
-        ),
+        sources: discovered,
         foreign: retired as { session: PreparedRepositorySession; provider_expires_at: Date }[],
       };
     });
@@ -486,6 +552,11 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       grant: source.grant,
     };
     return this.transaction(async (c) => {
+      if (!this.proxy) {
+        // Use a fresh snapshot after the Agent lock so a concurrent finite
+        // removal also fences publication of a native family for its session.
+        await c.query(lockRepositoryGitIssuance, [source]);
+      }
       await c.query(
         `INSERT INTO ${families}(source_id,source,issuer,admission)
         SELECT $1, $2::jsonb, '{"kind":"worker-mounted-github-app-key"}', $3::jsonb
@@ -493,6 +564,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         ON CONFLICT (source_id) DO NOTHING`,
         [familyId, source, admission],
       );
+      await this.narrowExistingFamily(c, source, live);
       // A rotated App key fences the old material. It never clears an uncertain preparation attempt.
       await c.query(
         `WITH rotated AS (
@@ -548,6 +620,133 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return "quarantined";
     }
     return sessions.length > 0 && sessions.every(({ ready }) => ready) ? "ready" : "pending";
+  }
+
+  /** Observe every original finite native family after the Worker proves the removal fence. */
+  async observeNativeWithdrawal(
+    revision: Readonly<Pick<AgentRevision, "id" | "namespaceId" | "agentId">>,
+    sessions: readonly NativeRepositoryWithdrawalSession[],
+  ): Promise<"disposed" | "pending" | "unsafe"> {
+    if (this.proxy || sessions.length === 0) {
+      return "unsafe";
+    }
+    const requested = new Map(sessions.map((session) => [session.admissionId, session]));
+    if (requested.size !== sessions.length) {
+      return "unsafe";
+    }
+    const { rows } = await this.transaction((c) =>
+      c.query(
+        `WITH scoped_attempts AS (
+          SELECT * FROM occ.repository_session_attempts
+          WHERE (namespace_id,agent_id,revision_id)=($1,$2,$3)
+        )
+       SELECT s.admission_id AS "admissionId", b.session_id AS "sessionId",
+         b.generation::text AS generation,
+         (f.source->>'adoption'=$4 AND f.admission->>'issuerAuthority'=$5
+           AND nullif(f.source#>>'{grant,pushRef}','') LIKE 'refs/heads/_%'
+           AND (
+             (f.source#>>'{grant,profile}'='git-ref-write'
+               AND f.source#>'{grant,pullRequestBase}' IS NULL)
+             OR (f.source#>>'{grant,profile}'='git-ref-draft-pr'
+               AND nullif(f.source#>>'{grant,pullRequestBase}','') IS NOT NULL
+               AND f.source#>>'{grant,pushRef}' <> 'refs/heads/' || (f.source#>>'{grant,pullRequestBase}'))
+           )
+           AND f.source#>>'{grant,id}'=s.cleanup_context#>>'{binding,grant,grantId}'
+           AND f.admission->'grant'=f.source->'grant'
+           AND ${repositoryGitBrokerOwnerPredicate}
+           AND (f.source#>>'{session,namespaceId}',f.source#>>'{session,agentId}',
+                f.source#>>'{session,installationId}')=(s.namespace_id,s.agent_id,i.id)
+           AND f.source #> '{session,driver}'=s.cleanup_context->'driver'
+           AND f.source #> '{session,binding}'=s.cleanup_context->'binding'
+           AND NOT EXISTS (SELECT FROM ${attempts} a WHERE a.source_id=f.source_id
+             AND (a.admission->>'issuerAuthority' IS DISTINCT FROM $5
+               OR a.admission->'grant' IS DISTINCT FROM f.admission->'grant'))
+         ) IS TRUE AS "ownerMatches",
+         NOT f.enabled AND NOT EXISTS (
+           SELECT FROM ${attempts} a WHERE a.source_id=f.source_id
+             AND NOT ${preparedAttemptSettled("a")}) AS settled,
+         NOT EXISTS (
+           SELECT FROM ${pulls} p
+           LEFT JOIN occ.prepared_repository_git_uses u ON u.exchange_id=p.receipt_id
+             AND u.admission_id=p.admission_id AND u.attempt_id=p.attempt_id
+             AND u.material_version=p.material_version
+             AND u.request_digest_sha256=p.request_digest_sha256
+             AND u.send_start_by=p.send_start_by AND u.operation='create-draft-pull'
+           WHERE p.admission_id=s.admission_id
+             AND (
+               f.source#>>'{grant,profile}' IS DISTINCT FROM 'git-ref-draft-pr'
+               OR u.exchange_id IS NULL
+               OR p.grant_id IS DISTINCT FROM f.source#>>'{grant,id}'
+               OR p.scope->>'operationId' IS DISTINCT FROM p.operation_id::text
+               OR p.scope->>'repository' IS DISTINCT FROM f.source#>>'{grant,repository}'
+               OR p.scope->>'repositoryId' IS DISTINCT FROM f.source#>>'{grant,repositoryId}'
+               OR ('refs/heads/' || (p.scope->>'head')) IS DISTINCT FROM f.source#>>'{grant,pushRef}'
+               OR p.scope->>'base' IS DISTINCT FROM f.source#>>'{grant,pullRequestBase}'
+               OR p.scope->>'apiOrigin' IS DISTINCT FROM split_part($5,'#',1)
+               OR p.send_start_by IS NULL OR p.settled_at IS NULL
+               OR p.outcome NOT IN ('created', 'not-submitted')
+             )
+         ) AND NOT EXISTS (
+           SELECT FROM occ.prepared_repository_git_uses u
+           LEFT JOIN ${pulls} p ON p.receipt_id=u.exchange_id
+             AND p.admission_id=u.admission_id
+           WHERE u.admission_id=s.admission_id AND u.operation='create-draft-pull'
+             AND p.receipt_id IS NULL
+         ) AS "draftSettled"
+       FROM scoped_attempts s
+       JOIN occ.repository_broker_receipts b USING(admission_id)
+       JOIN ${families} f ON f.source_id='repository-git:' || s.admission_id
+       CROSS JOIN occ.installation i
+       WHERE (SELECT count(*) FROM scoped_attempts)=$6
+         AND s.live_revision_id=$3 AND s.phase='disposed' AND s.broker_protocol=3
+         AND b.state='disposed' AND b.session_id=s.session_id AND b.generation IS NOT NULL
+         AND NOT EXISTS (
+           SELECT FROM ${families} extra
+           WHERE (extra.source#>>'{session,revisionId}'=$3
+             OR extra.source#>>'{grant,isolationId}'=$3
+             OR extra.source#>>'{session,admissionId}' IN (SELECT admission_id FROM scoped_attempts))
+           AND NOT EXISTS (SELECT FROM scoped_attempts recorded
+             WHERE extra.source_id='repository-git:' || recorded.admission_id)
+         )`,
+        [
+          revision.namespaceId,
+          revision.agentId,
+          revision.id,
+          legacyAdoption,
+          this.authority,
+          requested.size,
+        ],
+      ),
+    );
+    // Both native transports share the broker session and issuer token. Require their original
+    // prepared grant and account for draft uses before retaining the runtime. The removal
+    // fence prevents a later family or permit from filling a gap in this proof.
+    const observed = rows as {
+      admissionId: string;
+      sessionId: string;
+      generation: string;
+      ownerMatches: boolean;
+      settled: boolean;
+      draftSettled: boolean;
+    }[];
+    if (
+      observed.length !== requested.size ||
+      observed.some((row) => {
+        const session = requested.get(row.admissionId);
+        return (
+          row.ownerMatches !== true ||
+          !session ||
+          row.sessionId !== session.sessionId ||
+          row.generation !== session.generation
+        );
+      })
+    ) {
+      return "unsafe";
+    }
+    if (observed.some(({ settled }) => settled !== true)) {
+      return "pending";
+    }
+    return observed.every(({ draftSettled }) => draftSettled === true) ? "disposed" : "unsafe";
   }
 
   /** This port exists only on a selected Driver. It carries no issuer, connection or maintenance authority. */
@@ -621,6 +820,9 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       online: delivery("online-request", onlineAllow),
       ...(this.proxy.policy?.observedHook && {
         observedHook: delivery("request-hook-observed", onlineAllow).githubInstallation!,
+        networkPolicy: {
+          readMaterial: delivery("network-policy", onlineAllow).githubRepository!.readMaterial,
+        },
       }),
     });
   }
@@ -675,7 +877,8 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return this.transaction(async (c) => {
         const { revisionId, observed } = route;
         const current = await lockLiveSession(c, "live_revision_id", revisionId, this.proxy);
-        const source = current && this.policy(current.session);
+        const source =
+          current && this.policy(current.session, current.repository_network_grants ?? undefined);
         const version = { preparationAttemptId, materialVersion };
         if (!source || !(await this.tokens.current(c, source, version))) {
           return;
@@ -785,7 +988,7 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
             return unprepared;
           }
         }
-        const source = this.policy(current.session);
+        const source = this.policy(current.session, current.repository_network_grants ?? undefined);
         if (!source) {
           // The registry no longer admits this binding.
           return withdrawn;
@@ -967,7 +1170,8 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
       return fail(); // This admission never serves the native token-returning operation.
     }
     const current = await lockLiveSession(c, "session_id", q.sessionId, this.proxy);
-    const source = current && this.policy(current.session);
+    const source =
+      current && this.policy(current.session, current.repository_network_grants ?? undefined);
     if (installed && current !== undefined && (!current || !source)) {
       // The session ended or the registry no longer admits it. Missing recipient evidence just denies.
       throw new SessionClosed();
@@ -1134,6 +1338,16 @@ export class PreparedRepositoryGitStore extends PreparedGitHubPostgres {
         decisionBy,
         installation ? installed!.route!.fence : null,
       ],
+    );
+    const { namespaceId, agentId, revisionId, installationId } = current.session;
+    await this.auditAuthorization?.(
+      c,
+      { namespaceId, agentId, revisionId, installationId },
+      {
+        policy: "repository_send",
+        receiptId: exchangeId,
+        ...(scope && { operationId: scope.operationId }),
+      },
     );
     if (!valid(until)) {
       return fail();

@@ -5,8 +5,8 @@
 #
 # Every CI tool download goes through this script so transient network
 # failures are retried the same way everywhere. A transient failure is a
-# connection, TLS, timeout or truncated-transfer error, or HTTP 408, 429 or
-# 5xx. Other failures (HTTP 404, a bad URL, a write error) fail on the first
+# connection, TLS, timeout or truncated-transfer error, or HTTP 408, 429,
+# 5xx or 618. Other failures (HTTP 404, a bad URL, a write error) fail on the first
 # attempt. Retries back off 2, 4, 8, 16, then 20 seconds, and stop after
 # eight attempts, or when the next retry would start more than 120 seconds
 # after the last attempt that received bytes (or the first attempt, before
@@ -95,7 +95,7 @@ is_transient() {
   local status="$1"
   local http_code="$2"
   case "${status}" in
-    22) [[ "${http_code}" =~ ^(408|429|5[0-9][0-9])$ ]] ;;
+    22) [[ "${http_code}" =~ ^(408|429|5[0-9][0-9]|618)$ ]] ;;
     # proxy/DNS/connect failure, partial file, timeout, HTTP/2 framing, TLS
     # handshake, empty reply, send/receive failure, HTTP/2 stream error
     5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92) return 0 ;;

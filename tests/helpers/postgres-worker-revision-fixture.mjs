@@ -7,9 +7,9 @@ import { authorizedPrincipal } from "./development-iam-state.ts";
 import {
   createBackendWorkerDrivers,
   createBackendController,
-  ensureInstallation,
-  requiresPostgres,
-} from "./postgres-backend-state.mjs";
+} from "./postgres-backend-runtime.mjs";
+import { ensureInstallation } from "./postgres-backend-state.ts";
+import { requiresPostgres } from "./postgres-database.mjs";
 import { waitFor } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
@@ -33,6 +33,7 @@ import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
  * @typedef {{
  *   harness?: RevisionHarnessDescriptor,
  *   sandboxDriverId?: string,
+ *   sandboxPolicy?: AgentRevision["sandboxPolicy"],
  *   protectedRepositoryDriver?: { require(capability: "sandbox"): { id: string } },
  *   repositoryCredentials?: RepositoryRevisionState,
  *   actorId?: string,
@@ -211,6 +212,7 @@ export async function disposeStep(step, limitMs, work) {
 export function createWorkerRevisionFixtures(
   testFile,
   {
+    lane = "postgres-application",
     exitGraceMs: graceMs = abandonedExitGraceMs,
     exitBackstopMs: backstopMs = abandonedExitBackstopMs,
   } = {},
@@ -247,7 +249,7 @@ export function createWorkerRevisionFixtures(
       "Worker tests copy the database prepared for their file; see docs/testing/postgresql.md.",
     );
     const prepared = await prepareFile({
-      lane: "postgres-application",
+      lane,
       file: fileURLToPath(testFile),
       statePath: process.env.OPENCLAW_ENTERPRISE_CI_STATE,
       template: process.env.OCC_TEST_DATABASE_URL,
@@ -344,7 +346,7 @@ export function createWorkerRevisionFixtures(
     ] = await Promise.all([
       import("pg"),
       import("../../apps/controller/src/worker.ts"),
-      import("./development.mjs"),
+      import("./development.ts"),
       import("../../apps/controller/src/composition/production-harness.ts"),
       import("../../packages/occ/src/state/postgres-state.ts"),
       import("../../packages/occ/src/state/postgres-work-queue.ts"),
@@ -602,6 +604,7 @@ export function createWorkerRevisionFixtures(
       {
         harness,
         sandboxDriverId,
+        sandboxPolicy,
         protectedRepositoryDriver,
         repositoryCredentials,
         actorId = actor.id,
@@ -672,6 +675,7 @@ export function createWorkerRevisionFixtures(
         harness: { ...approvedHarness, overrides: {}, configuration: {} },
         compute: { ...admittedCompute },
         ...(sandboxDriverId === undefined ? {} : { sandboxDriverId }),
+        ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
         ...(plugins === undefined ? {} : { plugins }),
         harnessAuth,
         ...(credentialSources.length === 0 ? {} : { credentialSources }),
@@ -682,10 +686,10 @@ export function createWorkerRevisionFixtures(
       let proxyAdmission;
       if (protectedRepositoryDriver) {
         const sandbox = protectedRepositoryDriver.require("sandbox");
+        const { agentCredentialAccess, egressAdmission } = controller.composition.credentials;
         await state.transact(async (unit) => {
-          const [auth] = await controller.admitHarnessAuth(unit, actorId, owner);
-          assert.deepEqual(auth, harnessAuth);
-          const sources = await controller.admitCredentialSources(
+          // Validate the stored binding and source before seeding the historical revision.
+          const sources = await agentCredentialAccess.admitCredentialSources(
             unit,
             actorId,
             owner,
@@ -693,27 +697,21 @@ export function createWorkerRevisionFixtures(
             undefined,
             candidate.harness,
             compute,
+            [],
           );
-          assert.deepEqual(sources, credentialSources);
+          assert.deepEqual(sources.snapshots, credentialSources);
           const configuration = { agents: { defaults: { model: "codex/fixture-model" } } };
-          const plan = (chosen) =>
-            controller.admitProxyPlan(
-              unit,
-              owner,
-              candidate.id,
-              configuration,
-              sandbox.id,
-              repositoryCredentials,
-              chosen,
-              candidate.harness.configuration,
-            );
-          await assert.rejects(
-            plan({ ...auth, sourceId: "unselected" }),
-            /created or adopted under the Proxy/,
+          proxyAdmission = await egressAdmission.admitProxyPlan(
+            unit,
+            owner,
+            candidate.id,
+            configuration,
+            sandbox.id,
+            repositoryCredentials,
+            candidate.harness.configuration,
           );
-          proxyAdmission = await plan(auth);
           const egressPlan = proxyAdmission.plan;
-          assert.deepEqual(egressPlan.harnessCredentialSource, auth);
+          assert.equal(egressPlan.harnessCredentialSource, undefined);
           assert.deepEqual(
             egressPlan.routes,
             [],

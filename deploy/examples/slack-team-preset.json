@@ -8,23 +8,23 @@
       },
       "namespaceId": {
         "type": "string",
-        "description": "The Namespace containing this Preset and all three Secrets"
+        "description": "ID of the Namespace containing this Preset and all three Credential Sources"
       },
       "model": {
         "type": "string",
         "description": "A model supported by your installed Codex runtime and credential, without a provider prefix"
       },
-      "modelSecretId": {
+      "modelSourceId": {
         "type": "string",
-        "description": "Existing model API-key Secret ID, never the key itself"
+        "description": "ID of a ready model Credential Source for dedicated Codex"
       },
-      "slackAppSecretId": {
+      "slackAppSourceId": {
         "type": "string",
-        "description": "Existing Slack Socket Mode app-token Secret ID"
+        "description": "Existing static Slack Socket Mode app-token Credential Source ID"
       },
-      "slackBotSecretId": {
+      "slackBotSourceId": {
         "type": "string",
-        "description": "Existing Slack bot-token Secret ID"
+        "description": "Existing static Slack bot-token Credential Source ID"
       },
       "slackOwnerId": {
         "type": "string",
@@ -45,12 +45,8 @@
       "executionMode": "dedicated",
       "backendId": null,
       "harnessAuth": {
-        "method": "api_key",
-        "source": {
-          "kind": "secret",
-          "namespaceId": "{{ vars.namespaceId }}",
-          "id": "{{ vars.modelSecretId }}"
-        }
+        "method": "credential_source",
+        "sourceId": "{{ vars.modelSourceId }}"
       }
     },
     "configuration": {
@@ -173,17 +169,19 @@
       "secretBindings": {
         "SLACK_APP_TOKEN": {
           "source": {
-            "kind": "secret",
+            "kind": "credential_source",
             "namespaceId": "{{ vars.namespaceId }}",
-            "id": "{{ vars.slackAppSecretId }}"
-          }
+            "id": "{{ vars.slackAppSourceId }}"
+          },
+          "delivery": { "type": "env" }
         },
         "SLACK_BOT_TOKEN": {
           "source": {
-            "kind": "secret",
+            "kind": "credential_source",
             "namespaceId": "{{ vars.namespaceId }}",
-            "id": "{{ vars.slackBotSecretId }}"
-          }
+            "id": "{{ vars.slackBotSourceId }}"
+          },
+          "delivery": { "type": "env" }
         }
       }
     }

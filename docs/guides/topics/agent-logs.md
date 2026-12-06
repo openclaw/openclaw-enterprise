@@ -17,10 +17,10 @@ SSH Compute, and Drivers that own their runtime logging (`runtimeLogging:
    lists each container's state and recent warning Events. Last termination
    shows the current exit for a terminated container, otherwise its prior exit.
    A failed refresh keeps the cards and says when they were last observed.
-3. Choose a **Source**: **Gateway** (the OpenClaw Gateway container),
-   **Agent (Harness)** (the dedicated Codex or OpenClaw Harness container, only
-   for dedicated execution) or **Sandbox (policy decisions)** (see
-   [Sandbox source](#sandbox-source)), then a **Pod / container** stream.
+3. In **Source**, choose **Gateway**, **Agent (Harness)** for dedicated execution,
+   or **Sandbox (policy decisions)** (see [Sandbox source](#sandbox-source)).
+   If **Gateway** or **Agent (Harness)** lists multiple streams, choose
+   **Pod / container**.
    A successful init container does not establish that the main process succeeded.
    While no Harness Pod is ready, the Gateway logs failed connections to it
    (`ECONNREFUSED`); the console then points you to the **Agent (Harness)**
@@ -28,30 +28,30 @@ SSH Compute, and Drivers that own their runtime logging (`runtimeLogging:
    activity when the Harness Pod does not exist yet.
 4. Select **Follow** to poll for new lines every 2 seconds. Following pauses while
    the browser tab is hidden or you scroll up, and stops after a permission denial.
-5. Select **Previous instance** after a restart to read the exited container's
-   output. Following is off for it. Before a restart, the option is
-   unavailable and a note says why.
+5. For a restarted **Gateway** or **Agent (Harness)** container, select
+   **Previous instance** for prior output. **Follow** is unavailable.
 
 ### Filter the loaded output
 
 The server returns **info** and above (and lines of unknown level) unless you
 select **Include debug**, which starts a new view. The level chips and the
 case-insensitive **Filter** box (message, kind, subsystem and field values)
-narrow only the rows already loaded (up to 5000). For older output, use
-**Download** or CLI `--since`. Gap and withheld rows always stay
-visible.
+narrow the loaded rows (up to 5000). Gap and withheld rows stay visible.
 
 ### Download
 
-**Download** requests the last 1000 lines. Only **Include debug** affects the export.
+**Download** requests the selected source’s latest 1,000 lines.
+[Older visible rows](#gaps-limits-and-retention) may be missing. Downloads
+respect **Include debug** but ignore level chips and **Filter**.
 Container filenames use `<agent>-<revision>-<source>-<pod>.log`; **Previous
 instance** adds `-previous` before `.log`.
 
-The `#` header names the Agent and version, plus the Pod and container if available.
-`instance=current` or `instance=previous` is what you requested, not a guarantee that logs exist.
-Records follow the page format (`TIME LEVEL KIND [SUBSYSTEM] MESSAGE key=value`,
-`GAP` or `WITHHELD`), with the same best-effort redaction. Treat the file as
-sensitive; delete it when done.
+The header names the Agent, version and source. Container headers include the requested
+instance and any selected Pod and container. Sandbox headers identify the Sandbox.
+If automatic container selection finds no Pod, OCC returns only the header without a download access
+event. Audited reads can also be empty.
+Records use `TIME LEVEL KIND [SUBSYSTEM] MESSAGE key=value`, `GAP` or
+`WITHHELD`. Redaction is best effort. Delete the sensitive file when done.
 
 The HTTP API offers these reads:
 
@@ -83,22 +83,20 @@ AGENT_ID --source SOURCE` prints one page, or keeps polling with `--follow`:
 
 ```sh
 occ agent logs agt_... --source agent --since 10m --level info --follow
-occ agent logs agt_... --source agent --previous -o json
+occ agent logs agt_... --source agent --previous
 occ agent logs agt_... --source sandbox --follow
 ```
 
-Without `--revision`, both prefer a newer version that has Pods (a deploy in
-progress or failed) and name the version on stderr. The
-[CLI reference](../../reference/cli.md#runtime-status-and-logs) owns version
-selection, flags, output formats, retries and exit codes.
+See the [CLI reference](../../reference/cli.md#runtime-status-and-logs) for
+version selection, flags, output formats, retries and exit codes.
 
 ## Who can see what
 
-| Read                                                                       | Required grants                                              | Audited                                                   |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------- |
-| Runtime status: Pods, phase, readiness, restarts, last termination, Events | Agent `operate` and `read`, and `read` on the Agent revision | No, like [diagnostics](../../reference/agents.md)         |
-| Log text                                                                   | Agent `read_logs` or `administer`, and Agent `read`          | Once per view as `openclaw.agents.runtime_logs.view`      |
-| Log download                                                               | Same as log text                                             | Every download as `openclaw.agents.runtime_logs.download` |
+| Read                                                                       | Required grants                                              | Audited                                                              |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Runtime status: Pods, phase, readiness, restarts, last termination, Events | Agent `operate` and `read`, and `read` on the Agent revision | No, like [diagnostics](../../reference/agents.md)                    |
+| Log text                                                                   | Agent `read_logs` or `administer`, and Agent `read`          | Before each view’s first read as `openclaw.agents.runtime_logs.view` |
+| Log download                                                               | Same as log text                                             | Before reading logs as `openclaw.agents.runtime_logs.download`       |
 
 Installation administrators hold Agent `administer`, which also reaches Gateway
 log text in the [native admin UI](../../reference/agent-native-admin.md). To
@@ -147,9 +145,8 @@ lines and malformed lines that start like a JSON object or array, is
 becomes one withheld row. Each row names its reason code: `unrecognised_structured` (structured output
 OCC does not keep), `malformed` (JSON split across lines, as Codex prints
 it, JSON that does not parse, or JSON nested too deeply) or `oversized`.
-The console and `occ agent logs` show an invisible or direction-changing
-character in retained text (such as a bidirectional override) as an escape like
-`\u202e`.
+Console and CLI text escape bidirectional controls such as `U+202E`.
+JSON and downloads can retain them.
 
 Every retained string is redacted. OCC replaces PEM blocks, `Authorization`
 and cookie header values, `Bearer` tokens, `Basic` user:password values, JWTs,
@@ -181,7 +178,8 @@ Container lines carry `contentClass: "operational"` and sandbox lines
 
 ## Gaps, limits and retention
 
-A page never silently skips output; it labels each gap:
+OCC labels gaps it detects. OpenShell can drop lines without reporting them,
+and **Follow** can miss late arrivals.
 
 | Row                 | Meaning                                                            |
 | ------------------- | ------------------------------------------------------------------ |
@@ -201,11 +199,11 @@ replica allows each principal 2 requests per second per Agent with a burst of
 after [authorization](../../reference/security.md#console-and-api-runtime-log-reads),
 so callers without the grants always get `403`.
 
-Kubernetes keeps only each container's current and previous instance, nothing
-from deleted Pods; for
-older output, use your [observability backend](../observability.md). While a
-container crash-loops, the previous instance can briefly read as empty.
-Initial `PodInitializing` or `ContainerCreating` can also read as empty; following resumes when the container starts.
+For existing Pods, this view offers current and previous container logs.
+If configured, your [observability backend](../observability.md) may retain
+operational events. It may omit visible rows. A crash-looping container's previous
+instance can briefly read as empty. `PodInitializing` or `ContainerCreating` can also read
+as empty. Following resumes when the container starts.
 
 ## Sandbox source
 

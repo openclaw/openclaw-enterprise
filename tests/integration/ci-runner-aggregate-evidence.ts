@@ -36,7 +36,7 @@ interface LaneReceipt {
 }
 
 interface AggregateEvidence {
-  args: readonly string[];
+  aggregate: () => ReturnType<typeof runRunnerSync>;
   resultPath: string;
   receipt: LaneReceipt;
   file: string;
@@ -44,6 +44,12 @@ interface AggregateEvidence {
   fileEvidence: FileEvidence;
   required: CaseEvidence;
   optional: CaseEvidence;
+}
+
+export function runAggregate(root: string, target: string, ...args: string[]) {
+  return runRunnerSync([...aggregateArgs(root, target), ...args], {
+    NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(root, "node-compile-cache"),
+  });
 }
 
 export function readAggregateReceipt(
@@ -60,7 +66,7 @@ export function readAggregateReceipt(
 async function aggregateFiles(context: AggregateEvidence, files: readonly unknown[]) {
   // Each tamper starts from the authentic receipt, independent of prior cases.
   await writeJson(context.resultPath, { ...context.receipt, files });
-  return runRunnerSync(context.args);
+  return context.aggregate();
 }
 
 export async function checkAggregateEvidence(t: TestContext): Promise<void> {
@@ -82,8 +88,8 @@ export async function checkAggregateEvidence(t: TestContext): Promise<void> {
     files: [],
   });
 
-  const args = aggregateArgs(root, "docker-model");
-  const tampered = runRunnerSync(args);
+  const aggregate = () => runAggregate(root, "docker-model");
+  const tampered = aggregate();
   assert.deepEqual(
     readAggregateReceipt(tampered, 1).issues.map((entry) => entry.code),
     ["missing-lane-evidence"],
@@ -105,7 +111,7 @@ export async function checkAggregateEvidence(t: TestContext): Promise<void> {
   );
   assert.equal(produced.status, 0, produced.stderr);
 
-  const passed = runRunnerSync(args);
+  const passed = aggregate();
   const summary = readAggregateReceipt(passed, 0);
   assert.deepEqual(
     summary.lanes.map((entry) => entry.lane),
@@ -124,7 +130,7 @@ export async function checkAggregateEvidence(t: TestContext): Promise<void> {
   assert.equal(required.status, "passed");
   assert.equal(optional.status, "passed");
   const context: AggregateEvidence = {
-    args,
+    aggregate,
     resultPath,
     receipt: evidence,
     file,

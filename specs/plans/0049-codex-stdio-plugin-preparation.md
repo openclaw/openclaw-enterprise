@@ -94,7 +94,7 @@ the installer; removed selections must not remain enabled.
    supply a bounded stdio RPC session to the existing installer, then close it
    before final native launch. Reuse configuration translators. Keep ordinary
    WebSocket installation and embedded execution unchanged.
-2. In [OpenShell Sandbox](../../apps/controller/src/drivers/sandbox/openshell.ts),
+2. In [OpenShell Sandbox](../../apps/controller/src/drivers/sandbox/openshell/driver.ts),
    admit selected Codex plugins only with the complete preparation path. In
    [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts),
    omit the provider Harness's ordinary plugin-status exchange and configure

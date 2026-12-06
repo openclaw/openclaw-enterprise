@@ -46,8 +46,7 @@ go build -trimpath -o bin/occ ./cmd/occ
 ```
 
 The first start builds and imports both images unless you selected published
-images. With no build cache, the runtime build first compiles Node.js from
-source, which takes 15-60 minutes or longer depending on CPUs and memory; later
+images. With no build cache, the runtime build can take several minutes; later
 starts reuse the cache. Wait for `OpenClaw Enterprise development stack is ready.`
 and `Deployment: Kubernetes only`. The
 command prints the browser console URL and CA certificate, then the API URL,
@@ -117,10 +116,10 @@ built-in `default` namespace.
 
 Prepare the shared deployment guide's operator variables in Bash from this
 checkout. Keep `OCC_URL` and `OCC_SERVICE_KEY_FILE` from the authenticated check
-above. The launcher already configured this installation's private routing,
-Envoy source CIDRs, and tenant RoleBindings; keep those grants instead of
-applying the production examples with different release and ServiceAccount
-names. Use this shell and the bootstrap service key as the operator session; this
+above. The launcher configured private routing and Envoy source CIDRs. It grants
+the API and worker access across this disposable cluster with ClusterRoleBindings.
+Skip the production tenant RoleBinding steps here.
+Use this shell and the bootstrap service key as the operator session; this
 local installation needs no separate operator shell or service principal.
 
 ```bash
@@ -140,7 +139,7 @@ export TENANT_NAMESPACE
 ```
 
 Continue at [Prepare each Agent](deploy/production-agents.md#prepare-each-agent),
-select the **embedded OpenClaw** example, supply its model credential, and
+select **embedded OpenClaw**, register a static OpenAI Credential Source, and
 complete the deployment and model-response checks. Start at that section;
 do not repeat the production installation or Namespace RoleBinding steps.
 

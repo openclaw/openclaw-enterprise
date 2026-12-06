@@ -55,6 +55,8 @@ const ALLOWED_FIELDS = new Set([
   "clockTolerance",
   "stage",
   "firstFailureStage",
+  "channelPrepareMs",
+  "channelWaitInstalledMs",
   "httpStatus",
   "responseComplete",
   "candidateIdentified",
@@ -85,6 +87,8 @@ const ALLOWED_FIELDS = new Set([
   "outcome",
   "pending",
   "port",
+  "predecessorStoppingAtMs",
+  "predecessorHarnessStopMs",
   "prepareMs",
   "presetFile",
   "presetId",
@@ -250,11 +254,11 @@ const CODE_FIELDS = new Set([
 ]);
 const SAFE_CODE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-// Identifiers OCC assigns, kept only in their own format: the Installation a bootstrap or
-// maintenance run names, and a Configuration a refused provisioning job left behind.
+// Accept only the OCC-assigned identifier format for each field.
 const INSTALLATION_ID = new RegExp(`^ins_${UUID_V4}$`);
 const IDENTIFIER_FIELDS: ReadonlyMap<string, RegExp> = new Map([
   ["installationId", INSTALLATION_ID],
+  ["credentialClientId", new RegExp(`^ccr_${UUID_V4}$`)],
   ["orphanedConfigurationId", new RegExp(`^cfg_${UUID_V4}$`)],
 ]);
 // On authentication events, the ID the API gives a request and answers with (`req_<UUID>`, or
@@ -337,6 +341,9 @@ function safeScalar(key: string, value: unknown): string | number | boolean | un
   if (key === "stopYields") {
     return typeof value === "number" && value >= 0 ? safeNumber(key, value) : undefined;
   }
+  if (key === "predecessorStoppingAtMs") {
+    return typeof value === "number" && value > 0 ? safeNumber(key, value) : undefined;
+  }
   if (key === "grpcStatus") {
     return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 16
       ? value
@@ -347,6 +354,7 @@ function safeScalar(key: string, value: unknown): string | number | boolean | un
       value === "POLICY_MIDDLEWARE_VALIDATION" ||
       value === "PVC_ADMISSION_LABELS" ||
       value === "CLASS_ADMISSION_LABELS" ||
+      value === "CALLER_DRIVER_CONFIG_DISABLED" ||
       value === "RESOURCE_METADATA_FORBIDDEN" ||
       value === "UNKNOWN"
       ? value
@@ -481,6 +489,21 @@ function sanitizedEvent(
     if (key === "event" || !ALLOWED_FIELDS.has(key)) {
       continue;
     }
+    if (
+      key === "channelPrepareMs" ||
+      key === "channelWaitInstalledMs" ||
+      key === "predecessorHarnessStopMs"
+    ) {
+      if (
+        eventName === "worker.completed" &&
+        typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value >= 0
+      ) {
+        result[key] = value;
+      }
+      continue;
+    }
     if (key === "details") {
       if (
         (eventName === "startup-error" || eventName === "worker.startup-error") &&
@@ -494,9 +517,12 @@ function sanitizedEvent(
     }
     if (key === "message") {
       // Only these events keep a message: operator prose ("Stop Agent; wait") as one line, left
-      // out when it resembles a credential.
+      // out when it resembles a credential. A closed OpenShell Git route can say why (its
+      // GitHub origin is one the route never reaches).
       const text =
-        typeof value === "string" && MESSAGE_EVENTS.has(eventName)
+        typeof value === "string" &&
+        (MESSAGE_EVENTS.has(eventName) ||
+          (eventName === "worker.error" && event.code === "OPENSHELL_GIT_RECONCILIATION_REQUIRED"))
           ? loggedErrorText(value)
           : undefined;
       if (text !== undefined && text !== WITHHELD_ERROR_TEXT) {

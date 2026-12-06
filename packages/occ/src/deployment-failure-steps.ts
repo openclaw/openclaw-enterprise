@@ -1,5 +1,5 @@
 // The kind of next step each failed deployment's code leads to. The deployment status message
-// (`state/controller-work.ts`) states the step in words; clients choose their actions from this
+// (`deployment-work-status.ts`) states the step in words; clients choose their actions from this
 // table instead of parsing that text (finding 2537). The Console also serves this module
 // (`console-assets.ts`): keep it free of imports and of TypeScript syntax that type stripping
 // cannot erase.
@@ -63,6 +63,8 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     CREDENTIAL_SOURCE_UNAVAILABLE: "change",
     CREDENTIAL_WITHDRAWN: "change",
     EGRESS_PROVIDER_UNAVAILABLE: "change",
+    GATEWAY_CREDENTIAL_DELIVERY_REFUSED: "change",
+    GITHUB_APP_CONFIGURATION_REQUIRED: "change",
     HARNESS_AUTH_REQUIRED: "change",
     HARNESS_AUTH_SOURCE_UNAVAILABLE: "change",
     INVALID_ACTIVE_REVISION: "change",
@@ -73,9 +75,12 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     INVALID_REVISION_OWNER: "change",
     INVALID_TARGET: "change",
     KUBERNETES_SECRET_WRITE_FORBIDDEN: "change",
+    OAUTH_RECONNECT_REQUIRED: "change",
     REPOSITORY_BINDING_UNAVAILABLE: "change",
     REPOSITORY_GIT_PROFILE_UNSUPPORTED: "change",
     REPOSITORY_GIT_SENDER_UNQUALIFIED: "change",
+    REPOSITORY_POLICY_HISTORY_INCOMPATIBLE: "change",
+    REPOSITORY_POLICY_PLACEMENT_UNSUPPORTED: "change",
     REPOSITORY_PREPARED_ADMISSION_UNAVAILABLE: "change",
     REPOSITORY_RUNTIME_UNSUPPORTED: "change",
     REPOSITORY_STANDING_APPROVAL_REMOVED: "change",
@@ -84,7 +89,10 @@ export const DEPLOYMENT_FAILURE_STEPS: Readonly<Record<string, DeploymentFailure
     RUNTIME_CODEX_REQUIREMENTS_TOO_LARGE: "change",
     SANDBOX_GATEWAY_UNAUTHORIZED: "change",
     SANDBOX_HARNESS_UNSUPPORTED: "change",
+    SANDBOX_RECREATION_REQUIRED: "change",
+    SANDBOX_WORKLOAD_IMMUTABLE: "change",
     SANDBOX_POD_LABELS_NOT_PERMITTED: "change",
+    SANDBOX_POLICY_REJECTED: "change",
     SANDBOX_REPOSITORY_RECIPIENT_UNVERIFIED: "change",
     SANDBOX_SECRET_ENVIRONMENT_UNSUPPORTED: "change",
     SECRET_BINDING_UNAVAILABLE: "change",

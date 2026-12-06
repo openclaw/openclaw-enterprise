@@ -56,6 +56,7 @@ const GATEWAY_TOOL_BASELINE = {
       "status",
       "list",
       "get",
+      "plan",
       "add",
       "update",
       "remove",
@@ -133,6 +134,7 @@ const GATEWAY_ACTION_TOOLS = [
   "personal_instructions",
   "portal",
   "screen",
+  "session_project",
   "skill_workshop",
   "theme",
   "transcripts",
@@ -160,7 +162,7 @@ const GATEWAY_LOCAL_CODEX_DYNAMIC_TOOLS = [
 
 // Reviewed core, automation and Codex adapter enforcement. Update together
 // with the runtime source pin and archive provenance.
-export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "82b682c627ba8bfc2c2bd51cf46ad8f51c583857";
+export const GATEWAY_TOOL_POLICY_SOURCE_COMMIT = "67f29364a94a82f93ca37e28f7e2d980ae05205a";
 
 type SettingError = (setting: string, requirement: string) => Error;
 

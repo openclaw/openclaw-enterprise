@@ -6,10 +6,10 @@ Group bindings. Each account created through the accounts API joins the
 configured default Groups. [OIDC enrollment](../authentication/team-enrollment.md)
 also uses these Groups unless its policy supplies `groupIds`. A Group binding can let members create Agents,
 Configurations, Secrets, and credential sources in the shared `default`
-Namespace, or create Namespaces. Each creator owns what it creates. This page
-defines the `iam` configuration, how OCC applies it, the Owner bindings, and the
-grants that OCC writes at deployment. To set it up, follow
-[Let people create Agents](../../guides/topics/iam.md#let-people-create-agents).
+Namespace, or create Namespaces. When `ownerRole` is set, OCC binds the creator
+to that Role on the new resource. This page describes the `iam` configuration,
+Owner bindings, and the grants that OCC writes on Plugin save or deployment. See
+[Let people create Agents](../../guides/topics/iam.md#let-people-create-agents) for setup.
 [Authorization](../authorization.md) defines the general policy model.
 
 ## Installation iam configuration
@@ -99,8 +99,8 @@ iam:
       scope: installation
 ```
 
-Do not bind the Owner Role to a Group: a Namespace-wide Owner binding gives
-every member every permission on every resource in that Namespace.
+Do not bind the Owner Role to a Group. A Namespace-wide binding grants every
+member the Role's permissions throughout that Namespace, subject to Restrictions.
 
 ## How OCC applies the configuration
 
@@ -117,9 +117,11 @@ OCC adds the rows that are missing and updates a Role's permissions when they
 changed. It deletes each `binding_config_` binding that the configuration no
 longer lists, then each configured Role or Group that the configuration no
 longer lists. If a binding that OCC did not configure, such as an Owner
-binding, still uses a removed Role or Group, startup fails and names the
-binding. Delete that binding, or list the Role or Group again. API and worker
-must use the same `iam` value.
+binding, still uses a removed Role or Group, startup fails and lists up to
+three binding IDs. Restore the Role or Group in the configuration and restart the
+API and worker with the same `iam` value. Before retrying removal, verify any
+replacement access and delete only the bindings you intend to revoke. Keep the
+Role or Group in the configuration if a binding you need still uses it.
 
 When OCC creates a Namespace, it writes the configured bindings whose scope names
 that Namespace in the same transaction. Bootstrap creates `default`, so a binding
@@ -157,28 +159,34 @@ OCC applies an initial Role binding only if enrollment creates the account.
 
 Removing a Group binding and disabling an account have different results:
 
-- **Remove the Group binding from the configuration.** Editing the file does not
-  change IAM policy. The change takes effect when OCC applies the updated
-  configuration at API and worker startup. After that, OCC refuses only the
-  operations that no remaining grant permits. The person keeps their Owner
-  bindings. With a known resource ID, they can still read, update, and deploy
-  each resource they own, without Namespace read. A Namespace-wide Owner binding
-  still lets them create resources in that Namespace. Without Namespace read on
-  `default`, they cannot list resources there.
+- **Remove the Group binding from the configuration.** Restart the API and
+  worker to apply the change. Members keep their Owner bindings. What they can
+  do depends on the configured Role, the resource, other grants, and matching
+  Restrictions. With the sample Role, a member who knows an Agent's ID can
+  still read their own Agent without Namespace read. Deployment also checks
+  the Configuration and credential sources. A Namespace-wide Owner binding
+  permits creation only for the kinds whose `create` permission the Role grants.
+  Without Namespace read on `default`, members cannot list its resources.
 - **Disable the account.** OCC refuses the account's sessions at the next
   request, so all of the person's API access stops. Their Owner bindings stay in
   IAM policy and apply again if the account is enabled.
 
-In both cases, everything the person created stays: their Owner bindings,
-Namespaces, Agents, and deploy-time grants remain, and their Agents keep running.
-To remove that access, an administrator deletes the resources or the Owner
-bindings.
+Neither change deletes resources or stops running Agents. To remove one Owner
+grant, delete its AccessBinding by ID. Other direct or Group grants can still
+authorize the person. The Agent's ServicePrincipal keeps its own grants. To
+remove one, delete the binding that grants it `operate` on that source. An
+authorized Plugin save or deployment can grant access again. See
+[Manage Namespace policy](../authorization.md#manage-namespace-policy) for
+containment when the Agent has already received credentials.
 
 ## The default Namespace
 
 Members of `default` share one Kubernetes namespace. Lists return only the
-resources that the caller can read, so each member sees only their own Agents,
-Configurations, Secrets, and credential sources. The
+resources that the caller can read. In the sample, Owner bindings grant members
+read access to the Agents, Configurations, Secrets, and credential sources they
+create. Additional direct or Group bindings, including bindings to
+`default-user`, can grant read access to other resources. A matching Restriction
+denies the read. The
 [Kubernetes NetworkPolicies](../security.md) stop one Agent from reaching
 another in the same namespace. The Namespace's ResourceQuota is shared; OCC has
 no per-person limit.
@@ -195,26 +203,27 @@ that principal to the Owner Role in the same transaction. Guided provisioning
 binds the person who requested it to the Agent and Configuration it creates. The
 rule covers every creator, including administrators and ServiceAccounts:
 
-- A Namespace gets a Namespace-wide binding, so the creator holds every Owner
-  permission there. That grant lets the same transaction create the Namespace's
-  default Presets.
-- Any other resource gets an exact binding on that resource. An Agent's Owner
-  binding also covers its revisions and sandbox policy, so the owner can read
-  each revision and the deployment status of its deploys.
+- A Namespace gets a Namespace-wide binding. The configured Owner Role defines
+  the permissions it grants. Creating the Namespace also requires permission
+  to create its default Presets.
+- Any other resource gets an exact binding. An Agent's Owner binding also
+  covers its revisions and sandbox policy. The caller still needs the
+  corresponding permissions to read revisions or deployment status.
 - The binding ID is `binding_owner_<resource-id>`. The audit event is
   `openclaw.iam.access_bindings.create` with `reason: "creator"`.
 
 Without `ownerRole`, OCC writes no Owner binding. Deleting a resource deletes its
-exact bindings, including the Owner binding. To change an owner, an
-administrator deletes the Owner binding by its ID through the Namespace policy
-API and grants the new owner. An administrator's Owner bindings add nothing to
-the administrator binding, but they stay if that binding is removed.
+exact bindings, including the Owner binding. The Namespace policy API can delete
+an Owner binding by ID. It cannot transfer or recreate the binding. Use Namespace
+Roles for access to individual resources. Verify the new user's access before
+deleting the original binding. For a Namespace-wide binding, check the required
+Namespace-wide permissions too. Removing an administrator binding leaves that
+person's Owner bindings in place.
 
-Each create or deploy that writes an Owner binding or a deploy-time grant holds
-the caller's session and the IAM configuration lock until COMMIT, and authorizes
-only after that. A sign-out, account disable, configuration apply, or delete of
-an AccessBinding that allowed the request commits either before it, so the
-request is refused and writes nothing, or after its COMMIT.
+When a create or deploy writes an Owner binding or a deploy-time grant, OCC
+holds the caller's session and the IAM configuration lock through commit.
+If a sign-out, account disable, or policy change takes effect first and the
+caller loses the required access, OCC refuses the request and writes nothing.
 
 OCC writes no Owner binding when the selected IAM Driver has no
 `createOwnerBinding` member. A Driver that has it but does not join the platform
@@ -222,29 +231,37 @@ transaction makes every create return `503` and write nothing.
 
 ## Grant an Agent its credentials at deployment
 
-The Agent's own ServicePrincipal needs `operate` on each Secret and credential
-source the Agent uses. A caller allowed to deploy the Agent writes the missing
-grants in the deploy request. OCC checks each source that the Agent references:
+The Agent's ServicePrincipal needs `operate` on each Secret and credential
+source it uses. With Native IAM, saving a Plugin selection can grant access to
+the selected Source. Deployment writes missing grants and checks these inputs.
 
-- Secrets in the Configuration's `secretBindings`.
+- Secrets and credential sources in the Configuration's `secretBindings`.
 - The Secret or credential source in the Agent's `harnessAuth`.
+- The exact Secret in the Agent's Namespace for the
+  [Gateway channel proxy](../agents/network-proxy.md), if configured.
 - Each entry in the Agent's `credentialSources`.
+- The Source for the Agent's saved GitHub App repository access.
+- Each Source selected at a Plugin connection, even when it has no entry in `credentialSources`.
 
 For each source that the caller can `operate`, through any Role, and on which
 the Agent's ServicePrincipal does not have `operate`, OCC binds the
-ServicePrincipal to that exact source. In `default`, a Default user can operate
-only the sources they own. OCC uses the Role
+ServicePrincipal to that exact source. In `default`, the sample Owner bindings
+grant members `operate` on the Secrets and credential sources they create.
+Additional direct or Group bindings, including bindings to `default-user`, can
+grant `operate` on other sources. A matching Restriction denies `operate`. OCC uses
+the Role
 `role_<namespace-id>_agent_secret_operate` or
 `role_<namespace-id>_agent_credential_source_operate`, created on first use,
-and the binding ID `binding_<agent-id>_<source-id>_operate`. Each binding
+and the binding ID `binding_<agent-id>_<source-id>_operate`. Each created binding
 records `openclaw.iam.access_bindings.create` with the source as resource and
-`reason: "agent_deploy"` and `agentId` in details. The grants commit with the
-deployment; a refused deployment writes none.
+`agentId` in details. A grant created when saving a Plugin selection records
+`reason: "agent_plugin_selection"` and commits with the Agent save. A grant
+created at deployment records `reason: "agent_deploy"` and commits with the
+deployment. A refused save or deployment writes no grant.
 
-A source that the caller cannot operate gets no grant. The Agent principal check
-then refuses the deploy until someone who can operate the source deploys, or an
-administrator grants access as in
-[Let an Agent use a Secret](../../guides/topics/iam.md#let-an-agent-use-a-secret).
+To create a revision, the caller needs `operate` on each referenced Secret and
+credential source even if the Agent already has access. Grant the caller the
+missing permission or ask an authorized caller to deploy.
 OCC does not remove these grants when the Agent stops using a source. Deleting
 the Agent or the source removes them, as
 [Manage Namespace policy](../authorization.md#manage-namespace-policy) describes.
@@ -254,16 +271,15 @@ the Agent or the source removes them, as
 A Default user cannot read the Installation, so the console's Create Agent
 reads `GET /namespaces/:namespaceId/agent-capabilities` instead. The caller
 needs `agent:create` in that Namespace. The answer holds the Installation
-capabilities that Agent creation uses, such as a Credential Gateway's
-credential source types. With those types, the console registers the member's
-model Secret as a credential source before it saves the Agent, as it does for
-an administrator. Without that source, a deploy on a Credential Gateway
-Installation is refused.
+capabilities the form uses, including the supported TokenService provider
+presets. For a managed model credential, the Console saves a draft with the
+selected Source. Enrollment requires `credential_source:create`. Saving or
+deploying with an existing Source requires `credential_source:operate`.
 
 The response omits only `agentProvisioning` because guided provisioning
 requires Installation `administer`. When the Installation enables browser
-access, the response includes `nativeAdmin: true`. The member deploys the draft
-to write the grants above. See [Agent browser access](../agent-native-admin.md).
+access, the response includes `nativeAdmin: true`. Deployment writes any
+missing grants described above. See [Agent browser access](../agent-native-admin.md).
 
 ## Current limits
 

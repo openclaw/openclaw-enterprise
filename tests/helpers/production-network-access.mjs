@@ -19,7 +19,10 @@ import {
   renderProductionChart,
 } from "./production-chart.ts";
 import { createDriver, fixtureComputeConfiguration } from "./kubernetes-compute-real.mjs";
+import { createManagementPolicyControls } from "./production-network-management-access.ts";
 import { createProductionNetworkProbe } from "./production-network-probe.ts";
+
+/** @import { ManagementTenant } from "./production-network-management-access.ts" */
 
 const execute = promisify(execFile);
 const componentLabel = "app.kubernetes.io/component";
@@ -32,6 +35,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
   const destinations = `${namespace}-destinations`;
   const envoyNamespace = `${namespace}-envoy`;
   const ownedNamespaces = [];
+  /** @param {...string} args */
   const kubectl = async (...args) =>
     (await kubectlGetJson(selection, args, { timeoutMs: 30_000 })) ??
     (await execute("kubectl", kubectlArguments(selection, args), { timeout: 30_000 })).stdout;
@@ -40,6 +44,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     kubectl,
     waitTimeoutMs: 60_000,
   });
+  /** @returns {Promise<string>} */
   const kubectlWithInput = (args, object) =>
     new Promise((resolve, reject) => {
       const child = execFile(
@@ -219,11 +224,10 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     "cluster.cidrs[0]": `${targets.cluster.host}/32`,
     "cluster.port": targets.cluster.port,
     "logging.collector.exporter.cidr": `${targets.exporter.host}/32`,
-    "backend.chatgpt.providerCidr": `${targets.provider.host}/32`,
     "gatewayRouting.envoyNamespace": envoyNamespace,
     "gatewayRouting.gatewayName": "access",
     "gatewayRouting.gatewayClassName": "fixture",
-    "gatewayRouting.apiKeySecretName": "fixture",
+    "gatewayRouting.private.apiKeySecretName": "fixture",
   };
   const chart = async (overrides = {}, release) =>
     parseProductionChart(
@@ -269,6 +273,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
   );
   const runDir = await temporaryDirectory(t, "oce-network-");
   await symlink(join(quickstart, "kubernetes"), join(runDir, "kubernetes"));
+  /** @param {string} command @param {ManagementTenant} [tenant] */
   const runNetworkHelper = (command, tenant, path = process.env.PATH) =>
     execute(
       "bash",
@@ -304,6 +309,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     metadata: { name, namespace: space },
     spec,
   });
+  /** @type {ManagementTenant[] | undefined} */
   let managementTenants;
   let ownedApiDiscoveryPath;
   async function updateApiEndpointSlice(update) {
@@ -323,6 +329,55 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     apiEndpointSlice = updated;
   }
   return {
+    async setGatewayPurposes(purposes) {
+      // Keep both TCP listeners running throughout withdrawal. A failed connection
+      // must reflect the chart policy, independent of Envoy configuration changes.
+      if (!targets.preview) {
+        sources.envoy = { namespace: envoyNamespace };
+        targets.publicEnvoy = { ...targets.envoy, port: 10444 };
+        await kubectl(
+          "label",
+          "namespace",
+          destinations,
+          `openclaw-enterprise.io/gateway=${kubernetesHash(`${namespace}/access`)}`,
+        );
+        const host = await pod(
+          "preview",
+          destinations,
+          { "openclaw.dev/workload-role": "gateway" },
+          8080,
+        );
+        targets.gateway = { host, port: 8080 };
+        targets.preview = { host, port: 8081 };
+      }
+      const peer = "gatewayRouting.public.ingressPeers[0]";
+      const domains = Object.fromEntries(
+        purposes.flatMap((purpose, index) => [
+          [`gatewayRouting.public.domains[${index}].purpose`, purpose],
+          [
+            `gatewayRouting.public.domains[${index}].hostname`,
+            purpose === "sandbox" ? "*.preview.test" : "channels.preview.test",
+          ],
+        ]),
+      );
+      const rendered = await chart({
+        "gatewayRouting.enabled": true,
+        "gatewayRouting.public.listenerPort": 10444,
+        "gatewayRouting.public.tlsSecretName": "public-tls",
+        [`${peer}.namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name`]: namespace,
+        [`${peer}.podSelector.matchLabels.app`]: "operator",
+        ...domains,
+      });
+      const policy = rendered.find(
+        (object) =>
+          object.kind === "NetworkPolicy" &&
+          object.metadata.namespace === envoyNamespace &&
+          object.spec.podSelector.matchLabels["gateway.envoyproxy.io/owning-gateway-name"] ===
+            "access",
+      );
+      assert.ok(policy, "the existing Gateway must retain a chart-owned policy");
+      await apply([policy]);
+    },
     async installOpenShellManagement(tenantIndex) {
       if (!managementTenants) {
         const api = baseline.find(
@@ -359,21 +414,17 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
         for (const component of ["api", "worker"]) {
           const labels = sources[component].labels;
           managementSources[`management${component}`] = { namespace: system, labels };
-          // cluster-installation.md supplies this source-side prerequisite; the renderer
-          // under test must supply ingress. It must not be masked by a fixture ingress grant.
-          resources.push(
-            policy(`management-${component}-egress`, system, {
-              podSelector: { matchLabels: labels },
-              policyTypes: ["Egress"],
-              egress: [
-                {
-                  to: [{ podSelector: { matchLabels: management } }],
-                  ports: [{ protocol: "TCP", port: 8080 }],
-                },
-              ],
-            }),
-          );
         }
+        const controlPlaneEgress = baseline.find(
+          (object) =>
+            object.kind === "NetworkPolicy" &&
+            object.metadata.name === "openclaw-enterprise-control-plane-egress",
+        );
+        assert.ok(controlPlaneEgress, "the chart must provide control-plane egress");
+        resources.push({
+          ...controlPlaneEgress,
+          metadata: { ...controlPlaneEgress.metadata, namespace: system },
+        });
         managementTenants = [];
         for (const [index, space] of [namespace, destinations].entries()) {
           const id = `ns_${randomUUID()}`;
@@ -577,6 +628,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       // the acknowledged proxy slice as its complete discovery snapshot; every
       // other query and all writes still reach kubectl and the real API server.
       const directory = await temporaryDirectory(t, "oce-api-discovery-");
+      const toolPath = process.env.PATH ?? "";
       const binary = (await execute("sh", ["-c", "command -v kubectl"])).stdout.trim();
       assert.ok(binary.startsWith("/"), "kubectl must resolve to an absolute path");
       const query = kubectlArguments(selection, [
@@ -597,6 +649,8 @@ import os
 import subprocess
 import sys
 binary = ${JSON.stringify(binary)}
+# A command proxy must resolve its target without reentering this fixture.
+os.environ["PATH"] = ${JSON.stringify(toolPath)}
 arguments = sys.argv[1:]
 if arguments != ${JSON.stringify(query)}:
     os.execv(binary, [binary] + arguments)
@@ -617,7 +671,7 @@ print(json.dumps(payload))
 `,
         { mode: 0o700 },
       );
-      ownedApiDiscoveryPath = `${directory}:${process.env.PATH}`;
+      ownedApiDiscoveryPath = toolPath ? `${directory}:${toolPath}` : directory;
       await updateApiEndpointSlice((slice) => {
         for (const endpoint of slice.endpoints) {
           endpoint.conditions.ready = true;
@@ -644,67 +698,26 @@ print(json.dumps(payload))
       );
       assert.match(result.stderr, /No ready Kubernetes API endpoint/);
     },
-    async confirmManagementPortControls() {
-      // Change only destination ingress. A successful connection from each caller
-      // proves that its preceding 8081 denial was not caused by source egress.
-      const name = "verify-management-listener";
-      await apply([
-        policy(name, system, {
-          podSelector: { matchLabels: sources.management.labels },
-          policyTypes: ["Ingress"],
-          ingress: [{ ports: [{ protocol: "TCP", port: 8081 }] }],
-        }),
-      ]);
-      try {
-        await Promise.all(
-          [
-            "managementapi",
-            "managementworker",
-            "supervisor0",
-            "gateway0",
-            "supervisor1",
-            "gateway1",
-          ].map((source) => controls(["managementWrongPort"], source)),
-        );
-      } finally {
-        await kubectl("delete", "networkpolicy", "-n", system, name);
-      }
-    },
-    async removeRecordedServicePolicies() {
-      await runNetworkHelper("delete_service_peers");
-      for (const tenant of managementTenants) {
-        const remaining = await kubectl(
-          "get",
-          "networkpolicy",
-          "-n",
-          system,
-          "--ignore-not-found",
-          "-o",
-          "name",
-          "oce-management-from-supervisors-" + kubernetesHash(tenant.id),
-          "oce-management-from-" + kubernetesHash(tenant.agent),
-        );
-        assert.equal(remaining.trim(), "", "uninstall must remove earlier and later tenant grants");
-      }
-    },
-    async withdrawSupervisorGrant(index) {
-      const tenant = managementTenants[index];
-      await kubectl(
-        "delete",
-        "networkpolicy",
-        "-n",
-        "oce-system",
-        "oce-management-from-supervisors-" + kubernetesHash(tenant.id),
-      );
-    },
-    async removeTenantOwnership(index) {
-      await kubectl(
-        "label",
-        "namespace",
-        managementTenants[index].namespace,
-        "openclaw.dev/namespace-",
-      );
-    },
+    ...createManagementPolicyControls({
+      system,
+      allowManagementPort: (name, port) =>
+        apply([
+          policy(name, system, {
+            podSelector: { matchLabels: sources.management.labels },
+            policyTypes: ["Ingress"],
+            ingress: [{ ports: [{ protocol: "TCP", port }] }],
+          }),
+        ]),
+      controls,
+      kubectl,
+      runNetworkHelper,
+      *recordedTenants() {
+        for (const tenant of managementTenants) {
+          yield tenant;
+        }
+      },
+      tenantField: (index, field) => managementTenants[index][field],
+    }),
     async installPublicReaderRevisions() {
       const address = "10.43.0.19";
       const peer = { namespace: destinations, podLabels: { app: "public-reader" }, address };
@@ -785,8 +798,6 @@ print(json.dumps(payload))
           ? await chart({
               "backend.chatgpt.enabled": true,
               "gatewayRouting.enabled": true,
-              "api.modelDiscoveryCidrs[0]": `${targets.authentication.host}/32`,
-              "api.modelDiscoveryCidrs[1]": `${targets.catalog.host}/32`,
             })
           : baseline;
       const policies = documents.filter(

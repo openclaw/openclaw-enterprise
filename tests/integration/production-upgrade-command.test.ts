@@ -18,11 +18,39 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const command = join(repository, "scripts/upgrade-production");
+const runtimeImage = "registry.example/runtime@sha256:" + "b".repeat(64);
+const missingPodWarning =
+  /If the original Pod is gone, have an authorized operator recover missing edits from independent copies before resuming/;
+const runtimeEditWarning = /For each dedicated Codex Harness, pause workspace writes/;
+
+function assertRuntimeEditWarning(preview: string) {
+  assert.match(preview, runtimeEditWarning);
+  assert.match(preview, /wait for active writes to finish/);
+  assert.match(
+    preview,
+    /Compare every edited file on the persistent volume with an independent copy/,
+  );
+  assert.match(
+    preview,
+    /save response is missing, compare the file with both the last confirmed version and the submitted draft/,
+  );
+  assert.match(
+    preview,
+    /Keep all copies.*stop.*reconcile the files before approving or resuming the upgrade/,
+  );
+  assert.match(preview, /If any edit is unverified, do not approve the upgrade/);
+  assert.match(preview, /Keep the original Gateway Pod running if it still exists/);
+  assert.match(
+    preview,
+    /Keep writes paused until you verify the edits through the replacement Gateway/,
+  );
+}
 
 function kubeconfigFor(context: string, selected: Record<string, string | boolean> = {}) {
   return {
@@ -74,10 +102,14 @@ async function fixture(t: TestContext) {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-async function selectCheckout(f: Fixture) {
+async function selectCheckout(f: Fixture, runtime?: string) {
   const git = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" });
   assert.equal(git.status, 0);
-  const selected = { ...f.input, sourceRevision: git.stdout.trim() };
+  const selected = {
+    ...f.input,
+    sourceRevision: git.stdout.trim(),
+    images: runtime === undefined ? f.input.images : { ...f.input.images, runtime },
+  };
   await writeFile(f.profile, JSON.stringify(selected));
   return selected;
 }
@@ -117,6 +149,144 @@ function run(action: string, f: Fixture, extra: string[] = [], options: RunOptio
   );
 }
 
+test("upgrade plans accept only equivalent Gateway conversions across both protected files", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const values = join(f.rendered, "candidate-values.yaml");
+  const installation = join(f.rendered, "candidate-installation.yaml");
+  const peers = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+  const old = {
+    gatewayClassName: "eg",
+    apiKeySecretName: "private-key",
+    // Helm --set-string stores these as text but renders numeric ports.
+    envoyHttpsTargetPort: "10443",
+    tenantGatewayPort: "8080",
+    remoteNodeCidrs: ["192.0.2.0/28"],
+    sandbox: {
+      enabled: true,
+      domain: "preview.example.net",
+      listenerPort: "8443",
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+    },
+  };
+  const routing = {
+    gatewayName: "oce-agent-gateways",
+    gatewayNamespace: f.input.namespace,
+    envoyNamespace: "envoy-gateway-system",
+    endpointPort: 9443,
+    sandbox: { domain: "preview.example.net", publicPort: 7443 },
+  };
+  const network = { gatewayPort: 8080 };
+  const drivers = (configuration: object) => ({
+    compute: { id: "compute-kubernetes", configuration },
+  });
+  const proposed = {
+    gatewayClassName: "eg",
+    tenantGatewayPort: 8080,
+    private: {
+      apiKeySecretName: old.apiKeySecretName,
+      endpointPort: 9443,
+      remoteNodeCidrs: old.remoteNodeCidrs,
+    },
+    public: {
+      domains: [{ purpose: "sandbox", hostname: "*.preview.example.net" }],
+      tlsSecretName: "public-tls",
+      ingressPeers: peers,
+      externalPort: 7443,
+    },
+  };
+  const save = (path: string, value: unknown) =>
+    writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  const originalValues = join(f.rendered, "values.yaml");
+  const originalInstallation = join(f.rendered, "installation.yaml");
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  await save(installation, { drivers: drivers({ network }) });
+  const plan = () =>
+    run("plan", f, ["--", "--candidate-values", values, "--candidate-installation", installation]);
+  await save(values, { gatewayRouting: proposed });
+  const accepted = plan();
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(accepted.stdout, /remove Compute Gateway routing/);
+  // A conversion cannot grant a second purpose, change a peer or silently move
+  // either client endpoint. Check this before the profile asks for approval.
+  for (const change of [
+    {
+      public: {
+        ...proposed.public,
+        domains: [
+          ...proposed.public.domains,
+          { purpose: "channels", hostname: "channels.example.net" },
+        ],
+      },
+    },
+    { public: { ...proposed.public, ingressPeers: [{ namespaceSelector: {} }] } },
+    { public: { ...proposed.public, listenerPort: 9444 } },
+    { public: { ...proposed.public, externalPort: 443 } },
+    { public: { ...proposed.public, tlsSecretName: "other-tls" } },
+    { private: { ...proposed.private, endpointPort: 443 } },
+    { private: { ...proposed.private, listenerPort: 9443 } },
+    { private: { ...proposed.private, targetPort: 10443 } },
+    { tenantGatewayPort: 8081 },
+    { private: { ...proposed.private, remoteNodeCidrs: ["192.0.2.0/24"] } },
+  ]) {
+    await save(values, { gatewayRouting: { ...proposed, ...change } });
+    assert.match(plan().stderr, /protected setting/);
+  }
+  await save(values, { gatewayRouting: proposed });
+  await save(installation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  assert.match(
+    plan().stderr,
+    /delete the entire drivers.compute.configuration.gatewayRouting block/,
+  );
+  await save(installation, { drivers: drivers({ network, extra: true }) });
+  assert.match(plan().stderr, /Installation changes a protected setting/);
+  await save(installation, { drivers: drivers({ network }) });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, gatewayNamespace: "other" } }),
+  });
+  assert.match(plan().stderr, /old Gateway identity/);
+  await save(originalInstallation, { drivers: drivers({ network, gatewayRouting: routing }) });
+  for (const tenantGatewayPort of ["08080", "+8080", "8080 ", true]) {
+    await save(originalValues, { gatewayRouting: { ...old, tenantGatewayPort } });
+    assert.match(plan().stderr, /tenantGatewayPort must be a decimal TCP port/);
+  }
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, {
+    drivers: drivers({ network: { gatewayPort: "8080" }, gatewayRouting: routing }),
+  });
+  assert.match(plan().stderr, /tenant port disagree/);
+  // Even matching legacy overrides cannot be retained by the chart. The old
+  // listener was always 443, so Envoy listens on 10443 during the conversion.
+  await save(originalValues, { gatewayRouting: { ...old, envoyHttpsTargetPort: 11443 } });
+  await save(originalInstallation, {
+    drivers: drivers({ network, gatewayRouting: { ...routing, envoyHttpsTargetPort: 11443 } }),
+  });
+  assert.match(plan().stderr, /envoyHttpsTargetPort/);
+  await save(originalValues, { gatewayRouting: old });
+  assert.match(plan().stderr, /Compute envoyHttpsTargetPort/);
+  await save(originalValues, { gatewayRouting: { enabled: false } });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+  await save(originalValues, { gatewayRouting: old });
+  await save(originalInstallation, { drivers: drivers({ network }) });
+  assert.match(plan().stderr, /disagree on Gateway ownership/);
+
+  // An independently selected Driver does not consume the private chart Gateway.
+  // Its own configuration must survive a chart-only move, and it cannot host previews.
+  const ssh = { drivers: { compute: { id: "compute-ssh", configuration: {} } } };
+  await save(originalInstallation, ssh);
+  await save(installation, ssh);
+  assert.match(plan().stderr, /requires bundled Kubernetes Compute/);
+  await save(originalValues, {
+    gatewayRouting: { gatewayClassName: "eg", apiKeySecretName: "key" },
+  });
+  await save(values, {
+    gatewayRouting: { gatewayClassName: "eg", private: { apiKeySecretName: "key" } },
+  });
+  assert.equal(plan().status, 0);
+});
+
 test("operations hand off the selected profile and mode without changing the canonical options", async (t) => {
   const f = await fixture(t);
   const checkout = join(f.directory, "checkout");
@@ -138,6 +308,10 @@ test("operations hand off the selected profile and mode without changing the can
     "kubeconfig server CA": createHash("sha256").update(ca).digest("hex"),
   };
   await copyFile(command, adapter);
+  await copyFile(
+    join(repository, "scripts/upgrade-gateway-routing.py"),
+    join(scripts, "upgrade-gateway-routing.py"),
+  );
   const canonical = join(scripts, "upgrade-production-images");
   // This executable records the adapter's dependency contract; the next test invokes the real owner.
   await writeFile(
@@ -347,6 +521,7 @@ test("status treats candidate checks as historical and rejects invalid preflight
     historical.stdout,
     /Reconcile the command result and current inventory before any further write/u,
   );
+  assert.doesNotMatch(historical.stdout, /Keep writes paused/u);
 
   for (const [marker, outcome] of [
     ["prepared", /No completion was recorded/u],
@@ -395,6 +570,162 @@ test("status treats candidate checks as historical and rejects invalid preflight
   const inconsistent = status();
   assert.equal(inconsistent.status, 2);
   assert.match(inconsistent.stderr, /inconsistent preflight status markers/u);
+});
+
+test("status warns that Agent deployments may have been accepted when dispatch evidence exists", async (t) => {
+  const f = await fixture(t);
+  const dispatch = join(f.evidence, "dispatch");
+  const entry = "private-agent-reference.intent";
+  const content = "private-attempt-content";
+  await mkdir(f.evidence, { mode: 0o700 });
+  await mkdir(dispatch, { mode: 0o700 });
+  await mkdir(join(f.evidence, ".upgrade-lock"), { mode: 0o700 });
+  await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
+  await writeFile(join(dispatch, entry), content, { mode: 0o600 });
+
+  const result = run("status", f);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Helm intent was recorded.*outcome remains uncertain/u);
+  assert.match(result.stdout, /Agent deployments may already have been accepted/u);
+  assert.match(
+    result.stdout,
+    /Check revision history, deployment status, and audit records before resuming/u,
+  );
+  assert.match(result.stdout, /Do not repeat an unconfirmed deploy/u);
+  assert.match(result.stdout, /Verify separately whether the previous process is still running/u);
+  assert.doesNotMatch(
+    result.stdout + result.stderr,
+    /private-agent-reference|private-attempt-content/u,
+  );
+});
+
+test("status keeps Helm uncertainty with absent or empty dispatch evidence and gives completion precedence", async (t) => {
+  const f = await fixture(t);
+  const dispatch = join(f.evidence, "dispatch");
+  await mkdir(f.evidence, { mode: 0o700 });
+  await writeFile(join(f.evidence, "prepared"), "", { mode: 0o600 });
+  const prepared = run("status", f);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.match(prepared.stdout, /can stop the OCC API and Worker before Helm starts/u);
+  assert.match(prepared.stdout, /check the API and Worker replica counts and readiness/u);
+  assert.match(prepared.stdout, /upgrade-preflight-resume\.\*/u);
+  assert.match(prepared.stdout, /preflight-api\.log/u);
+
+  // Earlier attempts must not supply a diagnosis or expose their private logs.
+  for (const [suffix, log] of [
+    ["zzzzzzzz", "private failure detail"],
+    ["aaaaaaaa", "installation-startup-ready"],
+  ] as const) {
+    const attempt = join(f.evidence, "upgrade-preflight-resume." + suffix);
+    await mkdir(attempt, { mode: 0o700 });
+    await writeFile(join(attempt, "preflight-api.log"), log, { mode: 0o600 });
+  }
+  const withHistory = run("status", f);
+  assert.equal(withHistory.status, 0, withHistory.stderr);
+  assert.equal(withHistory.stdout, prepared.stdout);
+  assert.equal(withHistory.stderr, prepared.stderr);
+
+  await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
+
+  for (const state of ["absent", "empty"]) {
+    if (state === "empty") {
+      await mkdir(dispatch, { mode: 0o700 });
+    }
+    const result = run("status", f);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Helm intent was recorded.*outcome remains uncertain/u);
+    assert.match(
+      result.stdout,
+      /verify that the original upgrade and Helm processes have stopped/u,
+    );
+    assert.doesNotMatch(result.stdout, /before Helm starts|upgrade-preflight-resume/u);
+    assert.doesNotMatch(result.stdout, /Agent deployments may|No deployment|safe to retry/iu);
+  }
+
+  await writeFile(join(dispatch, "attempt.intent"), "", { mode: 0o600 });
+  await writeFile(join(f.evidence, "completed"), "", { mode: 0o600 });
+  const completed = run("status", f);
+  assert.equal(completed.status, 0, completed.stderr);
+  assert.match(completed.stdout, /Completion was recorded/u);
+  assert.doesNotMatch(
+    completed.stdout,
+    /Helm intent|Agent deployments may|Keep writes paused|upgrade-preflight-resume/u,
+  );
+});
+
+test("status keeps Helm uncertainty with linked, nonprivate, or unreadable dispatch evidence", async (t) => {
+  const f = await fixture(t);
+  const dispatch = join(f.evidence, "dispatch");
+  const linked = join(f.directory, "private-link-target");
+  await mkdir(f.evidence, { mode: 0o700 });
+  await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
+  await mkdir(linked, { mode: 0o700 });
+  await writeFile(join(linked, "attempt.intent"), "", { mode: 0o600 });
+  await symlink(linked, dispatch);
+
+  const assertHelmUncertainty = () => {
+    const result = run("status", f);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Helm intent was recorded.*outcome remains uncertain/u);
+    assert.doesNotMatch(
+      result.stdout + result.stderr,
+      /Agent deployments may|No deployment|safe to retry|private-link-target/iu,
+    );
+  };
+  assertHelmUncertainty();
+  await rm(dispatch);
+  await mkdir(dispatch, { mode: 0o700 });
+  await writeFile(join(dispatch, "attempt.intent"), "", { mode: 0o600 });
+  await chmod(dispatch, 0o755);
+  assertHelmUncertainty();
+  await chmod(dispatch, 0o100);
+  try {
+    assertHelmUncertainty();
+  } finally {
+    await chmod(dispatch, 0o700);
+  }
+});
+
+test("status withholds conclusions when dispatch evidence is replaced during the scan", async (t) => {
+  const f = await fixture(t);
+  const dispatch = join(f.evidence, "dispatch");
+  await mkdir(f.evidence, { mode: 0o700 });
+  await mkdir(dispatch, { mode: 0o700 });
+  await writeFile(join(f.evidence, "helm-started"), "", { mode: 0o600 });
+  await writeFile(join(dispatch, "attempt.intent"), "", { mode: 0o600 });
+
+  // Replace the directory after it is opened so the old descriptor still has an entry.
+  const interleave = `
+import os
+import runpy
+import sys
+
+dispatch = os.path.join(sys.argv[-1], "dispatch")
+inode = os.stat(dispatch).st_ino
+scandir = os.scandir
+
+def scandir_during_upgrade(fd):
+    if isinstance(fd, int) and os.fstat(fd).st_ino == inode:
+        os.rename(dispatch, dispatch + ".previous")
+        os.mkdir(dispatch, 0o700)
+    return scandir(fd)
+
+os.scandir = scandir_during_upgrade
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+  const result = spawnSync(
+    "python3",
+    ["-c", interleave, command, "status", "--evidence-dir", f.evidence],
+    { cwd: repository, encoding: "utf8", env: { PATH: process.env.PATH } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /evidence changed during this read.*Run status again/u);
+  assert.doesNotMatch(
+    result.stdout,
+    /Historical local evidence|Agent deployments may|No deployment/u,
+  );
+  assert.deepEqual(await readdir(dispatch), []);
 });
 
 test("status withholds conclusions when preparation is recorded during the scan", async (t) => {
@@ -478,6 +809,11 @@ test("apply requires approval of the current target before reserving private evi
   const fresh = { automaticEvidence: true };
   const plan = run("plan", f);
   assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /Database migration mode: hook/);
+  assert.match(plan.stdout, /interrupts the OCC API and Worker even when no migration is pending/);
+  assert.doesNotMatch(plan.stdout, /separate migration pause/);
+  assert.doesNotMatch(plan.stdout, /Restoring an earlier backup can discard later writes/);
+  assert.doesNotMatch(plan.stdout, runtimeEditWarning);
   assert.ok(plan.stdout.includes(profile.images.controller));
   assert.ok(plan.stdout.includes(`Kubeconfig: ${join(f.directory, profile.kubeconfig)}`));
   assert.ok(
@@ -493,6 +829,7 @@ test("apply requires approval of the current target before reserving private evi
   await writeFile(f.profile, JSON.stringify(profile));
   const refused = run("apply", f, [], fresh);
   assert.equal(refused.status, 2);
+  assert.equal(refused.stdout, plan.stdout);
   assert.match(refused.stderr, /--auto-approve/);
   assert.equal(run("upgrade", f).status, 2);
   assert.deepEqual((await readdir(f.directory)).sort(), [
@@ -581,9 +918,34 @@ test("apply requires approval of the current target before reserving private evi
   }
 });
 
+test("runtime plan and apply warn about edits on the outgoing Gateway before approval", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f, runtimeImage);
+  const plan = run("plan", f);
+  assert.equal(plan.status, 0, plan.stderr);
+  const declined = run("apply", f, [], {
+    confirmation: "no\n",
+    automaticEvidence: true,
+    env: { OCC_URL: "http://127.0.0.1:9" },
+  });
+  assert.equal(declined.status, 1, declined.stdout + declined.stderr);
+  const prompt = declined.stdout.indexOf("Type yes to continue:");
+  assert.ok(prompt > 0, declined.stdout);
+  for (const preview of [plan.stdout, declined.stdout.slice(0, prompt)]) {
+    assert.doesNotMatch(preview, missingPodWarning);
+    assertRuntimeEditWarning(preview);
+  }
+  assert.match(declined.stdout, /Apply cancelled; no command dispatched/);
+  assert.deepEqual((await readdir(f.directory)).sort(), [
+    "kubeconfig",
+    "operator.json",
+    "rendered",
+  ]);
+});
+
 test("resume warns about Installation writes before approval even if the local files already match", async (t) => {
   const f = await fixture(t);
-  await selectCheckout(f);
+  await selectCheckout(f, runtimeImage);
   const values = JSON.stringify({ installation: { secretName: "occ-staged" } });
   const installation = JSON.stringify({
     drivers: {
@@ -643,6 +1005,9 @@ test("resume warns about Installation writes before approval even if the local f
   assert.match(beforeApproval, /write the recorded local Installation/);
   assert.match(beforeApproval, /replace the live mutable Installation Secret/);
   assert.match(beforeApproval, /switch to the recorded immutable Secret/);
+  assert.doesNotMatch(beforeApproval, /upgrade-preflight-resume/u);
+  assertRuntimeEditWarning(beforeApproval);
+  assert.match(beforeApproval, missingPodWarning);
   assert.match(declined.stdout, /Resume cancelled; no command dispatched/);
   assert.doesNotMatch(declined.stdout + declined.stderr, /OCC_URL must use HTTPS/);
 
@@ -661,7 +1026,7 @@ test("resume warns about Installation writes before approval even if the local f
 
 test("migration apply requires approval of the original run before native dispatch", async (t) => {
   const f = await fixture(t);
-  await selectCheckout(f);
+  await selectCheckout(f, runtimeImage);
   await mkdir(f.evidence, { mode: 0o700 });
   const handoff = join(f.evidence, "database-migration-handoff.json");
   const handoffBytes = JSON.stringify({ api: { uid: "api" }, worker: { uid: "worker" } });
@@ -673,6 +1038,7 @@ test("migration apply requires approval of the original run before native dispat
   const unapproved = run("migration-apply", f, [], { env: nativeExit });
   assert.equal(unapproved.status, 2, unapproved.stdout + unapproved.stderr);
   assert.match(unapproved.stderr, /--auto-approve/);
+  assert.doesNotMatch(unapproved.stdout, runtimeEditWarning);
 
   // A PTY exercises the real approval gate. A dispatched invocation reaches
   // the native URL guard before any Kubernetes request.
@@ -704,17 +1070,207 @@ test("migration apply requires approval of the original run before native dispat
   assert.equal(await readFile(handoff, "utf8"), handoffBytes);
 });
 
+function postgresCompatibilityReport(
+  releasedController: string,
+  candidateController: string,
+  historyStatus: "current" | "unsupported",
+) {
+  const compatibilityFile = "tests/integration/postgres-migration-compatibility.test.mjs";
+  const counts = { passed: 2, failed: 0, skipped: 0, todo: 0, total: 2 };
+  const compatibilityResult = {
+    path: compatibilityFile,
+    status: "passed",
+    nodeExitCode: 0,
+    signal: null,
+    counts,
+    tests: [
+      "Released controller remains usable across candidate database writes",
+      "Released controller remains usable after configured IAM activation",
+    ].map((name) => ({ name, status: "passed", file: compatibilityFile })),
+    issues: [],
+    cleanup: { status: "passed" },
+    imageDigests: { releasedController, candidateController },
+    measurements: [{ kind: "released-controller-history", status: historyStatus }],
+  };
+  return {
+    version: 1,
+    command: "run",
+    sourceSha: "1".repeat(40),
+    lane: "postgres",
+    scope: "focused",
+    status: "passed",
+    exitCode: 0,
+    counts,
+    issues: [],
+    files: [compatibilityResult] as const,
+  };
+}
+
+test("recovery history requires the exact pair, a completed runner, and one current measurement", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-recovery-history-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const receipt = join(directory, "compatibility.json");
+  const recoveryDigest = `sha256:${"b".repeat(64)}`;
+  const candidateDigest = `sha256:${"a".repeat(64)}`;
+  const compatibility = postgresCompatibilityReport(recoveryDigest, candidateDigest, "current");
+  const [file] = compatibility.files;
+  const passed = { status: "passed", exitCode: 0, signal: null, terminal: true };
+  const phases = { prepare: passed, run: passed, cleanup: passed };
+  const lifecycle = { status: "passed", interrupted: null, phases };
+  const [history] = file.measurements;
+  assert.ok(history);
+  const report = {
+    ...compatibility,
+    lifecycle,
+    files: [
+      {
+        ...file,
+        measurements: [
+          { kind: "keycloak-enrollment-interrupted", row: 0, operation: "sign-in" },
+          history,
+        ],
+      },
+    ],
+  };
+  const runHistory = (...inputs: string[]) =>
+    spawnSync(
+      "python3",
+      [join(repository, "scripts/upgrade-evidence.py"), "recovery-history", ...inputs],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+      },
+    );
+  const inputs = [receipt, recoveryDigest, candidateDigest, report.sourceSha] as const;
+  const assertRefused = (message: string, ...args: string[]) => {
+    const result = runHistory(...args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, message + "\n");
+  };
+  const valid = JSON.stringify(report);
+  await writeFile(receipt, valid, { mode: 0o600 });
+  const accepted = runHistory(...inputs);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stderr, "");
+  assert.equal(
+    accepted.stdout,
+    "Reported recovery controller history is current for the selected compatibility pair.\n",
+  );
+  assert.equal(await readFile(receipt, "utf8"), valid);
+  assert.deepEqual(await readdir(directory), ["compatibility.json"]);
+
+  const identityError =
+    "Supply two distinct lowercase sha256 digests and the full lowercase runner SHA.";
+  const compatibilityError =
+    "Supply a passing PostgreSQL compatibility report for the selected digests and runner SHA.";
+  const lifecycleError =
+    "Use a completed PostgreSQL runner report with successful prepare, run, and cleanup phases.";
+  const historyError =
+    "Rerun compatibility with a runner that records exactly one current migration history measurement.";
+  const fileError = "Supply a readable regular PostgreSQL report with valid, unambiguous JSON.";
+
+  assertRefused(
+    "Usage: python3 scripts/upgrade-evidence.py recovery-history REPORT RECOVERY_DIGEST CANDIDATE_DIGEST RUNNER_SHA",
+    receipt,
+  );
+  for (const selection of [
+    [recoveryDigest, recoveryDigest, report.sourceSha],
+    [recoveryDigest, candidateDigest.toUpperCase(), report.sourceSha],
+    ["registry.example/image@" + recoveryDigest, candidateDigest, report.sourceSha],
+    [recoveryDigest, candidateDigest, report.sourceSha.slice(0, 12)],
+  ]) {
+    assertRefused(identityError, receipt, ...selection);
+  }
+  assertRefused(compatibilityError, receipt, candidateDigest, recoveryDigest, report.sourceSha);
+  assertRefused(compatibilityError, receipt, recoveryDigest, candidateDigest, "2".repeat(40));
+
+  // A passing summary cannot substitute for the selected cases or terminal lifecycle evidence.
+  await writeFile(receipt, JSON.stringify({ ...report, files: [{ ...file, tests: [] }] }));
+  assertRefused(compatibilityError, ...inputs);
+  for (const state of [
+    undefined,
+    { ...lifecycle, status: "failed" },
+    { ...lifecycle, interrupted: undefined },
+    { ...lifecycle, interrupted: "SIGTERM" },
+    ...(["prepare", "run", "cleanup"] as const).map((phase) => ({
+      ...lifecycle,
+      phases: { ...phases, [phase]: undefined },
+    })),
+    ...[
+      { status: "failed" },
+      { exitCode: false },
+      { exitCode: 1 },
+      { signal: undefined },
+      { signal: "SIGTERM" },
+      { terminal: 1 },
+      { error: "private phase diagnostic" },
+      { reason: "spawn-failed" },
+    ].map((cleanup) => ({
+      ...lifecycle,
+      phases: { ...phases, cleanup: { ...passed, ...cleanup } },
+    })),
+  ]) {
+    await writeFile(receipt, JSON.stringify({ ...report, lifecycle: state }));
+    assertRefused(lifecycleError, ...inputs);
+  }
+
+  for (const measurements of [
+    undefined,
+    [history, history],
+    [history, { ...history, status: "unsupported" }],
+    [{ ...history, status: "unconfirmed" }],
+  ]) {
+    await writeFile(receipt, JSON.stringify({ ...report, files: [{ ...file, measurements }] }));
+    assertRefused(historyError, ...inputs);
+  }
+  await writeFile(
+    receipt,
+    JSON.stringify({
+      ...report,
+      ...postgresCompatibilityReport(recoveryDigest, candidateDigest, "unsupported"),
+    }),
+  );
+  assertRefused(
+    "The recovery controller migrator refused the upgraded history. Qualify a different recovery controller.",
+    ...inputs,
+  );
+
+  // An ambiguous report must fail even when the last value would pass.
+  for (const content of [
+    valid.replace('"interrupted":null', '"interrupted":"private value","interrupted":null'),
+    valid.slice(0, -1),
+    `{"private":NaN,${valid.slice(1)}`,
+  ]) {
+    await writeFile(receipt, content);
+    assertRefused(fileError, ...inputs);
+  }
+  await writeFile(receipt, valid);
+  const alias = join(directory, "receipt-link");
+  await symlink(receipt, alias);
+  assertRefused(fileError, alias, ...inputs.slice(1));
+  assertRefused(fileError, directory, ...inputs.slice(1));
+});
+
 test("the same local candidate is explained by plan and apply without printing its contents", async (t) => {
   const f = await fixture(t);
-  await selectCheckout(f);
+  const selectedProfile = await selectCheckout(f);
   const values = join(f.rendered, "candidate-values.yaml");
   const installation = join(f.rendered, "candidate-installation.yaml");
   const receipt = join(f.rendered, "compatibility.json");
   const password = randomBytes(24).toString("hex");
   const proxy = syntheticCredentialUrl({ username: "test", password, host: "proxy.example" });
+  await writeFile(
+    join(f.directory, f.input.kubeconfig),
+    JSON.stringify(kubeconfigFor(f.input.context, { "proxy-url": proxy })),
+  );
+  const helmCanary = randomBytes(24).toString("hex");
+  const auth = { baseUrl: `https://${helmCanary}.example.com` };
+  await writeFile(join(f.rendered, "values.yaml"), JSON.stringify({ auth }));
   const candidate = JSON.stringify({
+    auth,
     database: { upgradeMigration: "separate" },
-    api: { channelDirectoryProxyUrl: proxy },
+    api: {},
     installation: { secretName: "occ-staged" },
   });
   await writeFile(values, candidate, { mode: 0o600 });
@@ -728,7 +1284,15 @@ test("the same local candidate is explained by plan and apply without printing i
     { mode: 0o600 },
   );
   const receiptCanary = randomBytes(24).toString("hex");
-  await writeFile(receipt, JSON.stringify({ privateReceipt: receiptCanary }), { mode: 0o600 });
+  const releasedController = `sha256:${"b".repeat(64)}`;
+  const candidateController = f.input.images.controller.split("@")[1];
+  assert.ok(candidateController);
+  // The candidate can pass even when the released image rejected the upgraded history.
+  const compatibilityReceipt = {
+    ...postgresCompatibilityReport(releasedController, candidateController, "unsupported"),
+    privateReceipt: receiptCanary,
+  };
+  await writeFile(receipt, JSON.stringify(compatibilityReceipt), { mode: 0o600 });
   const options = [
     "--",
     "--candidate-values",
@@ -742,22 +1306,40 @@ test("the same local candidate is explained by plan and apply without printing i
   ];
   const plan = run("plan", f, options);
   const apply = run("apply", f, options, { automaticEvidence: true });
+  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
+  assert.ok(!output.includes(helmCanary));
   assert.equal(plan.status, 0, plan.stderr);
   assert.equal(apply.status, 2);
   assert.match(apply.stderr, /--auto-approve/);
   assert.equal(apply.stdout, plan.stdout);
   assert.match(plan.stdout, /Database migration mode: separate/);
-  assert.match(plan.stdout, /pause for separate database migration \(exit 3\)/);
-  assert.match(plan.stdout, /Helm values change: Slack directory proxy/);
+  assert.match(plan.stdout, /interrupts the OCC API and Worker even when no migration is pending/);
+  assert.match(
+    plan.stdout,
+    /If apply reports a separate migration pause \(exit 3\), confirm both writers are stopped.*resume the original run/,
+  );
+  assert.match(plan.stdout, /Helm values change: migration mode/);
   assert.match(plan.stdout, /Candidate Installation Secret: occ-staged/);
   assert.match(plan.stdout, /Installation change: Plugin Driver registration/);
   assert.match(plan.stdout, /overwrite values.yaml and submit a Helm upgrade/);
   assert.match(plan.stdout, /overwrite the local installation.yaml/);
   assert.match(plan.stdout, /live mutable Installation Secret remains selected.*replace its data/);
   assert.match(plan.stdout, /select a staged immutable Installation Secret/);
+  assert.match(plan.stdout, /compatibility receipt matches the selected controller/);
+  assert.match(plan.stdout, /installed controller digest requires live preflight/);
+  const historyWarning =
+    /released controller rejected the upgraded migration history in at least one reported check/;
+  const restoreWarning = /Restoring an earlier backup can discard later writes/;
+  assert.match(plan.stdout, historyWarning);
+  assert.match(plan.stdout, /Helm rollback leaves committed migrations in place/);
+  assert.match(plan.stdout, restoreWarning);
+  assert.match(
+    plan.stdout,
+    /migrator must accept the upgraded history.*controller must be able to read later writes/,
+  );
   assert.ok(plan.stdout.includes(f.input.images.controller));
-  const output = plan.stdout + plan.stderr + apply.stdout + apply.stderr;
-  for (const withheld of [password, proxy, receiptCanary]) {
+  assert.doesNotMatch(output, /rejected the candidate migration history/);
+  for (const withheld of [password, proxy, receiptCanary, receipt, releasedController]) {
     assert.ok(!output.includes(withheld));
   }
   for (const file of [
@@ -783,9 +1365,133 @@ test("the same local candidate is explained by plan and apply without printing i
     "rendered",
   ]);
 
+  // Only one current history result clears the advisory. Any rejection takes precedence.
+  const [file] = compatibilityReceipt.files;
+  const current = { kind: "released-controller-history", status: "current" };
+  const recoveryGuidance =
+    "Keep the report for the installed controller and candidate as the upgrade input. " +
+    "Obtain a PostgreSQL compatibility report with the intended recovery image as the released controller and the same candidate. " +
+    "You can reuse the upgrade report if it covers that exact pair. Then run recovery-history on the report for that pair. " +
+    "Before maintenance, require exactly one 'current' result and verify that the recovery controller can read writes the candidate acknowledged.";
+  const unconfirmedWarning =
+    "The report does not confirm that the released controller accepts the upgraded migration history. " +
+    recoveryGuidance;
+  const nativeRejection =
+    "The released controller rejected the candidate migration history. Qualify another recovery controller before maintenance.";
+  const runCompatibility = () =>
+    spawnSync(
+      "python3",
+      [
+        join(repository, "scripts/upgrade-evidence.py"),
+        "compatibility",
+        receipt,
+        releasedController,
+        f.input.images.controller,
+      ],
+      { encoding: "utf8", timeout: 5_000 },
+    );
+  const cases = [
+    { measurements: [current], warning: undefined },
+    { measurements: file.measurements, warning: nativeRejection },
+    { measurements: [current, ...file.measurements], warning: nativeRejection },
+    { measurements: undefined, warning: unconfirmedWarning },
+    { measurements: [{ ...current, status: "unconfirmed" }], warning: unconfirmedWarning },
+    { measurements: [current, current], warning: unconfirmedWarning },
+    { measurements: [{ ...current, status: receiptCanary }], warning: unconfirmedWarning },
+    { measurements: current, warning: unconfirmedWarning },
+  ];
+  for (const { measurements, warning } of cases) {
+    await writeFile(
+      receipt,
+      JSON.stringify({ ...compatibilityReceipt, files: [{ ...file, measurements }] }),
+    );
+    const result = run("plan", f, options);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /installed controller digest requires live preflight/);
+    assert.equal(historyWarning.test(result.stdout), warning === nativeRejection);
+    assert.equal(restoreWarning.test(result.stdout), warning === nativeRejection);
+    assert.equal(result.stdout.split(recoveryGuidance).length - 1, warning ? 1 : 0);
+    assert.equal(
+      result.stdout.split(unconfirmedWarning).length - 1,
+      warning === unconfirmedWarning ? 1 : 0,
+    );
+    const preview = run("apply", f, options, { automaticEvidence: true });
+    assert.equal(preview.status, 2);
+    assert.match(preview.stderr, /--auto-approve/);
+    assert.equal(preview.stdout, result.stdout);
+    assert.ok(!(result.stdout + result.stderr + preview.stderr).includes(receiptCanary));
+
+    const native = runCompatibility();
+    assert.equal(native.status, 0, native.stderr);
+    assert.equal(native.stdout, "");
+    const nativeWarnings = warning ? [warning] : [];
+    if (warning === nativeRejection) {
+      nativeWarnings.push(recoveryGuidance);
+    }
+    assert.equal(native.stderr, nativeWarnings.map((line) => `warning: ${line}\n`).join(""));
+  }
+
+  // A different recovery image can match the offline candidate but cannot stand in for the installed controller.
+  const recoveryController = `sha256:${"c".repeat(64)}`;
+  await writeFile(
+    receipt,
+    JSON.stringify(postgresCompatibilityReport(recoveryController, candidateController, "current")),
+  );
+  const recoveryPreview = run("plan", f, options);
+  assert.equal(recoveryPreview.status, 0, recoveryPreview.stderr);
+  const wrongPair = runCompatibility();
+  assert.equal(wrongPair.status, 1);
+  assert.equal(wrongPair.stderr, "controller compatibility receipt verification failed\n");
+
+  const noReport = run("plan", f);
+  assert.equal(noReport.status, 0, noReport.stderr);
+  assert.doesNotMatch(noReport.stdout, historyWarning);
+  assert.ok(!noReport.stdout.includes(unconfirmedWarning));
+  assert.ok(!noReport.stdout.includes(recoveryGuidance));
+
+  const valid = JSON.stringify(compatibilityReceipt);
+  for (const invalid of [
+    valid.replace(candidateController, releasedController),
+    valid.replace(releasedController, receiptCanary),
+    JSON.stringify({ ...compatibilityReceipt, status: "failed" }),
+    valid.slice(0, -1),
+  ]) {
+    await writeFile(receipt, invalid);
+    for (const action of ["plan", "apply"]) {
+      const result = run(action, f, options, { automaticEvidence: true });
+      assert.equal(result.status, 2);
+      assert.ok(result.stdout === "");
+      assert.ok(
+        result.stderr.includes(
+          "Supply a passing PostgreSQL compatibility report for the selected controller and retry.",
+        ),
+      );
+      assert.ok(!result.stderr.includes(receiptCanary) && !result.stderr.includes(receipt));
+      assert.deepEqual((await readdir(f.directory)).sort(), [
+        "kubeconfig",
+        "operator.json",
+        "rendered",
+      ]);
+    }
+  }
+  await writeFile(receipt, valid);
+  await writeFile(
+    f.profile,
+    JSON.stringify({ ...selectedProfile, images: { broker: f.input.images.controller } }),
+  );
+  const noController = run("plan", f, options);
+  assert.equal(noController.status, 2);
+  assert.equal(noController.stdout, "");
+  assert.match(
+    noController.stderr,
+    /--controller-compatibility-results requires a selected controller image/,
+  );
+  assert.ok(!noController.stderr.includes(receipt));
+  await writeFile(f.profile, JSON.stringify(selectedProfile));
+
   const privateValue = randomBytes(32).toString("hex");
   for (const [file, invalid, description] of [
-    [values, { deployment: { internalField: privateValue } }, "Helm values"],
+    [values, { auth, deployment: { internalField: privateValue } }, "Helm values"],
     [installation, { auth: { extra: true } }, "Installation"],
     [
       installation,
@@ -825,6 +1531,177 @@ test("the same local candidate is explained by plan and apply without printing i
   assert.equal(invalid.status, 2);
   assert.match(invalid.stderr, /candidate Helm values must contain one readable YAML mapping/);
   assert.equal(invalid.stdout, "");
+});
+
+test("fresh image upgrades refuse retired channel settings before dispatch", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const baseline = join(f.rendered, "values.yaml");
+  const candidate = join(f.rendered, "candidate-values.yaml");
+  const before = (await readdir(f.directory)).sort();
+  const password = randomBytes(24).toString("hex");
+  const proxy = syntheticCredentialUrl({ username: "test", password, host: "proxy.example" });
+  const directoryKey = "api.channelDirectoryProxyUrl";
+
+  // An ordinary upgrade cannot transition an installed proxy, even by omitting it.
+  for (const [installed, proposed, source, key] of [
+    [{ api: { channelDirectoryProxyUrl: null } }, undefined, "baseline", directoryKey],
+    [{ api: { channelDirectoryProxyUrl: proxy } }, {}, "baseline", directoryKey],
+    [{ slackProxy: { enabled: false } }, undefined, "baseline", "slackProxy"],
+    [{}, { api: { channelDirectoryProxyUrl: "" } }, "candidate", directoryKey],
+    [{}, { api: { channelDirectoryProxyUrl: proxy } }, "candidate", directoryKey],
+    [{}, { slackProxy: null }, "candidate", "slackProxy"],
+  ] as const) {
+    await writeFile(baseline, JSON.stringify(installed));
+    const options = proposed === undefined ? [] : ["--", "--candidate-values", candidate];
+    if (proposed !== undefined) {
+      await writeFile(candidate, JSON.stringify(proposed), { mode: 0o600 });
+    }
+    for (const action of ["plan", "apply", "preflight"]) {
+      const result = run(action, f, options, {
+        automaticEvidence: true,
+        env: { OCC_URL: "http://127.0.0.1:9" },
+      });
+      const label = `${action} ${source} ${key}`;
+      assert.equal(result.status, 2, `${label} exit status`);
+      assert.ok(result.stdout === "", `${label} unexpected stdout`);
+      assert.ok(
+        result.stderr.includes(`${source} Helm values contain retired ${key}`),
+        `${label} missing refusal`,
+      );
+      assert.ok(
+        result.stderr.includes(
+          source === "baseline" ? "one-off-upgrades.md" : "Remove it from the candidate",
+        ),
+        `${label} missing recovery guidance`,
+      );
+      assert.ok(!result.stderr.includes(password), `${label} password in stderr`);
+      assert.ok(
+        (await readFile(baseline, "utf8")) === JSON.stringify(installed),
+        `${label} baseline changed`,
+      );
+      if (proposed !== undefined) {
+        assert.ok(
+          (await readFile(candidate, "utf8")) === JSON.stringify(proposed),
+          `${label} candidate changed`,
+        );
+      }
+      assert.ok(
+        isDeepStrictEqual((await readdir(f.directory)).sort(), before),
+        `${label} directory contents changed`,
+      );
+    }
+  }
+});
+
+test("fresh runtime selection preserves separate stock Box images", async (t) => {
+  const f = await fixture(t);
+  const selected = await selectCheckout(f, runtimeImage);
+  const baseline = join(f.rendered, "installation.yaml");
+  const agent = "registry.example/companion@sha256:" + "c".repeat(64);
+  const stock = {
+    id: "strands-box-sandbox",
+    configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+  };
+  const writeBaseline = (sandbox: object, gateway = runtimeImage) =>
+    writeFile(
+      baseline,
+      JSON.stringify({
+        drivers: { sandbox, compute: { configuration: { images: { gateway, agent } } } },
+      }),
+    );
+  await writeBaseline(stock);
+  const publication = ["controller", "runtime"].map((image) => ({
+    image,
+    destination: "ghcr.io/openclaw/openclaw-enterprise-" + image,
+    digest: "sha256:" + "d".repeat(64),
+    sourceSha: selected.sourceRevision,
+    tag: "sha-" + selected.sourceRevision,
+    runId: "1",
+    attempt: "1",
+  }));
+  await writeFile(join(f.directory, "publication.json"), JSON.stringify(publication));
+  const before = (await readdir(f.directory)).sort();
+  // Selecting even the current Gateway would overwrite the companion. A publication
+  // selects a runtime implicitly. Both must stop before approval or evidence allocation.
+  for (const profile of [
+    selected,
+    { ...selected, images: {}, imagePublication: "publication.json" },
+  ]) {
+    await writeFile(f.profile, JSON.stringify(profile));
+    for (const action of ["plan", "apply", "preflight"]) {
+      const result = run(action, f, [], { automaticEvidence: true });
+      assert.equal(result.status, 2, result.stdout + result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /separate Gateway and Agent images/);
+      assert.match(result.stderr, /production-installation-changes.md/);
+    }
+  }
+  assert.deepEqual((await readdir(f.directory)).sort(), before);
+
+  // The same two image names are valid without the bundled stock launcher.
+  await writeFile(f.profile, JSON.stringify(selected));
+  for (const sandbox of [
+    { ...stock, id: "another-sandbox" },
+    { ...stock, package: "external-driver" },
+    { ...stock, configuration: { kubernetes: {} } },
+  ]) {
+    await writeBaseline(sandbox);
+    const result = run("plan", f);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  await writeBaseline(stock, agent);
+  const single = run("plan", f);
+  assert.equal(single.status, 0, single.stderr);
+  await writeBaseline(stock);
+  // An interrupted run still needs its original recovery path, even if the local
+  // baseline still contains both images. Reach native validation without a cluster.
+  await mkdir(f.evidence, { mode: 0o700 });
+  await writeFile(join(f.evidence, "prepared"), "", { mode: 0o600 });
+  const resume = run("resume", f, ["--auto-approve"], { env: { OCC_URL: "http://127.0.0.1:9" } });
+  assert.match(resume.stderr, /OCC_URL must use HTTPS/);
+  await selectCheckout(f);
+  const controller = run("plan", f);
+  assert.equal(controller.status, 0, controller.stderr);
+  assert.match(controller.stdout, /Agents: keep current revisions/);
+});
+
+test("fresh upgrade operations refuse preprovisioned Namespace baselines before preview", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const baseline = join(f.rendered, "values.yaml");
+  const before = (await readdir(f.directory)).sort();
+
+  // The chart-owned initializer is available with either spelling of the default.
+  for (const values of ["{}\n", "preprovisionedNamespace: {}\n"]) {
+    await writeFile(baseline, values);
+    const result = run("plan", f);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Image upgrade plan \(offline\)/);
+  }
+
+  const namespaceId = "ns_preprovisioned_fixture";
+  const uid = "a1df16e3-c141-457f-8d2c-25916887a043";
+  await writeFile(
+    baseline,
+    `preprovisionedNamespace:\n  namespaceId: ${namespaceId}\n  uid: ${uid}\n`,
+  );
+  for (const action of ["plan", "apply", "preflight"]) {
+    const result = run(action, f, [], {
+      automaticEvidence: true,
+      env: { OCC_URL: "http://127.0.0.1:9" },
+    });
+    assert.equal(result.status, 2, `${action}: ${result.stdout}${result.stderr}`);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /production image upgrades require the chart initialization Job/);
+    assert.match(
+      result.stderr,
+      /preprovisioned Namespace canaries manage database upgrades separately/,
+    );
+    assert.ok(!result.stderr.includes(namespaceId));
+    assert.ok(!result.stderr.includes(uid));
+  }
+  assert.deepEqual((await readdir(f.directory)).sort(), before);
 });
 
 test("explicit evidence placement refuses unsafe parents before preview or dispatch", async (t) => {
@@ -1214,14 +2091,13 @@ test("profile and native snapshot paths reject selected built-in authentication"
     const bin = join(f.directory, "bin");
     const invoked = join(f.directory, "cluster-tool-started");
     await mkdir(bin);
-    const kubectl = spawnSync("sh", ["-c", "command -v kubectl"], { encoding: "utf8" });
-    assert.equal(kubectl.status, 0, kubectl.stderr);
     // Keep kubectl's real offline decoder. Stop before any cluster operation
     // so even the raw-mode control cannot contact the API or refresh a token.
+    // A kubectl launcher may search PATH again. Exclude the fixture on that hop.
     const canary = 'printf "%s\n" "$0" > "$TEST_CLUSTER_MARKER"\nexit 74\n';
     await writeFile(
       join(bin, "kubectl"),
-      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  exec "$TEST_KUBECTL" "$@"\nfi\n' +
+      '#!/bin/sh\nif [ "$3" = config ] && [ "$4" = view ]; then\n  PATH="$ORIGINAL_TOOL_PATH" exec kubectl "$@"\nfi\n' +
         canary,
       { mode: 0o700 },
     );
@@ -1253,7 +2129,7 @@ test("profile and native snapshot paths reject selected built-in authentication"
           encoding: "utf8",
           env: {
             PATH: [bin, process.env.PATH].join(":"),
-            TEST_KUBECTL: kubectl.stdout.trim(),
+            ORIGINAL_TOOL_PATH: process.env.PATH,
             TEST_CLUSTER_MARKER: invoked,
             KUBERC: kuberc,
             OCC_UPGRADE_APPROVED_INPUTS: approval,

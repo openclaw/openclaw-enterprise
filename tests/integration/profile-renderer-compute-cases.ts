@@ -25,6 +25,8 @@ import {
   propertyAt,
   objectAt,
   computeConfiguration,
+  profileChartRouting,
+  profileDriverConfiguration,
 } from "./profile-renderer-fixture.ts";
 
 function modelProviderBaseUrl(compute: unknown): unknown {
@@ -66,27 +68,21 @@ export function registerComputeCases(): void {
       "gateway.example",
       "openclaw-system ",
     ];
-    for (const namespace of refused) {
-      await assertPreflightFailure(
-        "openclaw",
-        baseInput({ controlPlane: { ...controlPlane, namespace } }),
-        namespaceMessage,
-      );
-      assert.throws(
-        () => admit({ ...routing, gatewayNamespace: namespace }),
-        SharedConfigurationValidationError,
-      );
-    }
-    for (const envoyNamespace of refused) {
-      await assertPreflightFailure(
-        "openclaw",
-        baseInput({ controlPlane: { ...controlPlane, envoyNamespace } }),
-        envoyMessage,
-      );
-      assert.throws(
-        () => admit({ ...routing, envoyNamespace }),
-        SharedConfigurationValidationError,
-      );
+    for (const [rendererField, driverField, message] of [
+      ["namespace", "gatewayNamespace", namespaceMessage],
+      ["envoyNamespace", "envoyNamespace", envoyMessage],
+    ] as const) {
+      for (const value of refused) {
+        await assertPreflightFailure(
+          "openclaw",
+          baseInput({ controlPlane: { ...controlPlane, [rendererField]: value } }),
+          message,
+        );
+        assert.throws(
+          () => admit({ ...routing, [driverField]: value }),
+          SharedConfigurationValidationError,
+        );
+      }
     }
     const namespace = "a".repeat(63);
     const envoyNamespace = `${"b".repeat(62)}9`;
@@ -95,8 +91,11 @@ export function registerComputeCases(): void {
       baseInput({ controlPlane: { ...controlPlane, namespace, envoyNamespace } }),
     );
     assert.equal(output.summary.ok, true);
-    assert.match(output.installation, new RegExp(`gatewayNamespace: ${namespace}`));
-    assert.match(output.installation, new RegExp(`envoyNamespace: ${envoyNamespace}`));
+    assert.equal(
+      propertyAt(loadYaml(output.values), "gatewayRouting", "envoyNamespace"),
+      envoyNamespace,
+    );
+    assert.equal(computeConfiguration(output.installation).gatewayRouting, undefined);
     assert.doesNotThrow(() => admit({ ...routing, gatewayNamespace: namespace, envoyNamespace }));
   });
 
@@ -145,10 +144,9 @@ export function registerComputeCases(): void {
       );
     }
     const accepted = await render("codex", codexInput());
-    const installation = loadYaml(accepted.installation);
     requireConfiguration(
       KubernetesComputeDriver,
-      propertyAt(installation, "drivers", "compute", "configuration"),
+      profileDriverConfiguration(computeConfiguration(accepted.installation)),
     );
     assert.match(accepted.installation, /codexSeccompProfile: profiles\/codex\.json/);
   });
@@ -188,7 +186,7 @@ export function registerComputeCases(): void {
         },
       }),
     );
-    const compute = computeConfiguration(accepted.installation);
+    const compute = profileDriverConfiguration(computeConfiguration(accepted.installation));
     // Written as Compute normalizes it, and accepted by Compute startup.
     assert.equal(modelProviderBaseUrl(compute), "https://models.example.com/v1");
     const backslashScheme = await render(
@@ -302,7 +300,7 @@ export function registerComputeCases(): void {
         ),
         value,
       );
-      const configured = computeConfiguration(warned.installation);
+      const configured = profileDriverConfiguration(computeConfiguration(warned.installation));
       assert.equal(modelProviderBaseUrl(configured), value);
       requireConfiguration(KubernetesComputeDriver, configured);
     }
@@ -329,7 +327,10 @@ export function registerComputeCases(): void {
         t.after(() => rmSync(output.directory, { recursive: true, force: true }));
         await loadInstallationConfiguration({
           mode: "production",
-          environment: { OCC_CONFIG_PATH: join(output.directory, "installation.yaml") },
+          environment: {
+            OCC_CHART_GATEWAY_ROUTING: profileChartRouting,
+            OCC_CONFIG_PATH: join(output.directory, "installation.yaml"),
+          },
         });
       } else {
         await assertPreflightFailure("openclaw", input, /runtime\.transportSecretPrefix/);
@@ -346,7 +347,7 @@ export function registerComputeCases(): void {
         await assert.rejects(
           loadInstallationConfiguration({
             mode: "production",
-            environment: { OCC_CONFIG_PATH: path },
+            environment: { OCC_CHART_GATEWAY_ROUTING: profileChartRouting, OCC_CONFIG_PATH: path },
           }),
           SharedConfigurationValidationError,
         );
@@ -365,7 +366,6 @@ export function registerComputeCases(): void {
           authorizationUrl: "https://sso.example.com/authorize",
           tokenUrl: "https://sso.example.com/token",
           jwksUrl: "https://sso.example.com/jwks",
-          egressCidrs: ["198.51.100.0/24"],
         },
         authBaseUrl: "https://console.example.com",
         agentNativeAdminDomain: "agents.example.com",

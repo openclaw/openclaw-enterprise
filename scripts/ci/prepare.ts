@@ -13,7 +13,6 @@ import {
   readFile,
   rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -26,9 +25,12 @@ import {
   loadRuntimeArtifact,
   runtimeArtifactSelection,
 } from "./runtime-artifact.ts";
-import { cleanupResourceIds } from "./cleanup.ts";
+import { cleanupResourceIds, type RequireJournal } from "./cleanup.ts";
 import { withStateLock } from "./state-lock.ts";
-import { createPostgresPreparation } from "./prepare-postgres.ts";
+import {
+  createPostgresPreparation,
+  type PostgresPreparationFailureReason,
+} from "./prepare-postgres.ts";
 import { createK3dFixtureStorage } from "./k3d-fixture-storage.ts";
 import { createK3dNodeImages } from "./k3d-node-images.ts";
 import {
@@ -53,7 +55,10 @@ import {
 import { commandAvailable, execFile } from "./prepare-command.ts";
 import { prepareGatewayRouting } from "./routing.ts";
 import { prepareLogging, readDefaultCollectorImage } from "./logging.ts";
-import { startObservabilityPhase } from "./observability-phase-notice.ts";
+import {
+  startImageRuntimeStartupPhase,
+  startObservabilityPhase,
+} from "./observability-phase-notice.ts";
 import { recordLoggingSetupTiming } from "./logging-setup-timing.ts";
 import { ownedName, randomSuffix, slug } from "./resource-names.ts";
 import { registryImage } from "./fixture-support-images.ts";
@@ -66,7 +71,6 @@ import {
   imageCacheLanes,
   imageCacheObservation,
   laneImageCommand,
-  localImageBuildArgs,
   observesImageCache,
   reuseEngineImage,
   warmImageBuildCache,
@@ -81,10 +85,7 @@ import {
   readRuntimeProvenance,
 } from "./runtime-provenance.ts";
 import { metricsMonitoringImages } from "./metrics-monitoring-images.ts";
-import {
-  prepareRepositoryCredentials,
-  prepareRepositoryCredentialsFile,
-} from "./repository-credentials.ts";
+import { prepareRepositoryCredentials } from "./repository-credentials.ts";
 import { prepareCodexSeccompProfile } from "../lib/codex-seccomp-k3d.ts";
 import { prepareOpenShell, validateOpenShellSelection } from "./openshell.ts";
 import {
@@ -94,7 +95,7 @@ import {
   nativeProfileUpgradeFile,
   selectsNativeProfileUpgrade,
   withNativeProfileBaseline,
-} from "./native-profile-upgrade.mjs";
+} from "./native-profile-upgrade.ts";
 import { runPreparationCli } from "./prepare-cli.ts";
 import {
   assertLane,
@@ -106,7 +107,6 @@ import {
   nativeIAMBarrierFile,
   normalizeFile,
   productionUpgradeImages,
-  repositoryCredentialsFileNeedsBinary,
   repositoryRoot,
   requireEnv,
   selectedLaneFile,
@@ -147,6 +147,7 @@ type CiState = Omit<PreparationState, "resources"> & {
   ciRun?: { id: string; attempt: string };
   cleanupOwner?: string;
   selectedFile?: string | undefined;
+  containerEndpoint?: string;
   env?: Record<string, string>;
   defaults?: Record<string, string>;
 };
@@ -198,8 +199,10 @@ async function timedPreparation<Result>(
   lane: string,
   phase: string,
   operation: () => Result | Promise<Result>,
+  noticePhase = phase,
 ) {
-  const finishTiming = startObservabilityPhase(lane, phase);
+  const finishTiming =
+    startObservabilityPhase(lane, phase) ?? startImageRuntimeStartupPhase(lane, noticePhase);
   const started = performance.now();
   let succeeded = false;
   try {
@@ -292,6 +295,11 @@ function baseState(lane: string, statePath: string): CiState {
     createdAt: new Date().toISOString(),
     resources: [],
   };
+  // The local k3d launcher exports the selected container endpoint so state
+  // reuse and cleanup can refuse a journal created against another service.
+  if (process.env.OCC_K3D_CONTAINER_ENDPOINT) {
+    state.containerEndpoint = process.env.OCC_K3D_CONTAINER_ENDPOINT;
+  }
   if (
     lane === "images-packaging" &&
     (process.env.GITHUB_RUN_ID || process.env.GITHUB_RUN_ATTEMPT)
@@ -363,6 +371,9 @@ async function readState(path: string) {
     }
     if (state.selectedFile !== undefined && typeof state.selectedFile !== "string") {
       throw new Error("CI state selected file must be a string.");
+    }
+    if (state.containerEndpoint !== undefined && typeof state.containerEndpoint !== "string") {
+      throw new Error("CI state container endpoint must be a string.");
     }
     const env = stringMap(state.env, "env");
     const defaults = stringMap(state.defaults, "defaults");
@@ -571,7 +582,12 @@ async function buildRuntimeImages(
     if (cacheWarm) {
       await warmImageBuildCache(role, args, requireCacheExport, progress);
     } else {
-      const result = await laneImageCommand(role, args);
+      const result = await laneImageCommand(
+        role,
+        args,
+        imageBuildBudgetMs(),
+        sourceRoot === repositoryRoot ? "current-build" : "baseline-build",
+      );
       imageCacheObservation(state.lane, role, "load", result.stderr, progress);
     }
   };
@@ -601,20 +617,11 @@ async function buildRuntimeImages(
   const tagBase =
     registryOutput ??
     `localhost/${ownedName("openclaw-ci-image", label, { maxLength: 48 })}${tagSuffix}`;
-  const openclawSource = runtime ? process.env.OCC_K3D_OPENCLAW_SOURCE : undefined;
-  if (runtimeArtifact && (!runtime || registryOutput || cacheWarm || openclawSource)) {
+  if (runtimeArtifact && (!runtime || registryOutput || cacheWarm)) {
     throw new Error("A selected runtime artifact requires ordinary runtime image preparation.");
   }
   if (controller) {
     assertNodeBaseImage(nodeBaseImage);
-  }
-  if (openclawSource !== undefined) {
-    if (!isAbsolute(openclawSource) || !(await stat(join(openclawSource, "Dockerfile"))).isFile()) {
-      throw new Error("OCC_K3D_OPENCLAW_SOURCE must select an absolute OpenClaw source checkout");
-    }
-    if (!/^[a-f0-9]{40,64}$/u.test(process.env.OCC_K3D_OPENCLAW_COMMIT ?? "")) {
-      throw new Error("OCC_K3D_OPENCLAW_COMMIT must identify the selected OpenClaw source");
-    }
   }
   type Build = {
     role: "controller" | "runtime";
@@ -654,9 +661,6 @@ async function buildRuntimeImages(
       OCC_DOCKER_GATEWAY_IMAGE: tag,
       OCC_DOCKER_AGENT_IMAGE: tag,
       OCC_TEST_KUBERNETES_RUNTIME_IMAGE: tag,
-      ...(openclawSource === undefined
-        ? {}
-        : { OCC_K3D_OPENCLAW_COMMIT: process.env.OCC_K3D_OPENCLAW_COMMIT! }),
     };
     if (runtimeArtifact) {
       assertRuntimeArtifactTagAvailable(tag, importDeadlineMs);
@@ -671,38 +675,24 @@ async function buildRuntimeImages(
         await loaded.cleanup();
       }
     } else {
-      const sourceArguments =
-        openclawSource === undefined
-          ? openclawBuildArguments(
-              await readOpenclawSource(join(sourceRoot, "deploy/runtime/openclaw-source.json")),
-            )
-          : [];
+      const sourceArguments = openclawBuildArguments(
+        await readOpenclawSource(join(sourceRoot, "deploy/runtime/openclaw-source.json")),
+      );
       builds.push({
         role: "runtime",
         tag,
-        args:
-          openclawSource === undefined
-            ? [
-                ...imageBuildArgs(state.lane, "runtime", localStore),
-                ...plainProgress,
-                ...revisionArgs,
-                ...sourceArguments,
-                "--pull=false",
-                "-f",
-                sourceRuntimeDockerfile,
-                "-t",
-                tag,
-                sourceRoot,
-              ]
-            : [
-                ...localImageBuildArgs(localStore),
-                ...plainProgress,
-                "--build-arg",
-                "OPENCLAW_DOCKER_BUILD_SKIP_DTS=1",
-                "-t",
-                tag,
-                openclawSource,
-              ],
+        args: [
+          ...imageBuildArgs(state.lane, "runtime", localStore),
+          ...plainProgress,
+          ...revisionArgs,
+          ...sourceArguments,
+          "--pull=false",
+          "-f",
+          sourceRuntimeDockerfile,
+          "-t",
+          tag,
+          sourceRoot,
+        ],
         env: runtimeEnv,
       });
     }
@@ -771,9 +761,6 @@ async function prepareFirstAgentImages(
   file: string | undefined,
 ) {
   imageBuildArgs(state.lane, "runtime", false); // Validate the hosted cache boundary before resources.
-  if (process.env.OCC_K3D_OPENCLAW_SOURCE) {
-    throw new Error("First-Agent image preparation requires the checkout's pinned runtime source.");
-  }
   const builder = process.env.OCC_CI_FIRST_AGENT_BUILDER;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]+$/.test(builder ?? "")) {
     throw new Error("First-Agent image preparation requires its selected job builder.");
@@ -925,7 +912,7 @@ const { ensurePostgresServer, createAndMigrateDatabase } = createPostgresPrepara
   repositoryRoot,
   preparationJournal,
 );
-const { ensureK3dCluster, k3dStage } = createK3dPreparation({
+const { ensureK3dCluster, k3dStage, prepareSlackHelmPluginStatusProxy } = createK3dPreparation({
   ...preparationJournal,
   progress,
   fixtureLanes,
@@ -1046,10 +1033,17 @@ async function retainRuntimeProvenance(
             "containerd",
           )
         ).stdout;
-      const selection = parseJson(
-        await command("docker", ["image", "inspect", "--platform", platform, image.hostImageId]),
-      );
-      const selected: unknown = Array.isArray(selection) ? selection[0] : undefined;
+      // Classic stores return the config ID directly. Docker 28.0.4 rejects
+      // --platform on image inspect, even for an immutable local image ID.
+      let selected: unknown = inspected;
+      if (inspected.Descriptor !== undefined) {
+        const selection = parseJson(
+          await command("docker", ["image", "inspect", "--platform", platform, image.hostImageId]),
+        );
+        selected = Array.isArray(selection) ? selection[0] : undefined;
+      } else if (inspected.Id !== image.hostImageId) {
+        return;
+      }
       if (!configInspection(selected)) {
         return;
       }
@@ -1142,11 +1136,7 @@ async function prepareK3dRuntimeImages(
   if (needsController || needsRuntime) {
     const images = [
       needsController ? "controller" : undefined,
-      needsRuntime
-        ? process.env.OCC_K3D_OPENCLAW_SOURCE === undefined
-          ? "gateway and Codex runtime"
-          : "gateway and native OpenClaw runtime"
-        : undefined,
+      needsRuntime ? "gateway and Codex runtime" : undefined,
     ]
       .filter(Boolean)
       .join(", ");
@@ -1183,12 +1173,7 @@ async function prepareK3dRuntimeImages(
       env.OCC_TEST_KUBERNETES_AGENT_IMAGE ?? process.env.OCC_TEST_KUBERNETES_AGENT_IMAGE,
   };
   requireEnv(Object.keys(inputs), inputs);
-  progress(
-    state.lane,
-    process.env.OCC_K3D_OPENCLAW_SOURCE === undefined
-      ? "Importing the gateway and Codex runtime images into k3d."
-      : "Importing the native OpenClaw runtime image into k3d.",
-  );
+  progress(state.lane, "Importing the gateway and Codex runtime images into k3d.");
   for (const [name, value] of Object.entries(inputs)) {
     const image = await registerImageInK3d(statePath, state, cluster, value!, name);
     env[name] = image.reference;
@@ -1211,16 +1196,15 @@ async function prepareK3dRuntimeImages(
   }
   // Replace the build tag with its imported digest before publishing the next step's inputs.
   env.OCC_TEST_KUBERNETES_RUNTIME_IMAGE = env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE!;
-  // This focused journey deploys only embedded OpenClaw Agents. The full lane
+  // These focused journeys deploy only embedded OpenClaw Agents. The full lane
   // still prepares Codex because its other files exercise dedicated execution.
-  const embeddedOidcOnly =
+  const embeddedOnly =
     state.lane === "gateway-routing" &&
-    state.selectedFile === "tests/integration/oidc-agent-chat-k3d-real.test.ts";
-  if (
-    lanePrepare(state.lane).codexSeccomp &&
-    !embeddedOidcOnly &&
-    process.env.OCC_K3D_OPENCLAW_SOURCE === undefined
-  ) {
+    [
+      "tests/integration/oidc-agent-chat-k3d-real.test.ts",
+      "tests/integration/agent-network-proxy-kubernetes-real.test.ts",
+    ].includes(state.selectedFile ?? "");
+  if (lanePrepare(state.lane).codexSeccomp && !embeddedOnly) {
     progress(state.lane, "Deriving and installing the dedicated Codex seccomp profile.");
     const seccomp = await prepareCodexSeccompProfile({
       cluster,
@@ -1497,9 +1481,6 @@ async function prepareLane({
         "A runtime artifact cannot be combined with selected Gateway or TUI upgrade images.",
       );
     }
-    if (process.env.OCC_K3D_OPENCLAW_SOURCE) {
-      throw new Error("A runtime artifact cannot be combined with OCC_K3D_OPENCLAW_SOURCE.");
-    }
   }
   validateLaneInputsBeforeSideEffects(name, { file: relativeFile });
   // The lane receives source inputs. File preparation later receives its
@@ -1562,14 +1543,26 @@ async function prepareLane({
     case "postgres":
     case "postgres-application":
     case "postgres-auth":
+    case "openshell-token-service":
+    case "openshell-token-service-renewable":
     case "postgres-platform":
       // Verify the same workspace that the file's migrator will use.
-      await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", [
-        "pnpm",
-        "exec",
-        "node",
-        "--version",
-      ]);
+      try {
+        await execFile(process.env.OPENCLAW_CI_COREPACK_BIN ?? "corepack", [
+          "pnpm",
+          "exec",
+          "node",
+          "--version",
+        ]);
+      } catch (error) {
+        if (error instanceof Error) {
+          Object.assign(error, {
+            prepareFailureReason:
+              "workspace-node-check-failed" satisfies PostgresPreparationFailureReason,
+          });
+        }
+        throw error;
+      }
       await ensurePostgresServer(resolvedStatePath, state);
       break;
     case "keycloak-oidc": // Browser sign-in composes the production API on PostgreSQL.
@@ -1589,13 +1582,17 @@ async function prepareLane({
       // Runtime image smoke tests run apart from packaging, in three lanes, to
       // shorten CI wall time. Only the lane whose tests run the Codex sandbox
       // sets codexSeccomp; the others skip the k3d cluster it needs. The
-      // cluster needs no image, so it is created while the image builds.
+      // cluster needs no image, so it is created while the image builds or loads.
       const codexSeccomp = lanePrepare(name).codexSeccomp;
       const [built, cluster] = await timedPreparation(name, "runtime-image-build-cluster", () =>
         prepareTogether([
           () =>
-            timedPreparation(name, "runtime-image-build", () =>
-              buildRuntimeImages(resolvedStatePath, state, { runtime: true, runtimeArtifact }),
+            timedPreparation(
+              name,
+              "runtime-image-build",
+              () =>
+                buildRuntimeImages(resolvedStatePath, state, { runtime: true, runtimeArtifact }),
+              runtimeArtifact ? "image-load" : undefined,
             ),
           ...(codexSeccomp
             ? [
@@ -1859,9 +1856,6 @@ async function prepareLane({
       await commandAvailable(process.env.OCC_HELM_BIN ?? "helm", ["version", "--short"]);
       let baseline;
       if (selectsNativeProfileUpgrade(name, relativeFile)) {
-        if (process.env.OCC_K3D_OPENCLAW_SOURCE) {
-          throw new Error("Native profile upgrade requires the fixed bundled native source.");
-        }
         // Build the real old source before creating a cluster or using a model.
         baseline = await withNativeProfileBaseline(repositoryRoot, async (sourceRoot, receipt) => {
           const built = await buildRuntimeImages(resolvedStatePath, state, {
@@ -2202,7 +2196,8 @@ async function prepareFile({
   statePath,
   template,
   modelSelectors,
-}: PrepareFileOptions): Promise<PreparedFile> {
+  requireJournal,
+}: PrepareFileOptions & { requireJournal?: RequireJournal | undefined }): Promise<PreparedFile> {
   const name = assertLane(lane);
   if (!file) {
     throw new Error("prepareFile requires a file.");
@@ -2213,7 +2208,7 @@ async function prepareFile({
   // A test may prepare databases from its own process while the runner prepares and
   // cleans other files. The lock keeps either side from writing back a stale state.
   return withStateLock(resolvedStatePath, () =>
-    prepareFileWithState({ name, relativeFile, resolvedStatePath, template }),
+    prepareFileWithState({ name, relativeFile, resolvedStatePath, template, requireJournal }),
   );
 }
 
@@ -2307,13 +2302,17 @@ async function prepareFileWithState({
   relativeFile,
   resolvedStatePath,
   template,
+  requireJournal,
 }: {
   name: string;
   relativeFile: string;
   resolvedStatePath: string;
   template: string | undefined;
+  requireJournal: RequireJournal | undefined;
 }): Promise<PreparedFile> {
+  requireJournal?.(true);
   const state = await readState(resolvedStatePath);
+  requireJournal?.(state !== undefined);
   const prepare = lanePrepare(name);
   if (suiteView === "full-integration" && isOpenShellLane(name)) {
     if (
@@ -2337,6 +2336,13 @@ async function prepareFileWithState({
   const effectiveState = state ?? baseState(name, resolvedStatePath);
   const env = baseEnv(resolvedStatePath, effectiveState);
   const resourceIds: string[] = [];
+
+  if (name === "slack" && relativeFile === "tests/integration/channel-egress-helm-real.test.ts") {
+    env.OCC_TEST_KUBERNETES_PLUGIN_STATUS_PROXY_CIDRS = await prepareSlackHelmPluginStatusProxy(
+      effectiveState,
+      env,
+    );
+  }
 
   if (name === "production-tui" && state) {
     const inputs = effectiveLaneEnv(name);
@@ -2369,21 +2375,10 @@ async function prepareFileWithState({
     if (state?.lane !== name) {
       throw new Error("Repository credential images require their own lane state.");
     }
-    if (!repositoryCredentialsFileNeedsBinary(relativeFile)) {
-      return {
-        defaults: laneDefaults(name, { ...state.defaults, ...env }),
-        env,
-        cleanup: null,
-      };
-    }
-    const prepared = await prepareRepositoryCredentialsFile({
-      clientImage: env.REPOSITORY_CREDENTIALS_CLIENT_IMAGE,
-      execFile,
-    });
     return {
       defaults: laneDefaults(name, { ...state.defaults, ...env }),
-      env: { ...env, ...prepared.env },
-      cleanup: prepared.cleanup,
+      env,
+      cleanup: null,
     };
   }
 
@@ -2410,36 +2405,34 @@ async function prepareFileWithState({
     });
     resourceIds.push(database.resourceId);
     env.OCC_TEST_DATABASE_URL = database.appUrl;
-    if (
-      [
-        "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-        "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
-        "tests/integration/openshell-plugin-install-real.test.ts",
-        "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-        "tests/integration/openshell-refresh-real.test.ts",
-        "tests/integration/openshell-upstream-real.test.ts",
-        "tests/integration/openshell-credentials-real.test.ts",
-        "tests/integration/openshell-withdrawal-real.test.ts",
-      ].includes(relativeFile)
-    ) {
-      env.OCC_TEST_OPENSHELL_POLICY_MIGRATION_DATABASE_URL = database.migrationUrl;
-    }
     if (name === "postgres-application" && relativeFile === nativeIAMBarrierFile) {
       env.OCC_TEST_NATIVE_IAM_BARRIER_CI = "1";
       env.OCC_TEST_NATIVE_IAM_BARRIER_DATABASE = database.name;
       env.OCC_TEST_NATIVE_IAM_BARRIER_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
-    if (relativeFile === "tests/integration/occ-metrics.test.ts") {
+    if (
+      relativeFile === "tests/integration/occ-metrics.test.ts" ||
+      relativeFile === "tests/integration/postgres-metrics-listener-capacity.test.ts"
+    ) {
       env.OCC_METRICS_TEST_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-api-request-audit.test.ts") {
       env.OCC_TEST_API_REQUEST_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-auth-accounts.test.ts") {
+      env.OCC_TEST_AUTH_ACCOUNTS_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-service-api-keys.test.ts") {
+      env.OCC_TEST_SERVICE_API_KEYS_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-static-token-service-lifecycle.test.ts") {
       env.OCC_TEST_STATIC_TOKEN_SERVICE_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-agent-audit-read.test.ts") {
       env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_URL = database.migrationUrl;
+    }
+    if (relativeFile === "tests/integration/postgres-prepared-repository-git-broker.test.ts") {
+      env.OCC_TEST_REPOSITORY_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
     }
     if (relativeFile === "tests/integration/postgres-worker-audit.test.ts") {
       env.OCC_TEST_WORKER_AUDIT_MIGRATION_DATABASE_URL = database.migrationUrl;
@@ -2503,11 +2496,10 @@ async function prepareFileWithState({
           }
         }
       } finally {
-        await cleanupResourceIds(
-          resolvedStatePath,
-          resourceIds,
-          lockTimeoutMs === undefined ? {} : { lockTimeoutMs },
-        );
+        await cleanupResourceIds(resolvedStatePath, resourceIds, {
+          ...(lockTimeoutMs === undefined ? {} : { lockTimeoutMs }),
+          requireJournal,
+        });
       }
     },
   };

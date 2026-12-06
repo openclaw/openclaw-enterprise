@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import type { CleanupRegistrar } from "./cleanup-registrar.ts";
 import { commandShim, startFixtureCommandServer } from "./ci-prepare-fixture-command.ts";
-import { readJsonLines } from "./json-lines.mjs";
+import { readJsonLines } from "./json-lines-file.ts";
 import { socketDirectory } from "./socket-directory.ts";
-import { temporaryDirectory } from "./temporary-directory.mjs";
+import { fileTemporaryDirectory, temporaryDirectory } from "./temporary-directory.mjs";
 
 export { forwardedEnv } from "./ci-prepare-fixture-command.ts";
 
@@ -166,6 +166,29 @@ export function spawnResult(
   });
 }
 
+// Runs a module program that imports prepare.ts (argv[1]) and uses the state at argv[2].
+export function runProgram(
+  program: string,
+  statePath: string,
+  env: NodeJS.ProcessEnv,
+  timeout?: number,
+) {
+  const prepare = new URL("../../scripts/ci/prepare.ts", import.meta.url).href;
+  return spawnResult(process.execPath, ["--input-type=module", "-e", program, prepare, statePath], {
+    env,
+    ...(timeout === undefined ? {} : { timeout }),
+  });
+}
+
+// prepare.ts appends to $GITHUB_ENV when no --github-env is given, and in CI that is the job's
+// own file, so a case passes GITHUB_ENV or GITHUB_OUTPUT on only when it sets them (finding 1216).
+export function runPrepare(args: string[], env: NodeJS.ProcessEnv = {}) {
+  const preparePath = join(repositoryRoot, "scripts/ci/prepare.ts");
+  return spawnResult(process.execPath, [preparePath, ...args], {
+    env: { ...process.env, GITHUB_ENV: "", GITHUB_OUTPUT: "", ...env },
+  });
+}
+
 // The host programs the fake commands run by absolute path: the fixture PATH holds only
 // the fakes.
 let shimPrograms: { bash: string; sleep: string; setsid: string } | undefined;
@@ -270,6 +293,9 @@ function isFixtureCommand(value: unknown): value is FixtureCommand {
   );
 }
 
+// Share compiled CLI modules within one test file. Its cleanup hook removes the directory.
+let compileCache: string | undefined;
+
 export async function fixtureImageCommands(
   t: CleanupRegistrar,
   scenario: string,
@@ -313,10 +339,24 @@ export async function fixtureImageCommands(
     OPENCLAW_CI_POSTGRES_SOCKET_DIR: postgresSockets,
     ...extraEnv,
   };
+  function childEnv(overrides?: NodeJS.ProcessEnv) {
+    const child: NodeJS.ProcessEnv = { ...env, ...overrides };
+    if (
+      !Object.hasOwn(child, "NODE_COMPILE_CACHE") &&
+      !process.env.NODE_DISABLE_COMPILE_CACHE &&
+      !process.env.NODE_V8_COVERAGE &&
+      !child.NODE_DISABLE_COMPILE_CACHE &&
+      !child.NODE_V8_COVERAGE
+    ) {
+      compileCache ??= fileTemporaryDirectory("ci-prepare-compile-");
+      child.NODE_COMPILE_CACHE = compileCache;
+    }
+    return child;
+  }
   const run = (script: string, args: string[], options?: SpawnOptions) =>
     spawnResult(process.execPath, [join(repositoryRoot, "scripts/ci", script), ...args], {
       ...options,
-      env: { ...env, ...options?.env },
+      env: childEnv(options?.env),
     });
   const prepareArgs = ["--lane", lane, "--state", statePath, "--github-env", githubEnv];
   const cleanup = () => run("cleanup.ts", ["--state", statePath]);
@@ -325,7 +365,7 @@ export async function fixtureImageCommands(
     githubEnv,
     runShell: (script: string, extraEnv: NodeJS.ProcessEnv = {}) =>
       spawnResult(hostProgram("bash"), ["-e", "-o", "pipefail", "-c", script], {
-        env: { ...env, ...extraEnv },
+        env: childEnv(extraEnv),
       }),
     prepare: (args: string[] = [], options?: SpawnOptions) =>
       run("prepare.ts", [...prepareArgs, ...args], options),
@@ -338,7 +378,7 @@ export async function fixtureImageCommands(
           'import { prepareStagingSigninCluster } from "./scripts/ci/prepare.ts"; await prepareStagingSigninCluster(process.argv[1]);',
           statePath,
         ],
-        { env },
+        { env: childEnv() },
       ),
     warmImageCache: (args: string[] = []) =>
       run("warm-image-cache.ts", ["--state", statePath, ...args]),

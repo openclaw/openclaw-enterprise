@@ -75,7 +75,7 @@ History stages end at these migrations (stage, receipt count when specified):
 - `preOAuth`: 42, `0041_restriction_read_logs`; `preCredentialWithdrawals`: 43, `0042_oauth_harness_auth`; `preBrokerReceiptFence`: 44, `0043_credential_withdrawals`.
 - `preModelProbeFailureCause`: 45, `0045_repository_broker_receipt_fence`; `preProvisioningConfigurationRelease`: 46, `0046_model_probe_failure_cause`; `preAdministratorCredentialSourceGrants`: 47, `0047_provisioning_configuration_release`.
 - `preCodexPatSources`: 48, `0048_administrator_credential_source_grants`; `preAgentCredentialSources`: 49, `0049_codex_pat_sources`; `preCredentialWithdrawalRequester`: 50, `0050_agent_credential_sources`.
-- Later `pre*` stages add one receipt each: `preCredentialProxy` has 59; `prePreparedAttemptSettlement` has 62 through `0062_credential_delivery_custody`; `preGatewayManagedMode` has 63 after `0063_prepared_attempt_settlement`, with `0064_gateway_managed_mode` pending.
+- Later `pre*` stages add one receipt each, up to one receipt below `completed`; 60 and 61 have no stage. `catalogAtMigrationCount` in [`scripts/migration-history.mjs`](../../../scripts/migration-history.mjs) lists every stage with its receipt count.
 
 Rerun `--check` after migration and require `completed` from the same release.
 
@@ -133,10 +133,11 @@ retained database before considering another attempt.
 Migration `0049_codex_pat_sources` fails with `Unsupported legacy managed PAT
 authentication: recreate development Agents, revisions, and provisioning
 requests before migrating` when an Agent draft, any AgentRevision, or a
-provisioning plan still holds a retired `chatgpt_service_account` binding. No
-API deletes an Agent revision or provisioning request on its own: delete each affected
-Agent, which also deletes its Agent revisions and requests, and create it again after
-the upgrade. Changing an Agent's binding does not clear earlier Agent revisions.
+provisioning plan still holds a retired `chatgpt_service_account` binding.
+An authorized operator can clear a draft-only binding if the installed
+controller supports it. No API deletes individual Agent revisions or provisioning
+requests. If the binding cannot be cleared, [deleting the Agent](../agents.md#deletion)
+removes its revisions and associated requests. Recreate it after upgrading.
 
 A provisioning request that never created an Agent survives Agent deletion.
 Let queued or running requests finish. Then, as the migration role, list the
@@ -185,7 +186,7 @@ example, after setting `DEV_COMPOSE_PROJECT` to your own recorded project:
 
 ```sh
 export OCC_DEVELOPMENT_COMPUTE_DRIVER=docker
-./bin/occ dev down --volumes -- -p "$DEV_COMPOSE_PROJECT" -f compose.yaml
+./bin/occ dev down --volumes -- -p "${DEV_COMPOSE_PROJECT:?}" -f compose.yaml &&
 ./bin/occ dev up --key-output /absolute/private/new-installation-key.json -- \
   -p "$DEV_COMPOSE_PROJECT" -f compose.yaml
 ```
@@ -243,13 +244,15 @@ and on every claim renewal. A database outage keeps it moving; the packaged
 liveness probe fails only when it is older than
 `max(120 s, 240 polls, 6 leases, 2 database timeouts)`.
 
-Start the worker only after the controller is healthy and the Installation exists:
+Set `OCC_DATABASE_URL` privately to the same application-role connection as the
+controller. Start the worker only after the controller is healthy and the
+Installation exists:
 
 ```bash
 NODE_ENV=development \
-OCC_DATABASE_URL=postgresql://occ_app:occ-app-local@127.0.0.1:55432/openclaw_enterprise \
+OCC_DATABASE_URL="${OCC_DATABASE_URL:?set OCC_DATABASE_URL}" \
 OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart \
-OPENAI_API_KEY=${OPENAI_API_KEY:?set OPENAI_API_KEY} \
+OPENAI_API_KEY="${OPENAI_API_KEY:?set OPENAI_API_KEY}" \
 node apps/controller/src/worker.mjs
 ```
 
@@ -268,24 +271,17 @@ impose a Namespace-wide Agent limit.
 
 ## Local Compose and PostgreSQL configuration
 
-The root Compose development stack starts PostgreSQL 18.6, migrations,
-bootstrap, API, and worker. `occ dev up` starts the supported development
-profile; the checkout-local `scripts/dev-up` entry point uses the same path.
-Startup prepares private credential files outside the checkout, validates
-Compose configuration, waits for services, and proves authenticated access with
-the locally prepared CLI key file. `OCC_DEVELOPMENT_COMPUTE_DRIVER` selects Docker Compute or Kubernetes
-Compute. Kubernetes Compute can use a Compose control plane or the
+For a Compose profile, `occ dev up` or `scripts/dev-up` starts PostgreSQL 18.6,
+migration, bootstrap, API, and worker services. Direct `docker compose`
+commands also work. Use
+[`compose.postgres.yaml`](../../../compose.postgres.yaml) for database-only work.
+
+`OCC_DEVELOPMENT_COMPUTE_DRIVER` selects Docker Compute or Kubernetes Compute.
+Kubernetes Compute can use Compose or the
 [Kubernetes-only profile](../../guides/deploy/local-kubernetes-development.md).
-The helper prefers a usable Docker Engine and otherwise selects Podman directly,
-even when no `docker` compatibility alias exists. Podman requires the standalone
-`podman-compose` provider; Docker Compute also requires `yq` v4. The helper
-pins that provider for consistent behavior. Docker Compute mounts the selected engine socket into its
-worker. That socket-owning worker disables SELinux process labeling because the
-host engine socket must not be relabeled; all other services retain SELinux
-confinement. Direct `docker compose` commands remain supported. The Podman
-override supplies the reported Podman socket and is not used with Docker Engine.
-[`compose.postgres.yaml`](../../../compose.postgres.yaml) remains the focused
-database-only helper for tests and manual PostgreSQL debugging.
+The [Compose startup flow](../../flows/docker-compose-development/startup.md)
+describes credential setup, readiness, Docker and Podman requirements, and
+SELinux confinement for services that do not mount the engine socket.
 
 [`compose.logging.yaml`](../../../compose.logging.yaml) enables Docker development collection
 and mounts [`deploy/logging/occ.yaml`](../../../deploy/logging/occ.yaml) as
@@ -304,21 +300,15 @@ Development logging override variables:
 | `OTEL_COLLECTOR_METRICS_PORT`      | `8888`.                                        | Publishes Collector self-metrics on `127.0.0.1:<port>`.                                                          |
 | `OCC_DOCKER_LOGGING_ADDRESS`       | `127.0.0.1:24224` when the override is active. | Tells Docker Compute where the Engine should forward managed gateway and Codex container logs; keep it loopback. |
 
-Both Compose files bind PostgreSQL to loopback:
+Both Compose files publish PostgreSQL on `127.0.0.1`. Set `OCC_POSTGRES_PORT`
+(default `55432`) to change the port for host connections. Services in the
+root Compose stack still connect to `postgres:5432`.
 
-| Variable            | Default | Behavior                                                                                              |
-| ------------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `OCC_POSTGRES_PORT` | `55432` | Maps `127.0.0.1:<port>` to container port `5432`. Update every PostgreSQL connection URL to match it. |
+For a second Compose project, set `OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR` to an
+unused range. It sets both the network range and the controller's trust range.
 
-The fixed bridge CIDR must not overlap another local container network. For a
-second isolated Compose project, select an unused value through
-`OCC_DEVELOPMENT_TRUSTED_BRIDGE_CIDR`; the same value configures the controller's
-explicitly trusted development bridge.
-
-The Compose service fixes `POSTGRES_DB=openclaw_enterprise`,
-`POSTGRES_USER=postgres`, and `POSTGRES_PASSWORD=openclaw-local-admin`. These
-values describe a local-only disposable service; they are not controller
-environment variables or production credentials.
+Compose creates the local `openclaw_enterprise` database as `postgres`. These
+development credentials are not for production.
 
 [`migrations/init-local.sql`](../../../migrations/init-local.sql) creates separate
 least-privilege local roles:
@@ -333,30 +323,49 @@ Never give the controller the migrator or administrator URL. The application
 role cannot create schema objects, modify migration history, or rewrite
 immutable audit and Agent revision records.
 
-For database-only debugging, start PostgreSQL and apply migrations using its
-dedicated role:
+For database-only debugging, use Docker and Bash. At each prompt, enter the
+local role password from the table. The commands use `PGPASSWORD` in a
+subshell, so the password does not remain in the calling shell.
 
 ```bash
-docker compose -f compose.postgres.yaml up -d --wait
-
-export OCC_MIGRATION_DATABASE_URL=postgresql://occ_migrator:occ-migrator-local@127.0.0.1:55432/openclaw_enterprise
-pnpm db:migrate
+DEV_POSTGRES_ADDRESS=
+docker compose -f compose.postgres.yaml up -d --wait &&
+address=$(docker compose -f compose.postgres.yaml port postgres 5432) &&
+if [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
+  (
+    read -rsp 'Local occ_migrator password: ' PGPASSWORD || exit 1
+    printf '\n'
+    export PGPASSWORD
+    OCC_MIGRATION_DATABASE_URL="postgresql://occ_migrator@$address/openclaw_enterprise" pnpm db:migrate
+  ) &&
+  DEV_POSTGRES_ADDRESS=$address
+else
+  echo 'PostgreSQL must publish 127.0.0.1:<port>' >&2
+  false
+fi
 ```
 
-Add the application connection URL to the [required development controller environment](development.md#required-development-controller-environment), then initialize before starting the same server manually. Use an
-private input directory outside the checkout. Follow the
-[input contract](../authentication.md#installation-and-account-ownership) and
-[credential generation example](../../guides/deploy/production-installation-preparation.md#shared-credential-and-configuration-checks).
-Retain the files; reinitialization does not reissue keys. For host-process debugging:
+Prepare the controller's [development environment](development.md#required-development-controller-environment),
+[private inputs](../authentication.md#installation-and-account-ownership) and
+[credentials](../../guides/deploy/production-installation-preparation.md#shared-credential-and-configuration-checks).
+Retain files in a private directory outside the checkout. Reinitialization does not reissue keys.
 
 ```bash
-export OCC_DATABASE_URL=postgresql://occ_app:occ-app-local@127.0.0.1:55432/openclaw_enterprise
-export OCC_DATABASE_POOL_MAX=10
-export OCC_DEVELOPMENT_CONFIGURATION_ROOT="$(pwd)/.development/configurations"
-export OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE='/absolute/private-directory/admin-password'
-export OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE='/absolute/private-directory/admin-service-key'
-NODE_ENV=development node scripts/bootstrap-installation.mjs
-NODE_ENV=development node apps/controller/src/server.mjs
+(
+  set -e
+  : "${DEV_POSTGRES_ADDRESS:?Complete database setup in this Bash shell first}"
+  unset OCC_MIGRATION_DATABASE_URL
+  read -rsp 'Local occ_app password: ' PGPASSWORD
+  printf '\n'
+  export PGPASSWORD
+  export OCC_DATABASE_URL="postgresql://occ_app@$DEV_POSTGRES_ADDRESS/openclaw_enterprise"
+  export OCC_DATABASE_POOL_MAX=10
+  export OCC_DEVELOPMENT_CONFIGURATION_ROOT="$(pwd)/.development/configurations"
+  export OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE='/absolute/private-directory/admin-password'
+  export OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE='/absolute/private-directory/admin-service-key'
+  NODE_ENV=development node scripts/bootstrap-installation.mjs
+  NODE_ENV=development node apps/controller/src/server.mjs
+)
 ```
 
 Installation, Namespace, Agent, native IAM, audit, and controller-work state

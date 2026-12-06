@@ -3,7 +3,10 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { nativeFirstAgentProofDiagnostic } from "../../scripts/ci/reporter.ts";
+import {
+  nativeFirstAgentProofDiagnostic,
+  nativeTurnErrorFields,
+} from "../../scripts/ci/reporter.ts";
 import {
   nativePlacementReadRetryable,
   nativeWorkerPlacementObservation,
@@ -37,6 +40,17 @@ export function nativeWorkerTurnObservation({ outcome, error, messages, runId, h
     }
     const detail = value.slice(0, 4096);
     const patterns = [
+      ["workspace-discovery", /Remote workspace skill discovery failed/],
+      ["worker-model-output", /Runtime-local inference failed its output boundary/],
+      [
+        "worker-model-setup",
+        /(?:Invalid node-local inference startup configuration|Node-local inference (?:startup|workspace binding)|Native runtime (?:credential is unavailable|model selection is not configured|requires the exact selected local model|workspace does not match)|Worker-local inference cannot use)/,
+      ],
+      [
+        "worker-transcript-authority",
+        /Cloud worker (?:transcript (?:identity|authority)|placement authority changed)/,
+      ],
+      ["worker-turn-failed", /^(?:Error: )?(?:Cloud worker turn failed|Worker turn failed)$/i],
       [
         "session-read-changed",
         /^(?:Error: )?Session changed while preparing its description; retry the request$/,
@@ -166,6 +180,18 @@ export function nativeWorkerTurnEventObservation(event, selectedTurn) {
       : undefined;
   }
   const data = payload.data;
+  const chatError = event.event === "chat" && payload.state === "error";
+  const detail = chatError ? payload.errorDetail : data?.errorObservation;
+  const terminalFields = () =>
+    nativeTurnErrorFields({
+      turnChatErrorKind: chatError ? payload.errorKind : data?.errorKind,
+      turnFailoverReason: detail?.failoverReason,
+      turnProviderFailureKind: detail?.providerRuntimeFailureKind,
+      turnProviderHttpStatus: detail?.httpStatus,
+    });
+  if (chatError) {
+    return terminalFields();
+  }
   if (
     event.event !== "agent" ||
     payload.stream !== "lifecycle" ||
@@ -176,6 +202,7 @@ export function nativeWorkerTurnEventObservation(event, selectedTurn) {
   }
   const terminal = nativeWorkerTurnObservation({ outcome: data });
   return {
+    ...(data.phase === "error" ? terminalFields() : {}),
     turnLifecyclePhase: data.phase,
     turnLifecycleError: terminal.turnError,
     providerStarted: terminal.providerStarted,
@@ -302,18 +329,78 @@ export async function collectNativeWorkerFailure({
   };
 }
 
+// The owned fixture issues one turn for this source and revision in the window.
+// A missing row leaves provider dispatch unresolved.
+async function queryCredentialProxyRefusal({
+  namespaceId,
+  credentialProxyScope,
+  sentAt,
+  failedAt,
+}) {
+  const databaseUrl = process.env.OCC_DATABASE_URL;
+  let pool;
+  try {
+    const { createRequire } = await import("node:module");
+    const { resolve } = await import("node:path");
+    const { pathToFileURL } = await import("node:url");
+    const require = createRequire(resolve("apps/controller/package.json"));
+    const { createPostgresPool } = await import(
+      pathToFileURL(require.resolve("@openclaw-enterprise/occ"))
+    );
+    pool = await createPostgresPool(databaseUrl, {
+      max: 1,
+      connectionTimeoutMillis: 2_000,
+      statement_timeout: 2_000,
+      query_timeout: 2_500,
+      options: "-c default_transaction_read_only=on",
+    });
+    const { actorId, sourceId, revisionId } = credentialProxyScope;
+    const { rows } = await pool.query(
+      `SELECT DISTINCT details->'classificationRule' AS rule
+         FROM occ.audit_events
+         WHERE namespace_id = $1 AND actor_id = $2 AND resource_id = $3
+           AND resource_kind = 'credential_source'
+           AND action = 'openclaw.egress.authorize' AND outcome = 'denied'
+           AND details->>'revisionId' = $4
+           AND occurred_at BETWEEN $5::timestamptz AND $6::timestamptz
+           AND details->>'code' = 'unsupported_operation'
+           AND details->>'phase' = 'before_access'
+         LIMIT 2`,
+      [namespaceId, actorId, sourceId, revisionId, sentAt, failedAt],
+    );
+    if (rows.length === 0) {
+      return { credentialProxyAudit: "not-observed" };
+    }
+    if (rows.length > 1) {
+      return { credentialProxyAudit: "ambiguous" };
+    }
+    const { rule } = rows[0];
+    return {
+      credentialProxyAudit: "unsupported-operation",
+      ...(Number.isSafeInteger(rule) && rule > 0 && rule <= 255
+        ? { credentialProxyRule: rule }
+        : {}),
+    };
+  } finally {
+    await pool?.end();
+  }
+}
+
 // Run in the existing trusted controller: it already has the private route key,
 // cluster DNS and CA. Native admin sign-in is neither enabled nor required.
 async function nativeWorkerProof({
   namespaceId,
   agentId,
   timeout,
+  plainChat,
   workspaceFile,
   expectedNodeId,
   session: existingSession,
   sessionFile: retainedSessionFile,
+  credentialProxyScope,
 }) {
   const assert = (await import("node:assert/strict")).default;
+  const { execFile } = await import("node:child_process");
   const { createHash, randomUUID } = await import("node:crypto");
   const { readFile } = await import("node:fs/promises");
   const { createRequire } = await import("node:module");
@@ -337,6 +424,7 @@ async function nativeWorkerProof({
   let lastPlacement;
   let runId;
   let selectedTurn;
+  let sentAt;
   let outcome;
   const turnEvents = {};
   let historyPredicates;
@@ -345,11 +433,54 @@ async function nativeWorkerProof({
   const proofStarted = performance.now();
   const emit = (data) =>
     process.stdout.write("OCE_NATIVE_FIRST_AGENT_PROOF " + JSON.stringify(data) + "\n");
+  async function observeCredentialProxyRefusal(failedAt) {
+    const unavailable = { credentialProxyAudit: "unavailable" };
+    if (!process.env.OCC_DATABASE_URL) {
+      return unavailable;
+    }
+    const auditTimeout = 5_000;
+    const args = JSON.stringify({ namespaceId, credentialProxyScope, sentAt, failedAt });
+    const program = `
+      setTimeout(() => process.exit(1), ${auditTimeout}).unref();
+      const outcome = await (${queryCredentialProxyRefusal.toString()})(${args})
+        .catch(() => ({ credentialProxyAudit: "unavailable" }));
+      process.stdout.write(JSON.stringify(outcome));
+    `;
+    // Bound connection, query and teardown together. Killing this process also
+    // closes its database socket if the server never completes teardown.
+    return new Promise((resolve) => {
+      const child = execFile(
+        process.execPath,
+        ["--input-type=module", "-"],
+        { timeout: auditTimeout, killSignal: "SIGKILL", maxBuffer: 1_024 },
+        (error, stdout) => {
+          if (error) {
+            resolve(unavailable);
+            return;
+          }
+          try {
+            resolve(JSON.parse(stdout));
+          } catch {
+            resolve(unavailable);
+          }
+        },
+      );
+      child.stdin.on("error", () => undefined);
+      child.stdin.end(program);
+    }).catch(() => unavailable);
+  }
   try {
     const startup = loadYaml(await readFile(process.env.OCC_CONFIG_PATH, "utf8"));
     assert.equal(startup.runtime?.nativeWorkerSupport, undefined);
     assert.equal(startup.occ?.runtime?.nativeWorkerSupport, undefined);
-    const routing = startup.drivers.compute.configuration.gatewayRouting;
+    const { effectiveComputeSelection } = await import(
+      pathToFileURL(require.resolve("./src/composition/gateway-routing.ts"))
+    );
+    const { gatewayRouting: routing } = effectiveComputeSelection(
+      startup.drivers.compute,
+      true,
+      process.env.OCC_CHART_GATEWAY_ROUTING,
+    ).configuration;
     assert.ok(routing.hostname, "The selected OpenShell route must advertise its hostname");
     assert.ok(!routing.hostname.includes("*"), "Local Setup must provide one literal Gateway host");
     const authority =
@@ -477,32 +608,35 @@ async function nativeWorkerProof({
     // A retained placement may recover when the next turn is sent. Check its
     // current directory after that turn, rather than trusting the old owner.
     const sessionFileContent = `FIRST_AGENT_SESSION_${randomUUID()}\n`;
-    const sessionFile =
-      existingSession === undefined
-        ? {
-            path: `.first-agent-native-${randomUUID()}.txt`,
-            sha256: createHash("sha256").update(sessionFileContent).digest("hex"),
-          }
-        : retainedSessionFile;
+    const sessionFile = retainedSessionFile ?? {
+      path: `.first-agent-native-${randomUUID()}.txt`,
+      sha256: createHash("sha256").update(sessionFileContent).digest("hex"),
+    };
     assert.match(sessionFile?.path ?? "", /^\.first-agent-native-[a-z0-9-]+\.txt$/);
     assert.match(sessionFile.sha256, /^[a-f0-9]{64}$/);
     const marker = `FIRST_AGENT_NATIVE_${randomUUID()}`;
     const toolPrefix = "FIRST_AGENT_NATIVE_TOOL ";
-    const program = nativeWorkerProofProgram({
-      sessionFile,
-      sessionFileContent,
-      workspaceFile,
-      toolPrefix,
-      createSessionFile: existingSession === undefined,
-    });
-    const command = `node -e '${program.replaceAll("'", "'\\''")}'`;
+    let command;
+    let message = `Reply with exactly ${marker}. Do not use tools.`;
+    if (!plainChat) {
+      const program = nativeWorkerProofProgram({
+        sessionFile,
+        sessionFileContent,
+        workspaceFile,
+        toolPrefix,
+        createSessionFile: retainedSessionFile === undefined,
+      });
+      command = `node -e '${program.replaceAll("'", "'\\''")}'`;
+      message = `Use exec to run exactly this command: ${command}. After exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`;
+    }
     stage = "send";
     selectedTurn = { key, runId: randomUUID() };
-    const sent = await call("sessions.send", {
-      key,
+    sentAt = new Date().toISOString();
+    const sent = await call(plainChat ? "chat.send" : "sessions.send", {
+      ...(plainChat ? { sessionKey: key } : { key }),
       agentId: "main",
       idempotencyKey: selectedTurn.runId,
-      message: `Use exec to run exactly this command: ${command}. After exec succeeds, reply with exactly ${marker}. Do not print environment values or credentials.`,
+      message,
     });
     assert.ok(sent.runId);
     runId = sent.runId;
@@ -518,7 +652,9 @@ async function nativeWorkerProof({
     }
     signal.throwIfAborted();
     stage = "model-outcome";
-    assert.equal(outcome.status, "ok");
+    if (!plainChat) {
+      assert.equal(outcome.status, "ok");
+    }
     // The model turn is already terminal. Allow history delivery to settle,
     // but do not spend the remaining model-execution budget on a missing proof.
     historySignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
@@ -538,13 +674,9 @@ async function nativeWorkerProof({
       });
       historyPredicates = evidence.observation;
       const { tool, final, messages } = evidence;
-      if (tool && final) {
-        stage = "exec-proof";
-        const output = evidence.output;
-        const line = output.split(/\r?\n/).find((line) => line.startsWith(toolPrefix));
-        assert.ok(line);
-        const proof = JSON.parse(line.slice(toolPrefix.length));
-        assert.ok(typeof proof.hostname === "string" && proof.hostname.length > 0);
+      // A failed model can still leave the submitted user message in history.
+      // Return its ID for the audit check. The caller checks the reply separately.
+      if (plainChat ? final || outcome.status !== "ok" : final && tool) {
         stage = "current-placement";
         const current = await call("sessions.describe", { key, agentId: "main" });
         assert.equal(current.session?.sessionId, session.sessionId);
@@ -554,6 +686,33 @@ async function nativeWorkerProof({
         assert.equal(placement.providerId, required.providerId);
         assert.equal(placement.inference, "worker");
         assert.ok(placement.environmentId && placement.remoteWorkspaceDir);
+        const verified = {
+          verified: true,
+          runId: sent.runId,
+          profileId: required.id,
+          providerId: required.providerId,
+          environmentId: placement.environmentId,
+          session,
+        };
+        if (plainChat) {
+          const input = history.messages.find(
+            (entry) => entry.role === "user" && entry.idempotencyKey === `${sent.runId}:user`,
+          );
+          const messageId = input?.__openclaw?.id;
+          assert.ok(typeof messageId === "string" && messageId.length > 0);
+          emit({
+            ...verified,
+            replied: outcome.status === "ok" && Boolean(final),
+            source: { messageId, text: message },
+          });
+          return;
+        }
+        stage = "exec-proof";
+        const output = evidence.output;
+        const line = output.split(/\r?\n/).find((line) => line.startsWith(toolPrefix));
+        assert.ok(line);
+        const proof = JSON.parse(line.slice(toolPrefix.length));
+        assert.ok(typeof proof.hostname === "string" && proof.hostname.length > 0);
         assert.equal(proof.cwd, placement.remoteWorkspaceDir);
         assert.equal(proof.modelCredentialPresent, false);
         assert.equal(proof.sessionFileSha256, sessionFile.sha256);
@@ -563,15 +722,7 @@ async function nativeWorkerProof({
             createHash("sha256").update(workspaceFile.content).digest("hex"),
           );
         }
-        emit({
-          verified: true,
-          profileId: required.id,
-          providerId: required.providerId,
-          environmentId: placement.environmentId,
-          hostname: proof.hostname,
-          session,
-          sessionFile,
-        });
+        emit({ ...verified, hostname: proof.hostname, sessionFile });
         return;
       }
       assert.ok(
@@ -583,8 +734,12 @@ async function nativeWorkerProof({
   } catch (error) {
     // Dependency/RPC errors can include private headers. Preserve the failing
     // stage, never raw exceptions, keys, transcripts or controller output.
+    const audit =
+      stage === "model-outcome" && runId && credentialProxyScope
+        ? await observeCredentialProxyRefusal(new Date().toISOString())
+        : undefined;
     const worker = await collectFailure?.(error).catch(() => undefined);
-    emit({ verified: false, stage, worker });
+    emit({ verified: false, stage, worker: audit ? { ...worker, ...audit } : worker });
     process.exitCode = 1;
   } finally {
     clearTimeout(helloTimer);
@@ -601,10 +756,12 @@ export async function assertNativeWorkerProofInController(
     environment,
     namespaceId,
     agentId,
+    plainChat = false,
     workspaceFile,
     expectedNodeId,
     session,
     sessionFile,
+    credentialProxyScope,
   },
 ) {
   context.signal.throwIfAborted();
@@ -617,7 +774,7 @@ export async function assertNativeWorkerProofInController(
   delete safeEnvironment.OPENAI_API_KEY_FILE;
   delete safeEnvironment.CODEX_ACCESS_TOKEN;
   delete safeEnvironment.CODEX_ACCESS_TOKEN_FILE;
-  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: nativeFirstAgentProofTimeout, workspaceFile, expectedNodeId, session, sessionFile })});`;
+  const input = `const nativePlacementReadRetryable = (${nativePlacementReadRetryable.toString()});\nconst queryCredentialProxyRefusal = (${queryCredentialProxyRefusal.toString()});\nconst nativeWorkerProofProgram = (${nativeWorkerProofProgram.toString()});\nconst nativeWorkerHistoryEvidence = (${nativeWorkerHistoryEvidence.toString()});\nconst nativeWorkerSessionPlacement = (${nativeWorkerSessionPlacement.toString()});\nconst nativeWorkerPlacementObservation = (${nativeWorkerPlacementObservation.toString()});\nconst nativeWorkerTurnObservation = (${nativeWorkerTurnObservation.toString()});\nconst nativeTurnErrorFields = (${nativeTurnErrorFields.toString()});\nconst nativeWorkerTurnEventObservation = (${nativeWorkerTurnEventObservation.toString()});\nconst collectNativeWorkerFailure = (${collectNativeWorkerFailure.toString()});\nawait (${nativeWorkerProof.toString()})(${JSON.stringify({ namespaceId, agentId, timeout: plainChat ? 3 * 60_000 : nativeFirstAgentProofTimeout, plainChat, workspaceFile, expectedNodeId, session, sessionFile, credentialProxyScope })});`;
   const command = state.deploymentMode === "k3d" ? "kubectl" : state.containerEngine;
   const args =
     state.deploymentMode === "k3d"
@@ -689,9 +846,14 @@ export async function assertNativeWorkerProofInController(
   if (result.code !== 0) {
     // Only the proof's explicit failure record and exit 1 identify its stage.
     // A controller exit without that evidence leaves the stage unknown.
+    const modelPhase = session === undefined ? "initial" : "resumed";
     const diagnostic =
       result.code === 1 && result.proof?.verified === false
-        ? nativeFirstAgentProofDiagnostic(result.proof.stage, result.proof.worker)
+        ? nativeFirstAgentProofDiagnostic(
+            result.proof.stage,
+            result.proof.worker,
+            state.deploymentMode === "k3d" ? undefined : modelPhase,
+          )
         : undefined;
     const at = diagnostic
       ? `during ${diagnostic.failureStage}`
@@ -702,8 +864,10 @@ export async function assertNativeWorkerProofInController(
   }
   assert.equal(result.proof?.verified, true);
   assert.ok(result.proof.profileId && result.proof.providerId && result.proof.environmentId);
-  assert.ok(typeof result.proof.hostname === "string" && result.proof.hostname.length > 0);
   assert.ok(result.proof.session?.key && result.proof.session.sessionId);
-  assert.ok(result.proof.sessionFile?.path && result.proof.sessionFile.sha256);
+  if (!plainChat) {
+    assert.ok(typeof result.proof.hostname === "string" && result.proof.hostname.length > 0);
+    assert.ok(result.proof.sessionFile?.path && result.proof.sessionFile.sha256);
+  }
   return result.proof;
 }
