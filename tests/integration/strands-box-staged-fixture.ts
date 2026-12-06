@@ -92,12 +92,12 @@ function deserializeStoredObject<T extends KubernetesObject>(object: T): T {
   return copy;
 }
 
-async function startStagedBoxReadinessListener(
+async function startStockBoxReadinessListener(
   t: TestContext,
   options: {
     tls: { key: Buffer; cert: string };
     revisionId: string;
-    modelSourceId: string;
+    dedicatedKey: boolean;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -113,6 +113,15 @@ async function startStagedBoxReadinessListener(
       assert.equal(req.url, `/revisions/${revisionId}/readiness`);
       const config = transport.objects.get(transport.key("ConfigMap", harnessName)) as
         V1ConfigMap | undefined;
+      if (options.dedicatedKey) {
+        // Dedicated-key launches carry a verifier instead of a staged transport reference.
+        assert.ok(config?.data?.["workload.json"]);
+        const workload = JSON.parse(config.data["workload.json"]) as { transportHash: string };
+        const bearer = req.headers.authorization?.match(/^Bearer (.+)$/u)?.[1];
+        assert.ok(bearer && sha256Hex(bearer) === workload.transportHash);
+        res.end(JSON.stringify({ state: "serving" }));
+        return;
+      }
       assert.ok(config?.data?.transportRef);
       const tokenRef = JSON.parse(config.data.transportRef) as { name: string; key: string };
       const transportSecret =
@@ -190,6 +199,10 @@ export async function attachStagedBoxKubernetesHarness(
     placedNamespace: { id: string; name: string; status: "ready"; createdAt: string };
     agentId: string;
     revision: Readonly<AgentRevision>;
+    placement?: {
+      version: { getCode(): Promise<{ gitVersion: string }> };
+      readNamespace: SecretCore["readNamespace"];
+    };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
     core: SecretCore;
   },
@@ -260,6 +273,11 @@ export async function attachStagedBoxKubernetesHarness(
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  const dedicatedKey =
+    options.placement !== undefined &&
+    revision.credentialDeployment === undefined &&
+    revision.harnessAuth.method === "api_key";
+  const deployments: V1Deployment[] = [];
   let materialCreates = 0;
   let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
@@ -277,6 +295,9 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(stored);
     },
     async create(ref: KubernetesObject) {
+      if (options.placement && ref.kind === "Deployment") {
+        deployments.push(structuredClone(ref));
+      }
       if (ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`) {
         materialCreates++;
       }
@@ -300,6 +321,10 @@ export async function attachStagedBoxKubernetesHarness(
       };
       transport.objects.set(key, created);
       if (created.kind === "Deployment" && created.metadata.name === harnessName) {
+        if (dedicatedKey) {
+          // There is no staged release to wait for before the workspace node can pair.
+          nodeState.connected = true;
+        }
         const rsName = `${harnessName}-rs`;
         const rsUid = randomUUID();
         transport.save({
@@ -452,11 +477,11 @@ export async function attachStagedBoxKubernetesHarness(
   const model = revision.credentialDeployment?.bindings.find(
     ({ consumer }) => consumer.kind === "model",
   );
-  assert.ok(model);
-  const readinessPort = await startStagedBoxReadinessListener(t, {
+  assert.ok(model || dedicatedKey);
+  const readinessPort = await startStockBoxReadinessListener(t, {
     tls,
     revisionId: revision.id,
-    modelSourceId: model.sourceRef.id,
+    dedicatedKey,
     harnessName,
     kubernetesNamespace,
     challenge: "a".repeat(64),
@@ -508,6 +533,34 @@ export async function attachStagedBoxKubernetesHarness(
     }
   }
 
+  // Observe both Kubernetes APIs before a failed write or cleanup can disappear
+  // from the object inventory. Record method names only.
+  const writes: string[] = [];
+  const misplacedSecretWrites: string[] = [];
+  if (options.placement) {
+    const record = (api: Record<string, (...args: never[]) => unknown>) => {
+      for (const [name, send] of Object.entries(api)) {
+        if (/^(create|patch|replace|delete)/u.test(name)) {
+          api[name] = (...args) => {
+            writes.push(name);
+            // This fixture stores by body metadata. Also check the SDK request destination.
+            if (
+              name.endsWith("NamespacedSecret") &&
+              asRecord(args[0])?.namespace !== kubernetesNamespace
+            ) {
+              misplacedSecretWrites.push(name);
+            }
+            return send.apply(api, args);
+          };
+        }
+      }
+    };
+    record(transport.clients.core);
+    record(transport.clients.apps);
+    record(transport.clients.networking);
+    record(objects);
+  }
+
   type DeploymentWrite = NonNullable<typeof transport.clients.apps.createNamespacedDeployment>;
   const wrapGatewayWrite =
     (fn: DeploymentWrite): DeploymentWrite =>
@@ -536,6 +589,7 @@ export async function attachStagedBoxKubernetesHarness(
         core: {
           ...transport.clients.core,
           listNamespace: core.listNamespace.bind(core),
+          ...(options.placement && { readNamespace: options.placement.readNamespace }),
           async readNamespacedSecret(request: { name: string; namespace: string }) {
             return transport.clients.core.readNamespacedSecret!(request).catch(() =>
               core.readNamespacedSecret(request),
@@ -588,7 +642,7 @@ export async function attachStagedBoxKubernetesHarness(
           },
         },
         objects,
-        version: {
+        version: options.placement?.version ?? {
           async getCode() {
             return { gitVersion: "v1.35.9+k3s1" };
           },
@@ -686,6 +740,9 @@ export async function attachStagedBoxKubernetesHarness(
       return posts;
     },
     retainedObjects: transport.objects,
+    deployments,
+    writes,
+    misplacedSecretWrites,
     materialCreates: () => materialCreates,
     releaseCreates: () => releaseCreates,
     firstGatewayStart: () => firstGatewayStart?.(),

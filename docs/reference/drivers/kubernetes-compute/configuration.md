@@ -223,10 +223,14 @@ Restricted audit and warn report violations. Use the RuntimeClass exemption
 procedure only for the Restricted setup.
 
 Stop the API, workers, and any older OCE writer that can reconcile this
-Namespace before changing the labels. Set `enforce` to `baseline`, keep
-`audit` and `warn` at `restricted`, and set all three mode-version labels to
-`v1.36`. Verify the six labels, the live UID, and the guard before starting
-the bound API and workers. Compute checks policy and ownership before preparing
+Namespace before changing the labels. Keep `enforce`, `audit`, and `warn` at
+`restricted`. Set `enforce-version`, `audit-version`, and `warn-version` to
+`v1.36`. Verify all three versions on the expected UID while enforcement is
+still Restricted. Confirm that the tenant is empty and the guard is active.
+Then change only `enforce` to `baseline`. Verify the six labels, the live UID,
+and the guard before starting the bound API and workers.
+
+Compute checks policy and ownership before preparing
 the tenant, and leaves the Namespace metadata to the operator. A missing,
 replaced, or changed Namespace blocks access. Other managed Namespaces use
 Restricted enforcement.
