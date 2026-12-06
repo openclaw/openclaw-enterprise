@@ -842,11 +842,11 @@ export function renderCreateAgent(
 
 // When replacement removes the focused control, fall back to the page heading
 // (findings 1446, 2098). Leave focus alone if it moved elsewhere.
-function focusAfterReplacement(context: CreateAgentContext, preferred?: HTMLInputElement) {
+function focusAfterReplacement(context: CreateAgentContext, restore?: () => void) {
   if (document.activeElement !== document.body || !context.isCurrent()) {
     return;
   }
-  preferred?.focus();
+  restore?.();
   if (document.activeElement === document.body) {
     context.view.closest(".content")?.querySelector("h1")?.focus();
   }
@@ -856,7 +856,10 @@ function focusAfterReplacement(context: CreateAgentContext, preferred?: HTMLInpu
 // Every panel is already built, so Left/Right and Home/End select as they move focus, as the
 // Workspace file tabs do. Hidden panels keep their fields: the form's state and validation span
 // every tab, and a field the form reveals selects its tab.
-function createAgentTabs(entries: readonly (readonly [string, string, HTMLElement])[]) {
+function createAgentTabs(
+  entries: readonly (readonly [string, string, HTMLElement])[],
+  onSelect: (panel: HTMLElement) => void,
+) {
   const tabs = entries.map(([id, label, panel]) => {
     const tab = button(label, () => select(panel), {
       id: `create-tab-${id}`,
@@ -870,6 +873,7 @@ function createAgentTabs(entries: readonly (readonly [string, string, HTMLElemen
     return tab;
   });
   function select(shown: HTMLElement) {
+    onSelect(shown);
     for (const [index, [, , panel]] of entries.entries()) {
       const tab = tabs[index];
       panel.hidden = panel !== shown;
@@ -2410,7 +2414,7 @@ function renderAgentForm(
     typeof presetOptions.presetName === "string"
       ? element(
           "p",
-          { className: "create-agent-origin" },
+          { id: "create-agent-origin", className: "create-agent-origin" },
           element("span", { className: "badge" }, `From Preset · ${presetOptions.presetName}`),
         )
       : null;
@@ -2655,12 +2659,23 @@ function renderAgentForm(
     ) {
       return false;
     }
-    // The default Preset can arrive between focusing Agent name and typing the first letter.
+    // The Preset can arrive between keystrokes in Agent name or on the section tabs.
     // A confirmed discard still starts at the heading.
-    const keepNameFocus = !hasChanges && document.activeElement === name;
+    const focused = hasChanges ? null : document.activeElement;
     context.drafts.forget("channels");
-    const nextName = renderAgentForm(context, settings, options, replacement, operateAnswer);
-    focusAfterReplacement(context, keepNameFocus ? nextName : undefined);
+    const next = renderAgentForm(context, settings, options, replacement, operateAnswer);
+    focusAfterReplacement(context, () => {
+      if (focused === name) {
+        next.name.focus();
+      } else if (focused?.parentElement === tabs) {
+        const tab = next.tabs.querySelector<HTMLButtonElement>(`#${focused.id}`);
+        if (next.presetBadge) {
+          tab?.setAttribute("aria-describedby", next.presetBadge.id);
+        }
+        tab?.click();
+        tab?.focus();
+      }
+    });
     return true;
   };
   const presets = createPresetFields(secretContext, replaceForm, returning, {
@@ -2699,7 +2714,6 @@ function renderAgentForm(
     "div",
     {},
     presetSection,
-    ...(presetBadge ? [presetBadge] : []),
     field("Agent name", name, "Unique within this Namespace."),
     authSection,
     nativeAdminField,
@@ -2783,14 +2797,28 @@ function renderAgentForm(
     repositoriesPanel,
     workspacePanel,
   );
-  const tabs = createAgentTabs([
-    ["basics", "Basics", basicsPanel],
-    ["configuration", "Configuration", configurationPanel],
-    ["plugins", "Plugins", pluginsPanel],
-    ["channels", "Channels", channelsPanel],
-    ["repositories", "Repositories", repositoriesPanel],
-    ["workspace", "Workspace files", workspacePanel],
-  ]);
+  const tabs = createAgentTabs(
+    [
+      ["basics", "Basics", basicsPanel],
+      ["configuration", "Configuration", configurationPanel],
+      ["plugins", "Plugins", pluginsPanel],
+      ["channels", "Channels", channelsPanel],
+      ["repositories", "Repositories", repositoriesPanel],
+      ["workspace", "Workspace files", workspacePanel],
+    ],
+    (panel) => {
+      if (!presetBadge || presetBadge.parentElement === panel) {
+        return;
+      }
+      // On Basics the chooser can show a different, unapplied Preset. Keep the origin
+      // beside the fields it filled. Channels lives outside the form.
+      if (panel === basicsPanel) {
+        presetSection.after(presetBadge);
+      } else {
+        panel.prepend(presetBadge);
+      }
+    },
+  );
   form.addEventListener("beforeinput", (event) => {
     // Model ID and JSON can undo each other's edits. Dropping a stale edit must
     // not silently redirect the same action to an unrelated field such as Name.
@@ -5112,5 +5140,5 @@ function renderAgentForm(
   context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
   context.setDiscardOnExit(false);
-  return name;
+  return { name, tabs, presetBadge };
 }
