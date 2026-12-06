@@ -1,7 +1,8 @@
 # Install OCE with Strands Box on EKS
 
 Use the `stock-box` profile and standard Helm chart for one empty managed tenant
-on a fresh Amazon EKS 1.36 installation. OpenShell remains the default.
+on a fresh Amazon EKS 1.36 installation. For OpenShell, follow the
+[EKS setup guide](eks-openshell-setup.md).
 
 Start at Restricted. Before switching to Baseline, verify that only the trusted
 `box-workload` launcher can unmask outer `/proc`. It must restore masks before
