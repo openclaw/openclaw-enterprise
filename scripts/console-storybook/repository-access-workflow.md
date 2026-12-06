@@ -48,10 +48,15 @@ refused the first Agent save. The preview reloaded the choices and removed
    repository or start a new draft. Press Enter and check that the preview sends
    no new save request.
 2. Select **Undo**. Check that `acme/site` returns with **Read-only Git** and
-   **Save Agent draft** becomes available. Save the draft. In the preview frame,
-   `window.__consoleStory.requests` should show one Configuration POST and two
-   Agent POSTs to the collection, including the first refusal.
-3. Reset the story. Select **Start a new draft** and accept the reminder that
+   **Save Agent draft** becomes available.
+3. At desktop and phone widths, scroll to the bottom. The recovery card should
+   match the width of the Save bar. Check that **Reload repository choices**
+   and **Start a new draft** are both visible above the bar. Tab to each button
+   and check that you can see its focus ring.
+4. Save the draft. In the preview frame, `window.__consoleStory.requests` should
+   show one Configuration POST and two Agent POSTs to the collection, including
+   the first refusal.
+5. Reset the story. Select **Start a new draft** and accept the reminder that
    the original Configuration will remain saved. Choose the **Research assistant**
    Preset, fill in its name and model, then select **Use Preset**.
    In **Repositories**, select `acme` and leave both repositories unchecked.
