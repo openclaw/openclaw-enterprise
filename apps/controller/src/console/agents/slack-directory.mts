@@ -332,8 +332,13 @@ export function createSlackDirectoryField({
     commitManual();
   });
   function changePage(index: number) {
-    const pane = field.closest(".slack-approver-field")?.closest(".plugin-detail");
+    const pane = approverPane();
     if (pane) {
+      pagingAbove = panel.hasAttribute("data-above");
+      if (pagingAbove) {
+        results.scrollTop = 0;
+        panel.scrollTop = 0;
+      }
       // Bring the input back at the top, leaving the gap below its label for the focus ring.
       // Do this on the press so a slow reply cannot scroll the pane after the user moves.
       const top = pane.getBoundingClientRect().top + pane.clientTop;
@@ -387,6 +392,8 @@ export function createSlackDirectoryField({
   let nextCursor: string | null = null;
   let searchAsName = false;
   let activeOption = -1;
+  let placement: ResizeObserver | undefined;
+  let pagingAbove = false;
   const values = () => [
     ...new Set(
       control.value
@@ -431,10 +438,12 @@ export function createSlackDirectoryField({
   }
   function close() {
     cancelSearch();
+    placement?.disconnect();
+    placement = undefined;
     panel.hidden = true;
+    addExact.hidden = true;
     search.setAttribute("aria-expanded", "false");
-    search.removeAttribute("aria-activedescendant");
-    activeOption = -1;
+    clearActiveOption();
     nameStatus.style.visibility = "visible";
   }
   function renderChips(ids: readonly string[], next: HTMLSpanElement[]) {
@@ -613,20 +622,89 @@ export function createSlackDirectoryField({
         : [...selected, id],
     );
   }
+  function approverPane() {
+    return field.closest(".slack-approver-field")?.closest(".plugin-detail");
+  }
+  function placePanel() {
+    const pane = approverPane();
+    if (!field.isConnected || !pane) {
+      placement?.disconnect();
+      placement = undefined;
+      return;
+    }
+    const top = pane.getBoundingClientRect().top + pane.clientTop;
+    const anchor = field.getBoundingClientRect();
+    const above = anchor.top - top;
+    const below = top + pane.clientHeight - anchor.bottom;
+    if (pagingAbove && above <= below) {
+      resetPagePlacement();
+    }
+    if (pagingAbove) {
+      const bounds = panel.getBoundingClientRect();
+      // Account for the content beyond the panel when the whole page is scrolling.
+      // Both scroll metrics round to whole pixels. Leave room for their rounding at the cutoff.
+      const overflow = panel.scrollHeight - panel.clientHeight;
+      const space = results.getBoundingClientRect().height + bounds.top - top;
+      const room = space - (overflow > 0 ? overflow + 1 : 0);
+      const scrollPanel = [...results.children].some(
+        (row) => row.getBoundingClientRect().height > room,
+      );
+      results.style.maxHeight = scrollPanel ? "none" : `${room}px`;
+      panel.toggleAttribute("data-scroll-page", scrollPanel);
+      panel.style.maxHeight = scrollPanel ? `${bounds.bottom - top}px` : "";
+    } else {
+      // Open below if neither side fits so the pane can scroll.
+      const bounds = panel.getBoundingClientRect();
+      const needed = panel.hasAttribute("data-above")
+        ? anchor.top - bounds.top
+        : bounds.bottom - anchor.bottom;
+      panel.toggleAttribute("data-above", needed > below && needed <= above);
+    }
+    if (activeOption >= 0 && document.activeElement === search) {
+      results.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+    }
+  }
+  function resetPagePlacement() {
+    pagingAbove = false;
+    results.style.removeProperty("max-height");
+    panel.removeAttribute("data-scroll-page");
+    panel.style.removeProperty("max-height");
+  }
   function prepareSearch() {
     cancelSearch();
+    resetPagePlacement();
+    const addWasVisible = !panel.hidden && !addExact.hidden;
     panel.hidden = false;
     nameStatus.style.visibility = "hidden";
     search.setAttribute("aria-expanded", "true");
-    search.removeAttribute("aria-activedescendant");
-    activeOption = -1;
+    clearActiveOption();
     results.replaceChildren();
     pagination.hidden = true;
     errorText.textContent = "";
     const ids = manualValues();
     addExact.hidden = !ids.length || !ids.every(validManual);
-    addExact.textContent =
-      ids.length > 1 ? `Add ${ids.length} exact IDs` : `Add ${ids[0] || "exact ID"}`;
+    const addLabel = ids.length > 1 ? `Add ${ids.length} exact IDs` : `Add ${ids[0] || "exact ID"}`;
+    const pane = approverPane();
+    if (pane) {
+      // Keep the native action with the input while the results change size or switch sides.
+      if (addExact.parentElement === panel) {
+        field.insertBefore(addExact, panel);
+      }
+      addExact.textContent = ids.length > 1 ? `Add ${ids.length}` : "Add";
+      addExact.setAttribute("aria-label", addLabel);
+      addExact.title = addLabel;
+      if (!addWasVisible && !addExact.hidden) {
+        addExact.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      if (!placement) {
+        placement = new ResizeObserver(placePanel);
+        for (const node of [pane, field, panel]) {
+          placement.observe(node);
+        }
+      }
+    } else {
+      addExact.textContent = addLabel;
+    }
     status.textContent = getSourceId()
       ? "Searching Slack directory…"
       : "Select a Slack bot token Credential Source to search by name. You can still paste exact IDs.";
@@ -640,11 +718,20 @@ export function createSlackDirectoryField({
     prepareSearch();
     return load(0, activateFirst);
   }
+  function clearActiveOption() {
+    activeOption = -1;
+    search.removeAttribute("aria-activedescendant");
+    results.removeAttribute("tabindex");
+  }
   function activateOption(index: number) {
     const options = [...results.querySelectorAll("button")];
     activeOption = index;
     options.forEach((option, index) => option.classList.toggle("active", index === activeOption));
     const active = options[activeOption]!;
+    if (approverPane()) {
+      // Once the search is navigating the list, Tab should continue to the pager.
+      results.tabIndex = -1;
+    }
     search.setAttribute("aria-activedescendant", active.id);
     active.scrollIntoView({ block: "nearest" });
   }
@@ -657,8 +744,7 @@ export function createSlackDirectoryField({
     const searchWorkspace = workspaceIdentity;
     const exactTarget = searchAsName ? null : searchTarget(query, kind);
     const active = generation;
-    activeOption = -1;
-    search.removeAttribute("aria-activedescendant");
+    clearActiveOption();
     previous.disabled = true;
     next.disabled = true;
     results.replaceChildren();
@@ -771,9 +857,6 @@ export function createSlackDirectoryField({
           );
         }),
       );
-      if (activateFirst && candidates.length && document.activeElement === search) {
-        activateOption(0);
-      }
       status.textContent = wrongWorkspace
         ? `That ID belongs to workspace ${exactTarget.teamId}; this bot belongs to ${page.workspaceId}.`
         : candidates.length
@@ -784,6 +867,16 @@ export function createSlackDirectoryField({
       pagination.hidden = index === 0 && !hasNext;
       previous.disabled = index === 0;
       next.disabled = !hasNext;
+      if (pagingAbove) {
+        placePanel();
+      }
+      if (activateFirst && candidates.length && document.activeElement === search) {
+        // Reveal the first option on the final side, before the resize callback runs.
+        if (placement) {
+          placePanel();
+        }
+        activateOption(0);
+      }
     } catch (cause) {
       if (!current(active, sourceId)) {
         return;
@@ -794,7 +887,9 @@ export function createSlackDirectoryField({
         return;
       }
       errorText.textContent = lookupError(error, cause);
-      status.textContent = "You can still add an exact ID above.";
+      status.textContent = approverPane()
+        ? "You can still add an exact ID."
+        : "You can still add an exact ID above.";
     }
   }
   search.addEventListener("focus", () => {

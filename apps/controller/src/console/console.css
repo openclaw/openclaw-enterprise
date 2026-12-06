@@ -4346,6 +4346,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-block: var(--space-4);
   min-width: 0;
 }
+.slack-directory-field:has(> button:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.slack-directory-field:has(> button:not([hidden])) > :is(label, p) {
+  grid-column: 1 / -1;
+}
+.slack-directory-field > button {
+  align-self: end;
+}
 .slack-directory-field p:empty,
 .slack-directory-workspace:empty,
 .slack-directory-chips:empty {
@@ -4406,6 +4415,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-3);
   box-shadow: var(--shadow);
 }
+.slack-directory-panel[data-above] {
+  inset: auto 0 calc(100% + var(--space-1));
+}
 .slack-directory-pagination {
   display: flex;
   align-items: center;
@@ -4420,6 +4432,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-1);
   max-height: 16rem;
   overflow: auto;
+}
+.slack-directory-panel[data-scroll-page] {
+  overflow: auto;
+}
+.slack-directory-panel[data-scroll-page] .slack-directory-results {
+  overflow: visible;
 }
 .slack-directory-result {
   width: 100%;
