@@ -298,12 +298,12 @@ export function installationControllerOptions(
       }
     },
     agentModelGrant: strandsBoxAgentModelGrant,
-    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain }) => {
+    supportsCredentialDeployment: ({ sandbox, proxy, policy, gatewayEndpoint, explain }) => {
       if (!pair || sandbox !== pair.sandbox || proxy !== pair.proxy) {
         return false;
       }
       return pair.kind === "openshell"
-        ? supportsOpenShellCredentialDeployment({ ...pair, policy })
+        ? supportsOpenShellCredentialDeployment({ ...pair, policy, gatewayEndpoint, explain })
         : supportsStrandsBoxPair({ ...pair, policy, explain });
     },
     driverConfigurations: installationDriverConfigurations(installation),
