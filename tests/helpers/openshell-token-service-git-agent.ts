@@ -23,7 +23,10 @@ import type {
 import { startNativeTcpProbe } from "./openshell-token-service-raw-tcp.ts";
 import { verifyOpenShellGitRenewal } from "./openshell-git-renewal.ts";
 import { verifyNativeGitPush } from "./openshell-token-service-git-push.ts";
-import { verifyNativePullRequest } from "./openshell-token-service-pull-request.ts";
+import {
+  prepareNativePullRequest,
+  runNativePullRequestProofs,
+} from "./openshell-token-service-pull-request.ts";
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { waitUntil } from "./wait-for.ts";
 
@@ -467,54 +470,49 @@ export async function verifyNativeGitAgent(
           turn,
         ),
     };
-    // The rule is not tied to gh: plain curl in the Agent's own shell must open the pull
-    // request with the binding's placeholder. Only a 201 from GitHub completes the script,
-    // and the response body stays in the Sandbox. The Agent keeps running for the goal-only
-    // proof below; its curl turn has ended before this proof's clean-up starts.
-    await verifyNativePullRequest({
-      ...proof,
-      open: ({ branch, base, title, body }) =>
-        runInHarness(
-          contributor,
-          [
-            "marker=${GITHUB_TOKEN:-}",
-            'if [ -n "${OPENCLAW_WORKER_TOOL_DATA:-}" ]; then',
-            `  marker=$(node -p 'JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA).gitPlaceholder ?? ""')`,
-            "fi",
-            'test -n "$marker"',
-            `code=$(printf '%s' '${JSON.stringify({ title, head: branch, base, body, draft: true })}' | ` +
-              "/usr/bin/curl -q --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' " +
-              `-X POST -H "Authorization: Bearer $marker" -H 'Content-Type: application/json' ` +
-              `--data-binary @- 'https://api.github.com${publicationPath}')`,
-            'test "$code" = 201',
-          ].join("\n"),
-        ),
-      stop: async () => {},
-    });
-    await verifyNativePullRequest({
-      ...proof,
-      stop: async () => {
-        await (await request("POST", `${contributor.agentPath}/stop`, 202)).body?.cancel();
-        await waitUntil(
-          "publication Agent stops before remote cleanup",
-          async () => {
-            const agent = await data<Agent>("GET", contributor.agentPath, 200);
-            const sandbox = await gateway.getSandbox(
-              { workspace, name: contributor.sandboxName },
-              rpc(),
-            );
-            return (
-              agent.activeRevisionId === undefined &&
-              sandbox !== undefined &&
-              sandbox.id === contributor.sandbox.id &&
-              (sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7) &&
-              Array.isArray(sandbox.spec?.providers) &&
-              !sandbox.spec.providers.includes(provider)
-            );
-          },
-          poll,
-        );
-      },
+    // Any process may use this route. Prove it with plain curl before the goal-only turn.
+    const curl = () =>
+      prepareNativePullRequest({
+        ...proof,
+        open: ({ branch, base, title, body }) =>
+          runInHarness(
+            contributor,
+            [
+              "marker=${GITHUB_TOKEN:-}",
+              'if [ -n "${OPENCLAW_WORKER_TOOL_DATA:-}" ]; then',
+              `  marker=$(node -p 'JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA).gitPlaceholder ?? ""')`,
+              "fi",
+              'test -n "$marker"',
+              `code=$(printf '%s' '${JSON.stringify({ title, head: branch, base, body, draft: true })}' | ` +
+                "/usr/bin/curl -q --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' " +
+                `-X POST -H "Authorization: Bearer $marker" -H 'Content-Type: application/json' ` +
+                `--data-binary @- 'https://api.github.com${publicationPath}')`,
+              'test "$code" = 201',
+            ].join("\n"),
+          ),
+      });
+    const goal = () => prepareNativePullRequest(proof);
+    await runNativePullRequestProofs(t, [curl, goal], async () => {
+      await (await request("POST", `${contributor.agentPath}/stop`, 202)).body?.cancel();
+      await waitUntil(
+        "publication Agent stops before remote cleanup",
+        async () => {
+          const agent = await data<Agent>("GET", contributor.agentPath, 200);
+          const sandbox = await gateway.getSandbox(
+            { workspace, name: contributor.sandboxName },
+            rpc(),
+          );
+          return (
+            agent.activeRevisionId === undefined &&
+            sandbox !== undefined &&
+            sandbox.id === contributor.sandbox.id &&
+            (sandbox.phase === "SANDBOX_PHASE_STOPPED" || sandbox.phase === 7) &&
+            Array.isArray(sandbox.spec?.providers) &&
+            !sandbox.spec.providers.includes(provider)
+          );
+        },
+        poll,
+      );
     });
     return;
   }
