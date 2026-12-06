@@ -342,10 +342,16 @@ an independent plan can build on the existing architecture without a new RFC.
 Keep verification in the owning document or its supporting pages, not a separate
 reports area. Keep completed and superseded records in place.
 
-RFC entry points require `status` and the original PR author's GitHub login in
-`author` YAML frontmatter. Companion notes link to
-their parent through `rfc` frontmatter instead of duplicating its decision
-status. Follow the specification process for historical status uncertainty.
+RFC entry points require `status`, `implementation_status`, and the original
+PR author's GitHub login in `author` YAML frontmatter. Companion notes link to
+their parent through `rfc` frontmatter.
+
+When you implement an RFC, update its `implementation_status`, the matching
+[RFC index](specs/README.md) row and the totals in the same PR. Link the
+implementation and current reference. Even if the status stays partial,
+name the missing behavior and update the active plan or link the follow-up PR.
+Record verification gaps separately. Preserve the RFC's decision `status`
+unless the decision itself changes.
 
 Implementation specifications are point-in-time records. When a later spec
 changes or supersedes an implementation described by an earlier spec, document
@@ -523,6 +529,10 @@ controls:
   [linting guide](docs/testing/local.md#linting-and-formatting). Do not expand
   `eslint-suppressions.json` to admit new findings; prune entries as they are fixed.
 
+- For a TypeScript union with three or more alternatives, prefer a named type.
+  When the alternatives are object shapes, name each variant so the union reads
+  as a short list of cases. Reuse existing domain types and keep new names local
+  unless another module needs them.
 - Use `ts-pattern` for tagged unions and branches that would otherwise become
   nested ternaries. Prefer `match(value).with(...).exhaustive()` so every case
   is explicit and checked by TypeScript.

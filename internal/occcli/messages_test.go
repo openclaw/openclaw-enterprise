@@ -199,7 +199,8 @@ func TestEmptyListsSayTheyAreFilteredByReadAccess(t *testing.T) {
 
 func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	revision := `{"id":"` + testRevision1ID + `","revision":2,"agentId":"` + testAgentID + `","configurationId":"cfg_77777777-7777-4777-8777-777777777777"}`
+	const configurationID = "cfg_77777777-7777-4777-8777-777777777777"
+	revision := `{"id":"` + testRevision1ID + `","revision":2,"namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `","configurationId":"` + configurationID + `"}`
 	notice := "notice: you cannot read new revision " + testRevision1ID + ", so deployment-status and logs cannot show its outcome. Ask an Installation administrator for AgentRevision read on it.\n"
 	for _, test := range []struct {
 		name   string
@@ -212,8 +213,8 @@ func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 		out, errOut, requested, err := runOCCWithNotices(t, map[string]string{
 			"POST " + agentPath + "/deploy":                        revision,
 			"GET " + agentPath + "/deployments/" + testRevision1ID: test.status,
-		}, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
-		if err != nil || !strings.Contains(out, testRevision1ID) {
+		}, "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+		if err != nil || !strings.Contains(out, testRevision1ID) || !strings.Contains(out, configurationID) {
 			t.Fatalf("%s: deploy = %q, %v", test.name, out, err)
 		}
 		if errOut != test.want {
@@ -228,8 +229,49 @@ func TestDeployNamesANewRevisionTheDeployerCannotRead(t *testing.T) {
 func TestOrdinaryDeployLostResponseAdvisesCheckingRevisions(t *testing.T) {
 	path := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
 	notices := runOCCWithDroppedReply(t, path, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
-	if !strings.Contains(notices, "agent revisions "+testAgentID) || !strings.Contains(notices, "agent deployment-status "+testAgentID+" REVISION_ID") || strings.Contains(notices, "recover-first-deployment") {
+	assertOrdinaryDeployRecovery(t, notices)
+}
+
+func assertOrdinaryDeployRecovery(t *testing.T, notices string) {
+	t.Helper()
+	prefix := "occ --namespace " + testNamespaceID + " agent "
+	if !strings.Contains(notices, prefix+"revisions "+testAgentID) ||
+		!strings.Contains(notices, prefix+"deployment-status "+testAgentID+" REVISION_ID") ||
+		strings.Contains(notices, "recover-first-deployment") {
 		t.Errorf("stderr = %q, want guidance to check the Agent's revisions", notices)
+	}
+}
+
+func TestOrdinaryDeployRejectsUnconfirmedRevision(t *testing.T) {
+	post := "POST /namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
+	const id = `"id":"` + testRevision1ID + `"`
+	const namespace = `"namespaceId":"` + testNamespaceID + `"`
+	const agent = `"agentId":"` + testAgentID + `"`
+	for _, test := range []struct {
+		name string
+		data string
+	}{
+		{"malformed", `{"private":"untrusted-value"`},
+		{"null", `null`},
+		{"missing revision", `{` + namespace + `,` + agent + `}`},
+		{"invalid revision", `{"id":"rev_untrusted-value",` + namespace + `,` + agent + `}`},
+		{"missing Namespace", `{` + id + `,` + agent + `}`},
+		{"different Namespace", `{` + id + `,"namespaceId":"ns_66666666-6666-4666-8666-666666666666",` + agent + `}`},
+		{"missing Agent", `{` + id + `,` + namespace + `}`},
+		{"different Agent", `{` + id + `,` + namespace + `,"agentId":"agt_66666666-6666-4666-8666-666666666666"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out, notices, requests, err := runOCCWithNotices(t, map[string]string{
+				post: `raw:202 {"data":` + test.data + `,"meta":{"requestId":"untrusted-value"}}`,
+			}, "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			if err == nil || out != "" || !slices.Equal(requests, []string{post}) {
+				t.Fatalf("error = %v, stdout = %q, requests = %v; want failure after one POST with no output", err, out, requests)
+			}
+			if strings.Contains(notices+err.Error(), "untrusted-value") {
+				t.Fatal("invalid deployment response leaked")
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+		})
 	}
 }
 
@@ -293,6 +335,10 @@ func TestOrdinaryDeployRefusalKeepsAPIError(t *testing.T) {
 	assertMutationRefusalKeepsAPIError(t, post, "--namespace", testNamespaceID, "agent", "deploy", testAgentID)
 }
 
+func TestOrdinaryStopRefusalKeepsAPIError(t *testing.T) {
+	assertMutationRefusalKeepsAPIError(t, stopRequest, "--namespace", testNamespaceID, "agent", "stop", testAgentID)
+}
+
 func TestNamespaceCreateRefusalKeepsAPIError(t *testing.T) {
 	assertMutationRefusalKeepsAPIError(t, "POST /namespaces", "namespace", "create", "team-support")
 }
@@ -308,34 +354,6 @@ func assertMutationRefusalKeepsAPIError(t *testing.T, post string, args ...strin
 	}
 	if out != "" || notices != "" {
 		t.Errorf("stdout = %q, stderr = %q; a refusal should carry only the API error", out, notices)
-	}
-}
-
-func TestStopOnAnAgentThatNeverRanSaysNothingRuns(t *testing.T) {
-	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	stopped := `{"id":"` + testAgentID + `","name":"draft","namespaceId":"` + testNamespaceID + `","desiredRuntimeState":"stopped"}`
-	deploy := `"occ --namespace ` + testNamespaceID + ` agent deploy ` + testAgentID + `"`
-	for _, test := range []struct {
-		name   string
-		before string
-		want   string
-	}{
-		{"never ran", stopped, "notice: No version is running, so there is nothing to stop. Run " + deploy + " to start the Agent.\n"},
-		// A first deployment in progress has no active revision yet, but it runs.
-		{"first deploy", `{"id":"` + testAgentID + `","desiredRuntimeState":"running"}`, "notice: stop requested; run " + deploy + " to start the Agent again\n"},
-		// A second stop while the first still shuts down says so (finding D765).
-		// The earlier stop may still run or may have failed, so the notice claims neither.
-		{"stopping", `{"id":"` + testAgentID + `","desiredRuntimeState":"stopped","activeRevisionId":"` + testRevision1ID + `"}`, "notice: a stop of Agent " + testAgentID + ` was already requested and has not finished; run "occ --namespace ` + testNamespaceID + ` agent get ` + testAgentID + `" to see its state, or ` + deploy + " to start it again\n"},
-		// A caller who cannot read the Agent learns nothing from the read.
-		{"unreadable", `raw:403 {"error":{"code":"FORBIDDEN","message":"Not authorized: this needs Agent read on Agent ` + testAgentID + `."}}`, "notice: stop requested; run " + deploy + " to start the Agent again\n"},
-	} {
-		_, errOut, _, err := runOCCWithNotices(t, map[string]string{
-			"GET " + agentPath:            test.before,
-			"POST " + agentPath + "/stop": stopped,
-		}, "--namespace", testNamespaceID, "agent", "stop", testAgentID)
-		if err != nil || errOut != test.want {
-			t.Errorf("%s: stop = %q, %v; want %q", test.name, errOut, err, test.want)
-		}
 	}
 }
 

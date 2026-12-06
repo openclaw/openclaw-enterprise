@@ -13,8 +13,7 @@ import { defaultAgentModel } from "../../apps/controller/src/console/agents/star
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
-import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -62,6 +61,7 @@ import {
   openShellGatewayName,
   openshellHash as hash,
   registerOpenShellInstallationCleanups,
+  waitForOpenShellWorkerCompletion,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
@@ -87,7 +87,7 @@ import {
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
-import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.mjs";
+import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
 import {
   pollReplacementActivation,
   redeployOpenShellReplacement,
@@ -445,34 +445,6 @@ function nativeCodexConfiguration(gatewayAuth) {
   return configuration;
 }
 
-function modelNetworkGrants(architecture, modelProvider, harnessId) {
-  const preset = resolveModelCredentialPreset({
-    presetId: modelSourceType,
-    configuration:
-      harnessId === "codex"
-        ? nativeCodexConfiguration()
-        : createHarnessConfiguration("openclaw", providerModel),
-    harness: { id: harnessId, mode: "dedicated", configuration: { modelProvider } },
-  });
-  assert.ok(preset, "The Installation requires an approved model credential preset.");
-  const platform = { amd64: "x64", arm64: "arm64" }[architecture];
-  assert.ok(platform, "The Installation requires a supported Kubernetes node architecture.");
-  const binaries = preset.defaultBinary
-    ? [preset.defaultBinary]
-    : preset.binaries.filter((path) => path.includes(`-linux-${platform}/`));
-  assert.equal(binaries.length, 1, "Select exactly one runtime executable for model requests.");
-  const destinations = new Map(
-    preset.destinations.map(({ host, port }) => [`${host}:${port}`, { host, port }]),
-  );
-  // The ceiling allows admission to install the preset's exact HTTP methods and paths.
-  return [...destinations.values()].map(({ host, port }, index) => ({
-    id: `model-${index}`,
-    binary: binaries[0],
-    host,
-    ports: [{ from: port, to: port }],
-  }));
-}
-
 function nativeOpenClawConfiguration(gatewayAuth, controlUiOrigins = []) {
   const configuration = createHarnessConfiguration("openclaw", providerModel);
   configuration.models.providers.openai.baseUrl = modelBaseUrl;
@@ -507,14 +479,7 @@ function workspaceGatewayHostname(workspaceGateway) {
 
 async function assertWorkerCompleted(options) {
   try {
-    await waitFor(options.description, () =>
-      options.events.find(
-        (event) =>
-          event.event === "worker.completed" &&
-          event.revisionId === options.revisionId &&
-          event.outcome === "success",
-      ),
-    );
+    await waitForOpenShellWorkerCompletion(waitFor, options);
   } catch (error) {
     await writeWorkerCompletionDiagnostics(options);
     throw error;
@@ -2105,9 +2070,9 @@ async function prepareProductionInstallation(
     import("../../apps/controller/src/composition/production.ts"),
     import("../../apps/controller/src/worker.ts"),
     import("../../apps/controller/src/drivers/compute/kubernetes/index.ts"),
-    import("../../apps/controller/src/drivers/sandbox/openshell.ts"),
-    import("../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts"),
-    import("../../apps/controller/src/backends/openshell.ts"),
+    import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts"),
+    import("../../apps/controller/src/backends/openshell/gateway-client.ts"),
+    import("../../apps/controller/src/backends/openshell/backend.ts"),
     import(controllerRequire.resolve("@kubernetes/client-node")),
   ]);
 
@@ -2153,22 +2118,6 @@ async function prepareProductionInstallation(
       protocol: "openai-responses",
       baseUrl: modelBaseUrl,
     };
-  }
-  if (withTokenService) {
-    const { items: nodes } = JSON.parse(await kubectl("get", "nodes", "-o", "json"));
-    const architectures = new Set(nodes.map(({ status }) => status.nodeInfo.architecture));
-    assert.equal(
-      architectures.size,
-      1,
-      "Model credential admission requires a single node architecture.",
-    );
-    configuration.sandboxNetworkPolicyCeiling.push(
-      ...modelNetworkGrants(
-        [...architectures][0],
-        configuration.drivers.compute.configuration.runtime.modelProvider,
-        harnessId,
-      ),
-    );
   }
   configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "20Gi";
   configuration.drivers.compute.configuration.network.pluginStatusProxySourceCidrs =
@@ -2283,7 +2232,7 @@ async function prepareProductionInstallation(
       const registration = loaded.credentialDeliveryRegistration;
       assert.equal(loaded.installation.drivers.token_service?.id, "occ");
       assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
-      assert.equal(registration?.require("credential_proxy_delivery").id, loaded.sandboxDriver.id);
+      assert.equal(registration?.require("credential_proxy").id, loaded.sandboxDriver.id);
       createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
     }
     return loaded;
@@ -7101,6 +7050,7 @@ export function registerProviderLifecycleTest(workflow) {
             ...(workflow === "withdrawal"
               ? { withTokenService: true, withPolicyIssuer: true }
               : {}),
+            ...(workflow === "native" ? { withTokenService: true } : {}),
             ...(demoStatePath === undefined ? {} : { controllerPort: demoConsolePort }),
           }),
         );
@@ -7121,6 +7071,22 @@ export function registerProviderLifecycleTest(workflow) {
           return;
         }
         if (workflow === "native") {
+          const { PostgresPlatformState } =
+            await import("../../packages/occ/src/state/postgres-state.ts");
+          const modelBinding = await new PostgresPlatformState(topology.observerPool).read(
+            async (view) => {
+              const revision = await view.revisions.findRevision(
+                topology.namespaceId,
+                topology.agent.id,
+                topology.revision.id,
+              );
+              return revision?.credentialDeployment?.bindings.find(
+                ({ consumer }) => consumer.kind === "model",
+              );
+            },
+          );
+          assert.equal(modelBinding?.sourceRef.id, topology.agent.harnessAuth.sourceId);
+          assert.equal(modelBinding?.projection.environment, "OPENAI_API_KEY");
           // A native worker exposes held startup failures only until its node enrolls.
           // Confirm Workspace visibility before treating an absent service as withdrawn.
           const nativeGateway = topology.gatewayClient();

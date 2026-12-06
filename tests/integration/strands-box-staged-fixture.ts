@@ -4,6 +4,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import type { TestContext } from "node:test";
 
 import {
@@ -16,8 +17,10 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
+import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import type { AgentRevision } from "../../packages/contracts/src/index.ts";
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
+import { recordingApiServer, writeKubeconfig } from "../conformance/kubernetes-client-fixture.ts";
 import {
   createDedicatedDeployEnrollmentFixture,
   createDedicatedDeployKubernetesFixture,
@@ -29,6 +32,7 @@ import type { useInstallationSecretDriver } from "../helpers/kubernetes-secret-c
 import type { FixtureDriver } from "../helpers/kubernetes-workspace-setup.ts";
 import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
+import { callbackGate } from "../helpers/wait-for.ts";
 
 type InstalledRuntime = NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>;
 type SecretCore = ReturnType<typeof useInstallationSecretDriver>["core"];
@@ -93,6 +97,7 @@ async function startStagedBoxReadinessListener(
   options: {
     tls: { key: Buffer; cert: string };
     revisionId: string;
+    modelSourceId: string;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -132,13 +137,26 @@ async function startStagedBoxReadinessListener(
         Buffer.from(materialSecret.data["material.json"], "base64").toString("utf8"),
       ) as {
         proofKey: string;
-        deliveries: Array<{ sourceId: string; version: string; value: string }>;
+        deliveries: Array<{
+          sourceId: string;
+          version: string;
+          value: string;
+          expiresAt?: string;
+        }>;
       };
-      const delivery = parsed.deliveries[0]!;
-      const materialProof = createHmac("sha256", Buffer.from(parsed.proofKey, "hex"))
-        .update(challenge)
-        .update(delivery.value)
-        .digest("hex");
+      const staticDeliveries = parsed.deliveries.filter((entry) => entry.expiresAt === undefined);
+      const proofHmac = createHmac("sha256", Buffer.from(parsed.proofKey, "hex")).update(challenge);
+      if (staticDeliveries.length === 1) {
+        proofHmac.update(staticDeliveries[0]!.value);
+      } else {
+        for (const entry of staticDeliveries) {
+          proofHmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+        }
+      }
+      const materialProof = proofHmac.digest("hex");
+      const versions = Object.fromEntries(
+        parsed.deliveries.map((entry) => [entry.sourceId, entry.version]),
+      );
       const released = transport.objects.has(transport.key("ConfigMap", `${harnessName}-release`));
       res.end(
         JSON.stringify({
@@ -147,7 +165,7 @@ async function startStagedBoxReadinessListener(
             challenge,
             materialProof,
             released,
-            versions: { [delivery.sourceId]: delivery.version },
+            versions,
             policyHash: sha256Hex(config.data["policy.dw"]!),
             configHash: sha256Hex(config.data["box.toml"]!),
           },
@@ -233,14 +251,17 @@ export async function attachStagedBoxKubernetesHarness(
         { namespaceId },
         { name: kubernetesNamespace, plane: "control" },
       )) {
-        save(policy);
+        save({ ...policy, metadata: { ...policy.metadata } });
       }
     },
   );
 
   const pods: V1Pod[] = [];
+  let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  let materialCreates = 0;
+  let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
       const stored = transport.objects.get(objectKey(ref));
@@ -256,6 +277,12 @@ export async function attachStagedBoxKubernetesHarness(
       return deserializeStoredObject(stored);
     },
     async create(ref: KubernetesObject) {
+      if (ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`) {
+        materialCreates++;
+      }
+      if (ref.kind === "ConfigMap" && ref.metadata?.name === `${harnessName}-release`) {
+        releaseCreates++;
+      }
       const key = objectKey(ref);
       assert.equal(transport.objects.has(key), false, `duplicate ${key}`);
       const serialized =
@@ -343,11 +370,57 @@ export async function attachStagedBoxKubernetesHarness(
       }
       return deserializeStoredObject(created);
     },
-    patch: transport.clients.objects.patch,
+    async patch(ref: KubernetesObject) {
+      const key = objectKey(ref);
+      const previous = transport.objects.get(key);
+      if (
+        previous &&
+        ref.metadata?.resourceVersion !== undefined &&
+        previous.metadata?.resourceVersion !== ref.metadata.resourceVersion
+      ) {
+        throw Object.assign(new Error("conflict"), { statusCode: 409, code: 409 });
+      }
+      const prevMeta: Record<string, unknown> = previous?.metadata ?? {};
+      const nextMeta = structuredClone(ref.metadata ?? {});
+      const patched = {
+        ...previous,
+        ...structuredClone(ref),
+        apiVersion: ref.apiVersion ?? previous?.apiVersion ?? "v1",
+        kind: ref.kind ?? previous?.kind ?? "Secret",
+        metadata: {
+          ...prevMeta,
+          ...nextMeta,
+          name: ref.metadata?.name ?? String(prevMeta.name ?? ""),
+          namespace: ref.metadata?.namespace ?? String(prevMeta.namespace ?? kubernetesNamespace),
+          uid: typeof prevMeta.uid === "string" ? prevMeta.uid : randomUUID(),
+          resourceVersion: String(Number(prevMeta.resourceVersion ?? "0") + 1),
+        },
+        ...(previous && "data" in previous && "data" in ref
+          ? {
+              data: {
+                ...(asRecord((previous as V1Secret).data) ?? {}),
+                ...(asRecord((ref as V1Secret).data) ?? {}),
+              },
+            }
+          : {}),
+      };
+      transport.objects.set(key, patched);
+      return deserializeStoredObject(patched as KubernetesObject);
+    },
     async list(...args: Parameters<KubernetesObjectApi["list"]>) {
       const [, kind, namespace, , , , fieldSelector, labelSelector] = args;
       assert.ok(!fieldSelector, "unsupported field selector");
       const matches = matchLabels(labelSelector);
+      const pod = kind === "Pod" && !labelSelector ? pods[0]?.metadata : undefined;
+      if (orphan && pod?.deletionTimestamp && pod.namespace === namespace) {
+        // Return the orphan on the first list. Hold only a retry while the test inspects Stop.
+        if (orphan.listedUid) {
+          await orphan.removed.reached();
+        } else {
+          assert.ok(pod.uid);
+          orphan.listedUid = pod.uid;
+        }
+      }
       const items = kind === "Pod" ? pods : [...transport.objects.values()];
       return {
         items: items
@@ -364,14 +437,26 @@ export async function attachStagedBoxKubernetesHarness(
     async delete(ref: KubernetesObject) {
       transport.objects.delete(objectKey(ref));
       if (ref.kind === "Deployment" && ref.metadata?.name === harnessName) {
-        pods.length = 0;
+        if (orphan) {
+          const pod = pods[0]!.metadata!;
+          assert.equal(pod.uid, podUid);
+          pod.deletionTimestamp = new Date();
+          pod.labels = {};
+        } else {
+          pods.length = 0;
+        }
       }
     },
   });
 
+  const model = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  );
+  assert.ok(model);
   const readinessPort = await startStagedBoxReadinessListener(t, {
     tls,
     revisionId: revision.id,
+    modelSourceId: model.sourceRef.id,
     harnessName,
     kubernetesNamespace,
     challenge: "a".repeat(64),
@@ -527,7 +612,82 @@ export async function attachStagedBoxKubernetesHarness(
   return {
     harnessName,
     podUid,
+    holdPodOnDelete() {
+      const removed = callbackGate("the orphaned Box Pod to disappear");
+      orphan = { removed };
+      return {
+        listedUid: () => orphan?.listedUid,
+        release() {
+          if (pods[0]?.metadata?.uid === podUid) {
+            pods.length = 0;
+          }
+          orphan = undefined;
+          removed.resolve();
+        },
+      };
+    },
+    // Use the real SDK for the material write. Store the exact request at the HTTPS
+    // peer and drop its reply, so only the Driver's readback can confirm the write.
+    async loseMaterialReply(afterAuthentication: () => Promise<void>) {
+      const directory = await temporaryDirectory(t, "box-material-");
+      const posts: string[] = [];
+      const create = objects.create.bind(objects);
+      const api = await recordingApiServer(t, directory, (request, response) => {
+        if (request.method === "POST") {
+          assert.equal(request.headers.authorization, "Bearer fixture-token");
+          posts.push(request.url!);
+          void json(request)
+            .then((body) => create(body as KubernetesObject))
+            .then(
+              () => response.destroy(),
+              (error: Error) => response.destroy(error),
+            );
+          return;
+        }
+        response.setHeader("content-type", "application/json");
+        response.end(
+          JSON.stringify({
+            kind: "APIResourceList",
+            apiVersion: "v1",
+            groupVersion: "v1",
+            resources: [
+              {
+                name: "secrets",
+                singularName: "",
+                namespaced: true,
+                kind: "Secret",
+                verbs: ["create"],
+              },
+            ],
+          }),
+        );
+      });
+      const { sdk, clientConfiguration, kubeConfig } = await createKubernetesClientConfiguration(
+        await writeKubeconfig(directory, api, "fixture-token"),
+        (message) => new Error(message),
+      );
+      const authenticate = kubeConfig.applySecurityAuthentication.bind(kubeConfig);
+      t.mock.method(
+        kubeConfig,
+        "applySecurityAuthentication",
+        async (...args: Parameters<typeof authenticate>) => {
+          await authenticate(...args);
+          if (args[0].getHttpMethod().toString() === "POST") {
+            await afterAuthentication();
+          }
+        },
+      );
+      const client = new sdk.KubernetesObjectApi(clientConfiguration);
+      t.mock.method(objects, "create", (ref: KubernetesObject) =>
+        ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`
+          ? client.create(ref)
+          : create(ref),
+      );
+      return posts;
+    },
     retainedObjects: transport.objects,
+    materialCreates: () => materialCreates,
+    releaseCreates: () => releaseCreates,
     firstGatewayStart: () => firstGatewayStart?.(),
     getObject: <T extends KubernetesObject>(kind: string, name: string) =>
       transport.objects.get(transport.key(kind, name)) as T | undefined,

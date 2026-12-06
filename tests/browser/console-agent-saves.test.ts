@@ -21,7 +21,6 @@ import type {
   ConfigurationWire,
   CredentialSourceWire,
   NamespaceWire,
-  SecretWire,
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -49,6 +48,7 @@ import {
   stopFocusTrail,
   takeLayoutShifts,
   waitForEnabled,
+  waitForFocusFrames,
   waitForInputValue,
   waitForShownInputValue,
   secretOptionLabel,
@@ -88,11 +88,6 @@ type Draft = {
 };
 type Requests = ReturnType<typeof apiRequests>;
 type Viewport = NonNullable<ReturnType<Page["viewportSize"]>>;
-
-declare global {
-  // recordFocusTrail()'s record in the page.
-  var focusFrames: { trail: string[]; frames: number; loadingShown: boolean; stopped: boolean };
-}
 
 const scrollY = (page: Page) => page.evaluate(() => globalThis.scrollY);
 // A refresh in place rereads the Agent's permission answer, so a grant applies to the rebuilt
@@ -167,8 +162,8 @@ async function plainAgent(
 }
 
 // A credential binding as the API stores it.
-const envBinding = (secret: Pick<SecretWire | CredentialSourceWire, "ref">) => ({
-  source: secret.ref,
+const envBinding = (source: Pick<CredentialSourceWire, "ref">) => ({
+  source: source.ref,
   delivery: { type: "env" },
 });
 
@@ -844,22 +839,15 @@ test("Refresh sharing, the Configuration editor and the Create Agent shortcuts k
   await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
   assert.equal(await focusedText(page), "Edit Configuration");
 
-  for (const shortcut of ["Start with default Preset", "Start without Preset"]) {
-    await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-    const start = page.getByRole("button", { name: shortcut });
-    await page
-      .getByRole("button", { name: "Start with default Preset", disabled: false })
-      .waitFor();
-    await start.focus();
-    await page.keyboard.press("Enter");
-    await page.getByLabel("Agent name").waitFor();
-    await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
-    assert.equal(
-      await page.evaluate(() => globalThis.document.activeElement?.tagName),
-      "H1",
-      shortcut,
-    );
-  }
+  // Use Preset replaces the form, and with it the button that had focus: focus goes to the page
+  // heading, not the document.
+  await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: "default-codex" });
+  await page.getByRole("button", { name: "Use Preset", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  await page.waitForFunction(() => globalThis.document.activeElement?.tagName !== "BODY");
+  assert.equal(await page.evaluate(() => globalThis.document.activeElement?.tagName), "H1");
 });
 
 test("saving and reloading plugin selections update the Agent page in place", async (t) => {
@@ -1114,18 +1102,18 @@ async function changeElsewhere(c: Draft) {
   assert.equal(changed.status, 200);
 }
 
-// Another browser binds `secret` to the Slack token `token`, and may change the values too.
+// Another browser binds `source` to the Slack token `token`, and may change the values too.
 async function rebindElsewhere(
   c: Draft,
   token: "SLACK_APP_TOKEN" | "SLACK_BOT_TOKEN",
-  secret: Pick<SecretWire | CredentialSourceWire, "ref">,
+  source: Pick<CredentialSourceWire, "ref">,
   values: (current: SlackValues) => SlackValues = (current) => current,
 ) {
   const current = (await c.fixture.request("GET", configurationPath(c))).data;
   const changed = await c.fixture.request("PATCH", configurationPath(c), {
     body: {
       values: values(current.values),
-      secretBindings: { ...current.secretBindings, [token]: envBinding(secret) },
+      secretBindings: { ...current.secretBindings, [token]: envBinding(source) },
     },
   });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));
@@ -2357,8 +2345,7 @@ test("a keyboard Configuration save keeps focus on its status while the save is 
   await recordFocusTrail(page, [], { until: "^BUTTON#\\d+: Edit Configuration$" });
   await page.keyboard.press("Enter");
   await reread.requested;
-  const held = await page.evaluate(() => globalThis.focusFrames.frames);
-  await page.waitForFunction((held) => globalThis.focusFrames.frames >= held + 12, held);
+  await waitForFocusFrames(page, 12);
   reread.release();
   await page.waitForFunction(() => globalThis.focusFrames.stopped);
   const { trail } = await stopFocusTrail(page);

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
 import { ActivationFailedError } from "../../packages/occ/src/errors.ts";
-import { serviceTarget } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
+import { serviceTarget } from "../../apps/controller/src/backends/openshell/service-transport.ts";
 
 const controllerRequire = createRequire(
   new URL("../../apps/controller/package.json", import.meta.url),

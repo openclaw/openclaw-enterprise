@@ -8,37 +8,39 @@ override grants, and one action never implies another. See
 
 ## Actions
 
-| Action            | What it permits                                                                                                                                                                                                                 |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create`          | Create a resource in its parent Installation or Namespace.                                                                                                                                                                      |
-| `read`            | Read a resource or include it in a list; Secret reads return metadata, not values.                                                                                                                                              |
-| `update`          | Change a resource or its credential.                                                                                                                                                                                            |
-| `delete`          | Request deletion of the exact resource.                                                                                                                                                                                         |
-| `deploy`          | Create an Agent revision or recover its exact first-deployment receipt.                                                                                                                                                         |
-| `operate`         | Submit an Agent HTTP turn or browser chat, stop an Agent, retry credential delivery, provision runtime credentials, write workspace files, manage native cron jobs, read its runtime status, or use a bound Secret or a Source. |
-| `administer`      | Run Installation administration, access the exact Agent’s native admin UI, or read its runtime log text. It does not imply `read`, `deploy`, or other actions.                                                                  |
-| `publish_plugins` | Preview and publish a plugin release in one Namespace.                                                                                                                                                                          |
-| `read_logs`       | Read the exact Agent’s runtime log text without `administer`. Not granted by bootstrap; grant it through a Namespace Role.                                                                                                      |
-| `read_audit`      | Read selected audit metadata for one Agent. Requires a direct AccessBinding on the Agent and a human session.                                                                                                                   |
+| Action               | What it permits                                                                                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`             | Create a resource in its parent Installation or Namespace.                                                                                                                                                                      |
+| `read`               | Read a resource or include it in a list; Secret reads return metadata, not values.                                                                                                                                              |
+| `update`             | Change a resource or its credential.                                                                                                                                                                                            |
+| `delete`             | Request deletion of the exact resource.                                                                                                                                                                                         |
+| `deploy`             | Create an Agent revision or recover its exact first-deployment receipt.                                                                                                                                                         |
+| `operate`            | Submit an Agent HTTP turn or browser chat, stop an Agent, retry credential delivery, provision runtime credentials, write workspace files, manage native cron jobs, read its runtime status, or use a bound Secret or a Source. |
+| `administer`         | Run Installation administration, access the exact Agent’s native admin UI, or read its runtime log text. It does not imply `read`, `deploy`, or other actions.                                                                  |
+| `publish_plugins`    | Preview and publish a plugin release in one Namespace.                                                                                                                                                                          |
+| `read_logs`          | Read the exact Agent’s runtime log text without `administer`. Not granted by bootstrap; grant it through a Namespace Role.                                                                                                      |
+| `manage_policy`      | Change sandbox policy additions or request live application on the exact Agent. See [policy authority](../sandbox-policies.md#authority-and-admission) for the other required permissions.                                      |
+| `read_audit`         | Read selected audit metadata for one Agent. Requires a direct AccessBinding on the Agent and a human session.                                                                                                                   |
+| `read_audit_content` | Open a linked user message, tool argument summary, or classifier reason. Requires a human session and direct grants for both `read_audit` and `read_audit_content` on the Agent.                                                |
 
 ## Resources and scopes
 
 This is the set checked by current public operations. Native IAM bootstrap
 grants most of these pairs to the human administrator and the non-Agent bootstrap
-service principal. Grant `read_logs` and `read_audit` separately.
+service principal. Grant `read_logs`, `read_audit`, and `read_audit_content` separately.
 
-| Resource kind                                   | Actions                                                                                                             | Scope checked                                                                                                                                                                                                                                                                                             |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`installation`](../api.md#installation)        | `read`, `administer`                                                                                                | Singleton Installation.                                                                                                                                                                                                                                                                                   |
-| [`namespace`](../api.md#namespaces)             | `create`, `read`, `delete`, `publish_plugins`                                                                       | Installation for create; exact Namespace otherwise.                                                                                                                                                                                                                                                       |
-| [`configuration`](../api.md#configurations)     | `create`, `read`, `update`, `delete`                                                                                | Namespace for create; exact Configuration otherwise.                                                                                                                                                                                                                                                      |
-| [`preset`](../presets.md)                       | `create`, `read`, `update`, `delete`                                                                                | Namespace for create; list needs Namespace `read` and returns only Presets with exact `read`. Exact Preset otherwise.                                                                                                                                                                                     |
-| [`service_account`](../api.md#service-accounts) | `create`, `read`, `update`, `delete`                                                                                | Namespace for create; exact ServiceAccount otherwise. Credential creation also uses `update`.                                                                                                                                                                                                             |
-| [`secret`](../api.md#secrets)                   | `create`, `read`, `update`, `delete`, `operate`                                                                     | Namespace collection for create; list needs Namespace `read` and returns only Secrets with exact `read`. Other actions target the exact Secret. `operate` is checked when a Secret is bound or used.                                                                                                      |
-| [`credential_source`](../credential-sources.md) | `create`, `read`, `update`, `delete`, `operate`                                                                     | Namespace collection for create; list needs Namespace `read` and filters exact Source `read`. Exact `read` exposes all nonsecret Source metadata. Update, delete, and operate target the Source. An OAuth Source owner can disconnect with exact read and operate; another caller needs delete.           |
-| [`agent`](../api.md#agents)                     | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer`, `read_logs`, `manage_policy`, `read_audit` | Namespace for create; exact Agent otherwise. Native browser chat, administration, and audit reads require a human session. [HTTP chat](../agent-http-chat.md) also accepts service keys with `operate`. See [Read an Agent’s audit events](../../guides/topics/audit-log.md#read-an-agents-audit-events). |
-| [`sandbox_policy`](../sandbox-policies.md)      | `read`, `update`                                                                                                    | Exact Agent-owned policy, or an exact binding on its Agent. See the SandboxPolicy permission conditions below.                                                                                                                                                                                            |
-| [`agent_revision`](../api.md#agent-revisions)   | `read`                                                                                                              | Exact AgentRevision, or an exact binding on its Agent; deployment-status reads use this permission too.                                                                                                                                                                                                   |
+| Resource kind                                   | Actions                                                                                                                                   | Scope checked                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`installation`](../api.md#installation)        | `read`, `administer`                                                                                                                      | Singleton Installation.                                                                                                                                                                                                                                                                                   |
+| [`namespace`](../api.md#namespaces)             | `create`, `read`, `delete`, `publish_plugins`                                                                                             | Installation for create; exact Namespace otherwise.                                                                                                                                                                                                                                                       |
+| [`configuration`](../api.md#configurations)     | `create`, `read`, `update`, `delete`                                                                                                      | Namespace for create; exact Configuration otherwise.                                                                                                                                                                                                                                                      |
+| [`preset`](../presets.md)                       | `create`, `read`, `update`, `delete`                                                                                                      | Namespace for create; list needs Namespace `read` and returns only Presets with exact `read`. Exact Preset otherwise.                                                                                                                                                                                     |
+| [`service_account`](../api.md#service-accounts) | `create`, `read`, `update`, `delete`                                                                                                      | Namespace for create; exact ServiceAccount otherwise. Credential creation also uses `update`.                                                                                                                                                                                                             |
+| [`secret`](../api.md#secrets)                   | `create`, `read`, `update`, `delete`, `operate`                                                                                           | Namespace collection for create; list needs Namespace `read` and returns only Secrets with exact `read`. Other actions target the exact Secret. `operate` is checked when a Secret is bound or used.                                                                                                      |
+| [`credential_source`](../credential-sources.md) | `create`, `read`, `update`, `delete`, `operate`                                                                                           | Namespace collection for create; list needs Namespace `read` and filters exact Source `read`. Exact `read` exposes all nonsecret Source metadata. Update, delete, and operate target the Source. An OAuth Source owner can disconnect with exact read and operate; another caller needs delete.           |
+| [`agent`](../api.md#agents)                     | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer`, `read_logs`, `manage_policy`, `read_audit`, `read_audit_content` | Namespace for create; exact Agent otherwise. Native browser chat, administration, and audit reads require a human session. [HTTP chat](../agent-http-chat.md) also accepts service keys with `operate`. See [Read an Agent’s audit events](../../guides/topics/audit-log.md#read-an-agents-audit-events). |
+| [`sandbox_policy`](../sandbox-policies.md)      | `read`, `update`                                                                                                                          | Exact Agent-owned policy, or an exact binding on its Agent. See the SandboxPolicy permission conditions below.                                                                                                                                                                                            |
+| [`agent_revision`](../api.md#agent-revisions)   | `read`                                                                                                                                    | Exact AgentRevision, or an exact binding on its Agent; deployment-status reads use this permission too.                                                                                                                                                                                                   |
 
 SandboxPolicy reads and discovery require Agent `read`. Preview, save, and live
 application require Agent `manage_policy` and enabled editing. Live application also
@@ -127,38 +129,40 @@ operation was not authorized.`
 
 - [Channel directory lookup](../api.md#post-namespacesnamespaceidchanneldirectorylookup)
   requires `agent:create` in the Namespace, or `agent:update` or
-  `configuration:update` on the exact edit target, plus `secret:operate` on the
-  exact same-Namespace Secret used for the lookup.
+  `configuration:update` on the exact edit target, plus `credential_source:operate`
+  on the exact same-Namespace bot Source.
 - Model discovery for Agent creation requires `agent:create` in the exact
   Namespace. The supplied API key or service account token is used transiently; no resource is created.
 - [Checking an Agent create](../api.md#post-namespacesnamespaceidagentsvalidate) before saving
   requires `agent:create` in the exact Namespace and `credential_source:operate` on
-  each Source submitted at a Plugin connection. The check creates no resources or grants.
+  each Source submitted for a Plugin connection or the Channel proxy. The check creates no resources or grants.
 - [Create](../api.md#post-namespacesnamespaceidagents), [update](../api.md#patch-namespacesnamespaceidagentsagentid), and
   [deploy an Agent](../api.md#post-namespacesnamespaceidagentsagentiddeploy) also
   require `configuration:read`, `service_account:read` for current or new
-  associations, `secret:operate` for bound Secrets, and `credential_source:operate`
-  for attached Sources. Create and deploy check every selected Plugin Source. An update
-  that submits Plugin selections checks both old and new Plugin Sources. An update that
-  submits `credentialSources` also checks the selected Plugin Sources. With Native IAM,
-  saving a selection grants the Agent service principal `operate` on the exact Source.
-  At deployment the Agent’s own service principal also needs `secret:operate` on each
-  bound Secret and `credential_source:operate` on each source. The deploy
-  [writes the missing grants](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
-  for each source the caller can operate.
-- Selecting or changing an Agent's GitHub App Client requires
-  `installation:administer`. Deploying the saved GitHub access also requires
+  associations, `secret:operate` for direct Harness Secrets, and `credential_source:operate`
+  for Sources in the selected Configuration, Harness, Channel proxy and Agent bindings.
+  An update checks current and requested bindings, including a saved proxy omitted from
+  the request. Create and deploy check every selected Plugin Source. An update that
+  submits Plugin selections checks both old and new Plugin Sources. An update that
+  submits `credentialSources` also checks the selected Plugin Sources.
+  At deployment the Agent's service principal also needs `secret:operate` on each
+  direct Harness Secret and `credential_source:operate` on each bound Source.
+  With managed Native IAM, OCC can
+  [grant the Agent access at deployment](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+  Otherwise the selected IAM policy must already authorize the Agent.
+- GitHub App administration, optional Installation limits, Namespace grants and
+  assigning or changing an Agent's Client require `installation:administer`. This
+  also covers changing or clearing a Console-managed GitHub installation.
+  An authorized Agent editor can choose repositories
+  for the assigned Client and account within Namespace policy. Deploying the saved GitHub access also requires
   `agent:manage_policy` and `sandbox_policy:read` and `update`. The caller needs
   `credential_source:operate` on the Source and `credential_source:create` in the
   Namespace if deployment needs to create one.
 - Selecting or changing an [Agent Gateway channel proxy credential](../agents/network-proxy.md)
-  requires `secret:operate` on that exact same-Namespace Secret. Deployment also
-  checks the Agent principal's exact Secret grant.
+  requires `credential_source:operate` on the exact Source in the Agent's
+  Namespace. Deployment also checks the Agent service principal's access.
 - Creating an Agent with [Gateway managed mode](../agent-native-admin.md#gateway-managed-mode)
   off or changing the setting also requires `installation:administer`.
-- [Registering](../api.md#post-namespacesnamespaceidcredentialsources) or
-  [updating a credential source](../api.md#patch-namespacesnamespaceidcredentialsourcescredentialsourceid)
-  also requires `secret:operate` on each Secret it reads.
 - [Withdrawing a credential source](../api.md#post-namespacesnamespaceidagentsagentidcredentialsourcescredentialsourceidwithdraw)
   from an Agent requires `agent:operate`; the worker rechecks it before revoking.
 - [Retrying credential delivery](../api.md#post-namespacesnamespaceidagentsagentidcredentialspush)
@@ -170,7 +174,7 @@ operation was not authorized.`
   separate permission.
 - [Create](../api.md#post-namespacesnamespaceidconfigurations) or
   [update a Configuration](../api.md#patch-namespacesnamespaceidconfigurationsconfigurationid)
-  with Secret bindings requires `secret:operate` on each bound Secret.
+  requires `credential_source:operate` on each bound Source the result keeps.
 - [Adopting an existing Kubernetes namespace](../api.md#post-namespaces) also
   requires `installation:administer`.
 - [Provisioning Agent runtime credentials](../api.md#post-namespacesnamespaceidagentsagentidruntimecredentials)
@@ -194,12 +198,13 @@ operation was not authorized.`
 
 The [Namespace policy API](../authorization.md#manage-namespace-policy) accepts
 the per-kind actions in the table above on `agent`, `agent_revision`,
-`configuration`, `credential_source`, `preset`, `secret`, and `service_account`,
-except `create`.
+`configuration`, `credential_source`, `preset`, `sandbox_policy`, `secret`, and
+`service_account`, except `create`.
 It refuses, with `400 INVALID_REQUEST`, a Role with a combination no operation
 checks, such as `secret:read_logs` or `configuration:deploy`, because it would
 grant nothing, and a Role with any `create` Permission, which no exact-resource
-binding can grant. On `namespace` it accepts only `read`.
+binding can grant. On the exact Namespace in the request path, a Role can
+grant `read` or `publish_plugins`.
 It can bind an existing human Principal or a Namespace-local ServicePrincipal
 to an existing exact resource, including the path Namespace itself. Exact
 Namespace access does not grant access to child resources.

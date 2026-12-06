@@ -365,7 +365,10 @@ export function createNamespaceOperations({
     const templates = await state.connectionTemplates.countNamespaceConnectionTemplates(
       namespace.id,
     );
-    const clients = await state.credentialClients.countNamespace(namespace.id);
+    // This handoff commits only with the transition to deleting. Namespace
+    // deletion grants no authority to retire a published Client.
+    const handedOff = await state.credentialClients.claimNamespaceCleanups(namespace.id);
+    const clients = (await state.credentialClients.countNamespace(namespace.id)) - handedOff;
     if (clients > 0) {
       contents.push("credential clients");
       counts["credential clients"] = clients;

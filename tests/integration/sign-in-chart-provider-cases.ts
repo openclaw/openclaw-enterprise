@@ -212,7 +212,7 @@ export function registerProviderCases() {
         ...oidcUpgradeValues(recoveryUserId),
         "installation.secretName": "parity-installation",
         "installation.key": "parity-startup.yaml",
-        "gatewayRouting.apiKeySecretName": "parity-gateway",
+        "gatewayRouting.private.apiKeySecretName": "parity-gateway",
         "auth.oidc.secretName": "parity-oidc",
         "auth.oidc.clientIdKey": "parity-client-id",
         "auth.oidc.clientSecretKey": "parity-client-secret",

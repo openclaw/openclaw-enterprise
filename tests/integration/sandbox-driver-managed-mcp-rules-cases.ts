@@ -4,7 +4,7 @@ import {
   assertNoManagedMcpRouteOverlap,
   managedMcpNetwork,
   managedMcpProviderEndpoint,
-} from "../../apps/controller/src/drivers/sandbox/openshell-managed-mcp-policy.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/managed-mcp-policy.ts";
 
 export function verifyManagedMcpProjection(): void {
   const bundled = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
