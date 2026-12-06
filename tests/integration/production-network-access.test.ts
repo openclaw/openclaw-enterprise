@@ -79,8 +79,13 @@ test("saved cluster sessions check the Gateway before preparing network policies
     assert.equal(result.status, 0, result.stderr);
   }
 
-  // The early recovery save precedes tenant discovery. Only the later save has the tenant.
-  run(`${setup}\n${stage}\nsave_session\nTENANT_NAMESPACE=selected-tenant\nsave_session`);
+  // Resume the early checkpoint in a fresh shell before saving the selected tenant.
+  run(`${setup}\n${stage}\nsave_session`);
+  run(`${load}
+    [[ $namespace == example && -z \${TENANT_NAMESPACE:-} ]]
+    TENANT_NAMESPACE=selected-tenant
+    save_session
+  `);
   check(`${load}\n[[ $OPENSHELL_NAMESPACE == oce-system ]]`, "oce-system");
   check(`${load}\nPLATFORM_NS=stale`, null);
   run(`${load}\nunset OPENSHELL_NAMESPACE\nsave_session`);

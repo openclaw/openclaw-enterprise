@@ -11,7 +11,15 @@ For a [separately managed Gateway](deploy-first-agent.md#prepare-an-existing-ope
 
 Keep the current setup shell if it holds newer values. Otherwise, open a fresh Bash shell and source the trusted `session.sh` from the run directory. Verify the kubeconfig, context and OCE Namespace ID against your records. Check the OCE release against its [installation receipt](production-handoff.md#resume-an-installation-in-progress). Confirm separately that this installation owns the Gateway in `oce-system`. Stop if you cannot verify the installation.
 
-An early checkpoint can predate tenant selection. After tenant preparation, look up the backing namespace with the saved cluster settings.
+Step 3 saves the session before `upgrade_installation` starts the worker. Identify the last completed operation. If the upgrade was interrupted or its status is unclear, preserve that attempt’s evidence directory and [check the Secret and Helm status](#update-and-recover-the-installation). Stop while the outcome is unknown. Do not repeat installation, bindings or a submitted deployment to reconstruct session values.
+
+- If the upgrade succeeded, go directly to the rollout checks. Do not submit it again.
+- If it never started, check the prepared files before the first submission.
+- After a confirmed undo of the first upgrade, the restored bootstrap settings specify zero workers. Reopening the session restores the proposal paths and leaves those files unchanged. If you still need the change, prepare the proposals again.
+
+If none of these cases applies, stop and resolve the attempt with the installation owner. Before a new submission, exclude other writers. To rebuild the proposals, set `assets="$RUN_DIR/kubernetes"` in the resumed shell and use only the peer and worker preparation commands in step 3. Preserve other intended edits. Verify that `$INSTALLATION_FILE` and `$RUN_DIR/trusted-peers.json` specify the current trusted Envoy peers and that `$VALUES_FILE` requests one worker. Stop if you cannot verify the inputs or the need for the change. Only then submit it once with `upgrade_installation`.
+
+Confirm the API and worker rollouts. Wait for Compute to create the backing namespace before looking it up.
 
 ```bash
 tenant=$(kube get ns -l "openclaw.dev/namespace=${namespace:?}" -o json |
@@ -19,19 +27,28 @@ tenant=$(kube get ns -l "openclaw.dev/namespace=${namespace:?}" -o json |
 printf 'Backing namespace: %s\n' "$tenant"
 ```
 
-Match the result to the tenant records and any saved `TENANT_NAMESPACE`. Stop on disagreement. If setup is incomplete, establish the last completed step before continuing. Do not repeat installation, bindings or a submitted deployment to reconstruct session values.
+Match the result to the tenant records and any saved `TENANT_NAMESPACE`. Stop on disagreement. Keep this selection and restore the two local ServiceAccount variables in the same shell.
+
+```bash
+TENANT_NAMESPACE="$tenant"
+worker_sa="$PLATFORM_NS:openclaw-enterprise-worker"
+api_sa="$PLATFORM_NS:openclaw-enterprise-api"
+```
+
+For unfinished tenant preparation, confirm that `kubectl` uses the verified cluster and context. Check restricted Pod Security and inspect the existing Role and bindings. Stop on a mismatch or an uncertain result. Skip the second lookup in step 3 and all completed operations. Create only the resources you confirmed are missing. Grant the ordinary worker role last.
+
+If you change shells before saving, reload the session and repeat the lookup above. Stop unless the result matches the previous selection. Restore all three variables and check progress again.
 
 Older sessions can omit the Gateway namespace or retain an earlier value. A checkout update leaves staged files and loaded functions unchanged. From the corrected checkout for the installed release, refresh each verified run directory before continuing.
 
 ```bash
-TENANT_NAMESPACE="$tenant"
 source docs/snippets/openshell-quickstart/stage-fixed-gateway.sh || exit 1
 install -m 600 docs/snippets/openshell-quickstart/kubernetes/service-policies.py \
   "$RUN_DIR/kubernetes/service-policies.py" || exit 1
 save_session
 ```
 
-If refresh fails, stop and complete it before proceeding. Reopen the saved session in a fresh shell. Confirm the same tenant and check that `openshell_gateway_namespace` prints `oce-system`. The staged helper checks the Gateway again before preparing deployment or repository policies.
+If refresh fails, stop and complete it before proceeding. Reopen the saved session in a fresh shell. Confirm the same tenant and check that `openshell_gateway_namespace` prints `oce-system`. Before preparing deployment or repository policies, the helper rechecks `PLATFORM_NS` and `OPENSHELL_NAMESPACE` in the session. It does not query Kubernetes to verify Gateway ownership.
 
 Ask the installation owner to compare previously applied policies with the retained manifests and current requirements. Keep those records. Regenerate the policies for the verified Agent with `deployment_network` or for repository access with `repository_network` when that step is required. Both helpers apply the regenerated policies. Reconcile any obsolete grants individually with their owners.
 

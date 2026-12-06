@@ -185,7 +185,7 @@ Helm bootstraps OCC with zero workers. Reuse the session directory and kubeconfi
 
 Initialize the operator session. Its REST helper runs via Kubernetes exec in the API Pod.
 
-This walkthrough installs the Gateway in `oce-system`. To continue an older installation, first [check the saved Gateway namespace](quickstart-session.md#resume-a-kubernetes-or-eks-installation).
+This walkthrough installs the Gateway in `oce-system`. If you already have a saved session, [find where to resume](quickstart-session.md#resume-a-kubernetes-or-eks-installation) before running any commands below. Do not repeat initialization.
 
 ```bash
 source docs/snippets/openshell-quickstart/stage-fixed-gateway.sh || exit 1
