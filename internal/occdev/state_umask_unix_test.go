@@ -92,6 +92,7 @@ func TestComposeBootstrapSQLWithRestrictiveUmask(t *testing.T) {
 "ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap --filter label=com.docker.compose.oneoff=False") echo bootstrap-id ;;
 "ps --all --quiet --filter "*|"volume ls --quiet --filter "*|"network ls --quiet --filter "*) ;;
 "volume ls --filter "*|"network ls --filter name="*) ;;
+"volume inspect "*) exit 1 ;;
 "compose "*" config --quiet"|"compose "*" build postgres migrate bootstrap") ;;
 "compose "*" build bootstrap"|"compose "*" up --no-start --no-build --no-deps bootstrap") ;;
 "inspect --format "*" bootstrap-id") echo '{"image":"controller","user":"1000:1000"}' ;;

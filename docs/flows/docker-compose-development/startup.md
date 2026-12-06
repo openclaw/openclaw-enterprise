@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
 updated: 2026-12-06
-last_updated_session: authoring-run/2ea328e7-3819-4c4c-a30e-42f0f0aeac0f
+last_updated_session: authoring-run/0f0d9d00-8ff1-4eb3-9944-d9b280677fbc
 ---
 
 # Compose development startup
@@ -265,8 +265,10 @@ keeps an explicit gateway or picks the first usable subnet address.
 
 `validateResourceOwnership` rejects external resources and names outside
 the project. It checks the rendered names against a fresh engine listing.
-Startup stops if a listing fails or an exact name is in use. Keep the project
-name exclusive through cleanup.
+Startup stops if either name listing fails or returns an exact match.
+For Docker volumes, `checkComposeNames` also asks for each volume by name.
+A plugin can omit a volume from the listing but still return it by name.
+If Docker finds it, startup stops. Keep the project name exclusive through cleanup.
 
 After `internal/occdev/compose.go:AnalyzeCompose` validates publications,
 `Up` claims exclusive `0700` state, runs
@@ -437,6 +439,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-06 20:06: Explain the Docker volume lookup before startup. (authoring-run/0f0d9d00-8ff1-4eb3-9944-d9b280677fbc - 95a6959fa57c19a256278c68bab537e3b675768d)
 - 2026-12-06 18:13: Describe the Compose volume and network checks before startup. (authoring-run/2ea328e7-3819-4c4c-a30e-42f0f0aeac0f - abe00c84a86920a5d915849024c8c2015f3b0bbb)
 
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)

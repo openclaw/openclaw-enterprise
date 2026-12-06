@@ -82,39 +82,49 @@ func TestComposeKubernetesStartupLetsAnEnvFileMoveTheDefaultAPIPort(t *testing.T
 }
 
 func TestComposeKubernetesStartupChecksProjectResources(t *testing.T) {
+	const listVolumes = "volume ls --filter name=demo_ --format {{json .Name}}"
+	const listNetworks = "network ls --filter name=demo_ --format {{json .Name}}"
 	for _, tc := range []struct {
-		name, kind, reply, want string
-		wantExit                int
+		name, command, reply, want string
+		wantExit                   int
 	}{
 		{
-			"failed network listing", "network",
+			"failed network listing", listNetworks,
 			"echo private_engine_stdout; echo private_engine_stderr >&2; exit 7",
 			"cannot check network names for Compose project demo", 7,
 		},
 		{
-			"trailing garbage", "volume", `echo '"demo_other" private_engine_garbage'`,
+			"trailing garbage", listVolumes, `echo '"demo_other" private_engine_garbage'`,
 			"invalid name in engine listing", 0,
 		},
 		{
-			"null after a name", "network", `printf '%s\n' '"demo_other"' null`,
+			"null after a name", listNetworks, `printf '%s\n' '"demo_other"' null`,
 			"invalid name in engine listing", 0,
 		},
 		{
-			"default volume", "volume", `echo '"demo_occ_postgres_data"'`,
+			"default volume", listVolumes, `echo '"demo_occ_postgres_data"'`,
 			"Compose resource already exists: demo_occ_postgres_data", 0,
 		},
 		{
-			"additional volume", "volume", `printf '%s\n' '"demo_other"' '"demo_audit"'`,
+			"additional volume", listVolumes, `printf '%s\n' '"demo_other"' '"demo_audit"'`,
 			"Compose resource already exists: demo_audit", 0,
 		},
-		{"neighbor", "volume", `echo '"demo_audit_backup"'`, "", 0},
+		// Docker can omit a plugin volume from a successful listing and still find it by name.
+		{
+			"unlisted default", "volume inspect --format {{.Name}} demo_occ_configuration_data",
+			"echo demo_occ_configuration_data", "Compose resource already exists: demo_occ_configuration_data", 0,
+		},
+		{
+			"unlisted additional volume", "volume inspect --format {{.Name}} demo_audit",
+			"echo demo_audit", "Compose resource already exists: demo_audit", 0,
+		},
+		{"neighbor", listVolumes, `echo '"demo_audit_backup"'`, "", 0},
 		// Splitting on spaces or trimming a decoded name would invent a collision.
-		{"network neighbors", "network", `printf '%s\n' '"spare demo_development copy"' '"demo_development\n"'`, "", 0},
+		{"network neighbors", listNetworks, `printf '%s\n' '"spare demo_development copy"' '"demo_development\n"'`, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			list := shellQuote(tc.kind + " ls --filter name=demo_ --format {{json .Name}}")
 			commands := composeAPIPortCollisionFixture(t, "", "4000", "6443", map[string]string{
-				"docker": list + ") " + tc.reply + " ;;\n",
+				"docker": shellQuote(tc.command) + ") " + tc.reply + " ;;\n",
 			})
 			t.Setenv("OCC_DEVELOPMENT_COMPOSE_PROJECT", "demo")
 			repository := os.Getenv("OCC_TEST_REPOSITORY")
@@ -292,6 +302,7 @@ func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kuberne
 "info"|"compose version"|"info --format "*) ;;
 "ps --all --quiet --filter "*|"volume ls --quiet --filter "*|"network ls --quiet --filter "*) ;;
 "volume ls --filter name="*|"network ls --filter name="*) ;;
+"volume inspect "*) exit 1 ;;
 `,
 		"k3d":     `"cluster list -o json") echo '[]' ;;`,
 		"kubectl": "",

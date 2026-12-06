@@ -716,6 +716,20 @@ func (r *runner) checkComposeNames(ctx context.Context, project, kind string, ke
 			return fmt.Errorf("Compose resource already exists: %s", name)
 		}
 	}
+	if r.engine == "docker" && kind == "volume" {
+		// Docker can omit an uncached plugin volume when the driver fails to list
+		// its volumes. Compose can still find it by name. A failed lookup alone
+		// proves nothing, so keep the successful listing above mandatory.
+		for _, key := range keys {
+			name := prefix + key
+			if _, err := r.output(ctx, r.engine, "volume", "inspect", "--format", "{{.Name}}", name); err == nil {
+				return fmt.Errorf("Compose resource already exists: %s", name)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
