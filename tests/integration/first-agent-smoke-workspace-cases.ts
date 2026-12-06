@@ -379,10 +379,11 @@ export function registerWorkspaceReadCases() {
   const scenarios = [
     {
       label: "post-action reads stay unconfirmed",
-      overlap: "lost-response",
-      post: ["unconfirmed", "unconfirmed-invalid-json", "unconfirmed"],
+      // A matching read that started during deployment cannot confirm recovery.
+      overlap: "saved",
+      post: ["unconfirmed", "lost-response", "unconfirmed"],
       message: "workspace read after deployment could not be confirmed",
-      statuses: `${move} workspace unconfirmed HTTP status during={"unknown":1} after={"502":1,"503":2,"unknown":0}`,
+      statuses: `${move} workspace unconfirmed HTTP status during={"unknown":0} after={"503":2,"unknown":1}`,
     },
     {
       label: "an overlapping read returns different content",
