@@ -91,28 +91,51 @@ export async function suppliedApp(
   throw new GitHubDiscoveryUnavailableError("verification");
 }
 
+function narrowGrant(
+  installation: GitHubAppInstallation,
+  grant: GitHubNamespaceAccess,
+): GitHubNamespaceAccess | undefined {
+  const { contents, pull_requests, actions } = installation.permissions;
+  if (contents !== "read" && contents !== "write") {
+    return undefined;
+  }
+  const access = contents === "write" ? grant.access : "read";
+  const apiLimits = {
+    ...(access === "write" &&
+      grant.apiLimits?.pull_requests === "write" &&
+      pull_requests === "write" && { pull_requests: "write" as const }),
+    ...(grant.apiLimits?.actions === "read" &&
+      (actions === "read" || actions === "write") && { actions: "read" as const }),
+  };
+  return {
+    namespaceId: grant.namespaceId,
+    access,
+    ...(Object.keys(apiLimits).length && { apiLimits }),
+  };
+}
+
 export function canGrant(installation: GitHubAppInstallation, grant: GitHubNamespaceAccess) {
-  return (
-    ["read", "write"].includes(installation.permissions.contents ?? "") &&
-    (grant.access === "read" || installation.permissions.contents === "write") &&
-    (!grant.apiLimits ||
-      (grant.access === "write" && installation.permissions.pull_requests === "write"))
-  );
+  return isDeepStrictEqual(narrowGrant(installation, grant), grant);
 }
 
 /** An Installation limit can narrow a Namespace grant, but can never supply one. */
 export function effectiveGitHubGrant(
   limit: GitHubRepositoryLimit | undefined,
   namespaceId: string,
+  installation?: GitHubAppInstallation,
 ): GitHubNamespaceAccess | undefined {
   if (!limit || limit.installationLimit === "none") {
     return undefined;
   }
-  const grant = limit.namespaces.find((entry) => entry.namespaceId === namespaceId);
+  let grant = limit.namespaces.find((entry) => entry.namespaceId === namespaceId);
   if (grant && limit.installationLimit === "read") {
-    return { namespaceId, access: "read" };
+    grant = {
+      namespaceId,
+      access: "read",
+      ...(grant.apiLimits?.actions === "read" && { apiLimits: { actions: "read" as const } }),
+    };
   }
-  return grant;
+  return grant && installation ? narrowGrant(installation, grant) : grant;
 }
 
 function sameAccount(left: GitHubAppInstallation, right: GitHubAppInstallation) {
@@ -165,7 +188,7 @@ export async function withdrawOutsidePolicy(
     (source, revision) => {
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
       if (
-        ["issues", "pull_requests"].some((resource) => {
+        ["issues", "pull_requests", "actions"].some((resource) => {
           const needed = source.scope.permissions[resource];
           const current = account?.permissions[resource];
           return (
@@ -190,6 +213,8 @@ export async function withdrawOutsidePolicy(
         const assignment = effectiveGitHubGrant(limit, revision.namespaceId);
         return (
           !assignment ||
+          (source.scope.permissions.actions === "read" &&
+            assignment.apiLimits?.actions !== "read") ||
           (grant.access === "write" &&
             (assignment.access !== "write" ||
               (source.scope.permissions.pull_requests === "write" &&
@@ -230,14 +255,8 @@ export async function replaceApprovals(
         const remaining: GitHubNamespaceAccess[] = [];
         if (sameAccount(old, installation)) {
           for (const grant of repo.namespaces) {
-            const access = installation.permissions.contents === "write" ? grant.access : "read";
-            const narrower = {
-              namespaceId: grant.namespaceId,
-              access,
-              ...(canGrant(installation, grant) &&
-                grant.apiLimits && { apiLimits: grant.apiLimits }),
-            };
-            if (canGrant(installation, narrower)) {
+            const narrower = narrowGrant(installation, grant);
+            if (narrower) {
               remaining.push(narrower);
             }
           }

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/a078fc36-c196-4fa5-898a-090572529bbd"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/4bb93cfd-237b-4a4d-ac32-8794d82d7bd8"
 ---
 
 # Agent repository credential flow
@@ -178,21 +178,21 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
-reuses a ready GitHub App Source only for an exact repository set; issuance drops
-unreachable permissions. `admitOpenShellRepositoryCredentials` adds PR creation for every process for
-[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. On a live GitHub App account with OCC
-TokenService, a reviewed Agent with Write on every repository on the token
-can also create issues if the App permits Issues write. OpenShell and Box
-admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
-all issue fields, including parent links. Verify uncertain writes before retrying.
-Eligible OpenShell and Box revisions can [read private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
-on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
-OCC freezes Source and rules. Worker and Proxy
-enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
-and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
-(`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
-resumes after detachment (independent per-peer refresh is tracked as a follow-up).
+reuses a ready GitHub App Source for the exact repository set and drops
+unreachable permissions. If the Agent reads every Source repository,
+`admitOpenShellRepositoryCredentials` lets any process [open PRs on eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation).
+
+OpenShell and Box support [private reads](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests).
+With a live App and OCC TokenService, issue creation requires App Issues write
+and reviewed Write across the token. Box needs the GitHub API endpoint.
+GitHub handles parent links. Verify uncertain writes before retrying.
+OpenShell narrows [job logs](../reference/repository-credentials/access-levels.md#reading-one-actions-job-log)
+to one repository and numeric job IDs. Storage receives no GitHub credential.
+
+Worker and Proxy enforce the frozen Source and rules. On downgrade or Client
+switch, renewal checks recipients (`resolveGitHubAdmittedRepository`), pauses
+(`git-source.delivery-recipient-warning`) and queues missing `withdrawFinite` work.
+It resumes after detachment. Independent peer refresh remains planned.
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -395,6 +395,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 01:36: Trace the single-repository Actions job log read. (authoring-run/4bb93cfd-237b-4a4d-ac32-8794d82d7bd8 - da40f288c6632bee9c055d116d4203fd7a643f07)
 
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)

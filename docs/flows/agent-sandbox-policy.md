@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-03"
-last_updated_session: "authoring-run/90ae7158-257c-416f-9617-c3d64a444480"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/3aae1f6b-39d4-4512-b58d-3f5b243a7699"
 ---
 
 # Agent sandbox policy flow
@@ -48,8 +48,8 @@ Other admission checks apply.
 
 ### 1. Admit and persist desired additions
 
-Policy commands output JSON (default) or YAML. Unsupported formats fail before requests.
-Update reads a JSON file (`internal/occcli/agent_policy.go:agentPolicyCommand`).
+`internal/occcli/agent_policy.go:agentPolicyCommand` reads JSON updates. It validates
+the output format before requests (default JSON or YAML).
 
 `SetupDiscovery.discoverConfigurations` lists selected Driver contributions.
 Installation `administer` permits [startup inspection](driver-plugin-loading.md#4-load-current-policy-and-hand-off-lifecycle-ownership).
@@ -75,19 +75,21 @@ with nonempty additions and allows authorized callers to clear additions. It
 also refuses live application to that revision. Unreadable scoped revisions
 report `protectedExecution: null`.
 
-Deployment admits saved additions against the Installation ceiling and the
-Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
-general network grants that overlap an admitted Repository credential route.
-
+Deployment checks saved additions against the Installation ceiling and Sandbox
+policy. Native Git rejects overlaps with credential routes.
 `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate repository network policy before Source enrollment. OCC derives
-Repository grants from Agent selections, the registry, the repository ceiling,
-and verified Source identities. `admitCredentialPolicy` saves public requests
-separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
-retains this public rule during Git Source withdrawal.
-[Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+separate repository policy before Source enrollment. Agent selections, registry,
+ceiling and verified Source identities determine grants.
+
+`admitCredentialPolicy` saves these OpenShell requests without injection.
+
+- [Public metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+  survives Git withdrawal. If the ceiling permits `/usr/bin/curl` on
+  `api.github.com:443`, `stagedCredentialPolicies` permits
+  `GET /repos/{owner}/{repository}` per grant.
+- [Signed downloads](../reference/repository-credentials/access-levels.md#signed-actions-downloads)
+  follow job access. `openShellRepositoryDeploymentPolicy` groups saved hosts
+  under one GET rule. Repository withdrawal and Stop remove it.
 
 `apps/controller/src/http/sandbox-policy.ts` audits the approved additions
 and version in the save transaction. The only facet is `networking`.
@@ -262,6 +264,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-06 01:34: Trace signed Actions downloads through repository withdrawal. (authoring-run/3aae1f6b-39d4-4512-b58d-3f5b243a7699 - da40f288c6632bee9c055d116d4203fd7a643f07)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

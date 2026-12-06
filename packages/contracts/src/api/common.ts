@@ -728,8 +728,11 @@ export const RepositoryNetworkGrantSchema = Type.Object(
 
 export const GitHubNumericId = Type.String({ pattern: "^[1-9][0-9]{0,15}$" });
 export const GitHubApiLimits = Type.Object(
-  { pull_requests: Type.Literal("write") },
-  { additionalProperties: false },
+  {
+    pull_requests: Type.Optional(Type.Literal("write")),
+    actions: Type.Optional(Type.Literal("read")),
+  },
+  { additionalProperties: false, minProperties: 1 },
 );
 export const RepositoryReview = Type.String({
   pattern: "^[a-f0-9]{64}$",
@@ -771,7 +774,7 @@ export const RepositoryAccessSchema = Type.Object(
   {
     additionalProperties: false,
     description:
-      "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+      "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
   },
 );
 

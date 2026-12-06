@@ -15,7 +15,9 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    suspended account is unavailable. Cancel and repeat. Approve only `acme`.
 2. Register the Client for Engineering. Open `acme/site`. Check that only
    Engineering appears. Select **Write** to see the pull request option, then
-   choose **Read** and save. Leave `acme/payroll` unassigned.
+   choose **Read**. Check that job logs start off. Enable them, save, and reopen
+   the repository. Clear job logs and confirm that Read remains. Leave
+   `acme/payroll` unassigned.
 3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
    Client. Keep Engineering at **Read**. Check the explanations for read-only
    `handbook` and blocked `payroll`. Use **All installations → Review installations**
@@ -29,7 +31,8 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    **Register a configured GitHub App with OpenShell** also limits GitHub Clients
    to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
 5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
-   **Website** label and Read-only selection. Remove and reselect the repository.
+   **Website** label and Read-only selection. Check the single-repository
+   condition for Actions logs. Remove and reselect the repository.
    Check that the selected path remains `acme/site`. Add `acme/docs` and choose
    **Read/write Git** for both. Check the warning about different pull request
    permissions. Choose **Read-only Git** for both and check that the warning clears.

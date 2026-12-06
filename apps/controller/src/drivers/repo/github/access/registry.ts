@@ -582,6 +582,31 @@ function canonicalRepositorySlug(repository: string) {
   return normalized;
 }
 
+/** Generic upper bound. The OpenShell Proxy narrows this to one decimal job segment and /logs. */
+export function githubJobLogRequest(repositoryId: string) {
+  return {
+    binary: "/**",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: {
+      type: "http",
+      method: "GET",
+      path: `/repositories/${numericId(repositoryId)}/actions/jobs/**`,
+    },
+  } satisfies DeploymentRequestMatch;
+}
+
+export function isGitHubJobLogRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http" &&
+    /^\/repositories\/([1-9][0-9]*)\/actions\/jobs\/\*\*$/u.exec(request.requestPolicy.path);
+  return (
+    !!match &&
+    parseGitHubNumericId(match[1]!) !== undefined &&
+    isDeepStrictEqual(request, githubJobLogRequest(match[1]!))
+  );
+}
+
 /** Read private issues and pull requests by verified slug, plus numeric-ID pagination links. */
 export function githubRepositoryReadRequests(
   kind: "repos" | "repositories",
@@ -1189,12 +1214,18 @@ export function resolveGitHubRepositorySourceScope(
   const { repositories, permissions, createIssues } = repositoryCredentialScope(registry, selected);
   return {
     repositories,
-    permissions: narrowGitHubRepositorySourcePermissions(
-      selected,
-      permissions,
-      deployment && createIssues,
-      deployment && registry.repositoryReads === true,
-    ),
+    permissions: canonicalPermissions({
+      ...narrowGitHubRepositorySourcePermissions(
+        selected,
+        permissions,
+        deployment && createIssues,
+        deployment && registry.repositoryReads === true,
+      ),
+      ...(deployment &&
+        registry.live &&
+        repositories.length === 1 &&
+        permissions.actions === "read" && { actions: "read" }),
+    }),
   };
 }
 
@@ -1202,17 +1233,25 @@ function repositoryCredentialScope(
   registry: GitHubRepositoryRegistry,
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
 ) {
-  let permissions = selected[0]?.policy.permissions;
+  // A job-log grant only applies to a single repository. Exclude it before
+  // comparing multi-repository maps so it cannot change existing issue or PR access.
+  const maps = selected.map(({ policy }) => {
+    const permissions = policy.permissions;
+    if (!registry.live || selected.length === 1 || !permissions?.actions) {
+      return permissions;
+    }
+    const common = { ...permissions };
+    delete common.actions;
+    return common;
+  });
+  let permissions = maps[0];
   if (!permissions) {
     throw new Error("selected-repository-permissions-differ");
   }
-  if (selected.some(({ policy }) => !isDeepStrictEqual(policy.permissions, permissions))) {
+  if (maps.some((map) => !isDeepStrictEqual(map, permissions))) {
     if (!registry.live) {
       throw new Error("selected-repository-permissions-differ");
     }
-    // An existing reader still fits when one Namespace limit changes. A live
-    // token can use only the operations common to all members. Different live
-    // maps cannot all include PR publication, which also requires Git Write.
     const write = selected.every(({ policy }) => policy.permissions?.contents === "write");
     permissions = Object.freeze({ metadata: "read", contents: write ? "write" : "read" });
   }

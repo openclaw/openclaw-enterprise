@@ -21,6 +21,8 @@ import {
 } from "./repository-requests.ts";
 import {
   githubIssueCreationRequest,
+  githubJobLogRequest,
+  isGitHubJobLogRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
   isGitHubIssueCreationRequest,
@@ -38,6 +40,12 @@ import {
   openShellAgentNetworkRules,
   openShellNetworkRouteMayOverlap,
 } from "../../sandbox/openshell/policy.ts";
+import {
+  assertNoDownloadOverlap,
+  downloadRule,
+  downloadRuleName,
+  hasSavedDownloads,
+} from "../../sandbox/openshell/repository-downloads.ts";
 import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
 import { openShellGitServiceRules } from "../../sandbox/openshell/git-network-policy.ts";
 
@@ -157,7 +165,20 @@ export function narrowOpenShellRepositoryRoutes(
       ...ids.flatMap((id) => githubRepositoryReadRequests("repositories", id)),
     );
   }
-  const api = [...publication, ...issues, ...reads];
+  const jobLogs = admitted.find(isGitHubJobLogRequest);
+  const members = revision.repositoryCredentials?.bindings;
+  if (
+    jobLogs &&
+    (!members ||
+      members.length !== 1 ||
+      grants.length !== 1 ||
+      grants[0]!.apiLimits?.default === "none" ||
+      !members[0]!.grant.repositoryId ||
+      !isDeepStrictEqual(jobLogs, githubJobLogRequest(members[0]!.grant.repositoryId)))
+  ) {
+    throw new Error("The admitted repository credential policy is unsupported.");
+  }
+  const api = [...publication, ...issues, ...reads, ...(jobLogs ? [jobLogs] : [])];
   const expected = canonicalizeRepositoryRequests([...git, ...api]);
   if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
@@ -201,6 +222,17 @@ export function narrowOpenShellRepositoryRoutes(
         ),
       )
     ) {
+      if (jobLogs && expectedApi.includes(jobLogs)) {
+        // OpenShell matches bracket expressions one character at a time. Never
+        // emit the admitted subtree as a credential-bearing allow rule.
+        const prefix = route.path.slice(0, -2);
+        return {
+          ...route,
+          rules: Array.from({ length: 19 }, (_, n) => ({
+            allow: { method: "GET", path: prefix + "[1-9]" + "[0-9]".repeat(n) + "/logs" },
+          })),
+        };
+      }
       // TODO: Require HTTPS and the socket-opening executable when OpenShell supports them.
       return route;
     }
@@ -299,6 +331,10 @@ export function openShellRepositoryDeploymentPolicy(
         },
       ],
     };
+  }
+  if (hasSavedDownloads(deployment)) {
+    assertNoDownloadOverlap(networks);
+    networks[downloadRuleName] = downloadRule();
   }
   return { idle, generic, combined: { ...generic, network_policies: networks } };
 }

@@ -2058,7 +2058,11 @@ function repositories(
         } else if (access === "read") {
           snapshot.githubAssignments.set(key, {
             ...row,
-            namespaces: row.namespaces.map(({ namespaceId }) => ({ namespaceId, access: "read" })),
+            namespaces: row.namespaces.map(({ namespaceId, apiLimits }) => ({
+              namespaceId,
+              access: "read",
+              ...(apiLimits?.actions === "read" && { apiLimits: { actions: "read" as const } }),
+            })),
           });
         }
       }
@@ -2085,7 +2089,7 @@ function repositories(
             !snapshot.namespaces.has(n.namespaceId) ||
             (client.namespaceId && n.namespaceId !== client.namespaceId) ||
             (n.access === "write" && limit === "read") ||
-            (n.apiLimits && n.access !== "write"),
+            (n.apiLimits?.pull_requests && n.access !== "write"),
         )
       ) {
         throw new ResourceStateConflictError(

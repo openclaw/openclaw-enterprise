@@ -330,6 +330,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         { metadata: "read", contents: "write" },
       ],
     });
+    // Even an approved Namespace assignment and App permission cannot add
+    // the OpenShell-only job route to the Box reader or its issued token.
+    if (reader) {
+      github.installations[0]!.permissions.actions = "read";
+    }
     const apiOrigin = await listen(
       t,
       createServer(tls, async (request, response) => {
@@ -620,6 +625,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 namespaceId,
                 access: level === "read" ? "read" : "write",
                 ...(level === "publish" && { apiLimits: { pull_requests: "write" } }),
+                ...(reader && level === "read" && { apiLimits: { actions: "read" } }),
               },
             ],
           },

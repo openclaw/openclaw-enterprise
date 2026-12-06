@@ -101,9 +101,14 @@ function repositoryDescription(value: string | undefined) {
 }
 
 function optionDescription(entry: RepositoryOption) {
-  return entry.githubSelection?.apiLimits?.pull_requests === "write"
-    ? "Write also permits opening pull requests."
-    : entry.description;
+  const limits = entry.githubSelection?.apiLimits;
+  const operations = [
+    limits?.pull_requests === "write" ? "Write also permits opening pull requests." : "",
+    limits?.actions === "read"
+      ? "With OCC TokenService on OpenShell, deploying only this repository allows Actions job logs and GET requests to any path on the approved storage hosts."
+      : "",
+  ].filter(Boolean);
+  return operations.length ? operations.join(" ") : entry.description;
 }
 
 function grantIdentity(name: string, description?: string) {
@@ -834,7 +839,7 @@ export function createRepositoryFields(
           !state.options.some(githubLimit)));
     mode.disabled = state.disabled;
     scopeHint.textContent = scoped()
-      ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Repository policy can allow public metadata reads for selected repositories without credentials. Pull request creation is the only authenticated GitHub REST operation this policy can grant."
+      ? "Read-only Git allows cloning and fetching. Read/write Git also allows pushing. Opening pull requests requires Read/write Git, pull request write permission from the GitHub App and Credential Source, and repository policy approval. The Agent must be able to read every repository in the Source. Repository policy can allow public metadata reads for selected repositories without credentials. Review the selected repositories for additional GitHub permissions."
       : "After deploying with access profiles, you need a new Agent to switch to Per-repository access.";
     const help = section.querySelector<HTMLElement>(".repository-access-details");
     if (help) {
@@ -1247,6 +1252,13 @@ export function createRepositoryFields(
             "div",
             { className: "repository-grant" },
             grantIdentity(label, available && entry ? optionDescription(entry) : undefined),
+            savedAssignment && state.selected.size === 1 && !available
+              ? element(
+                  "p",
+                  { className: "hint" },
+                  "Deploying one repository may add access to Actions job logs. Every process in the Agent could then GET any path on the approved storage hosts. Review the current grant before deploying.",
+                )
+              : null,
             !available
               ? element(
                   "p",
@@ -1715,7 +1727,8 @@ export function createRepositoryFields(
       setStatusTone(status, "danger");
       let next = `Retry repository choices before ${initial.agentId ? "saving repository access" : "creating an Agent"}.`;
       if (savedAssignment) {
-        next = "Remove saved selections to reduce access, or retry before granting access.";
+        next =
+          "You can remove saved repositories offline. If one remains, refresh and review it before deploying.";
       } else if (selectedInstallationId) {
         next = "Retry, or select No GitHub account to clear this draft’s repository choices.";
       }

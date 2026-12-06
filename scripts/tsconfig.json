@@ -13,6 +13,9 @@
     "erasableSyntaxOnly": true,
     "tsBuildInfoFile": "../.build/scripts/tsconfig.tsbuildinfo",
     "paths": {
+      "/usr/local/lib/oce/skills/github-repository-rest/actions-storage.ts": [
+        "../apps/controller/src/drivers/repo/github/actions-storage.ts"
+      ],
       "@kubernetes/client-node": [
         "../apps/controller/node_modules/@kubernetes/client-node/dist/index.d.ts"
       ],
@@ -56,6 +59,7 @@
     "lib/**/*.ts",
     "../deploy/helm/src/*.ts",
     "../deploy/runtime/native-tools/fetch.ts",
+    "../deploy/runtime/repository-credentials/github-repository-rest/read-job-log.ts",
     "../deploy/runtime/with-pinned-matrix-sdk-crypto.mts",
     "../deploy/runtime/workspace-gateway.mts",
     "../docs/snippets/openshell-quickstart/**/*.mts",

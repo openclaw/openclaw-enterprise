@@ -30,6 +30,10 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
+import {
+  hasSavedDownloads,
+  removeDownloads,
+} from "../../sandbox/openshell/repository-downloads.ts";
 import { reduceStagedCredentialPolicy } from "../../sandbox/openshell/staged-credential-policy.ts";
 import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
@@ -1078,6 +1082,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               expected,
               { ...scope, sandbox },
               new Set(bindings.map((binding) => this.providerName(binding))),
+              bindings.some((binding) => binding.consumer.kind === "repository"),
             ),
           );
         }
@@ -1302,6 +1307,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     expected: CredentialDeploymentConfiguration,
     target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
     providers: ReadonlySet<string>,
+    removingRepository: boolean,
   ): Promise<void> {
     const { client, workspace, name, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
@@ -1313,7 +1319,11 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
-    for (const [name, value] of Object.entries(networks)) {
+    const deployment = context.revision.credentialDeployment;
+    if (removingRepository && deployment && hasSavedDownloads(deployment)) {
+      removeDownloads(remaining);
+    }
+    for (const [name, value] of Object.entries(remaining)) {
       const rule = asRecord(value);
       if (!rule || !Array.isArray(rule.endpoints)) {
         continue;

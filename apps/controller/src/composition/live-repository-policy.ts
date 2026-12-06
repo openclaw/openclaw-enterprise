@@ -30,6 +30,7 @@ import {
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
   supportsGitHubApi: boolean,
+  supportsJobLogs: boolean,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -77,20 +78,20 @@ export function composeLiveRepositoryPolicy(
     const options = new Map<string, LiveRepositorySelection>();
     const approved: GitHubRepositoryRegistration[] = [];
     for (const limit of repositories) {
-      const grant = effectiveGitHubGrant(limit, namespaceId);
+      const grant = effectiveGitHubGrant(limit, namespaceId, installation);
       if (!grant) {
         continue;
       }
       const repository = limit.repository.toLowerCase();
       const repositoryId = limit.repositoryId;
-      const access = contents === "write" ? grant.access : "read";
+      const access = grant.access;
       const apiLimits =
-        access === "write" &&
-        grant.apiLimits?.pull_requests === "write" &&
-        installation.permissions.pull_requests === "write"
+        grant.apiLimits?.pull_requests === "write"
           ? { pull_requests: "write" as const }
           : undefined;
+      const jobLogs = supportsJobLogs && grant.apiLimits?.actions === "read";
       const permissions = {
+        ...(jobLogs && { actions: "read" }),
         metadata: "read",
         contents: access,
         ...(repositoryReads && { issues: "read", pull_requests: "read" }),
@@ -116,7 +117,14 @@ export function composeLiveRepositoryPolicy(
           ]),
         )
         .digest("hex");
-      options.set(repositoryId, { repository, access, review, ...(apiLimits && { apiLimits }) });
+      options.set(repositoryId, {
+        repository,
+        access,
+        review,
+        ...((apiLimits || jobLogs) && {
+          apiLimits: { ...apiLimits, ...(jobLogs && { actions: "read" as const }) },
+        }),
+      });
       // Even without an Installation cap the network ceiling lists only
       // repositories this Namespace was granted through the approved account.
       limits.push({ repository, access } as const);

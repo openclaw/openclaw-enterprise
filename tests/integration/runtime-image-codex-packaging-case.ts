@@ -25,32 +25,34 @@ async function verifyRuntimeDownloadClients(image: string) {
           "utf8",
         ),
       );
-  const probe = await readFile(
-    new URL("../helpers/runtime-image-native-download-clients.ts", import.meta.url),
-    "utf8",
-  );
-  await runDocker(
-    [
-      "run",
-      "--rm",
-      "-i",
-      "--pull=never",
-      "--network",
-      "none",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--entrypoint",
-      "node",
-      image,
-      "--input-type=module-typescript",
-      "-",
-      JSON.stringify([...selection]),
-    ],
-    { timeout: cpuScaledImageTimeoutMs(60_000) },
-    probe,
-  );
+  for (const file of [
+    "runtime-image-native-download-clients.ts",
+    "runtime-image-actions-logs.ts",
+  ]) {
+    const probe = await readFile(new URL("../helpers/" + file, import.meta.url), "utf8");
+    await runDocker(
+      [
+        "run",
+        "--rm",
+        "-i",
+        "--pull=never",
+        "--network",
+        "none",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--entrypoint",
+        "node",
+        image,
+        "--input-type=module-typescript",
+        "-",
+        JSON.stringify([...selection]),
+      ],
+      { timeout: cpuScaledImageTimeoutMs(60_000) },
+      probe,
+    );
+  }
 }
 
 export async function verifyCodexPackaging(

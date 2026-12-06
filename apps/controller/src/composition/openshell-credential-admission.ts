@@ -30,6 +30,7 @@ import {
 } from "../drivers/repo/access/delivery.ts";
 import {
   githubCredentialRule,
+  githubJobLogRequest,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
   githubRepositoryReadRequests,
@@ -38,6 +39,7 @@ import {
   resolveSelectedRepositoryScope,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
+import { githubActionsDownloadRequests } from "../drivers/sandbox/openshell/repository-downloads.ts";
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
@@ -213,6 +215,9 @@ export function prepareOpenShellRepositorySource(
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
     const permissions = {
+      ...(registry.live &&
+        requested.length === 1 &&
+        selected.permissions.actions === "read" && { actions: "read" }),
       ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
@@ -282,6 +287,7 @@ export function resolveStagedRepositoryEligibility(
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
       readonly reads: readonly DeploymentRequestMatch[];
+      readonly actionsRepositoryId?: string;
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -350,8 +356,20 @@ export function resolveStagedRepositoryEligibility(
             .flatMap((repositoryId) => githubRepositoryReadRequests("repositories", repositoryId)),
         ]
       : [];
+  const actionsRepositoryId =
+    registry.live &&
+    source.scope.permissions.actions === "read" &&
+    scope.permissions.actions === "read" &&
+    members.length === 1 &&
+    grants.length === 1 &&
+    grants[0]!.apiLimits?.default !== "none" &&
+    bindings.length === 1 &&
+    members[0]!.repositoryId === bindings[0]!.grant.repositoryId
+      ? members[0]!.repositoryId
+      : undefined;
   return {
     reads,
+    ...(actionsRepositoryId && { actionsRepositoryId }),
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
@@ -385,8 +403,14 @@ export function admitOpenShellRepositoryCredentials(
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         ),
         ...eligibility.reads,
+        ...(eligibility.actionsRepositoryId
+          ? [githubJobLogRequest(eligibility.actionsRepositoryId)]
+          : []),
       ].map(githubCredentialRule),
       publicNetworkRequests,
+      ...(eligibility.actionsRepositoryId && {
+        requiredNetworkRequests: githubActionsDownloadRequests(),
+      }),
     };
   } catch {
     return undefined;

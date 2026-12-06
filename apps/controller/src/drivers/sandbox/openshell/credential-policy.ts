@@ -13,6 +13,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, numericLastLabel, sha256Hex } from "@openclaw-enterprise/utils";
 
+import { hasSavedDownloads } from "./repository-downloads.ts";
 import { openShellProviderName } from "../../../backends/openshell/backend.ts";
 import { CODEX_HOSTED_PLUGIN_API } from "../../plugin/hosted-catalog.ts";
 import { importedMcpInstall, managedMcpInstalls } from "../../plugin/managed-catalog.ts";
@@ -298,6 +299,7 @@ export function compileOpenShellCredentialPolicy(
 ): {
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
+  readonly downloads: boolean;
 } {
   const injections = new Map(
     policy.injectionPolicies.map(({ bindingRef, allowedRequests }) => [
@@ -578,6 +580,7 @@ export function compileOpenShellCredentialPolicy(
       singleModel ? route : { ...route, endpointPath: route.path },
     ),
     publicRoutes,
+    downloads: hasSavedDownloads(policy),
   };
 }
 

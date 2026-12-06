@@ -217,10 +217,10 @@ repository ID if the saved name changes. Clearing a denial restores no grants.
 
 ### `github_repository_assignments`
 
-Records the repository path and access approved for a Namespace through one
-Client and GitHub installation.
+Stores each Namespace’s repository grant per Client and GitHub installation.
+`read_actions` records [job log approval](../repository-credentials/access-levels.md#reading-one-actions-job-log) and defaults to false.
 
-- `client_id`, `installation_id`, `repository_id`, `repository`, `namespace_id`, `access`, `publish_pull_request`
+- `client_id`, `installation_id`, `repository_id`, `repository`, `namespace_id`, `access`, `publish_pull_request`, `read_actions`
 
 ### `connection_token_custody`
 
