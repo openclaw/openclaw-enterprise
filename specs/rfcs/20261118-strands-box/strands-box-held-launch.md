@@ -87,13 +87,21 @@ flowchart TB
    `{ versions, challenge, configHash, policyHash, released: false }` over the pinned listener.
    CredentialProxy (`getDeploymentStatus`) checks `-material` and every copy against TokenService
    for every staged Source. Version drift returns `CREDENTIAL_SOURCE_VERSION_CHANGED`, even if
-   all copies agree on the old version. Sandbox verifies the certificate and binding
+   all copies agree on the old version, except a GitHub App or OAuth renewal while the staged
+   token is unexpired (step 3). Sandbox verifies the certificate and binding
    (`Pod UID + sandboxId/revisionId + configurationId + all Source IDs/versions + policyHash + configHash + fresh challenge`).
    Missing, forged, stale, foreign, or unauthenticated status holds startup.
 3. **Release (`activateStagedHarness`).** Worker reauthorizes principals, `agentGrants`, and
    repository grants for all staged Sources. Compute requires Sandbox and CredentialProxy
    `ready` on the same `configurationId`. Sandbox rechecks peer, binding, and every Source
-   version before writing the immutable Pod-owned `-release` ConfigMap. The transport bearer
+   version before writing the immutable Pod-owned `-release` ConfigMap. If TokenService renewed a
+   GitHub App or OAuth Source after staging, release still proceeds on the token in `-material`
+   while it is unexpired: it was current when CredentialProxy wrote it. Its expiry becomes the
+   release deadline. After release, CredentialProxy delivers the renewed token through the
+   `credsd://` copy (`-refresh`), and `credsd://` refuses the staged token once it expires. An
+   expired staged token, version drift on a static Source, and a withdrawn Source still block
+   release. If the renewal revoked the previous token, Box starts on a revoked token: its requests
+   fail until `-refresh` arrives, and it gains no access. The transport bearer
    cannot release. The launcher verifies `-release`, consumes the challenge once, and starts Box.
    Compute publishes chat after authenticated Harness serving status, readiness, transport,
    and workspace-node enrollment all pass.
@@ -180,14 +188,14 @@ require separate authorization.
 
 Extend maintained integration coverage through the real Agent.
 
-| Criterion             | Required evidence                                                                                                                                                                                                                                                     |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AC-0 — Selection (P0) | Exercise OCC Installation, package loader, and Worker/Compute. Verify legacy and v8 `standalone` selections, one typed owner, all [selection checks](#credentialproxy-contract-selection), counts, and cleanup.                                                       |
-| AC-1 — Observation    | Read pending and validated terminal status while unready with zero activation. Reject forged, cross-revision, stale, and replacement reports.                                                                                                                         |
-| AC-2 — Release        | Prove [staged release through activation](#ownership-and-release) across all staged Sources (model, Git, approved APIs). Commit a new version between observation and release. Hold on unseen commits or stale copies. Reject stale releases. Reconcile lost replies. |
-| AC-3 — Authority      | Verify caller/child provenance, binding, file identity, read-only CA, `CREDSD_SOCKET` namespace isolation, and cleanup. Reject substitution, replacement, stale release, extra descriptors, and writable aliases.                                                     |
-| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit/deny/absence independently of OCE and exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria). Preserve OpenShell.                                                        |
-| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [ordered checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with independent provider readback.                                                    |
+| Criterion             | Required evidence                                                                                                                                                                                                                                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AC-0 — Selection (P0) | Exercise OCC Installation, package loader, and Worker/Compute. Verify legacy and v8 `standalone` selections, one typed owner, all [selection checks](#credentialproxy-contract-selection), counts, and cleanup.                                                                                                                                   |
+| AC-1 — Observation    | Read pending and validated terminal status while unready with zero activation. Reject forged, cross-revision, stale, and replacement reports.                                                                                                                                                                                                     |
+| AC-2 — Release        | Prove [staged release through activation](#ownership-and-release) across all staged Sources (model, Git, approved APIs). Commit a new version between observation and release. Hold on unseen static commits or stale copies; release a GitHub App or OAuth renewal on its unexpired staged token. Reject stale releases. Reconcile lost replies. |
+| AC-3 — Authority      | Verify caller/child provenance, binding, file identity, read-only CA, `CREDSD_SOCKET` namespace isolation, and cleanup. Reject substitution, replacement, stale release, extra descriptors, and writable aliases.                                                                                                                                 |
+| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit/deny/absence independently of OCE and exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria). Preserve OpenShell.                                                                                                                                    |
+| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [ordered checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with independent provider readback.                                                                                                                                |
 
 ## Delivery, alternatives, and open decisions
 

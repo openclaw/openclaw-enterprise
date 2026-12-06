@@ -10,7 +10,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261118-strands-box
 - **Created:** 2026-11-18
-- **Last updated:** 2026-11-30
+- **Last updated:** 2026-12-06
 - **RFC PR:** [#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
 - **Implementation plan:** [Implementation plan](../../plans/20261118-strands-box.md)
 - **Related:** [RFC-0023: Credential Proxy and credential lifecycle](../0023-egress-proxy-credential-lifecycle/index.md) · [Credential Design 1.0](../20261124-credential-design-1-0/index.md) · [Native GitHub PR publication](../20261126-native-github-pr-publication.md)
@@ -171,7 +171,9 @@ credentials.
 
 - **AC-2** ([Startup](#goal-startup)). Verify all staged Source versions (model, Git, and any
   approved API Sources) against TokenService for one execution and recipient. Hold startup after an
-  unseen commit even if all copies agree. Reject stale releases at use. Test one stale copy and a
+  unseen commit even if all copies agree, except a GitHub App or OAuth renewal, which
+  [releases](strands-box-held-launch.md#ownership-and-release) on the unexpired staged token.
+  Reject stale releases at use. Test one stale copy and a
   lost reply.
 
 <a id="ac-3"></a>
