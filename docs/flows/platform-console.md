@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-30
-last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
+updated: 2026-12-06
+last_updated_session: authoring-run/cbba350e-d8b4-43de-81cb-f1232389492e
 ---
 
 # Platform console request flow
@@ -257,38 +257,44 @@ See [Agent setup and provisioning](platform-console/agent-creation.md).
 
 ### 4–6. Edit the Agent and access runtime files
 
-[Agent editing](platform-console/agent-editing.md) traces version rendering,
-channels and credentials; [workspace files](platform-console/agent-workspace-files.md) and
-[stop and deletion](platform-console/agent-stop-and-deletion.md) trace those operations;
-[Agent sharing](platform-console/agent-sharing.md) traces policy writes.
+[Agent editing](platform-console/agent-editing.md) covers versions, channels
+and credentials. `supportSlack` rejects settings the editor cannot preserve.
+Admission saves native values. Kubernetes `prepareRevision` writes them to
+`openclaw.json`.
 
-The [editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-covers Slack settings. `supportSlack` rejects shapes the editor cannot preserve.
-Admission saves native values, and Kubernetes `prepareRevision` carries them
-into `openclaw.json`.
+`agents/detail.mts:renderAgentDetail` keeps shell and version controls mounted
+across tabs. Tabs share Configuration and revision reads. Workspace URLs skip
+both. `updateDetailAccess` uses confirmed Agent permissions and readable
+revision data to hide inaccessible tabs and discard their panels. If the
+selected tab disappears, the first available tab opens. Callers who cannot
+edit or deploy the draft see an access badge. Chat requires separate native access.
 
-`agents/detail.mts:renderAgentDetail` keeps the shell and version controls
-mounted between tab visits. Tabs share Configuration and revision reads.
-Workspace URLs skip those reads. `updateDetailAccess` uses confirmed Agent permissions
-and readable revision data to hide tabs and discard a panel that loses access.
-The first available tab takes its place. Callers who cannot edit or deploy the
-draft see an access badge. The native access check separately controls chat.
+On **Refresh**, `console.mts:loadPage` holds the readable page’s height until
+the tab and version render or navigation changes. For the same session,
+Namespace, Agent, version and tab, the Console keeps the latest scroll
+position and focus on surviving header controls. If the API refuses the version
+read before or after the page appears, the control keeps focus. On refusal,
+the page returns to the top unless the reader scrolled during Refresh.
+Logs and linked actions scroll independently.
 
-`console.mjs:deniedReadsFor` stores audited Configuration and revision denials in
-account-scoped tab storage. **Retry** clears the denial and repeats the read.
-Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears all denials.
+`console.mts:deniedReadsFor` remembers audited denials per session in tab
+storage. **Retry** clears the Configuration denial and repeats the read.
+**Refresh** clears this Agent's draft Configuration and revision denials.
+Logout clears all denials.
 
-`agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
-place. Tabs retain drafts across visits except during pending or failed reads,
-password entry, or mutations. The Console ignores responses for unmounted tabs.
+`agents/detail.mts:renderTab` reveals clipped tabs without moving focus.
+Pending or failed reads, passwords and mutations prevent draft reuse.
+The Console ignores responses for unmounted tabs.
 [Draft captures](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
 exclude passwords. Secret saves update the shared snapshot. `boundSecretsDenied`
-reuses Deploy's authorized names. Configuration excludes Harness-only Secrets.
-Plugins and Credentials include them. Rechecks clear stale names. Deploy keeps
-its last Secret operate answer until it receives a fresh one.
+reuses Deploy's authorized names. Plugins and Credentials include Harness-only
+Secrets. Configuration excludes them. Rechecks clear stale names. Deploy retains
+the previous Secret `operate` result until a fresh answer arrives.
 
-[Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
-owns receipts and draft retirement.
+See [receipts and draft retirement](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version),
+[workspace files](platform-console/agent-workspace-files.md),
+[stop and deletion](platform-console/agent-stop-and-deletion.md) and
+[sharing policies](platform-console/agent-sharing.md).
 
 Recovery normally offers **Open vN Logs** for the failed version. If the
 Console skips log text, operators see **View vN runtime status in Logs**
@@ -390,14 +396,8 @@ gateway startup and file availability.
 
 ## Changelog
 
-- 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
+- 2026-12-06 00:59: Trace refused refreshes. (authoring-run/cbba350e-d8b4-43de-81cb-f1232389492e - 992c8769ca326b3437bf42b0cbab30799a7dcece)
 
-- 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)
-- 2026-11-25 21:19: Blocked repository navigation. (authoring-run/dadb5e9f-d65b-4fae-8fe3-20232e7d6f5c - 2fece6e5c56d39aa228648a166e4d4e6cbc664e9)
-- 2026-11-25 11:30: Trace Namespace Source discovery and write-only registration in Console. (authoring-run/b55a110d-b732-438a-9cbf-aa5480016db9 - 105ffee9962176cf42fc7cfe013b8b94831435db)
+- 2026-12-03 21:13: Trace same-version Agent Refresh. (authoring-run/d8080257-15e6-4476-b356-e6acd84b881e - 270427ba49455404598a79eadada28e0895e0c67)
 
-- 2026-11-25 08:48: Trace runtime status on return to Logs. (authoring-run/dfe9b6d4-0759-4dc0-8ad6-0df4fe70c747 - 1238aef6d77aa4544bfabfd80215ef1ea7414f2d)
-
-- 2026-11-25 02:20: Trace failed replacement refresh. (authoring-run/edcfef1d-bfa1-402e-bb5b-bf1e12d2fe12 - cdd3ab41242cce4734163c6edc4abe115fd90f83)
-
-[Platform console request documentation history](platform-console/history.md) preserves the older dated entries.
+[Earlier entries](platform-console/history.md)

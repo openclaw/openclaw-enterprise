@@ -27,11 +27,15 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
    Refresh only. Select **Edit Configuration**, change a value, and select
    **← Agents**. The page stays and says why.
 
-   In **Pages / Agent detail / Restore chat with page Refresh**, choose **Refresh
-   access** to hide **Open chat**. Click **Refresh** in the header. When **Open
-   chat** returns, click again without moving the pointer. The same version
-   should refresh. Select **Open draft** to open its Configuration. Check at
-   1440 and 390 px.
+   In **Pages / Agent detail / Restore chat with page Refresh**, select **Refresh**
+   in the header. **Open chat** disappears. Scroll down a little, keeping
+   **Refresh** visible. Click it again. When **Open chat** returns, click the
+   same spot. The page should refresh the same version without opening chat.
+   Check at 1440 and 390 px.
+
+   The signed-in **Header Refresh restores chat** case in
+   `tests/browser/console-agent-detail-2.test.ts` also checks keyboard focus and
+   scrolling when the version read is refused before or after the page appears.
 
 4. Open **Pages / Agent detail / First version** at desktop and phone widths. Tab to
    **Namespace**, then Tab once more. Scroll down with the mouse wheel and press

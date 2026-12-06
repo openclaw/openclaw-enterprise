@@ -4546,15 +4546,14 @@ export function createAgentDetailScenarios({
           sandboxPolicyRead: false,
           readLogs: false,
         },
-        // The operator loses access between the initial check and Refresh access, then regains it.
+        // Only the first header refresh loses chat access.
         rules: [{ suffix: "/native-admin", skip: 1, once: true, status: 403, code: "FORBIDDEN" }],
         description:
-          "The operator can still read this Namespace and Agent when chat access is temporarily revoked. The preview simulates the permission and access responses.",
+          "This operator can read the Agent even when chat access is unavailable. The preview simulates the access checks.",
         steps: [
-          "Find Open chat in the Agent header and the Agent browser access card.",
-          "Choose Refresh access in the card. The check is refused, so Open chat and the card disappear. The Agent stays open.",
-          "Access is restored. Click Refresh in the page header. Open chat and the card return without opening chat. Leave the pointer in place.",
-          "Click the same spot again. The same version should refresh. Then select Open draft to open its Configuration.",
+          "Find Open chat in the header. Choose Refresh. Open chat disappears and the Agent stays open.",
+          "Scroll down a little with Refresh still in view. Click Refresh again. Open chat returns.",
+          "Leave the pointer in place and click again. The same version should refresh without opening chat.",
         ],
       },
       agentDetailLayout: {
