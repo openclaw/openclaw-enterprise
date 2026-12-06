@@ -124,8 +124,10 @@ in other Namespaces. A remaining binding blocks removal of its Role or Group.
 Deleting a configured Group also removes its memberships.
 
 When creating a Namespace with configured policy, OCC passes `namespaceId`.
-Add that Namespace's bindings and any missing Roles and Groups. Leave existing
-Roles and Groups unchanged. Use the supplied
+The shared contract limits additions to missing bindings in that Namespace
+and the missing Roles and Groups those bindings name. Native IAM checks all
+supplied Roles and Groups, adds any missing ones and leaves existing ones
+unchanged. It reconciles bindings only in that Namespace. Use the supplied
 [`IAMPolicyRepository`](../../../packages/contracts/src/drivers/iam/index.ts).
 
 With `iam.ownerRole`, OCC supplies the binding ID, Namespace, creator and configured
