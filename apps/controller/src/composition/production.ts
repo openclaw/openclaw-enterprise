@@ -16,7 +16,10 @@ import {
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
-import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./sandbox-drivers.ts";
 import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
   createPostgresPool,
@@ -147,7 +150,11 @@ export async function composeProduction(
   });
 
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(config.drivers.credentialDeliveryRegistration, database);
+    closeResources(
+      config.drivers.credentialDeliveryRegistration,
+      config.drivers.sandboxRegistration,
+      database,
+    );
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
@@ -160,6 +167,13 @@ export async function composeProduction(
     if (persistedInstallation === undefined) {
       throw new Error("The singleton Installation must be bootstrapped before production startup.");
     }
+
+    await state.read(({ revisions }) =>
+      requireCredentialProxySelection(
+        revisions,
+        config.drivers.credentialDeliveryRegistration?.ref,
+      ),
+    );
 
     const iamState = await state.loadNativeIAMState(persistedInstallation.id);
     validatePersistedNativeIAMState(iamState);
@@ -218,10 +232,7 @@ export async function composeProduction(
       {
         oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
-        ...installationControllerOptions(
-          config.drivers.installation,
-          config.drivers.repositoryRegistry,
-        ),
+        ...installationControllerOptions(config.drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(config.drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,

@@ -421,6 +421,7 @@ export interface InstallationCapabilities {
    */
   readonly openclaw?: {
     readonly executionModes: readonly HarnessExecutionMode[];
+    readonly embeddedModelSources?: true;
     readonly settingRefusals?: { readonly dedicated?: string };
     readonly sandboxDriverUnavailable?: true;
   };
@@ -563,7 +564,6 @@ export interface SecretMetadata extends SecretIdentity {
  */
 export interface SecretConsumers {
   readonly agents: readonly string[];
-  readonly configurations: readonly string[];
   readonly credentialSources: readonly string[];
   readonly provisioningRequests: readonly string[];
   readonly unreadable: number;
@@ -575,7 +575,7 @@ export interface SecretDetail extends SecretMetadata {
 }
 
 export interface SecretBinding {
-  readonly source: SecretReference | CredentialSourceReference;
+  readonly source: CredentialSourceReference;
   readonly delivery?: { readonly type: "env" };
 }
 
@@ -1358,21 +1358,11 @@ export interface ConfigurationReference extends Scope {
   readonly namespaceId: string;
 }
 
-export type ServiceAccountCredential =
-  | {
-      readonly kind: "access_token";
-      readonly sourceId: string;
-    }
-  | {
-      readonly kind: "api_key" | "oauth_access_token";
-      readonly secretRef: { readonly name: string; readonly key: string };
-    };
-
 export interface ServiceAccount extends Scope {
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly credential?: ServiceAccountCredential;
+  readonly credentialSourceId?: string;
 }
 
 export type AgentDesiredRuntimeState = "running" | "stopped";
@@ -1513,7 +1503,6 @@ export interface AgentRevision extends Scope {
   };
   readonly sandboxDriverId?: string;
   readonly sandboxPolicy?: SandboxPolicySnapshot;
-  readonly secretDriverId?: string;
   readonly secretBindings?: SecretBindings;
   /** Private selected owner for this revision's Gateway Source bindings. */
   readonly gatewayTokenServiceInstanceId?: string;
@@ -2021,6 +2010,7 @@ export * from "./api/resources.ts";
 export * from "./api/routes.ts";
 
 export {
+  embeddedModelSourceAuth,
   normalizeHarnessAuthBinding,
   harnessAuthBindingFromSnapshot,
   isSecretHarnessAuth,

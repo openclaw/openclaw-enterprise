@@ -16400,6 +16400,11 @@
                             "openclaw": {
                               "additionalProperties": false,
                               "properties": {
+                                "embeddedModelSources": {
+                                  "const": true,
+                                  "description": "The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw.",
+                                  "type": "boolean"
+                                },
                                 "executionModes": {
                                   "description": "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
                                   "items": {
@@ -16754,6 +16759,11 @@
                             "openclaw": {
                               "additionalProperties": false,
                               "properties": {
+                                "embeddedModelSources": {
+                                  "const": true,
+                                  "description": "The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw.",
+                                  "type": "boolean"
+                                },
                                 "executionModes": {
                                   "description": "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
                                   "items": {
@@ -17357,6 +17367,10 @@
                               "configurationSchema": {
                                 "additionalProperties": {},
                                 "type": "object"
+                              },
+                              "configuredDriverId": {
+                                "description": "Installation selector ID when it differs from the ID saved in Agent revisions.",
+                                "type": "string"
                               },
                               "driverId": { "type": "string" },
                               "implementation": { "type": "string" },
@@ -18927,6 +18941,11 @@
                             "openclaw": {
                               "additionalProperties": false,
                               "properties": {
+                                "embeddedModelSources": {
+                                  "const": true,
+                                  "description": "The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw.",
+                                  "type": "boolean"
+                                },
                                 "executionModes": {
                                   "description": "The OpenClaw execution modes this Installation's Sandbox Driver and runtime let an Agent deploy. Agent save refuses Embedded with a selected Sandbox Driver, and Dedicated when the Sandbox Driver's settings refuse it (settingRefusals); it saves Dedicated without a Sandbox Driver that can provision it, which deploy refuses. Empty when no mode can deploy: a selected Sandbox Driver refuses Embedded execution, Dedicated needs one that can provision dedicated OpenClaw with settings that allow it, and a selected Sandbox Driver that is unavailable admits neither.",
                                   "items": {
@@ -19234,7 +19253,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources.",
+                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources.",
                       "items": {
                         "anyOf": [
                           {
@@ -19509,6 +19528,11 @@
                                 "required": ["defaultProfile", "repositories"],
                                 "type": "object"
                               },
+                              "repositoryAssignmentVersion": {
+                                "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                                "pattern": "^[a-f0-9]{32}$",
+                                "type": "string"
+                              },
                               "sandboxPolicyEditing": { "type": "boolean" },
                               "servicePrincipalId": {
                                 "maxLength": 200,
@@ -19653,7 +19677,7 @@
                             "type": "object"
                           }
                         ],
-                        "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources."
+                        "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources."
                       },
                       "type": "array"
                     },
@@ -19741,7 +19765,7 @@
         ]
       },
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource listed in credentialSources, named by a credential-source harnessAuth, or selected at a Plugin connection.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source listed in credentialSources or selected for Harness authentication, a Plugin connection or the network proxy. Requires operate permission on each Credential Source bound by the selected Configuration.",
         "operationId": "createAgent",
         "parameters": [
           {
@@ -20385,6 +20409,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -20553,6 +20582,12 @@
             "condition": "bound_credential_source",
             "resourceKind": "credential_source",
             "scope": "request_body"
+          },
+          {
+            "action": "operate",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
+            "scope": "requested"
           }
         ]
       }
@@ -22147,7 +22182,7 @@
     },
     "/namespaces/{namespaceId}/agents/provision": {
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each existing Secret reference supplied in provisioning inputs.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires create permission for Configuration resources in the requested Namespace. Requires administer permission on the requested Installation. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, Harness and network proxy bindings.",
         "operationId": "provisionAgent",
         "parameters": [
           {
@@ -22261,7 +22296,7 @@
                       "secretBindings": {
                         "additionalProperties": {
                           "additionalProperties": false,
-                          "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                          "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                           "properties": {
                             "delivery": {
                               "additionalProperties": false,
@@ -22271,48 +22306,27 @@
                               "type": "object"
                             },
                             "source": {
-                              "anyOf": [
-                                {
-                                  "additionalProperties": false,
-                                  "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                  "properties": {
-                                    "id": {
-                                      "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    },
-                                    "kind": { "const": "secret", "type": "string" },
-                                    "namespaceId": {
-                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": ["kind", "namespaceId", "id"],
-                                  "type": "object"
+                              "additionalProperties": false,
+                              "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                              "properties": {
+                                "id": {
+                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
                                 },
-                                {
-                                  "additionalProperties": false,
-                                  "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                  "properties": {
-                                    "id": {
-                                      "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    },
-                                    "kind": { "const": "credential_source", "type": "string" },
-                                    "namespaceId": {
-                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": ["kind", "namespaceId", "id"],
-                                  "type": "object"
+                                "kind": { "const": "credential_source", "type": "string" },
+                                "namespaceId": {
+                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
                                 }
-                              ]
+                              },
+                              "required": ["kind", "namespaceId", "id"],
+                              "type": "object"
                             }
                           },
                           "required": ["source"],
                           "type": "object"
                         },
-                        "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                        "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                         "maxProperties": 64,
                         "type": "object"
                       },
@@ -22821,13 +22835,19 @@
             "condition": "bound_secret",
             "resourceKind": "secret",
             "scope": "requested"
+          },
+          {
+            "action": "operate",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
+            "scope": "request_body"
           }
         ]
       }
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}": {
       "get": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. The caller also needs read, operate and deploy permission on the work's Agent and read and update permission on its Configuration once the work has created them, operate permission on each Secret the work binds or uses for Harness authentication, and read permission on its Harness ServiceAccount when present. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can read it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "getAgentProvisioning",
         "parameters": [
           {
@@ -23109,13 +23129,19 @@
             "condition": "bound_secret",
             "resourceKind": "secret",
             "scope": "requested"
+          },
+          {
+            "action": "operate",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
+            "scope": "requested"
           }
         ]
       }
     },
     "/namespaces/{namespaceId}/agents/provision/{workId}/retry": {
       "post": {
-        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. The caller also needs read, operate and deploy permission on the work's Agent and read and update permission on its Configuration once the work has created them, operate permission on each Secret the work binds or uses for Harness authentication, and read permission on its Harness ServiceAccount when present. OCC re-checks these grants against the initiator while the work runs.",
+        "description": "Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can retry it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.",
         "operationId": "retryAgentProvisioning",
         "parameters": [
           {
@@ -23396,6 +23422,12 @@
             "action": "operate",
             "condition": "bound_secret",
             "resourceKind": "secret",
+            "scope": "requested"
+          },
+          {
+            "action": "operate",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
             "scope": "requested"
           }
         ]
@@ -23720,7 +23752,7 @@
     },
     "/namespaces/{namespaceId}/agents/validate": {
       "post": {
-        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each CredentialSource submitted at a Plugin connection.",
+        "description": "Requires create permission for Agent resources in the requested Namespace. Requires administer permission on the Installation when gatewayManagedMode is set to false. Requires operate permission on each Credential Source submitted for a Plugin connection or network proxy.",
         "operationId": "validateAgentCreate",
         "parameters": [
           {
@@ -23817,13 +23849,13 @@
                 "properties": {
                   "configuration": {
                     "additionalProperties": false,
-                    "description": "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); the bound Secrets are not read. Without them, that check is skipped.",
+                    "description": "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); OCC does not read the bound Sources. Without them, that check is skipped.",
                     "properties": {
                       "kind": { "const": "agent", "type": "string" },
                       "secretBindings": {
                         "additionalProperties": {
                           "additionalProperties": false,
-                          "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                          "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                           "properties": {
                             "delivery": {
                               "additionalProperties": false,
@@ -23833,48 +23865,27 @@
                               "type": "object"
                             },
                             "source": {
-                              "anyOf": [
-                                {
-                                  "additionalProperties": false,
-                                  "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                  "properties": {
-                                    "id": {
-                                      "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    },
-                                    "kind": { "const": "secret", "type": "string" },
-                                    "namespaceId": {
-                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": ["kind", "namespaceId", "id"],
-                                  "type": "object"
+                              "additionalProperties": false,
+                              "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                              "properties": {
+                                "id": {
+                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
                                 },
-                                {
-                                  "additionalProperties": false,
-                                  "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                  "properties": {
-                                    "id": {
-                                      "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    },
-                                    "kind": { "const": "credential_source", "type": "string" },
-                                    "namespaceId": {
-                                      "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": ["kind", "namespaceId", "id"],
-                                  "type": "object"
+                                "kind": { "const": "credential_source", "type": "string" },
+                                "namespaceId": {
+                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                  "type": "string"
                                 }
-                              ]
+                              },
+                              "required": ["kind", "namespaceId", "id"],
+                              "type": "object"
                             }
                           },
                           "required": ["source"],
                           "type": "object"
                         },
-                        "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                        "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                         "maxProperties": 64,
                         "type": "object"
                       },
@@ -24521,6 +24532,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -24986,6 +25002,11 @@
                               "required": ["defaultProfile", "repositories"],
                               "type": "object"
                             },
+                            "repositoryAssignmentVersion": {
+                              "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                              "pattern": "^[a-f0-9]{32}$",
+                              "type": "string"
+                            },
                             "sandboxPolicyEditing": { "type": "boolean" },
                             "servicePrincipalId": {
                               "maxLength": 200,
@@ -25130,7 +25151,7 @@
                           "type": "object"
                         }
                       ],
-                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources."
+                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources."
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -25215,7 +25236,7 @@
         ]
       },
       "patch": {
-        "description": "Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists or names in harnessAuth, before and after the update. Submitting Plugin selections also checks current and submitted Plugin Sources; submitting credentialSources checks the selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.",
+        "description": "Requires update permission on the requested Agent. Requires administer permission on the Installation when the request changes the Agent's saved gatewayManagedMode setting. Requires administer permission on the Installation to assign or change the Agent's GitHub App Client. For Console-managed Git, this also applies when assigning or changing the GitHub installation on the same Client or clearing the assignment. Requires read permission on the requested Configuration. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the current and requested Harness Secrets, if any. Requires operate permission on each Credential Source in the selected Configuration. OCC also checks operate on current and requested Sources in credentialSources, Harness authentication and the network proxy. Submitting Plugin selections checks current and submitted Plugin Sources. Submitting credentialSources also checks selected Plugin Sources. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions and the Agent has repository bindings after the update.",
         "operationId": "updateAgent",
         "parameters": [
           {
@@ -25322,6 +25343,11 @@
                       { "const": "embedded", "type": "string" },
                       { "const": "dedicated", "type": "string" }
                     ]
+                  },
+                  "expectedRepositoryAssignmentVersion": {
+                    "description": "Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again.",
+                    "pattern": "^[a-f0-9]{32}$",
+                    "type": "string"
                   },
                   "gatewayManagedMode": {
                     "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
@@ -25886,6 +25912,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
@@ -30212,7 +30243,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/deploy": {
       "post": {
-        "description": "Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists, names in harnessAuth, or selects at a Plugin connection. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. Deployment also requires the owning Agent service principal to have operate permission on each bound Secret and on each CredentialSource the Agent lists or selects at a Plugin connection.",
+        "description": "Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.",
         "operationId": "deployAgent",
         "parameters": [
           {
@@ -30680,7 +30711,7 @@
                         "secretBindings": {
                           "additionalProperties": {
                             "additionalProperties": false,
-                            "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                            "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                             "properties": {
                               "delivery": {
                                 "additionalProperties": false,
@@ -30690,52 +30721,30 @@
                                 "type": "object"
                               },
                               "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   },
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "credential_source", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   }
-                                ]
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
                               }
                             },
                             "required": ["source"],
                             "type": "object"
                           },
-                          "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                          "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                           "maxProperties": 64,
                           "type": "object"
-                        },
-                        "secretDriverId": { "minLength": 1, "type": "string" }
+                        }
                       },
                       "required": [
                         "id",
@@ -30930,7 +30939,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/deploy-first": {
       "post": {
-        "description": "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on each bound Secret when Secret bindings are present or selected. Requires operate permission on each CredentialSource the Agent lists, names in harnessAuth, or selects at a Plugin connection. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. Deployment also requires the owning Agent service principal to have operate permission on each bound Secret and on each CredentialSource the Agent lists or selects at a Plugin connection.",
+        "description": "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. Requires deploy permission on the requested Agent. Requires read permission on the requested Configuration. Requires read permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires operate permission on the Agent when the selected Compute Driver must generate missing runtime credentials for its first deployment. Requires read permission on each currently associated or newly associated ServiceAccount when present. Requires operate permission on the Harness Secret, if bound. Requires operate permission on each Credential Source in the Configuration, credentialSources, Harness authentication, Plugin connections and network proxy. Requires read permission on the Agent's SandboxPolicy when it has saved network policy additions, saved GitHub App repository access, or an explicit repository network policy list, including an empty list. Requires manage_policy permission on the exact Agent when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires update permission on the exact SandboxPolicy when the Agent has saved GitHub App repository access or an explicit repository network policy list, including an empty list. Requires operate permission on the exact CredentialSource used for the Agent's saved GitHub App repository access. Requires create permission on the CredentialSource collection when deployment needs to create a GitHub App Source. The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.",
         "operationId": "deployAgentFirst",
         "parameters": [
           {
@@ -35403,7 +35412,7 @@
                           "type": "boolean"
                         },
                         "agentSourcesOperate": {
-                          "description": "Whether the selected IAM Driver allows, now, the source grants that each Agent update checks: Secret operate on every Secret that the Agent's Configuration binds and on a Secret Harness authentication source, credential source operate on every credential source the Agent lists or uses for Harness authentication, and ServiceAccount read on a ServiceAccount Harness authentication source. `true` when the Agent and its Configuration bind no source. Reported only to a caller with Agent update and Configuration read whose Agent settings are readable; otherwise `false`. Advisory only: other required permissions, lifecycle state, sources that an update adds, or a later authorization decision can still prevent the operation.",
+                          "description": "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
                           "type": "boolean"
                         },
                         "configurationRead": {
@@ -35411,11 +35420,11 @@
                           "type": "boolean"
                         },
                         "configurationSecretsOperate": {
-                          "description": "Whether the selected IAM Driver allows Secret operate now on every Secret that the Agent's Configuration binds. Each Configuration save needs it for the Secrets it binds: the Secrets in its `secretBindings`, or every bound Secret when it omits them. `true` when the Configuration binds no Secret. Reported only to a caller with Configuration read and update; otherwise `false`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+                          "description": "True when the caller can read and update the Configuration and operate every bound Credential Source. OCC checks the submitted bindings again on save.",
                           "type": "boolean"
                         },
                         "configurationSecretsOperateDeniedBindings": {
-                          "description": "The names of the Agent's Configuration Secret bindings whose bound Secret the selected IAM Driver does not allow Secret operate on now, sorted. A Configuration save that submits `secretBindings` needs Secret operate only on the Secrets it submits, so a save that binds each listed name to another Secret does not need it on the Secrets they bind now. A save that omits `secretBindings` keeps every binding. Empty when `configurationSecretsOperate` is `true`, and when it is not reported: reported only to a caller with Configuration read and update. Advisory only: other required permissions, lifecycle state, the Secrets a save binds, or a later authorization decision can still prevent the operation.",
+                          "description": "Sorted binding names whose Credential Sources the caller cannot operate. To see the names, the caller needs Configuration read and either Configuration update or Agent deploy. Editors can replace or remove a denied binding.",
                           "items": { "minLength": 1, "type": "string" },
                           "maxItems": 64,
                           "type": "array"
@@ -35604,12 +35613,12 @@
                       "additionalProperties": false,
                       "properties": {
                         "operateDenied": {
-                          "description": "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Binding a Secret to this Agent's Configuration or as its Harness authentication source needs Secret operate on it, and so does deploying a draft that binds it. Empty when it is not reported: reported only to a caller with read on the Namespace and on the Agent's Configuration, and update on the Agent or its Configuration or deploy on the Agent. A caller with deploy but neither update gets only the Secrets the draft binds: its Configuration's Secret bindings and a Secret Harness authentication source. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+                          "description": "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret.",
                           "items": { "minLength": 1, "type": "string" },
                           "type": "array"
                         },
                         "unreadableOperateDenied": {
-                          "description": "How many of the Secrets the draft binds the caller may neither read nor Secret operate now: its Configuration's Secret bindings and a Secret Harness authentication source. Deploying the draft needs Secret operate on each. A count only: the caller may not read them, so their IDs are never reported. 0 when it is not reported, under the same conditions as `operateDenied`. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+                          "description": "Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count.",
                           "minimum": 0,
                           "type": "integer"
                         }
@@ -38334,7 +38343,7 @@
                             "secretBindings": {
                               "additionalProperties": {
                                 "additionalProperties": false,
-                                "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                                "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                                 "properties": {
                                   "delivery": {
                                     "additionalProperties": false,
@@ -38344,55 +38353,30 @@
                                     "type": "object"
                                   },
                                   "source": {
-                                    "anyOf": [
-                                      {
-                                        "additionalProperties": false,
-                                        "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                        "properties": {
-                                          "id": {
-                                            "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "kind": { "const": "secret", "type": "string" },
-                                          "namespaceId": {
-                                            "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": ["kind", "namespaceId", "id"],
-                                        "type": "object"
+                                    "additionalProperties": false,
+                                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                    "properties": {
+                                      "id": {
+                                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string"
                                       },
-                                      {
-                                        "additionalProperties": false,
-                                        "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                        "properties": {
-                                          "id": {
-                                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          },
-                                          "kind": {
-                                            "const": "credential_source",
-                                            "type": "string"
-                                          },
-                                          "namespaceId": {
-                                            "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                            "type": "string"
-                                          }
-                                        },
-                                        "required": ["kind", "namespaceId", "id"],
-                                        "type": "object"
+                                      "kind": { "const": "credential_source", "type": "string" },
+                                      "namespaceId": {
+                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string"
                                       }
-                                    ]
+                                    },
+                                    "required": ["kind", "namespaceId", "id"],
+                                    "type": "object"
                                   }
                                 },
                                 "required": ["source"],
                                 "type": "object"
                               },
-                              "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                              "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                               "maxProperties": 64,
                               "type": "object"
-                            },
-                            "secretDriverId": { "minLength": 1, "type": "string" }
+                            }
                           },
                           "required": [
                             "id",
@@ -41338,6 +41322,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -42099,6 +42088,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
@@ -43137,7 +43131,7 @@
     },
     "/namespaces/{namespaceId}/configurations": {
       "post": {
-        "description": "Requires create permission for Configuration resources in the requested Namespace. Requires operate permission on each Secret supplied in request body Secret bindings.",
+        "description": "Requires create permission for Configuration resources in the requested Namespace. Requires operate permission on each Credential Source in secretBindings.",
         "operationId": "createConfiguration",
         "parameters": [
           {
@@ -43224,7 +43218,7 @@
                   "secretBindings": {
                     "additionalProperties": {
                       "additionalProperties": false,
-                      "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                      "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                       "properties": {
                         "delivery": {
                           "additionalProperties": false,
@@ -43234,48 +43228,27 @@
                           "type": "object"
                         },
                         "source": {
-                          "anyOf": [
-                            {
-                              "additionalProperties": false,
-                              "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                              "properties": {
-                                "id": {
-                                  "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "kind": { "const": "secret", "type": "string" },
-                                "namespaceId": {
-                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": ["kind", "namespaceId", "id"],
-                              "type": "object"
+                          "additionalProperties": false,
+                          "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                          "properties": {
+                            "id": {
+                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
                             },
-                            {
-                              "additionalProperties": false,
-                              "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                              "properties": {
-                                "id": {
-                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "kind": { "const": "credential_source", "type": "string" },
-                                "namespaceId": {
-                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": ["kind", "namespaceId", "id"],
-                              "type": "object"
+                            "kind": { "const": "credential_source", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
                             }
-                          ]
+                          },
+                          "required": ["kind", "namespaceId", "id"],
+                          "type": "object"
                         }
                       },
                       "required": ["source"],
                       "type": "object"
                     },
-                    "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                    "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                     "maxProperties": 64,
                     "type": "object"
                   },
@@ -43390,7 +43363,7 @@
                         "secretBindings": {
                           "additionalProperties": {
                             "additionalProperties": false,
-                            "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                            "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                             "properties": {
                               "delivery": {
                                 "additionalProperties": false,
@@ -43400,48 +43373,27 @@
                                 "type": "object"
                               },
                               "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   },
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "credential_source", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   }
-                                ]
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
                               }
                             },
                             "required": ["source"],
                             "type": "object"
                           },
-                          "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                          "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                           "maxProperties": 64,
                           "type": "object"
                         },
@@ -43573,8 +43525,8 @@
           { "action": "create", "resourceKind": "configuration", "scope": "namespace" },
           {
             "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
             "scope": "request_body"
           }
         ]
@@ -43822,7 +43774,7 @@
                         "secretBindings": {
                           "additionalProperties": {
                             "additionalProperties": false,
-                            "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                            "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                             "properties": {
                               "delivery": {
                                 "additionalProperties": false,
@@ -43832,48 +43784,27 @@
                                 "type": "object"
                               },
                               "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   },
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "credential_source", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   }
-                                ]
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
                               }
                             },
                             "required": ["source"],
                             "type": "object"
                           },
-                          "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                          "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                           "maxProperties": 64,
                           "type": "object"
                         },
@@ -43977,7 +43908,7 @@
         ]
       },
       "patch": {
-        "description": "Requires update permission on the requested Configuration. Requires operate permission on each Secret bound by the resulting Configuration.",
+        "description": "Requires update permission on the requested Configuration. Requires operate permission on each Credential Source in the resulting secretBindings, including bindings retained when the request omits this field.",
         "operationId": "updateConfiguration",
         "parameters": [
           {
@@ -44082,7 +44013,7 @@
                   "secretBindings": {
                     "additionalProperties": {
                       "additionalProperties": false,
-                      "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                      "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                       "properties": {
                         "delivery": {
                           "additionalProperties": false,
@@ -44092,48 +44023,27 @@
                           "type": "object"
                         },
                         "source": {
-                          "anyOf": [
-                            {
-                              "additionalProperties": false,
-                              "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                              "properties": {
-                                "id": {
-                                  "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "kind": { "const": "secret", "type": "string" },
-                                "namespaceId": {
-                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": ["kind", "namespaceId", "id"],
-                              "type": "object"
+                          "additionalProperties": false,
+                          "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                          "properties": {
+                            "id": {
+                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
                             },
-                            {
-                              "additionalProperties": false,
-                              "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                              "properties": {
-                                "id": {
-                                  "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                },
-                                "kind": { "const": "credential_source", "type": "string" },
-                                "namespaceId": {
-                                  "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                  "type": "string"
-                                }
-                              },
-                              "required": ["kind", "namespaceId", "id"],
-                              "type": "object"
+                            "kind": { "const": "credential_source", "type": "string" },
+                            "namespaceId": {
+                              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                              "type": "string"
                             }
-                          ]
+                          },
+                          "required": ["kind", "namespaceId", "id"],
+                          "type": "object"
                         }
                       },
                       "required": ["source"],
                       "type": "object"
                     },
-                    "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                    "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                     "maxProperties": 64,
                     "type": "object"
                   },
@@ -44248,7 +44158,7 @@
                         "secretBindings": {
                           "additionalProperties": {
                             "additionalProperties": false,
-                            "description": "Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ \"type\": \"env\" }` during admission.",
+                            "description": "Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `\"credential_source\"`. Delivery defaults to `\"env\"`.",
                             "properties": {
                               "delivery": {
                                 "additionalProperties": false,
@@ -44258,48 +44168,27 @@
                                 "type": "object"
                               },
                               "source": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC Secret reference. Shape: `{ \"kind\": \"secret\", \"namespaceId\": \"ns_...\", \"id\": \"sec_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "secret", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                "additionalProperties": false,
+                                "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
+                                "properties": {
+                                  "id": {
+                                    "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   },
-                                  {
-                                    "additionalProperties": false,
-                                    "description": "Exact OCC credential source reference. Shape: `{ \"kind\": \"credential_source\", \"namespaceId\": \"ns_...\", \"id\": \"cs_...\" }`.",
-                                    "properties": {
-                                      "id": {
-                                        "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      },
-                                      "kind": { "const": "credential_source", "type": "string" },
-                                      "namespaceId": {
-                                        "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["kind", "namespaceId", "id"],
-                                    "type": "object"
+                                  "kind": { "const": "credential_source", "type": "string" },
+                                  "namespaceId": {
+                                    "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
                                   }
-                                ]
+                                },
+                                "required": ["kind", "namespaceId", "id"],
+                                "type": "object"
                               }
                             },
                             "required": ["source"],
                             "type": "object"
                           },
-                          "description": "Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: \"env\"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.",
+                          "description": "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
                           "maxProperties": 64,
                           "type": "object"
                         },
@@ -44431,8 +44320,8 @@
           { "action": "update", "resourceKind": "configuration", "scope": "requested" },
           {
             "action": "operate",
-            "condition": "bound_secret",
-            "resourceKind": "secret",
+            "condition": "bound_credential_source",
+            "resourceKind": "credential_source",
             "scope": "requested"
           }
         ]
@@ -49049,7 +48938,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "operateDenied": {
-                          "description": "The IDs of the Namespace's Secrets that the caller may read but the selected IAM Driver does not allow Secret operate on now, sorted. Agent creation needs Secret operate on each Secret it binds or uses: its Harness authentication source, its Configuration's Secret bindings, and a directory search Secret. Empty when it is not reported: reported only to a caller who may create an Agent in this Namespace. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
+                          "description": "Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice.",
                           "items": { "minLength": 1, "type": "string" },
                           "type": "array"
                         }
@@ -49974,7 +49863,7 @@
                         "properties": {
                           "secretBindings": {
                             "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                            "description": "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                            "description": "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
                             "properties": {},
                             "type": "object"
                           },
@@ -50172,7 +50061,7 @@
                               "properties": {
                                 "secretBindings": {
                                   "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                                  "description": "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                                  "description": "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
                                   "properties": {},
                                   "type": "object"
                                 },
@@ -50623,7 +50512,7 @@
                               "properties": {
                                 "secretBindings": {
                                   "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                                  "description": "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                                  "description": "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
                                   "properties": {},
                                   "type": "object"
                                 },
@@ -50912,7 +50801,7 @@
                         "properties": {
                           "secretBindings": {
                             "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                            "description": "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                            "description": "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
                             "properties": {},
                             "type": "object"
                           },
@@ -51109,7 +50998,7 @@
                               "properties": {
                                 "secretBindings": {
                                   "additionalProperties": { "$ref": "#/components/schemas/def-0" },
-                                  "description": "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                                  "description": "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
                                   "properties": {},
                                   "type": "object"
                                 },
@@ -51780,7 +51669,6 @@
                         "callerPermissions": { "delete": true, "update": true },
                         "consumers": {
                           "agents": ["agt_123e4567-e89b-42d3-a456-426614174000"],
-                          "configurations": [],
                           "credentialSources": [],
                           "provisioningRequests": [],
                           "truncated": false,
@@ -51834,15 +51722,6 @@
                               "maxItems": 50,
                               "type": "array"
                             },
-                            "configurations": {
-                              "description": "Readable Configurations whose `secretBindings` reference the Secret.",
-                              "items": {
-                                "pattern": "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                "type": "string"
-                              },
-                              "maxItems": 50,
-                              "type": "array"
-                            },
                             "credentialSources": {
                               "description": "Readable credential sources that hold the Secret.",
                               "items": {
@@ -51876,7 +51755,6 @@
                           },
                           "required": [
                             "agents",
-                            "configurations",
                             "credentialSources",
                             "provisioningRequests",
                             "unreadable",
@@ -52244,23 +52122,9 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
-                          "credential": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "kind": {
-                                "anyOf": [
-                                  { "const": "api_key", "type": "string" },
-                                  { "const": "oauth_access_token", "type": "string" },
-                                  { "const": "access_token", "type": "string" }
-                                ]
-                              },
-                              "sourceId": {
-                                "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                                "type": "string"
-                              }
-                            },
-                            "required": ["kind"],
-                            "type": "object"
+                          "credentialSourceId": {
+                            "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                            "type": "string"
                           },
                           "id": {
                             "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -52434,23 +52298,9 @@
                     "data": {
                       "additionalProperties": false,
                       "properties": {
-                        "credential": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "kind": {
-                              "anyOf": [
-                                { "const": "api_key", "type": "string" },
-                                { "const": "oauth_access_token", "type": "string" },
-                                { "const": "access_token", "type": "string" }
-                              ]
-                            },
-                            "sourceId": {
-                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["kind"],
-                          "type": "object"
+                        "credentialSourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
                         },
                         "id": {
                           "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -52833,23 +52683,9 @@
                     "data": {
                       "additionalProperties": false,
                       "properties": {
-                        "credential": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "kind": {
-                              "anyOf": [
-                                { "const": "api_key", "type": "string" },
-                                { "const": "oauth_access_token", "type": "string" },
-                                { "const": "access_token", "type": "string" }
-                              ]
-                            },
-                            "sourceId": {
-                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["kind"],
-                          "type": "object"
+                        "credentialSourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
                         },
                         "id": {
                           "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -52952,260 +52788,6 @@
         ]
       }
     },
-    "/namespaces/{namespaceId}/service-accounts/{serviceAccountId}/credential": {
-      "patch": {
-        "description": "Requires update permission on the requested ServiceAccount.",
-        "operationId": "updateServiceAccountCredential",
-        "parameters": [
-          {
-            "examples": {
-              "example": {
-                "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
-              }
-            },
-            "in": "path",
-            "name": "namespaceId",
-            "required": true,
-            "schema": {
-              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string"
-            }
-          },
-          {
-            "examples": {
-              "example": {
-                "summary": "Example parameter; replace resource IDs with values from your Installation.",
-                "value": "sa_123e4567-e89b-42d3-a456-426614174000"
-              }
-            },
-            "in": "path",
-            "name": "serviceAccountId",
-            "required": true,
-            "schema": {
-              "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "examples": {
-                "example": {
-                  "summary": "Example request",
-                  "value": {
-                    "kind": "api_key",
-                    "secretRef": { "key": "value", "name": "model-api-key" }
-                  }
-                }
-              },
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "anyOf": [
-                      { "const": "api_key", "type": "string" },
-                      { "const": "oauth_access_token", "type": "string" }
-                    ]
-                  },
-                  "secretRef": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "key": {
-                        "maxLength": 253,
-                        "pattern": "^(?![.]{1,2}$)[-._a-zA-Z0-9]+$",
-                        "type": "string"
-                      },
-                      "name": {
-                        "maxLength": 253,
-                        "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:[.][a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-                        "type": "string"
-                      }
-                    },
-                    "required": ["name", "key"],
-                    "type": "object"
-                  }
-                },
-                "required": ["kind", "secretRef"],
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "example": {
-                    "summary": "Example response",
-                    "value": {
-                      "data": {
-                        "credential": { "kind": "api_key" },
-                        "id": "sa_123e4567-e89b-42d3-a456-426614174000",
-                        "name": "Model service account",
-                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
-                      },
-                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
-                    }
-                  }
-                },
-                "schema": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "credential": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "kind": {
-                              "anyOf": [
-                                { "const": "api_key", "type": "string" },
-                                { "const": "oauth_access_token", "type": "string" },
-                                { "const": "access_token", "type": "string" }
-                              ]
-                            },
-                            "sourceId": {
-                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["kind"],
-                          "type": "object"
-                        },
-                        "id": {
-                          "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                          "type": "string"
-                        },
-                        "name": {
-                          "maxLength": 200,
-                          "minLength": 1,
-                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
-                          "type": "string"
-                        },
-                        "namespaceId": {
-                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                          "type": "string"
-                        }
-                      },
-                      "required": ["id", "namespaceId", "name"],
-                      "type": "object"
-                    },
-                    "meta": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "requestId": {
-                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                          "type": "string"
-                        }
-                      },
-                      "required": ["requestId"],
-                      "type": "object"
-                    }
-                  },
-                  "required": ["data", "meta"],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request does not match the operation contract."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The caller did not provide valid credentials."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The caller is not allowed to perform this operation."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The requested platform resource was not found."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The requested operation conflicts with the current resource state."
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request body exceeds the permitted size."
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
-                },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The request content type is not supported."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "The platform request could not be completed."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "examples": {
-                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
-                },
-                "schema": { "$ref": "#/components/schemas/def-7" }
-              }
-            },
-            "description": "A required dependency is unavailable."
-          }
-        },
-        "summary": "Associate an exact Namespace-local credential reference with a ServiceAccount",
-        "tags": ["Service accounts"],
-        "x-openclaw-permissions": [
-          { "action": "update", "resourceKind": "service_account", "scope": "requested" }
-        ]
-      }
-    },
     "/namespaces/{namespaceId}/service-accounts/{serviceAccountId}/credentials": {
       "post": {
         "description": "Requires update permission on the requested ServiceAccount.",
@@ -53260,7 +52842,7 @@
                     "summary": "Example response",
                     "value": {
                       "data": {
-                        "credential": { "kind": "access_token" },
+                        "credentialSourceId": "cs_123e4567-e89b-42d3-a456-426614174000",
                         "id": "sa_123e4567-e89b-42d3-a456-426614174000",
                         "name": "Model service account",
                         "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
@@ -53275,23 +52857,9 @@
                     "data": {
                       "additionalProperties": false,
                       "properties": {
-                        "credential": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "kind": {
-                              "anyOf": [
-                                { "const": "api_key", "type": "string" },
-                                { "const": "oauth_access_token", "type": "string" },
-                                { "const": "access_token", "type": "string" }
-                              ]
-                            },
-                            "sourceId": {
-                              "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                              "type": "string"
-                            }
-                          },
-                          "required": ["kind"],
-                          "type": "object"
+                        "credentialSourceId": {
+                          "pattern": "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
                         },
                         "id": {
                           "pattern": "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",

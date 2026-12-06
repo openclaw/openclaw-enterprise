@@ -368,9 +368,8 @@ func TestSecretListShowsNamespaceSecrets(t *testing.T) {
 
 func TestSecretGetTableNamesConsumersAndCountsUnreadableOnes(t *testing.T) {
 	const secretID = "sec_55555555-5555-4555-8555-555555555555"
-	const configurationID = "cfg_77777777-7777-4777-8777-777777777777"
 	secret := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":["` + testAgentID + `"],"configurations":["` + configurationID + `"],` +
+		`"consumers":{"agents":["` + testAgentID + `"],` +
 		`"credentialSources":[],"provisioningRequests":[],"unreadable":2,"truncated":true}}`
 	out, _, err := runOCC(t, map[string]string{
 		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: secret,
@@ -378,13 +377,13 @@ func TestSecretGetTableNamesConsumersAndCountsUnreadableOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "agent:" + testAgentID + ", configuration:" + configurationID + ", 2 unreadable, more"
+	want := "agent:" + testAgentID + ", 2 unreadable, more"
 	if !strings.Contains(out, "CONSUMERS") || !strings.Contains(out, want) {
 		t.Fatalf("expected the consumers column %q:\n%s", want, out)
 	}
 
 	unused := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":[],"configurations":[],"credentialSources":[],"provisioningRequests":[],"unreadable":0,"truncated":false}}`
+		`"consumers":{"agents":[],"credentialSources":[],"provisioningRequests":[],"unreadable":0,"truncated":false}}`
 	out, _, err = runOCC(t, map[string]string{
 		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: unused,
 	}, "--namespace", testNamespaceID, "secret", "get", secretID)
@@ -2216,5 +2215,34 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 				t.Fatalf("operations = %v", calls)
 			}
 		})
+	}
+}
+
+func TestVersionInspectsDevelopmentBuildOffline(t *testing.T) {
+	t.Setenv("OCC_TIMEOUT_SECONDS", "invalid")
+	t.Setenv("OCC_SERVICE_KEY_FILE", filepath.Join(t.TempDir(), "missing"))
+	out, _, err := runHelp(t, "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(strings.Fields(out), " "); got != "FIELD VALUE CLI version dev Chart repository - Chart version - Controller image - Runtime image -" {
+		t.Fatalf("development build table = %q", out)
+	}
+	out, _, err = runHelp(t, "version", "-o", "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := yaml.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"version": "dev", "chartRepository": nil, "chartVersion": nil, "controllerImage": nil, "runtimeImage": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("development build metadata = %#v, want %#v", got, want)
+	}
+	for _, args := range [][]string{{"version", "-o", "xml"}, {"version", "extra"}, {"version", "--url="}} {
+		if out, _, err := runHelp(t, args...); err == nil || out != "" {
+			t.Fatalf("occ %v returned %q, %v; want an error without output", args, out, err)
+		}
 	}
 }

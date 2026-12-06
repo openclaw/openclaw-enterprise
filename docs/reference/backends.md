@@ -194,10 +194,8 @@ Its closed `configuration` accepts:
   or an `http`/`https` origin (case-insensitive scheme) without credentials,
   path, query, or fragment. HTTP uses port 80 when omitted; an explicit `:80`
   also remains 80 in the gRPC target. HTTPS retains its default 443.
-  Either form refuses an IPv6 zone ID (`[fe80::1%eth0]`). An IPv4 host must
-  be four decimal octets from 0 to 255 without leading zeros; shorthand,
-  hex, and leading zeros dial a different address and are refused. The port
-  must be 1 to 65535, and a bare value must also parse as
+  Either form refuses an IPv6 zone ID and IPv4 shorthand, hex, or leading
+  zeros. The port must be 1 to 65535, and a bare value must also parse as
   `http://<value>`, as both gateway clients read it.
 - `serviceName`, `scheme`, and `port`: used when `endpoint` is omitted. A dotted
   name is used as-is; a bare name resolves in each tenant namespace. `port`
@@ -208,13 +206,13 @@ Its closed `configuration` accepts:
 - `auth`: `{ mode: unauthenticated }`, `{ mode: bearerTokenFile, path }`,
   `{ mode: mtls, certificatePath, privateKeyPath }`, or
   `{ mode: oidcClientCredentials, ... }`. File paths must be absolute.
-  mTLS requires HTTPS and supplies the client certificate and key to gRPC only.
+  mTLS requires HTTPS and supplies the client certificate and key to gRPC only;
   Service HTTP/WebSocket requests retain their separate scoped bearer identity.
-  OIDC client-credentials takes `tokenUrl` (absolute `https`; `http` only to
-  a numeric loopback), `clientId`, `clientSecretPath` (absolute), optional
-  `tokenAuth` and `audience`/`scope`. The client exchanges credentials,
-  caches until a refresh margin, re-reads the secret on refresh, and
-  presents it as the gRPC `authorization` bearer.
+  OIDC client-credentials takes `tokenUrl` (absolute `https`; `http` only
+  to loopback), `clientId`, `clientSecretPath` (absolute), and optional
+  `tokenAuth`, `audience`, `scope`; the client exchanges credentials, caches
+  until a refresh margin, re-reads the secret, and presents it as the
+  gRPC `authorization` bearer.
 - `requestTimeoutMs`: the per-call deadline, from 1000 to 30000 ms. The bound
   limits how late a timed-out credential registration can land. Sandbox
   deletion has its own 120-second bound: OpenShell answers only after the
@@ -241,8 +239,9 @@ Its closed `configuration` accepts:
   connection, and OCC cannot verify the NetworkPolicy itself.
 
 Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
-match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
-which supplies native Credential Proxy delivery with either TokenService.
+match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md).
+The [selected OpenShell Credential Proxy](drivers/selection.md#select-a-credential-proxy)
+uses that Sandbox and its Gateway connection.
 For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 `endpoint` with authenticated management access and set the Backend's
 `drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
@@ -250,9 +249,16 @@ For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 Mount management credentials in both the API and Worker. After rotating a
 certificate, restart each process that uses it to replace cached TLS connections.
 
-The Sandbox registration provides the `credential_proxy` capability. The
-Backend configuration needs only its Sandbox member and, when selected, its
-OpenShell TokenService member.
+The Installation selects the Credential Proxy. The Backend lists its Sandbox
+member and, when selected, its OpenShell TokenService member.
+
+Keep the original Gateway and backing store for an existing Installation.
+Restarting the Gateway with its original store preserves its ownership.
+Switching to another Gateway or store is unsupported, even if it uses the same
+Backend ID or endpoint. If you already made this change, verify which retained
+Sandboxes, Providers, and profiles belong to the Installation on the original
+system and retire them manually. Revoke affected credentials at their issuer
+if you cannot confirm retirement.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,

@@ -83,6 +83,29 @@ each story at 1440 and at 390.
     and that the request log shows no validation or save. Once composition
     ends, press Enter again. The simulated draft opens with the finished name.
 
+## Focus while the default Preset loads
+
+In **Pages / Create Agent / Focus while the default Preset loads**, select
+**Start with default Preset**, then **Agent name**. Once **From Preset ·
+default-codex** appears, type `Reports` without clicking again. The name
+should read `Reports`. Repeat without moving focus while the Preset loads.
+Focus should move to the **Create Agent** heading.
+
+Reset the story and start the default Preset again. While it loads, select
+**Basics** and press **End**. When the Preset name appears, **Workspace files**
+should still be selected and its focus ring should be visible, even at 390 px.
+Press **Left** without clicking. **Repositories** should open. Press **Left**
+again and check that **Channels** shows the same Preset name.
+
+At 1440 and 390 px, reset the story and start the default Preset again.
+While it loads, select **Configuration** and press **Tab**. In the
+**Configuration JSON** editor, select the spaces before the first `"enabled"`.
+Wait without typing. This Preset leaves the text unchanged. When its name
+appears, check that the editor keeps focus and the same selection. Its
+accessible description should include the field help and the Preset name.
+Press **Enter** without clicking. A blank line should appear and `"enabled"`
+should move to the left edge. Undo the edit.
+
 ## Stored Preset refusal
 
 Open **Pages / Create Agent / Preset with a non-text primary** at 1440 and 390 px.

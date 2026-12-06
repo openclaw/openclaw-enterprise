@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
+import { jsonLines } from "../helpers/json-lines.ts";
 import { redactQaError } from "../helpers/qa-secrets.ts";
 import { slackApi } from "../helpers/slack-web-api.ts";
 import { probeChannelConnect } from "../helpers/channel-egress-probe.ts";
@@ -1147,6 +1148,12 @@ test(
       "A draft edit cannot change the running revision.",
     );
 
+    const listWorkerPods = () =>
+      listed(
+        "pods",
+        topology.platformNamespace,
+        "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/component=worker",
+      );
     // Keep the worker stopped until the API's synchronous Slack credential validation has
     // completed. The old direct Gateway cannot contact the selected upstream proxy.
     let workerStopped = false;
@@ -1184,17 +1191,10 @@ test(
       topology.platformNamespace,
       "--replicas=0",
     );
-    await waitFor("the worker to stop before OCC channel validation", async () => {
-      return (
-        (
-          await listed(
-            "pods",
-            topology.platformNamespace,
-            "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/component=worker",
-          )
-        ).length === 0
-      );
-    });
+    await waitFor(
+      "the worker to stop before OCC channel validation",
+      async () => (await listWorkerPods()).length === 0,
+    );
     const beforeValidation = proxy.observations.length;
     const deployed = await topology.request("POST", `${path}/deploy`);
     assert.equal(deployed.status, 202);
@@ -1755,11 +1755,7 @@ test(
         rows(record(audit.data).events).length > 0,
         "Expected audit records for the Agent.",
       );
-      const workerPods = await listed(
-        "pods",
-        topology.platformNamespace,
-        "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/component=worker",
-      );
+      const workerPods = await listWorkerPods();
       const envoyPods = await listed(
         "pods",
         fleet.envoyNamespace,
@@ -1993,10 +1989,60 @@ test(
     assert.equal(recovery.status, 202);
     await waitForDeployment(topology.request, path, recovery.data.id);
     const recovered = await topology.request("GET", `${path}/revisions/${recovery.data.id}`);
+    assert.equal(recovered.status, 200);
     assert.equal(recovered.data.networkProxy, undefined);
-    // Draft admission sees metadata only. Compute refuses an otherwise valid static Source
-    // with malformed Basic material before it can reserve or fill a credential slot.
+
+    // Only the final case needs to exhaust retries. The normal 30 attempts can take
+    // much longer than the deployment wait. Teardown deletes this fixture's Worker.
+    const workerArgs = ["deployment/openclaw-enterprise-worker", "-n", topology.platformNamespace];
+    await kubectl("set", "env", ...workerArgs, "--containers=worker", "OCC_WORKER_MAX_ATTEMPTS=2");
+    await kubectl("rollout", "status", ...workerArgs, "--timeout=120s");
+    const worker = await waitFor("only the two-attempt Worker to remain", async () => {
+      const pods = await listWorkerPods();
+      if (pods.length !== 1) {
+        return;
+      }
+      const containers = rows(record(pods[0]!.spec).containers);
+      const env = containers.find((item) => item.name === "worker")?.env;
+      return rows(env).some(
+        (entry) => entry.name === "OCC_WORKER_MAX_ATTEMPTS" && entry.value === "2",
+      )
+        ? podName(pods[0])
+        : undefined;
+    });
+
+    // A write followed by cleanup would also leave empty data. Compare each
+    // credential Secret's version across the refusal and require the whole fleet.
+    const selector = `openclaw.dev/channel-egress-fleet=${fleet.gatewayName}`;
+    const slotVersions = async () => {
+      const secrets = await listed("secrets", topology.platformNamespace, selector).catch(() =>
+        assert.fail("Cannot read the fleet credential slots."),
+      );
+      assert.equal(secrets.length, fleet.listenerPortEnd - fleet.listenerPortStart + 1);
+      return secrets
+        .map((secret) => {
+          const meta = record(secret.metadata);
+          const port = text(record(meta.labels)["openclaw.dev/channel-egress-slot"]);
+          assert.equal(
+            Object.keys(record(secret.data ?? {})).length,
+            0,
+            "Expected an empty credential slot.",
+          );
+          return { port, name: text(meta.name), version: text(meta.resourceVersion) };
+        })
+        .sort((a, b) => Number(a.port) - Number(b.port));
+    };
+    const before = await slotVersions();
+    for (const [index, slot] of before.entries()) {
+      const port = fleet.listenerPortStart + index;
+      assert.equal(slot.port, String(port));
+      assert.equal(slot.name, `channel-egress-${hash(fleet.gatewayName)}-${port}-credential`);
+    }
+
+    // Draft admission sees metadata only. Compute must reject the actual Source
+    // value on both attempts, before reserving a listener or filling a slot.
     const invalidValue = `not-basic-${randomUUID()}`;
+    protectedValues.push(invalidValue, Buffer.from(invalidValue).toString("base64"));
     const invalidSourceId = await enrollProxySource("Malformed Basic", invalidValue);
     assert.equal(
       (
@@ -2008,35 +2054,82 @@ test(
     );
     const refused = await topology.adminRequest("POST", `${path}/deploy`);
     assert.equal(refused.status, 202);
+    const refusedId = text(refused.data.id);
     await waitFor("Compute to refuse malformed Basic material", async () => {
-      const deployment = await topology.adminRequest(
-        "GET",
-        `${path}/deployments/${refused.data.id}`,
-      );
+      const deployment = await topology.adminRequest("GET", `${path}/deployments/${refusedId}`);
       assert.equal(deployment.status, 200);
-      assert.equal(JSON.stringify(deployment).includes(invalidValue), false);
-      return deployment.data.status === "failed";
+      const surface = JSON.stringify(deployment);
+      assert.equal(
+        protectedValues.some((value) => surface.includes(value)),
+        false,
+      );
+      assert.notEqual(deployment.data.status, "succeeded");
+      if (deployment.data.status !== "failed") {
+        return false;
+      }
+      assert.equal(deployment.data.error.code, "DEPENDENCY_UNAVAILABLE");
+      return true;
     });
-    assert.equal((await topology.request("GET", path)).data.activeRevisionId, recovery.data.id);
-    const slots = rows(
-      record(
-        JSON.parse(
-          await kubectl(
-            "get",
-            "secrets",
-            "-n",
-            topology.platformNamespace,
-            "-l",
-            `openclaw.dev/channel-egress-fleet=${fleet.gatewayName}`,
-            "-o",
-            "json",
-          ),
-        ),
-      ).items,
+
+    // Other dependencies can produce the same public failure. The original log
+    // stream ended at scale-down. Read the replacement Pod without printing logs.
+    await waitFor(
+      "both malformed Basic refusals",
+      async () => {
+        const logs = await kubectl(
+          "logs",
+          worker,
+          "-c",
+          "worker",
+          "-n",
+          topology.platformNamespace,
+        ).catch(() => assert.fail("Cannot read the replacement Worker logs."));
+        assert.equal(
+          protectedValues.some((value) => logs.includes(value)),
+          false,
+        );
+        const failures = jsonLines(logs, { lenient: true }).filter(
+          (event) =>
+            event.event === "worker.compute-prepare-failed" &&
+            event.service === "occ-worker" &&
+            event.workId === `agent_revision:${refusedId}:reconcile` &&
+            event.namespaceId === namespaceId &&
+            event.agentId === agentId &&
+            event.revisionId === refusedId,
+        );
+        for (const event of failures) {
+          assert.ok(
+            event.step === "gateway_channel_network_policy" &&
+              event.code === "KUBERNETES_CONFIGURATION_INVALID" &&
+              event.errorClass === "ConfigurationHarnessError" &&
+              event.message ===
+                "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
+            "Expected Kubernetes Compute to reject malformed Basic material.",
+          );
+        }
+        if (failures.length < 2) {
+          return false;
+        }
+        assert.deepEqual(
+          failures.map((event) => event.attempt),
+          [1, 2],
+        );
+        return true;
+      },
+      15_000,
     );
-    assert.equal(
-      slots.every((slot) => Object.keys(record(slot).data ?? {}).length === 0),
-      true,
-    );
+    const current = await topology.request("GET", path);
+    assert.equal(current.status, 200);
+    assert.equal(current.data.activeRevisionId, recovery.data.id);
+    assert.deepEqual(await slotVersions(), before);
+    const policies = await listed("envoypatchpolicy", topology.platformNamespace, selector);
+    assert.equal(policies.length, before.length);
+    for (const policy of policies) {
+      const annotations = record(record(policy.metadata).annotations);
+      assert.ok(
+        annotations["openclaw.dev/channel-egress-binding"] === "idle",
+        "Listener still reserved.",
+      );
+    }
   }),
 );

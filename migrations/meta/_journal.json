@@ -827,6 +827,34 @@
       "when": 1787000000120,
       "tag": "0120_agent_network_proxy_credential_sources",
       "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1787000000121,
+      "tag": "0121_service_account_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1787000000122,
+      "tag": "0122_embedded_model_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1787000000123,
+      "tag": "0123_configuration_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1787000000124,
+      "tag": "0124_github_assignment_version",
+      "breakpoints": true
     }
   ]
 }
