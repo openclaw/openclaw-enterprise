@@ -99,11 +99,13 @@ diff -qr "$ctx/bridge" "$work/installed-bridge"
 
 Check the two archive listings before publishing. The three executables must be root-owned (`0/0`) with mode `0555` (`-r-xr-xr-x`). The bridge directory must be root-owned with mode `0555` and its modules root-owned with mode `0444` (`-r--r--r--`).
 
-Publish `$image` to your registry. In the protected Installation YAML, set
-`drivers.compute.configuration.images.gateway` to the verified base digest and
-`drivers.compute.configuration.images.agent` to the companion digest. Pin that
-same companion reference in the admission policy. You can now remove the
-temporary directory printed at the start.
+Publish `$image` to your registry. For EKS, pin the Gateway digest in
+`runtime.image` and the companion digest in `stockBox.companionImage`.
+In the protected Installation YAML, verify those references in
+`drivers.compute.configuration.images.gateway` and
+`drivers.compute.configuration.images.agent` respectively. For manual
+configuration, set those fields directly. Pin that companion in each
+applicable admission policy. You can now remove the temporary directory.
 
 Before deploying an Agent, complete the
 [node profile checks](../../../deploy/runtime/strands-box/profiles/README.md)
@@ -114,9 +116,66 @@ and follow the guide for your cluster.
 
 ## Upgrade or roll back the image pair
 
-For Amazon EKS 1.36, follow the
-[retirement and image change instructions](../deploy/strands-box-installation.md#6-retire-or-recover).
-The steps below apply to the self-managed Kubernetes 1.35 installation.
+### Plan EKS maintenance
+
+Use these steps only for releases installed with the [stock Box EKS
+profile](../deploy/strands-box-installation.md). They cannot convert an
+existing tenant from another admission policy. Keep that policy and its
+placement controls until you have verified a migration and recovery plan.
+
+**Stop if the Gateway or Box companion image must change.** This EKS installation
+has no documented procedure for replacing or restoring the pair. Retain both images, Secrets
+and recovery records. Rehearse retirement, change and recovery under the
+fence. Both administrators must verify their guard's companion digest.
+Never exempt the RuntimeClass.
+
+**After each verified bind or unbind**, preserve originals and hook receipts. With tracing
+off, save two files (mode `0600`) outside the checkout in a fresh
+operator-owned directory (mode `0700`).
+
+- Copy the verified final `worker-values.json` to `values.yaml`.
+- Read `installation.secretName` and `installation.key` there. Verify the
+  mounted successor UID and Installation ID. Base64-decode that entry to
+  `installation.yaml`. Match the mounted bytes exactly. Check their SHA-256 against
+  `controlPlane.installationChecksum`.
+
+[Compare both files with the release](../deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
+now and before maintenance. Use the pinned kubeconfig, context, release and
+namespace. Compare the saved values with `helm get values` without `--all`.
+Stop on drift, failure or uncertainty.
+
+**Refresh networking** before maintenance. Repeat the [EKS inventory](../deploy/prerequisite-diagnosis.md#collect-eks-addresses),
+policy updates and webhook checks. If `cluster.cidrs` differs from
+`apiCidrs`, reconcile separately under the fence.
+
+1. Preserve deployed and protected values and the previous hook receipt.
+   Confirm the pre-upgrade hook can run under the previous chart policies.
+2. Change only `cluster.cidrs` in a protected copy of the deployed values.
+   From the installed checkout, run just the **last** `helm upgrade` command in
+   [step 5](../deploy/strands-box-installation.md#5-create-the-successor-and-upgrade-twice).
+   Use the same release, kubeconfig, context and namespace. **Replace the
+   `--values` path with the edited copy.** Keep the images, Secret, checksum
+   and replica counts unchanged. Skip successor creation and the API-only upgrade.
+3. Record the new Job UID and release revision. The hook reuses the attempt
+   ID. Verify completion, rollout and live policies. Save the applied copy
+   as the protected `values.yaml` (mode `0600`) and compare again.
+
+**To preview a controller change**, check [bridge compatibility](../../flows/strands-box-companion.md#kubernetes-startup-convergence)
+and [production prerequisites](../deploy/production-upgrade.md#prepare-the-release).
+In the [profile](../deploy/production-upgrade-command.md#run-the-image-upgrade),
+set `installationDirectory` to the baseline and select only `images.controller`
+by digest. Omit `imagePublication` and `images.runtime`. Both select a single
+runtime and fail for this pair.
+
+Run `occ installation upgrade plan --profile /secure/occ/upgrade.json` from
+the reviewed checkout with your profile path. This checks local inputs only.
+Stop here. Rehearse rollout and recovery separately, preserving the guards,
+fence and hook evidence. For a bound tenant, verify the target renderer
+can still prepare unbind. For bind and unbind, follow the
+[EKS transition steps](../deploy/strands-box-installation.md). The generic
+upgrade uses Helm `--install`, which those steps forbid.
+
+### Self-managed Kubernetes 1.35
 
 Use the chart-owned Installation settings procedure to change the Gateway and
 Box companion separately. The image upgrade helper accepts one runtime for

@@ -4,9 +4,9 @@ For a fresh Amazon EKS 1.36 installation with one empty managed tenant, render
 the `stock-box` profile and run `occ installation install` with the standard Helm chart.
 OpenShell remains the default.
 
-Start the tenant at Restricted. Before switching to Baseline, verify that only
-the trusted Box launcher container may use an unmasked outer `/proc`. The launcher
-restores the masks before starting the Agent.
+Start at Restricted. Before switching to Baseline, verify that only the trusted
+Box launcher container may use unmasked outer `/proc`. It must restore masks
+before Agent startup.
 
 | Who                                | What they prepare                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------ |
@@ -18,20 +18,24 @@ Rehearse the exact configuration on an isolated cluster before rollout. With
 synthetic credentials, verify a saved Agent and the return to Restricted.
 Keep ordinary enrollment closed until both pass.
 
-Before installation, confirm you can read trusted
-[EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html)
-and identify every serving API server. Delivery is best effort. Missing evidence blocks cutover.
+Before installation, identify every serving API server and confirm access to
+trusted [EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html).
+Delivery is best effort. Missing evidence blocks cutover.
 
 ## 1. Prepare AWS and node infrastructure
 
-- Use your existing infrastructure workflow to prepare the EKS cluster and node
-  pool. For a CloudFormation-managed node group, keep changes in its owning stack.
-  For a Terraform-managed cluster, follow the
-  [Terraform handoff](production-installation-preparation.md#use-a-terraform-managed-eks-cluster).
-  Follow [Kubernetes preparation](kubernetes.md) before installing the chart.
-  Use this same cluster for Compute, Configuration and Secrets. Prepare
-  PostgreSQL, verified TLS, DNS, routing, storage and an enforced NetworkPolicy
-  implementation.
+- Follow [Kubernetes preparation](kubernetes.md) and the
+  [production prerequisites](production-installation-preparation.md).
+  Use one cluster for Compute, Configuration and Secrets. Manage CloudFormation
+  node groups through their stack. For Terraform, use the
+  [EKS handoff](production-installation-preparation.md#use-a-terraform-managed-eks-cluster).
+  Prepare PostgreSQL, verified TLS, DNS, routing, storage and NetworkPolicy enforcement.
+- After nodes join, [collect EKS addresses](prerequisite-diagnosis.md#collect-eks-addresses).
+  Match API egress to `apiCidrs` and prerequisite webhook ingress to
+  `eks.webhookCidrs`. Update policies through your infrastructure workflow.
+  Repeat until both lists match the policies. Verify actual admission through each
+  webhook and a Ready certificate if using cert-manager.
+  Use `apiCidrs` for `controlPlane.clusterCidrs` in the site JSON.
 - Qualify every eligible Linux node using the
   [stock Box node checks](../../../deploy/runtime/strands-box/profiles/README.md).
   Verify NodeRestriction and a protected placement label, the actual runc
@@ -51,16 +55,14 @@ and identify every serving API server. Delivery is best effort. Missing evidence
   An ingress block or stopped Worker is insufficient.
   If the fence cannot be enforced, remain at bootstrap.
 
-Match Controller, chart, OCC, Gateway and companion versions. Pin images by
+Match controller, chart, OCC, Gateway and companion versions. Pin images by
 digest. [Build the companion](../integrations/build-strands-box-companion.md)
-from the pinned Gateway. See the
-[production prerequisites](production-installation-preparation.md).
-For admission, follow [the tenant transition in this guide](#4-fence-drain-and-bind-the-tenant).
+from the pinned Gateway.
 
 ## 2. Bootstrap with Pod Security Restricted
 
-Use Bash in the matched checkout with locked dependencies. Set the site to Helm
-release `oce` in `openclaw-system`, as required by the shared examples.
+Use the matching checkout, Bash, locked dependencies and the standard chart.
+Match the site's `controlPlane.releaseName` and `controlPlane.namespace` to these exports.
 
 ```bash
 export RELEASE=oce CONTROL_NAMESPACE=openclaw-system
@@ -68,13 +70,12 @@ export CONTROL_PLANE_NAMESPACE="$CONTROL_NAMESPACE"
 ```
 
 Set `OCC_INPUT_DIRECTORY` to a fresh private directory under an operator-owned
-0700 parent. Use `umask 077`, retain the pinned kubeconfig and context, and do
-not print protected files or enable shell tracing.
+0700 parent. Use `umask 077` and the pinned kubeconfig and context throughout.
+Never print protected files or enable tracing.
 
-Prepare the ordinary [site JSON](installation-profiles.md). Add `stockBox` and
-replace the entire `channels` object with the one below.
-Set `runtime.nodeSelector` to Linux, the companion architecture and protected
-pool label. Keep Gateway placement separate.
+In the [site JSON](installation-profiles.md), add `stockBox` and replace
+`channels` as shown. Set `runtime.nodeSelector` to Linux, the companion
+architecture and protected pool label. Keep Gateway placement separate.
 
 ```json
 {
@@ -125,20 +126,17 @@ In the same shell, verify that `OCC_URL` points to this installation and
 Record the server-owned Installation ID and verify the release, images and
 mounted startup Secret identity.
 
-Use `occ namespace list` to find the empty bootstrap Namespace `default`.
-Set `NAMESPACE_ID` to its server-assigned ID. Follow
-[Namespace preparation](production-agents.md#prepare-each-namespace)
-to discover its backing Kubernetes Namespace, grant the three tenant RoleBindings
-and verify `occ namespace get "$NAMESPACE_ID"` reports `ready`. Record its OCE
-ID, canonical Kubernetes name, UID, resourceVersion, Active phase, ownership and
-Gateway membership. Require enforce, audit and warn all `restricted`, with no
-Agent or material present.
+Set `NAMESPACE_ID` from `occ namespace list` for the empty bootstrap
+Namespace `default`. [Prepare the Namespace](production-agents.md#prepare-each-namespace),
+including all three tenant RoleBindings. Require `ready` from
+`occ namespace get "$NAMESPACE_ID"`. Record the ID and the backing Kubernetes
+Namespace's canonical name, UID, resourceVersion, Active phase, ownership
+and Gateway membership. Require enforce, audit and warn all `restricted`, with no Agent or material.
 
 ## 3. Capture inputs and prepare offline
 
-Before changing Pod Security enforcement, set `OLD` to the startup Secret name
-verified on the mounted API and Worker templates. Capture complete effective
-values and that Secret using the pinned context and control namespace.
+Set `OLD` to the startup Secret name mounted by both API and Worker templates.
+Capture that Secret and complete effective values before changing Pod Security.
 
 ```bash
 helm get values "$RELEASE" --all -o json \
@@ -181,10 +179,10 @@ if [[ "$binding" == bind ]]; then
 fi
 ```
 
-Read back the same Secret UID,
-exact annotation and data. Recapture the current Secret after binding and after
-the later drain, rejecting identity, annotation or data drift. Prepare `bind-request.json` with exactly the following fields. Paths
-resolve relative to that request file.
+Refresh `current-secret.json` now. Verify unchanged UID and data and the exact
+binding. Use the refreshed resourceVersion in `bind-request.json`. Repeat
+the identity and data checks after drain. Include exactly these fields.
+Resolve paths relative to the request file.
 
 ```json
 {
@@ -215,13 +213,12 @@ node scripts/prepare-stock-box-transition.ts \
   --out-dir "$OCC_INPUT_DIRECTORY/bind-prepared"
 ```
 
-Review the immutable create-only `successor-secret.json` and complete
-`api-values.json` and `worker-values.json`. Render both with the matched chart
-and `helm template --is-upgrade --kube-version 1.36.0`. Verify every resource,
-all three startup Secret references, exact file bytes and checksum, unchanged
-images, distinct hook attempt IDs and API/Worker replicas 1/0 then 1/1. The bound
-profile's values alone do not switch startup Secrets. Do not normalize YAML to
-make a predecessor comparison pass.
+Review immutable, create-only `successor-secret.json`. Render both complete
+`api-values.json` and `worker-values.json` with the matching chart and
+`helm template --is-upgrade --kube-version 1.36.0`. Check every resource,
+all three startup Secret references, exact bytes, checksum, unchanged images,
+distinct hook attempt IDs and API/Worker replicas 1/0 then 1/1. Bound profile
+values alone cannot switch Secrets. Never normalize YAML to pass the predecessor check.
 
 Save exactly the four tenant fields as `tenant.json`. In `admission-pins.json`, set only
 `creatorUid` (ReplicaSet creator), `operator` and `operatorUid` (distinct
@@ -452,6 +449,9 @@ revision, unchanged rights, Configuration and Secrets isolation, and bound
 Compute's no-Namespace-apply behavior. The Worker can claim work immediately.
 Do not use `--atomic`, `--force`, `--install`, `--no-hooks` or automatic rollback.
 
+After verifying the bind,
+[save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+
 Keep enrollment and credential delivery closed. Installed qualification needs a
 separately authorized exception for one isolated synthetic Agent, invented
 credential and controlled TLS Responses origin. Verify readiness, both chat
@@ -462,19 +462,24 @@ provider credentials and production need separate acceptance.
 ## 6. Retire or recover
 
 While bound and guarded at Baseline, block new work, Stop Agents, remove material
-and verify absence. Fence and drain again. Restore enforce to `restricted` with
-a fresh UID/resourceVersion-tested change under the guard. Keep audit/warn
-Restricted and all version pins. Prepare an `unbind` request from the current
-bound Secret and effective values with a fresh successor name. Repeat offline
-review, create-only successor and the two upgrades toward bootstrap. Verify the
-ordinary Compute Apply preserves all six labels. After unbound verification, keep the fence closed against a return to Baseline.
-Each administrator may retire their own tenant lock before normal OCE Namespace
-deletion. Keep protection until Restricted is independently verified. Never adopt a replacement tenant UID by name.
+and verify absence. Fence and drain again. Under both guards, the pinned
+operator restores enforce alone to `restricted` with fresh UID and
+resourceVersion tests. Verify the same UID, three Restricted modes and three version pins at
+`v1.36`.
 
-On rollout, rollback or operation uncertainty, stop. Retain both Secrets, both
-admission sets, fence, hook receipts and release history. Reconcile the exact
-effect before recovery. Never replay an unknown submission. Do not restore a bound
-release under Restricted or an unbound writer under Baseline. Retire obsolete
-Secrets only after no Pod, Job, ReplicaSet, release history or automation can
-restore their references, using UID and resourceVersion deletion preconditions.
-Use the separate [production upgrade](production-upgrade.md) for image changes.
+Set `direction` to `unbind`. Use the original bootstrap site and tenant pins,
+fresh effective values, current bound Secret and a new successor name. Repeat
+offline review, create the successor once and run both upgrades with the
+same checks. Replace `bind-prepared` throughout with the **fresh unbind output
+directory**. For Compute, verify that ordinary Apply preserves all six labels.
+[Save the verified unbound baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+Keep the fence closed against a return to Baseline. Verify Restricted
+independently before either administrator retires their tenant lock for
+normal Namespace deletion. Never adopt a replacement UID by name.
+
+Stop on failure or uncertainty. Retain both Secrets, both admission sets,
+the fence, hook receipts and release history. Reconcile before recovery. Never
+replay an unknown submission, restore a bound release under Restricted or
+restore an unbound writer under Baseline. Retire Secrets with UID and
+resourceVersion preconditions only when no Pod, Job, ReplicaSet, release
+history or automation can restore their references.
