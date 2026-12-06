@@ -239,6 +239,10 @@ const OWNER = "openclaw.dev/namespace";
 const AGENT = "openclaw.dev/agent";
 const REVISION = "openclaw.dev/revision";
 const HASH = "openclaw.dev/strands-box-input-sha256";
+// Changing this Pod annotation is a Pod update event, as for Compute's workspace
+// node setup: the kubelet syncs the Pod and projects an optional volume created
+// after Pod start at once instead of on its periodic resync (about 1 min).
+const PROJECTION_ANNOTATION = "openclaw.dev/strands-box-projection";
 
 type StrandsBoxPolicySpec = Omit<ReturnType<typeof strandsBoxStaticNetworkPolicySpec>, "egress"> & {
   readonly egress: readonly unknown[];
@@ -1141,11 +1145,39 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
-    const { resource, existing, requireOwner } = await this.preparedRelease(context);
+    const { target, resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
       requireOwner();
       await api(context).create(resource);
+      await this.nudgeLauncher(target, "release");
+    }
+  }
+
+  /** Best effort after a write the held launcher waits for: the resync still delivers it. */
+  async nudgeLauncher(
+    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    projection: "material" | "release",
+  ): Promise<void> {
+    try {
+      await target.client.patch(
+        {
+          apiVersion: "v1",
+          kind: "Pod",
+          metadata: {
+            name: target.podName,
+            namespace: target.namespace,
+            annotations: { [PROJECTION_ANNOTATION]: projection },
+          },
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        PatchStrategy.MergePatch,
+      );
+    } catch {
+      // A missing Pod or a refused patch leaves delivery to the kubelet's resync.
     }
   }
 
