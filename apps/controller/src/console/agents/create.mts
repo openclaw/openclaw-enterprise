@@ -36,6 +36,7 @@ import {
   mayReturnFocus,
   REVEAL_FIELD,
   revealField,
+  setDescription,
   setFieldError,
   setHidden,
   setStatusTone,
@@ -2659,21 +2660,51 @@ function renderAgentForm(
     ) {
       return false;
     }
-    // The Preset can arrive between keystrokes in Agent name or on the section tabs.
-    // A confirmed discard still starts at the heading.
+    // The Preset can arrive between keystrokes. A confirmed discard still starts at the heading.
     const focused = hasChanges ? null : document.activeElement;
+    const selection =
+      focused === configuration
+        ? {
+            text: configuration.value,
+            start: configuration.selectionStart,
+            end: configuration.selectionEnd,
+            direction: configuration.selectionDirection,
+            top: configuration.scrollTop,
+            left: configuration.scrollLeft,
+          }
+        : null;
     context.drafts.forget("channels");
     const next = renderAgentForm(context, settings, options, replacement, operateAnswer);
     focusAfterReplacement(context, () => {
       if (focused === name) {
         next.name.focus();
-      } else if (focused?.parentElement === tabs) {
-        const tab = next.tabs.querySelector<HTMLButtonElement>(`#${focused.id}`);
-        if (next.presetBadge) {
-          tab?.setAttribute("aria-describedby", next.presetBadge.id);
+      } else if (focused === configuration || focused?.parentElement === tabs) {
+        const editor = next.configuration;
+        let target: HTMLElement | null;
+        if (selection) {
+          revealField(editor);
+          // Keep the section open, but require a deliberate Tab before editing different text.
+          target =
+            selection.text === editor.value
+              ? editor
+              : next.tabs.querySelector('[aria-selected="true"]');
+        } else {
+          target = next.tabs.querySelector(`#${focused.id}`);
+          target?.click();
         }
-        tab?.click();
-        tab?.focus();
+        if (!target) {
+          return;
+        }
+        if (next.presetBadge) {
+          setDescription(target, next.presetBadge.id, true);
+        }
+        if (selection && target === editor) {
+          editor.setSelectionRange(selection.start, selection.end, selection.direction);
+          editor.focus();
+          editor.scrollTo(selection.left, selection.top);
+        } else {
+          target.focus();
+        }
       }
     });
     return true;
@@ -5140,5 +5171,5 @@ function renderAgentForm(
   context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
   context.setDiscardOnExit(false);
-  return { name, tabs, presetBadge };
+  return { name, tabs, presetBadge, configuration };
 }

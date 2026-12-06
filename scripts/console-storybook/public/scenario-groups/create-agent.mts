@@ -2784,6 +2784,8 @@ export const createAgentProvisioningScenarios = {
       "Reset the story. Select Start with default Preset and wait without moving focus. The Create Agent heading should receive focus.",
       "Reset and start the default Preset again. Select Basics and press End before the response arrives.",
       "When the Preset name appears, Workspace files should still have focus. Press Left without clicking. Repositories should open.",
+      'Reset and start the default Preset again. Open Configuration, press Tab and select the spaces before the first "enabled" in Configuration JSON. Wait without typing.',
+      'This Preset leaves the JSON unchanged. When its name appears, check that the spaces stay selected. Press Enter without clicking. A blank line should appear and "enabled" should move to the left edge.',
     ],
   },
   createDefaultPresetDenied: {
