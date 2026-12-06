@@ -1,8 +1,17 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
-import { failureSecrets, redactFailure } from "./failure-redaction.ts";
-import { exercisedAssertionFailures, recordsCoverage } from "./full-integration-coverage.ts";
+import { failureSecrets, redactFailure, redactLogLine } from "./failure-redaction.ts";
+import {
+  caseIdentity,
+  exercisedAssertionFailures,
+  invalidSubtestIdentity,
+  recordsCoverage,
+  redactedTestName,
+  requiredTestNames,
+  type ExpectedFile,
+} from "./full-integration-coverage.ts";
 import { openShellReplacementCheckpoints, upstreamOutageCase } from "./openshell-progress.ts";
 import {
   failureDetails,
@@ -255,6 +264,10 @@ function isTerminalEvent(event: unknown, absolutePath: string): event is Termina
   );
 }
 
+function finiteNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function testStatus(event: TerminalEvent): TestStatus {
   if (event.type === "test:fail") {
     return "failed";
@@ -309,12 +322,14 @@ export function readFileEvidence(
   },
   context: {
     root: string;
+    checkoutRoot?: string;
     absolutePath: string;
     relativePath: string;
     laneName: string;
     expectedTests: readonly string[];
     env: NodeJS.ProcessEnv;
     focused: boolean;
+    expectedSubtests?: ExpectedFile["expectedSubtests"];
   },
   evidence: FileEvidence,
   issues: Issue[],
@@ -348,9 +363,47 @@ export function readFileEvidence(
 
   // The job env holds OCC_TEST_* values the child never got; the child env
   // holds prepared values (database URLs) the job never had. Redact both.
-  const secrets = failureSecrets([process.env, env]);
+  const nested = context.expectedSubtests;
+  const secrets = [...failureSecrets([process.env, env])];
+  if (nested) {
+    // Errors and output can repeat a label verbatim. Protect both spellings, including
+    // a short symlink passed as --root, using the same longest-first redaction.
+    for (const path of new Set([root, context.checkoutRoot])) {
+      if (path && path.length > 1) {
+        secrets.push([path, "checkout"], [pathToFileURL(path).href, "checkout"]);
+      }
+    }
+    secrets.sort(([a], [b]) => b.length - a.length);
+  }
   const failureError = (error: unknown) => redactFailure(error, secrets, root);
-  evidence.details = failureDetails(events, absolutePath, secrets, root);
+  const pathLabel = (name: string) => name.includes("/") || name.includes("\\");
+  const declarations = nested ? [...expectedTests, ...nested.names] : [];
+  // Failure diagnostics also read raw events, before the receipt rows below exist.
+  const diagnosticCase = (data: unknown) =>
+    isRecord(data) &&
+    typeof data.name === "string" &&
+    // failureDetails recognizes the file wrapper by its original name. A nested
+    // case with that same name is real and still needs the private display label.
+    !(data.name === absolutePath && data.nesting === 0) &&
+    (pathLabel(data.name) || !declarations.includes(data.name))
+      ? { ...data, name: redactedTestName }
+      : data;
+  const diagnostics = nested
+    ? events.map((event) => {
+        if (!isRecord(event)) {
+          return event;
+        }
+        if (event.type === "test:fail") {
+          return { ...event, data: diagnosticCase(event.data) };
+        }
+        const data = event.data;
+        if (event.type === "test:interrupted" && isRecord(data) && Array.isArray(data.running)) {
+          return { ...event, data: { ...data, running: data.running.map(diagnosticCase) } };
+        }
+        return event;
+      })
+    : events;
+  evidence.details = failureDetails(diagnostics, absolutePath, secrets, root);
   const rootFailure = events.find((event) => {
     if (reporterField(event, "type") !== "test:fail") {
       return false;
@@ -358,7 +411,8 @@ export function readFileEvidence(
     const data = reporterField(event, "data");
     return (
       optionalReporterField(data, "file") === absolutePath &&
-      reporterField(data, "name") === absolutePath
+      reporterField(data, "name") === absolutePath &&
+      (!context.expectedSubtests || optionalReporterField(data, "nesting") === 0)
     );
   });
   if (rootFailure) {
@@ -388,7 +442,26 @@ export function readFileEvidence(
     evidence.unfinishedStage = upstreamUnfinishedStage(events, evidence.measurements);
   }
 
-  const terminalEvents = events.filter((event) => isTerminalEvent(event, absolutePath));
+  const terminalEvents = events.filter((event): event is TerminalEvent => {
+    if (isTerminalEvent(event, absolutePath)) {
+      return true;
+    }
+    // A bound t.test called by Promise.then can have no source location. Keep its terminal
+    // event for the declared hierarchy, but never count Node's top-level file wrapper.
+    if (
+      !context.expectedSubtests ||
+      !isRecord(event) ||
+      (event.type !== "test:pass" && event.type !== "test:fail")
+    ) {
+      return false;
+    }
+    const { data } = event;
+    return (
+      isRecord(data) &&
+      data.testType === "test" &&
+      !(data.nesting === 0 && data.name === absolutePath && data.file === absolutePath)
+    );
+  });
   const caseEvents = terminalEvents.filter(({ data }) => data.testType !== "suite");
   if (upstream && expectedTests.length === 1 && expectedTests[0] === upstreamOutageCase.name) {
     const interruptions = events.filter(
@@ -459,17 +532,47 @@ export function readFileEvidence(
         code: "ERR_INVALID_ARG_TYPE",
       });
     }
+    const source = nested ? suiteSource(root, event.data) : undefined;
+    const declarationIndex = typeof name === "string" ? declarations.indexOf(name) : -1;
+    const newlyRetained = nested !== undefined && !isTerminalEvent(event, absolutePath);
+    const hideName =
+      nested &&
+      typeof name === "string" &&
+      (name === redactedTestName ||
+        pathLabel(name) ||
+        redactLogLine(name, secrets, 200) !== name ||
+        newlyRetained);
+    // Newly retained rows need identity and outcome only. Existing failure diagnostics
+    // already carry the redacted error; do not add free-form fields to the receipt.
+    const detail = newlyRetained ? undefined : failureError(error);
+    if (nested && isRecord(detail) && isRecord(detail.location)) {
+      detail.location = { ...detail.location, file: source?.file ?? "" };
+    }
+    const literalName = newlyRetained && typeof name !== "string" ? undefined : name;
+    const displayedName = hideName ? redactedTestName : literalName;
+    let evidenceFile = nested ? (source?.file ?? "") : caseFile;
+    if (newlyRetained && evidenceFile !== relativePath && evidenceFile !== nested.file) {
+      evidenceFile = "";
+    }
     return {
-      name,
+      name: displayedName,
+      ...(hideName && declarationIndex >= 0 ? { declarationIndex } : {}),
       status: testStatus(event),
       ...(coverageAssertions?.has(event) ? { assertionFailure: true } : {}),
-      file: caseFile,
-      line,
-      column,
-      skip,
-      todo,
-      error: failureError(error),
-      durationMs,
+      file: evidenceFile,
+      ...(nested && event.data.testType === "test"
+        ? {
+            testId: finiteNumber(event.data.testId),
+            parentId: finiteNumber(event.data.parentId),
+            nesting: finiteNumber(event.data.nesting),
+          }
+        : {}),
+      line: newlyRetained ? source?.line : line,
+      column: newlyRetained ? source?.column : column,
+      skip: nested && skip !== undefined ? true : skip,
+      todo: nested && todo !== undefined ? true : todo,
+      error: detail,
+      durationMs: newlyRetained ? finiteNumber(durationMs) : durationMs,
     };
   });
   const nativeProofEntry =
@@ -530,11 +633,25 @@ function nativeProofFailure(
 }
 
 export function validateExpectedTests(
-  path: string,
-  expectedTests: readonly string[],
+  expected: ExpectedFile,
   tests: readonly unknown[],
   issues: Issue[],
 ): void {
+  const { path } = expected;
+  const expectedTests = requiredTestNames(expected);
+  const invalid = invalidSubtestIdentity(expected, tests);
+  if (invalid !== undefined) {
+    issues.push(
+      issue(
+        "invalid-subtest-evidence",
+        `expected one matching case in the declared test hierarchy: ${invalid}`,
+        {
+          file: path,
+          name: invalid,
+        },
+      ),
+    );
+  }
   if (expectedTests.length === 0) {
     return;
   }
@@ -548,12 +665,16 @@ export function validateExpectedTests(
       );
       return;
     }
-    const previousStatus = statusByName.get(testCase.name);
+    const name = caseIdentity(expected, testCase);
+    if (name === undefined) {
+      continue;
+    }
+    const previousStatus = statusByName.get(name);
     // A pass cannot erase a non-passing occurrence of the same required name.
     if (previousStatus === undefined || previousStatus === "passed") {
       const { status } = testCase;
       statusByName.set(
-        testCase.name,
+        name,
         status === "passed" || status === "failed" || status === "skipped" || status === "todo"
           ? status
           : "invalid",

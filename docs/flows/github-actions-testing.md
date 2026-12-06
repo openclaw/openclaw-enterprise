@@ -66,6 +66,7 @@ graph TD
 `runner-inputs.ts:parseArgs` rejects unknown options and duplicate
 `--test-name`. `selectLane` validates paths and names.
 `runFile` uses an anchored, escaped pattern for one required standalone case.
+Run and aggregate require identical `expectedSubtests` declarations and exactly one pass per direct child under the specified parent and source.
 `runner-aggregate.ts:validateLaneEvidence` rejects focused results.
 
 `CI Impact` selects coverage. `Suite Audit and Static Checks` verifies checkout identity.

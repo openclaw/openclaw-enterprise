@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { optionalRecord as record } from "./records.ts";
 
 type TestCounts = {
@@ -138,12 +140,100 @@ function isAssertionIssue(value: unknown): boolean {
   return issue?.code === "expected-test-not-passed" && issue.status === "failed";
 }
 
-type ExpectedFile = { path: string; expectedTests: readonly string[] };
+export type ExpectedFile = {
+  path: string;
+  expectedTests: readonly string[];
+  expectedSubtests?: { file: string; names: readonly string[] };
+};
+
+// Both the runner and receipts used for coverage must identify the same direct children.
+// Their status is checked separately: an exercised assertion can fail, but cannot pass CI.
+export function invalidSubtestIdentity(expected: ExpectedFile, tests: readonly unknown[]) {
+  const nested = expected.expectedSubtests;
+  if (!nested) {
+    return undefined;
+  }
+  const [parentName, ...childrenNames] = requiredTestNames(expected);
+  const rows = tests.map(record);
+  const ids = new Set<number>();
+  for (const row of rows) {
+    const id = row?.testId;
+    if (!isTestId(id) || id === 0 || ids.has(id)) {
+      return parentName;
+    }
+    ids.add(id);
+  }
+  const parents = rows.filter((row) => caseIdentity(expected, row) === parentName);
+  const [parent] = parents;
+  if (
+    parents.length !== 1 ||
+    !parent ||
+    parent.file !== expected.path ||
+    parent.nesting !== 0 ||
+    parent.parentId !== 0
+  ) {
+    return parentName;
+  }
+  return childrenNames.find((name) => {
+    const children = rows.filter((row) => caseIdentity(expected, row) === name);
+    const [child] = children;
+    return (
+      children.length !== 1 ||
+      !child ||
+      child.file !== nested.file ||
+      child.nesting !== 1 ||
+      child.parentId !== parent.testId
+    );
+  });
+}
+
+export const redactedTestName = "(redacted test)";
+
+// A hidden row only has meaning under the declarations that classified it. Flat
+// receipts have no binding and must never be reinterpreted as nested, or vice versa.
+export function subtestDeclaration(expected: ExpectedFile) {
+  const nested = expected.expectedSubtests;
+  if (!nested) {
+    return undefined;
+  }
+  return createHash("sha256")
+    .update("openclaw-ci-nested-tests-v1\0")
+    .update(JSON.stringify([expected.path, expected.expectedTests, nested.file, nested.names]))
+    .digest("hex");
+}
+
+function declarationKey(index: number) {
+  return `declared case ${index + 1}`;
+}
+
+export function requiredTestNames(expected: ExpectedFile) {
+  return expected.expectedSubtests
+    ? [...expected.expectedTests, ...expected.expectedSubtests.names].map((_, index) =>
+        declarationKey(index),
+      )
+    : expected.expectedTests;
+}
+
+// A display label cannot stand in for a redacted literal. Match that row by the
+// declaration it actually matched at collection, or leave it outside the required set.
+export function caseIdentity(expected: ExpectedFile, row: Record<string, unknown> | undefined) {
+  if (!row || typeof row.name !== "string") {
+    return undefined;
+  }
+  const nested = expected.expectedSubtests;
+  if (!nested) {
+    return row.name;
+  }
+  const names = [...expected.expectedTests, ...nested.names];
+  const index = row.name === redactedTestName ? row.declarationIndex : names.indexOf(row.name);
+  return isTestId(index) && index < names.length ? declarationKey(index) : undefined;
+}
 
 function fileCounts(value: unknown, expected: ExpectedFile) {
   const file = record(value);
   if (
     !file ||
+    file.subtestDeclaration !== subtestDeclaration(expected) ||
     file.exercised !== true ||
     file.signal !== null ||
     file.fileFailure !== undefined ||
@@ -152,7 +242,8 @@ function fileCounts(value: unknown, expected: ExpectedFile) {
     !Array.isArray(file.issues) ||
     !file.issues.every(isAssertionIssue) ||
     !Array.isArray(file.tests) ||
-    file.tests.length === 0
+    file.tests.length === 0 ||
+    invalidSubtestIdentity(expected, file.tests) !== undefined
   ) {
     return undefined;
   }
@@ -165,24 +256,30 @@ function fileCounts(value: unknown, expected: ExpectedFile) {
     if (!testCase || typeof testCase.name !== "string" || !testCase.name) {
       return undefined;
     }
-    names.add(testCase.name);
+    const name = caseIdentity(expected, testCase);
+    if (name !== undefined) {
+      names.add(name);
+    }
     if (testCase.status === "passed") {
       passed += 1;
     } else if (testCase.status === "failed" && testCase.assertionFailure === true) {
       failed += 1;
-      failedNames.add(testCase.name);
+      if (name !== undefined) {
+        failedNames.add(name);
+      }
     } else {
       return undefined;
     }
   }
-  const failedExpected = new Set(expected.expectedTests.filter((name) => failedNames.has(name)));
+  const required = requiredTestNames(expected);
+  const failedExpected = new Set(required.filter((name) => failedNames.has(name)));
   const issueNames = new Set(file.issues.map((issue: unknown) => record(issue)?.name));
   const status = failed ? "failed" : "passed";
   if (
     file.issues.length !== failedExpected.size ||
     issueNames.size !== failedExpected.size ||
     !countsMatch(file.counts, passed, failed) ||
-    expected.expectedTests.some((name) => !names.has(name)) ||
+    required.some((name) => !names.has(name)) ||
     !file.issues.every((issue: unknown) => {
       const name = record(issue)?.name;
       return (
