@@ -127,7 +127,7 @@ no Gateway answer, so the Agent UI reconnects. Stopped and unsupported Agents re
 **Agent not responding** (Gateway silent), with a Console link. Callers without
 access get the same `403` in every state; refused WebSocket upgrades close.
 
-The Console’s authenticated `GET /native-admin/return/<key>` operation checks exact Agent `operate` or `administer` access and returns the Namespace and Agent IDs even if the Agent is stopped. Unknown and unauthorized keys receive the same `404`. Recovery ends at Agent detail; opening native chat is a separate action.
+The Console’s authenticated `GET /native-admin/return/<key>` operation checks exact Agent `operate` or `administer` access and returns the Namespace and Agent IDs, also for stopped Agents. Unknown and unauthorized keys receive one `404`. Recovery ends at Agent detail, or at the launch without Namespace read; native chat opens separately.
 
 A signed-in person who has neither chat nor administration access to the Agent is never redirected. Their top-level HTML navigation stays HTTP 403 on a page that does not name the Agent; its only link, **Go to your Agents**, points at `/console/agents`.
 
