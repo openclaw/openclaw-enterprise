@@ -251,26 +251,30 @@ Each `google.allowedDomains` entry must be a lowercase DNS name of at most 253
 characters, such as `example.com`, and its last label must start with a letter.
 The chart and the API also refuse `example.123` and any longer name.
 
-If you opt in to repositories, add the broker inputs:
+For Dedicated Codex without a Sandbox, you can enable the GitHub App broker.
+[Prepare the registry and Secrets](../repository-credentials/installation.md#prepare-the-registry-and-protected-inputs),
+including the Worker’s custody key. Use your existing Backend ID and resource
+names if they differ from this example.
 
 ```json
 {
   "repository": {
     "enabled": true,
+    "authority": "prepared-git",
+    "preparedCustodySecretName": "occ-repository-custody",
     "image": "registry.example/openclaw-enterprise/repository-credentials@sha256:<64-hex>",
-    "backendId": "github-primary",
+    "backendId": "repository-backend",
     "registryConfigMapName": "occ-repository-registry-v1",
-    "serviceConfigSecretName": "occ-repository-service-config",
-    "appKeySecretName": "occ-repository-app-key",
+    "serviceConfigSecretName": "occ-repository-service",
+    "appKeySecretName": "occ-repository-app",
     "tlsSecretName": "occ-repository-tls",
-    "publicCaSecretName": "occ-repository-public-ca",
-    "serviceName": "git",
-    "upstreamCidrs": ["198.51.100.0/24"]
+    "publicCaSecretName": "occ-repository-ca",
+    "serviceName": "git"
   }
 }
 ```
 
-The repository registry ConfigMap and all four repository Secret names must be
+The registry ConfigMap name and all five Secret names must be
 Kubernetes DNS-subdomain resource names of at most 253 characters.
 
 `serviceName` is optional. When omitted, the renderer leaves it out of
@@ -381,12 +385,8 @@ the install as ready:
   issuance as unverified until the admin credential flow is separately proven.
 - For repositories, create the registry ConfigMap after the first bootstrap
   creates Namespace IDs, then rerender with repository support enabled.
-  Preserve the existing installation's approved GitHub ranges in
-  `repository.upstreamCidrs`. For a new installation, obtain the current API and
-  Git IPv4 ranges from [GitHub Meta](https://api.github.com/meta), following the
-  [repository installation guide](../repository-credentials/installation.md).
-  Do not replace provider ranges with a snapshot of DNS answers: GitHub rotates
-  addresses within those ranges. Both profiles pass these CIDRs through unchanged.
+  If you restrict Worker egress, allow HTTPS to GitHub for Git and API requests
+  in your network policy. The renderer rejects `repository.upstreamCidrs`.
 
 ## Related
 
