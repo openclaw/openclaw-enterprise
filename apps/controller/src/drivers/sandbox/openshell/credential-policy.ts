@@ -329,6 +329,7 @@ export function compileOpenShellCredentialPolicy(
   policy: DeploymentPolicy,
   defaultNetworks?: Readonly<Record<string, unknown>>,
   nativeSourceOwner = false,
+  operation?: "withdraw",
 ): {
   readonly credentialRoutes: readonly OpenShellCredentialRoute[];
   readonly publicRoutes: readonly OpenShellPublicRoute[];
@@ -568,8 +569,10 @@ export function compileOpenShellCredentialPolicy(
         (model) =>
           model.host.toLowerCase() === route.host.toLowerCase() && model.port === route.port,
       );
-      if (onModel && defaultLeftOnModelRoute(defaultNetworks, route)) {
-        // OpenShell rejects a policy that keeps a plain rule on a credentialed host and port.
+      // Withdrawal must reconstruct the exact policy saved before this admission check.
+      // The reducer compares it with the loaded policy and refuses any remaining access
+      // to the selected route before writing the reduction.
+      if (onModel && operation !== "withdraw" && defaultLeftOnModelRoute(defaultNetworks, route)) {
         throw new OpenShellSandboxConfigurationFailure(
           "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
         );

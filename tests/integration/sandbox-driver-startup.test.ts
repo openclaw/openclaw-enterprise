@@ -3,6 +3,7 @@ import {
   stagedManagedMcpPolicy,
   verifyStagedHarnessActivation,
   verifyManagedGoogleWithdrawal,
+  verifyRetainedModelDefaultWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
@@ -70,6 +71,7 @@ test("OpenShell qualifies and stages the managed MCP session and selected tool p
 
 test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
   await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test("withdraw beside a retained model default", verifyRetainedModelDefaultWithdrawal);
   await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
   await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
 });
