@@ -2676,9 +2676,36 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
       state: "failed",
       code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
     });
+    await assert.rejects(
+      expiredWhileHeld.box.driver.activateStagedHarness(expiredWhileHeld.driverContext),
+      /The projected Box credential version changed/u,
+    );
+    assert.equal(
+      expiredWhileHeld.box.resources.has(`ConfigMap/${expiredWhileHeld.box.name}-release`),
+      false,
+    );
   } finally {
     t.mock.timers.reset();
   }
+
+  // Custody refuses a renewed Source it no longer serves (withdrawn, deleted, disabled or
+  // disconnected) before the held seed's expiry is considered, so the seed is never released.
+  const withdrawnWhileHeld = await deliver();
+  await withdrawnWhileHeld.renew(new Date(Date.now() + 1_800_000).toISOString());
+  withdrawnWhileHeld.box.proxy.bindProjectionVerifier(async (source, projected, signal) =>
+    source.sourceRef.id === withdrawnWhileHeld.oauthRef.id
+      ? { conflict: "The credential source is unavailable." }
+      : withdrawnWhileHeld.verify(source, projected, signal),
+  );
+  await assert.rejects(withdrawnWhileHeld.status(), { name: "ResourceStateConflictError" });
+  await assert.rejects(
+    withdrawnWhileHeld.box.driver.activateStagedHarness(withdrawnWhileHeld.driverContext),
+    { name: "ResourceStateConflictError" },
+  );
+  assert.equal(
+    withdrawnWhileHeld.box.resources.has(`ConfigMap/${withdrawnWhileHeld.box.name}-release`),
+    false,
+  );
 
   // Custody renews before its push reaches the Pod: pending, then ready once pushed.
   const live = await deliver();
