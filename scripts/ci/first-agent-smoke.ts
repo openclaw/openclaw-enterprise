@@ -59,7 +59,11 @@ import {
   publicReadTurn,
   type RetirementNotices,
 } from "./first-agent-smoke/reader.ts";
-import { observeChannelProxyWorkspaceReads } from "./first-agent-smoke/workspace-reads.ts";
+import {
+  observeChannelProxyWorkspaceReads,
+  workspaceReadSummaryLines,
+  type WorkspaceReadSummary,
+} from "./first-agent-smoke/workspace-reads.ts";
 
 export {
   STOP_PHASE_TIMEOUT_MS,
@@ -95,6 +99,7 @@ export { clusterEventLines } from "./first-agent-smoke/reader.ts";
 const { step, smokeStep, initialAdmissions, timings, writeTimingReport } = createStepRecorder();
 const proofResults: string[] = [];
 const retirementNotices: RetirementNotices = { completed: 0, rows: [] };
+let workspaceSummary: WorkspaceReadSummary = {};
 
 async function readSmokeImageEnvironment(): Promise<NodeJS.ProcessEnv> {
   const contents = await readFile(join(workDirectory, "images.json"), "utf8").catch(
@@ -381,6 +386,7 @@ async function smoke() {
         replacementEdit: controlWorkspaceDuringMove,
       },
     );
+    workspaceSummary = workspaceReads.summary;
     await smokeStep("controlled-channel-proxy", async () => {
       await proveControlledChannelProxy(
         stack,
@@ -396,7 +402,7 @@ async function smoke() {
   }
 }
 
-async function summarize() {
+async function summarize(includeWorkspace: boolean) {
   const lines = ["| Step | Seconds | Result |", "| --- | ---: | --- |"];
   for (const { name, seconds, status } of timings) {
     lines.push(`| ${name} | ${seconds} | ${status} |`);
@@ -412,6 +418,9 @@ async function summarize() {
   }
   log(`\n${lines.join("\n")}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
+    if (includeWorkspace) {
+      lines.push("", ...workspaceReadSummaryLines(workspaceSummary));
+    }
     await appendFile(
       process.env.GITHUB_STEP_SUMMARY,
       `### First Agent smoke\n\n${lines.join("\n")}\n`,
@@ -454,7 +463,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } finally {
     try {
       if (command !== "release-selection") {
-        await summarize();
+        await summarize(command === "run");
       }
     } finally {
       if (command === "run" && process.env.GITHUB_ACTIONS === "true") {
