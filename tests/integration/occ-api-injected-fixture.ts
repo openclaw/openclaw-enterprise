@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { AuthAccountRoleNotFoundError } from "../../apps/controller/src/auth/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import {
   createControllerApp,
@@ -521,8 +521,7 @@ export async function enrollStaticSource(
   assert(occ && state);
   let owner = sourceOwners.get(occ);
   if (!owner) {
-    const store = occ.selectedDriver("secret").privateSecrets;
-    assert(store);
+    const store = occ.selectedDriver("secret");
     const instance = await occ.activateTokenServiceInstance("fixture-tokens", randomUUID());
     owner = new OCCTokenServiceDriver(
       "fixture-tokens",

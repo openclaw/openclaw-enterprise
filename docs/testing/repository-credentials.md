@@ -25,13 +25,10 @@ node --test tests/integration/repository-credentials-git.test.ts \
   tests/integration/repository-credentials-service-loss.test.ts
 ```
 
-The source Git tests require a `node:24-bookworm` image and `gh` **2.103.2**
-at `/usr/bin/gh`. Override these with `REPOSITORY_CREDENTIALS_NODE_IMAGE` and
-`REPOSITORY_CREDENTIALS_GH_BINARY`. Missing prerequisites fail the tests. The
-fixtures use a controlled provider and verified TLS; they do not prove live GitHub
-access. The `gh` workflow requires the [combined qualification image](#qualify-emitted-artifacts)
-because push-policy sessions require installed client hooks. Prepared token renewal
-is exercised by the worker Token Service suites.
+The source Git tests require a local `node:24-bookworm` image. To use another
+compatible image, set `REPOSITORY_CREDENTIALS_NODE_IMAGE`. The tests use real
+Git, TLS and the prepared broker with controlled Worker and provider replies.
+They do not prove live GitHub access. The Worker suites cover token renewal.
 
 The source boundary check also runs in `pnpm check:workspace`. Changes to its
 privileged allowlists require security review of the authority, caller, scope,
@@ -59,19 +56,18 @@ node --test tests/integration/repository-credentials-client-config.test.ts \
   tests/integration/repository-credentials-router.test.ts
 ```
 
-### Protected repository metadata reads
+<a id="protected-repository-metadata-reads"></a>
 
-`checks-baseline-2` runs the [metadata response test](../../tests/integration/protected-repository-metadata-read.test.ts)
-with the real route policy, upstream sender, and a loopback TLS origin. An independent
-socket observer captures the decrypted request and the origin response through EOF.
-Two client processes read through FIN and receive only the configured repository identity.
+### Public repository metadata reads
 
-The test refuses changed routes and GET bodies before they reach the origin.
-On a successful read it strips synthetic credentials reflected in headers and body.
-A forbidden final trailer yields the exact `exchange-uncertain` response, while
-ordinary reads still accept benign trailers. The dispatch gate is a fixture.
-For authenticated sibling execution, joined authorization, and the response OpenShell
-actually delivers, use the [installed custody qualification](protected-repository-custody.md).
+Verify that the Agent can reach the public endpoint under its
+[admitted Sandbox policy](../guides/credential-proxy.md#verify-use-loss-and-withdrawal)
+and receives the upstream response without a credential.
+
+The retired [protected metadata exchange](../reference/credential-sources/protected-repository-metadata.md)
+had a [controlled response test](https://github.com/openclaw/openclaw-enterprise/blob/67865414220f9d67820f165fe932fe23df025322/tests/integration/protected-repository-metadata-read.test.ts)
+that verified the filtered reply and rejected requests at a loopback TLS origin.
+The dispatch gate in that test was a fixture.
 
 ## Verify Agent admission and durable ownership
 
@@ -108,27 +104,25 @@ REPOSITORY_CREDENTIALS_APP_ROOT="$PWD/.build/repository-credentials/client/dist"
 This verifies the emitted service and client without workspace source or runtime
 `node_modules`, including hooks reached through relative symlinks after package
 relocation. The router run uses the generated hook launchers for native Git checks.
-To test those artifacts together, build both images as described in
-the [operator guide](../guides/repository-credentials/standalone-service.md#container-images),
-then run:
+Build both images and test them together.
 
 ```sh
+pnpm credentials:image
+pnpm credentials:client-image
 docker build --builder default --load --pull=false \
   --build-arg SERVICE_IMAGE=repository-credentials:local \
   --build-arg CLIENT_IMAGE=repository-credentials-client:local \
   -f tests/fixtures/repository-credentials/Dockerfile.qualification \
   -t repository-credentials-qualification:test .
 REPOSITORY_CREDENTIALS_TEST_IMAGE=repository-credentials-qualification:test \
-  node --test tests/integration/repository-credentials-container.test.ts \
-    tests/integration/repository-credentials-gh.test.ts
+  node --test tests/integration/repository-credentials-container.test.ts
 ```
 
-The combined suite runs the emitted service/client cases, native Git paths, pinned
-`gh` REST actions (including pull requests), and common-backend conformance against
-controlled peers. It mounts only tests from the workspace and uses controlled
-credentials. The client uses its installed hooks. No GitHub credentials are required.
-The Compose check only renders the configuration; it does not start the services.
-An unset image selector skips the container cases.
+The combined image runs the emitted Git client and service against controlled
+peers. Separate cases exercise the shared service with a test Backend. The
+container mounts only the tests from the workspace. It needs no GitHub
+credentials. Without the image selector, the container cases skip. The host
+still checks the Compose configuration without starting those services.
 
 ## Check the runtime image's private material volume
 
@@ -153,16 +147,16 @@ REPOSITORY_CREDENTIALS_CLIENT_IMAGE=repository-credentials-client:local \
   node --test tests/integration/repository-credentials-isolation.test.ts
 ```
 
-The test checks credential custody and Git/`gh` access through separate running
-containers against a controlled provider. It does not prove network confinement
-or live GitHub access. Supplying neither selector skips the test; supplying only
-one fails it. Record both image IDs and the cleanup result.
+The test runs the service and client in separate containers. It checks Git
+access and session isolation against a controlled Worker and GitHub endpoint.
+It does not prove network confinement or live GitHub access.
+With neither selector set, the test skips. With only one set, it fails. Record both image IDs and the cleanup result.
 
 ## Verify prepared native Git
 
 Run `node --test tests/integration/repository-native-cutover.test.ts` for controller
-selection, real Unix control requests, prepared receipt binding, development-token
-rejection and v1 recovery. This uses the in-memory State adapter and no provider.
+selection, real Unix control requests, prepared receipt binding and v1 recovery.
+This uses the in-memory State adapter and no provider.
 PostgreSQL custody, old signing receiver rejection, stock images, native Git and
 protected runtime behavior require separate integration evidence.
 
@@ -227,6 +221,99 @@ the pinned Codex function-tool envelopes; they do not prove installed execution.
 Run `node --test tests/integration/skipper-release.test.ts` for positive and adverse
 offline checks through the actual aggregate CLI. They do not execute an installed journey.
 
+### Run the manual cold-recovery qualification
+
+Use a disposable Linux amd64 host with Docker, k3d, and the pinned tools and
+checkout image setup from the `skipper-prepared-git-installed` job in the
+[full integration workflow](../../.github/workflows/full-integration-execution.yml).
+Use the synthetic Git and model peers and the normal Codex sandbox. Use an
+operator account that can run the installer, inspect and exec in the test Pods,
+replace the test Harness Pod, and stop and redeploy the test Agent.
+
+Reserve 150 minutes for installation, qualification, and cleanup after the
+images and CLI are ready. The test admits new work for 62 minutes. The case, file
+runner, and owner subprocess have limits of 68, 76, and 80 minutes, respectively.
+
+Start in the clean checkout. Set a fresh private `RUNNER_TEMP`, a fresh positive
+numeric `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT=1`, and `GITHUB_SHA` to the full
+checkout commit. Set `DOCKER_HOST` to the canonical local socket as
+`unix:///absolute/socket/path`. Unset `DOCKER_CONTEXT`, `CI_RUNNER_DEADLINE_MS`,
+`OCC_FIRST_AGENT_SMOKE_DIRECTORY`, and `OCC_FIRST_AGENT_SMOKE_SLOT`. Confirm
+ports 5000, 6443, 3000, and 8443 are free. Record the build-owned registry
+container, port, volume, and image tags as they appear. The builder can create
+resources before it writes an image receipt.
+
+```sh
+go build -trimpath -o bin/occ ./cmd/occ
+image_env="$(mktemp "$RUNNER_TEMP/skipper-prepare-env.XXXXXX")"
+GITHUB_ENV="$image_env" node scripts/ci/first-agent-smoke.ts prepared-git-images
+```
+
+Keep the generated file private. After the build succeeds, require a nonempty
+file and check that none of its setting names is already exported. An exported
+value takes precedence over `--env-file`.
+
+Export `OCC_DEVELOPMENT_K3S_IMAGE` with the digest-pinned value from the
+installed-proof step of the workflow linked above. The cold runner requires
+the installed K3s node to report a digest-bearing image reference.
+
+```sh
+export OCC_DEVELOPMENT_K3S_IMAGE='docker.io/rancher/k3s:v1.35.9-k3s1@sha256:ec9868c6a38d4e8c1869832fb5fd1eb8473c39794a0b44d2b952e7ba911951bc'
+OCC_DEVELOPMENT_PREPARED_GIT_HOST_IP="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')" \
+  node --env-file="$image_env" scripts/qualification/skipper-private-git-fixture.mjs \
+  --cold-recovery -- node scripts/ci/skipper-prepared-git-installed.mjs
+```
+
+After the entire command exits successfully, inspect the private
+`$RUNNER_TEMP/skipper-cold-recovery-result.json`. Require the expected
+`sourceCommit`, the controller, runtime, and repository `imageDigests`, the
+observed digest-bearing `installedNodeImage`, one passing case with zero skips,
+`cleanup: "passed"`, and these four `coldStages[].phase` values in order.
+
+1. `cold-explicit-removal-confirmed-before-deadline`
+2. `cold-worker-replaced-and-original-harness-chat-confirmed`
+3. `cold-original-harness-replacement-observed`
+4. `cold-git-free-successor-confirmed`
+
+#### Reconcile an interrupted cold run
+
+The runner prints the path to its private `cold-install-intent.json` before
+starting the installer. Preserve the intent and last action checkpoint. An
+interrupted run can retain the cluster, registry, model resources, and local
+state. Wait for the original installer, runner, Git, model, and k3d processes to
+settle and confirm the development-state directory lock has no holder.
+
+On the original host, match the recorded checkout and commit, Docker daemon and
+socket device/inode, database, and Kubernetes/k3d/none profile in `state.json`.
+Use the private kubeconfig and the original labels, IDs, and creation times to
+verify the context, cluster nodes, network, and image volume. For model
+resources, match the IDs in `cold-model-owned.json` and the exact
+`modelResourceLabel` from the intent on the recorded Docker daemon. A partial
+receipt can contain only the network ID. If a Docker reply or receipt write was
+interrupted, use the same label to find the resource and verify its identity
+against the original attempt before cleanup. Reconcile the registry separately
+against the recorded build evidence.
+
+**Run teardown only with verified Kubernetes state.** If the recorded directory
+or usable `state.json` is absent, inspect the exact resource identities read-only,
+retain surviving resources, and reconcile with the original owner. With no
+recorded state or explicit profile, `occ dev down` can select Compose.
+
+After ownership and settlement are verified, run once from the recorded checkout.
+Set `state_dir` and `docker_host` to the directory and `DOCKER_HOST` values in the
+intent. Keep `DOCKER_CONTEXT` unset and explicitly select Kubernetes.
+
+```sh
+DOCKER_HOST="$docker_host" OCC_DEVELOPMENT_STATE_DIRECTORY="$state_dir" \
+  OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes \
+  OCC_DEVELOPMENT_SANDBOX_DRIVER=none bin/occ dev down
+```
+
+Remove only the model resources and registry verified as belonging to this run.
+Verify the owned nodes, network, image volume, state directory, and those
+resources are gone and the four ports are free before releasing the host.
+Reconcile an uncertain teardown before taking another action.
+
 ## Verify a model turn and Git on one Agent
 
 Select the [prepared TokenService Git Agent lane](manual-tests.md) for live
@@ -244,29 +331,6 @@ fixtures, checks the admission protocol, and rejects incompatible pairs. It does
 not prove credential disposal or a live Agent workflow. See the
 [qualification test](../../tests/integration/production-image-real-qualification.test.ts)
 for fixture setup and expected probe exchanges.
-
-## Run an authorized live smoke
-
-Use an explicitly selected [development-token sender](../reference/repository-credentials/development-token.md)
-with valid DNS and TLS on port 443, its private control socket and public CA, pinned clients,
-and a disposable repository authorized for temporary branch, pull request, issue and comment
-writes. Configure exactly `pushRefAllowlist: ["refs/heads/credential-smoke/*"]`:
-
-```sh
-REPOSITORY_CREDENTIALS_LIVE=1 \
-REPOSITORY_CREDENTIALS_LIVE_AUTHORIZED=1 \
-REPOSITORY_CREDENTIALS_LIVE_CONTROL_SOCKET=/run/credential-service/control.sock \
-REPOSITORY_CREDENTIALS_LIVE_CA=/run/credential-service/public-ca.pem \
-  node --test tests/integration/repository-credentials-live.test.ts
-```
-
-This exercises a real provider through the development-token sender, not OCC Agent
-admission or a model. The static token stays in the sender. The test
-creates unique resources and attempts cleanup with a timeout. Ambiguous or incomplete
-cleanup fails the test: reconcile the reported run marker and repository manually.
-A closed session is not disposed until its active and pending credential
-obligations are resolved. An unset selector skips the test; selecting it without
-required authorization or inputs fails.
 
 ## Qualify an installed Agent against GitHub
 
@@ -295,7 +359,8 @@ and live provider results establish different things; do not substitute one for
 another. Historical results apply to the artifacts that produced them.
 
 The native package excludes App signing and token issuance. Its detached package
-checks cover prepared configuration and explicit development-token clients.
+checks cover prepared configuration, session admission and draft receipt
+readback with controlled Worker and GitHub replies.
 The prepared native workflow is verified in
 `tests/integration/postgres-prepared-repository-git-broker.test.ts`, including
 exact-ref enforcement, draft creation, response loss and no replay. That suite

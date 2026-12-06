@@ -42,9 +42,6 @@ const credentialSlot = Type.Object(
   { additionalProperties: false },
 );
 export type ManagedCredentialSlot = Type.Static<typeof credentialSlot>;
-export const managedPluginMiddleware = "oce-plugin-requests";
-export const managedPluginMiddlewareImplementation = "oce/managed-plugin-requests";
-export const managedPluginMiddlewareAudience = `urn:openshell:extension:middleware:${managedPluginMiddleware}`;
 
 // A bundled package derives all runtime metadata from its reviewed image manifest.
 function loadManagedInstall(packageName: string) {
@@ -704,7 +701,7 @@ export function managedMcpSlotAcceptsSource(
     host === endpoint.host && port === endpoint.port && pathCovered(endpoint.path, path);
   if (source.type === "static") {
     return (
-      template.mode === "static_bearer" &&
+      template.mode === "static" &&
       template.destinations.some(
         (destination) => destination.method === "POST" && destinationMatches(destination),
       )
@@ -734,7 +731,7 @@ function acceptsManagedSource(
     return requirement === install.slotId && managedMcpSlotAcceptsSource(install, source, template);
   }
   const slot = install.credentials[requirement];
-  return !!slot && cliCredentialPolicy(install)?.accepts(slot, source, template) === true;
+  return !!slot && cliCredentialPolicy(install)?.accepts(install, slot, source, template) === true;
 }
 
 export function managedPluginCredentials(

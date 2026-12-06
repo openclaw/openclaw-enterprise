@@ -22,7 +22,7 @@ import {
   type RequestOptions,
 } from "node:https";
 import { startRegistryProviderFixtures } from "../fixtures/repository-credentials/registry/provider.ts";
-import { chmod, lstat, symlink, readFile } from "node:fs/promises";
+import { chmod, lstat, symlink, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createAlternateDriverFactory,
@@ -40,14 +40,14 @@ import {
   createServiceConfiguration,
   eventually,
   createLoopbackServiceConfiguration,
-  startTokenServiceScope,
+  startServiceScope,
 } from "../fixtures/repository-credentials/service-fixture.ts";
 import { appRoot, appExtension } from "../fixtures/repository-credentials/runtime.ts";
 import { appFunction } from "../fixtures/repository-credentials/app-functions.ts";
 import {
-  createStaticTokenServiceFactory,
+  acceptsPreparedGitToken,
+  startPreparedGitFixture,
   startServiceListeners,
-  startStaticTokenService,
 } from "../fixtures/repository-credentials/service-resources.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
@@ -204,8 +204,8 @@ async function dropControlResponse(owner: ResourceOwner, target: string) {
 }
 
 async function admissionFixture(t: TestContext, onCreate?: (sessionId: string) => void) {
-  const scopeOptions = { limits: { sessions: 1 }, github: false };
-  const { resources, clock, tls, config } = await startTokenServiceScope(t, scopeOptions);
+  const { resources, tls, config } = await startServiceScope(t, { sessions: 1 });
+  const clock = createControlledClock();
   const callControl = await appFunction(
     "drivers/repo/github/access/client/operator",
     "callControl",
@@ -423,38 +423,9 @@ test(
   "private control socket opens, inspects and closes real sessions with bounded input",
   { timeout: 10000 },
   async (t) => {
-    const scopeOptions: { clock: "system"; github?: boolean } = { clock: "system" };
-    const { resources, clock, tls, config, github } = await startTokenServiceScope(t, scopeOptions);
-    assert.ok(github);
-    const { listeners }: { listeners: BoundListeners } = await startStaticTokenService(resources, {
-      config,
-      clock,
-      tls,
-      github,
-    });
+    const fixture = await boundControlFixture(t, {}, defaultRegistryRepositories);
+    const { resources, tls, config, listeners, input, prepareAdmission } = fixture;
     assert.equal((await lstat(config.gateway.controlSocket)).mode & 0o777, 0o600);
-    // Standalone services do not implement registry-backed durable admission.
-    assert.equal(
-      (await control(config.gateway.controlSocket, "GET", "/v1/capabilities")).status,
-      404,
-    );
-    const opened = await control(config.gateway.controlSocket, "POST", "/v1/sessions", {
-      durationSeconds: 86400,
-    });
-    assert.equal(opened.status, 201);
-    const openedBody = sessionResult(opened.body);
-    assert.equal(openedBody.session.state, "OPEN");
-    assert.match(openedBody.session.binding.grantId, /^sha256:[a-f0-9]{64}$/);
-    assert.ok(openedBody.bearer.length >= 43);
-    const id = openedBody.session.sessionId;
-    const status = await control(config.gateway.controlSocket, "GET", `/v1/sessions/${id}`);
-    assert.equal(status.status, 200);
-    assert.equal(status.body.sessionId, id);
-    assert.equal(status.body.bearer, undefined);
-    const closed = await control(config.gateway.controlSocket, "POST", `/v1/sessions/${id}/close`);
-    assert.equal(closed.status, 200);
-    assert.notEqual(closed.body.state, "OPEN");
-    assert.equal(closed.body.bearer, undefined);
     const invalidInputs = [
       {
         name: "unrecognized read-write profile",
@@ -518,43 +489,36 @@ test(
     const clientParent = await temporaryDirectory(resources);
     const clientDirectory = join(clientParent, "session");
     const operator = join(appRoot, "drivers/repo/github/access/client", `operator.${appExtension}`);
+    // Recover the original bound session after the operator loses its reply.
     const relay = await dropControlResponse(resources, config.gateway.controlSocket);
-    const admissionId = `${Date.now()}-${randomUUID()}`;
-    const failed = await run(
-      process.execPath,
-      [
-        operator,
-        "open",
-        "--socket",
-        relay.socketPath,
-        "--duration-seconds",
-        "86400",
-        "--profile",
-        "git-write",
-        "--output",
-        clientDirectory,
-        "--admission-id",
-        admissionId,
-      ],
-      { allowFailure: true },
-    );
+    const admissionId = await prepareAdmission(input);
+    const requestPath = join(clientParent, "request.json");
+    await writeFile(requestPath, JSON.stringify(input), { mode: 0o600 });
+    const open = (socket: string, id: string) =>
+      run(
+        process.execPath,
+        [
+          operator,
+          "open",
+          "--socket",
+          socket,
+          "--request-json",
+          requestPath,
+          "--output",
+          clientDirectory,
+          "--ca",
+          tls.certFile,
+          "--admission-id",
+          id,
+        ],
+        { allowFailure: true },
+      );
+    const failed = await open(relay.socketPath, admissionId);
     assert.equal(failed.code, 1);
     assert.ok(failed.stderr.includes(admissionId));
     const admitted = await relay.receipt;
-    const cliRecovered = await run(process.execPath, [
-      operator,
-      "open",
-      "--socket",
-      config.gateway.controlSocket,
-      "--duration-seconds",
-      "86400",
-      "--profile",
-      "git-write",
-      "--output",
-      clientDirectory,
-      "--admission-id",
-      admissionId,
-    ]);
+    const cliRecovered = await open(config.gateway.controlSocket, admissionId);
+    assert.equal(cliRecovered.code, 0, cliRecovered.stderr);
     const recovered = sessionStatus(JSON.parse(cliRecovered.stdout));
     assert.equal(recovered.sessionId, admitted.session.sessionId);
     assert.equal(recovered.recovered, true);
@@ -567,20 +531,11 @@ test(
       "--session",
       recovered.sessionId,
     ]);
-    const cliOpened = await run(process.execPath, [
-      operator,
-      "open",
-      "--socket",
-      config.gateway.controlSocket,
-      "--duration-seconds",
-      "86400",
-      "--profile",
-      "git-write",
-      "--output",
-      clientDirectory,
-      "--ca",
-      tls.certFile,
-    ]);
+    // A new grant can publish its own fresh client credentials.
+    const next = fixture.inputFor("repo-b");
+    await writeFile(requestPath, JSON.stringify(next));
+    const cliOpened = await open(config.gateway.controlSocket, await prepareAdmission(next));
+    assert.equal(cliOpened.code, 0, cliOpened.stderr);
     const cliSession = sessionStatus(JSON.parse(cliOpened.stdout));
     const clientBearer = (await readFile(join(clientDirectory, "bearer"), "utf8")).trim();
     assert.equal(cliSession.state, "OPEN");
@@ -707,13 +662,11 @@ test(
   "Agent response completion and premature close preserve lifecycle outcomes",
   { timeout: 10000 },
   async (t) => {
-    const scopeOptions: { clock: "system"; github?: boolean; limits: Partial<ServiceLimits> } = {
-      clock: "system",
-      // A single exchange slot makes leaked ownership observable on the next request.
-      limits: { exchanges: 1, exchangesPerSession: 1 },
-    };
-    const { resources, clock, tls, config, github } = await startTokenServiceScope(t, scopeOptions);
-    assert.ok(github);
+    // A single exchange slot makes leaked ownership observable on the next request.
+    const { resources, clock, tls, config } = await startServiceScope(t, {
+      exchanges: 1,
+      exchangesPerSession: 1,
+    });
     const [{ createCredentialService }, startListeners] = await Promise.all([
       import("../fixtures/repository-credentials/service.ts"),
       appFunction("drivers/repo/access/server", "startListeners"),
@@ -721,7 +674,7 @@ test(
     const received: { method: string | undefined; body: string }[] = [];
     let upstreamCancelled = false;
     const upstream = createTlsServer(tls, async (request, response) => {
-      if (!github.authorize(request.headers.authorization)) {
+      if (!acceptsPreparedGitToken(request.headers.authorization)) {
         response.writeHead(401).end();
         return;
       }
@@ -744,15 +697,11 @@ test(
       }
     });
     const origin = await listen(resources, upstream);
-    const { factory }: { factory: RepositoryBackendFactory } =
-      await createStaticTokenServiceFactory(resources, {
-        config,
-        clock,
-        tls,
-        github,
-        gitOrigin: origin,
-        configuration: undefined,
-      });
+    const { factory, sessionInput } = await startPreparedGitFixture(resources, {
+      config,
+      clock,
+      gitOrigin: origin,
+    });
     const actual = createCredentialService({ config, factory, clock });
     const outcomes: ExchangeOutcome[] = [];
     // Observe the actual owner's outcome without replacing execution or settlement.
@@ -770,7 +719,7 @@ test(
       service,
       factory,
       clock,
-      trustedUpstreamOrigins: new Set([origin, github.origin]),
+      trustedUpstreamOrigins: factory.trustedUpstreamOrigins,
       upstreamCa: tls.ca,
     });
     resources.after(async () => {
@@ -786,7 +735,7 @@ test(
         await listeners.close();
       }
     });
-    const opened = actual.open({ durationSeconds: 86400, profile: "git-write" });
+    const opened = actual.open(sessionInput(86400));
     const authorization = `Basic ${Buffer.from(`gateway-session:${opened.bearer}`).toString("base64")}`;
     const send = (disconnect = false) =>
       new Promise<{ status: number | undefined; body: string; complete: boolean }>(

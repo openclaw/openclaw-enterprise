@@ -46,10 +46,9 @@ func TestConfigureDevelopmentRoutingUsesHybridEndpoint(t *testing.T) {
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := developmentRoutingEndpoint{
-		gatewayNamespace: developmentGatewayNamespace,
-		hostname:         "k3d-occ-dev-test-server-0",
-		endpointPort:     30443,
+	endpoint := &composeDevelopmentRouting{
+		nodeContainer: "k3d-occ-dev-test-server-0",
+		endpointPort:  30443,
 	}
 	if err := configureDevelopmentRouting(state, []string{"10.42.0.17/32"}, endpoint); err != nil {
 		t.Fatal(err)
@@ -90,7 +89,7 @@ func TestConfigureDevelopmentRoutingUsesHybridEndpoint(t *testing.T) {
 	if compute.GatewayRouting.GatewayName != developmentGatewayName ||
 		compute.GatewayRouting.GatewayNamespace != developmentGatewayNamespace ||
 		compute.GatewayRouting.EnvoyNamespace != developmentEnvoyNamespace ||
-		compute.GatewayRouting.Hostname != endpoint.hostname ||
+		compute.GatewayRouting.Hostname != endpoint.nodeContainer ||
 		compute.GatewayRouting.EndpointPort != endpoint.endpointPort {
 		t.Fatalf("unexpected hybrid routing endpoint: %+v", compute.GatewayRouting)
 	}

@@ -23,7 +23,7 @@ import {
   IAMAccessBindingListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
@@ -58,7 +58,6 @@ import {
   secretOptionLabel,
   secretPostRequests,
   selectSecret,
-  settledView,
   settlePageRequests,
   statusTone,
   takeLayoutShifts,
@@ -85,7 +84,6 @@ import {
 import {
   AGENT_DEPLOY_NOT_INCLUDED,
   AGENT_SOURCES_DENIED,
-  AGENT_UPDATE_DENIED,
   CONFIGURATION_EDITS_PENDING,
   CONSOLE_NAMESPACE_NOT_READY,
   GENERIC_DENIAL,
@@ -116,7 +114,7 @@ import {
   NEW_SECRET_OPERATE_REMEDY,
   PLUGINS_READ_ONLY,
 } from "../helpers/refusal-access.ts";
-import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
@@ -139,12 +137,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function object(value: unknown): Record<string, unknown> {
   assert.ok(isObject(value));
   return value;
-}
-
-function bindingSource(configuration: ConfigurationResponse["data"], key: string) {
-  const binding = configuration.secretBindings?.[key];
-  assert.ok(binding, `Expected Secret binding ${key}`);
-  return binding.source;
 }
 
 function secretSource(auth: AgentResponse["data"]["harnessAuth"]) {
@@ -249,10 +241,8 @@ test("Agent credentials choose existing Secrets for harness authentication", asy
   );
 });
 
-test("the Agent Network proxy editor never sends URL credentials to OCC", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Network proxy editor", { ready: true });
+test("the Agent Network proxy editor sends a Source reference and refuses URL credentials", async (t) => {
+  const { fixture, namespace } = await createSlackSourceConsoleFixture(t, "Network proxy editor");
   const agent = await fixture.createAgent(
     namespace.id,
     "Proxy editor Agent",
@@ -271,7 +261,7 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
   assert.ok(viewport);
   await page.setViewportSize({ width: 360, height: 844 });
   const example = await page
-    .getByText(/^For Basic authentication, select a Secret/)
+    .getByText(/^For Basic authentication, select a Credential Source/)
     .evaluate((hint) => {
       const fontSize = hint.style.fontSize;
       hint.style.fontSize = "24px";
@@ -328,11 +318,53 @@ test("the Agent Network proxy editor never sends URL credentials to OCC", async 
     ]);
   assert.deepEqual(await nativeError(), [true, message]);
 
-  await input.fill("https://proxy.example");
+  await input.fill("https://proxy.example:8443");
   await error.waitFor({ state: "hidden" });
   assert.equal(await accessibleDescription(input), help);
   assert.equal(await input.getAttribute("aria-invalid"), null);
   assert.deepEqual(await nativeError(), [false, ""]);
+
+  const picker = page.getByLabel("Proxy credential", { exact: true });
+  const sourcesPath = `/namespaces/${namespace.id}/credential-sources`;
+  // Opening the draft and editing the endpoint do not discover unrelated credentials.
+  assert.ok(!requests.some(({ method, path }) => method === "GET" && path === sourcesPath));
+  const listing = page.waitForResponse(
+    (response) =>
+      response.url() === fixture.origin + sourcesPath && response.request().method() === "GET",
+  );
+  await picker.focus();
+  assert.equal((await listing).status(), 200);
+  await page.getByRole("button", { name: "Refresh proxy credential list", exact: true }).waitFor();
+  await picker.selectOption("new");
+  await page.getByLabel("Proxy credential Source name").fill("Proxy Basic authentication");
+  const credential = `Basic ${Buffer.from(`proxy-user:${password}`).toString("base64")}`;
+  await page.getByLabel("Proxy credential value").fill(credential);
+  // The pending response will select the created Source. Keep the editor locked until then.
+  const enrollment = await holdRequests(t, page, fixture.origin + sourcesPath, {
+    method: "POST",
+    afterServer: true,
+    once: true,
+  });
+  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  await enrollment.requested;
+  assert.equal(await picker.isDisabled(), true);
+  enrollment.release();
+  await page.getByText(/^Credential Source created:/).waitFor();
+  assert.equal(await picker.isEnabled(), true);
+  const sourceId = await picker.inputValue();
+  assert.match(sourceId, /^cs_/);
+  assert.equal(await page.getByLabel("Proxy credential value").inputValue(), "");
+
+  // Inspect the request the Console sends. The enforcing Kubernetes lane covers proxy admission.
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const saving = page.waitForRequest(
+    (request) => request.method() === "PATCH" && request.url().endsWith(agentPath),
+  );
+  await page.getByRole("button", { name: "Save Network proxy for next deployment" }).click();
+  assert.deepEqual((await saving).postDataJSON(), {
+    networkProxy: { url: "https://proxy.example:8443", credentialSourceId: sourceId },
+  });
+  assert.equal(secretPostRequests(requests, namespace.id).length, 0);
 });
 
 test("Agent credentials bind a Secret typed by its exact name without picking the suggestion", async (t) => {
@@ -1338,9 +1370,10 @@ test("A refused harness grant read leaves an administrator's Deploy alone", asyn
   assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
 });
 
+const configurationFocusApp = fileConsoleApp();
+
 test("Returning from Plugins preserves the reading position of a Configuration selection", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await configurationFocusApp(t);
   const namespace = await fixture.createNamespace("Reading position", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
@@ -1454,8 +1487,7 @@ test("Returning from Plugins preserves the reading position of a Configuration s
 });
 
 test("Returning from v1 resumes typing at the active end of an unsaved Configuration selection", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
+  const fixture = await configurationFocusApp(t);
   const namespace = await fixture.createNamespace("Draft caret", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Draft caret Agent", nativeValues("v1"));
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
@@ -1553,9 +1585,8 @@ for (const [focus, refocus] of [
 ] as const) {
   const when = refocus ? " during a tab return" : "";
   test(`Configuration save conflict preserves ${focus} focus${when}`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Conflict focus", { ready: true });
+    const fixture = await configurationFocusApp(t);
+    const namespace = await fixture.createNamespace(`Conflict ${focus}${when}`, { ready: true });
     const agent = await fixture.createAgent(
       namespace.id,
       "Conflict focus Agent",
@@ -2283,7 +2314,17 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
     `/console/agents/${agent.id}?namespace=${namespace.id}`,
     operator.credentials,
   );
-  await page.getByRole("heading", { name: "Unreadable Stop" }).waitFor();
+  await page.getByText("Operator access", { exact: true }).waitFor();
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  // Agent operate keeps the live workspace and Stop available without AgentRevision read.
+  await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Workspace files"]);
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
+  assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
+  assert.equal(
+    await page.getByText("A version you cannot read", { exact: true }).isVisible(),
+    false,
+  );
   const stopRegion = page.getByRole("region", { name: "Stop Agent", exact: true });
   await stopRegion.getByRole("button", { name: "Stop Agent", exact: true }).click();
   await page
@@ -2585,11 +2626,8 @@ test("a read-only principal sees Agent mutation controls disabled or absent befo
   const current = detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration");
   await page.goto(current.href);
   await page.getByRole("heading", { name: "Read-only Agent" }).waitFor();
-  const openDraft = page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft" });
-  await openDraft.waitFor();
-  await waitForEnabled(openDraft);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   // The answer denies operate and delete, so the page has no danger zone at all (UX spec 3.9):
   // a reader is not offered Stop or Delete, disabled or not.
   await waitForDangerZoneRows(page, { stop: false, delete: false });
@@ -2923,7 +2961,7 @@ for (const viewport of [
     await page.goto(`${fixture.origin}/console/agents/new?namespace=${empty.id}`);
     await page.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
     await page.getByText(AGENT_CREATE_DENIED).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Start without Preset" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Start over" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "← Agents" }).isVisible(), true);
   });
 }
@@ -3171,95 +3209,32 @@ test("a reader without update views the version draft read-only", async (t) => {
   );
   assert.deepEqual(pathRequests(requests, "GET", `${path}/plugins/capabilities`), []);
 
-  // The current version's Configuration opens the draft to read it; it offers no editor.
+  // A viewer can inspect the admitted version and its deployment independently of draft access.
   await page.goto(
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
   );
-  const snapshot = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // The entry to the draft sits in the version's Settings card, below its snapshot summary.
-  const openDraft = page
-    .locator("section.agent-card")
-    .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) })
-    .getByRole("button", { name: "Open draft", exact: true });
-  // Draft-only tabs open on this Agent. Back returns to the saved version's shortcut.
-  const snapshotUrl = page.url();
-  for (const name of ["Credentials", "Repositories"]) {
-    await openDraft.waitFor();
-    const link = snapshot.getByRole("link", { name: `Draft ${name.toLowerCase()}` });
-    assert.equal(await link.isVisible(), true);
-    await link.press("Enter");
-    await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
-    const selected = page.getByRole("tab", { name, selected: true });
-    assert.equal(await hasFocus(selected), true);
-    assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-    await page.goBack();
-    await page.waitForURL(snapshotUrl);
-    await link.waitFor();
-    await page.locator(settledView).waitFor();
-    assert.ok(await hasFocus(link), name);
-  }
-  await openDraft.click();
-  await page.getByText(CONFIGURATION_READ_ONLY, { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).searchParams.get("revision"), "draft");
-  assert.equal(await page.getByRole("button", { name: "Edit current Configuration" }).count(), 0);
-  const draftLinks = snapshot.getByRole("link", { name: /^Draft / });
-  const permissionUrl = `${fixture.origin}${path}/permissions`;
-  await t.test("losing a snapshot shortcut on refocus preserves keyboard position", async () => {
-    const tab = page.getByRole("tab", { name: "Configuration", exact: true });
-    const navigation = page.getByRole("link", { name: "Agents", exact: true });
-    for (const moveFocus of [true, false]) {
-      await page.goto(snapshotUrl);
-      await page.locator(settledView).waitFor();
-      await draftLinks.first().focus();
-      const restore = revokeMemberGrant(fixture, "draft-reader", ["read", "configuration"]);
-      const permissions = await holdRequests(t, page, permissionUrl, {
-        once: true,
-        afterServer: true,
-      });
-      await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-      await permissions.requested;
-      // The sidebar stays active while the Controller rechecks the snapshot.
-      if (moveFocus) {
-        await navigation.focus();
-      }
-      permissions.release();
-      await page.locator(settledView).waitFor();
-      restore();
-      assert.equal(await draftLinks.count(), 0);
-      assert.ok(await hasFocus(moveFocus ? navigation : tab), moveFocus ? "sidebar" : "tab");
-    }
-  });
-
-  // A fresh grant does not clear this tab's 403 on the exact saved Configuration.
-  await page.goto(snapshotUrl);
-  await draftLinks.first().waitFor();
-  const restore = revokeMemberGrant(fixture, "draft-reader", ["read", "configuration"]);
-  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-  const denied = page.waitForResponse(fixture.origin + configurationPath);
-  await draftLinks.first().click();
-  assert.equal((await denied).status(), 403);
-  await page.getByRole("heading", { name: "Configuration unavailable" }).waitFor();
-  restore();
-  const granted = page.waitForResponse(permissionUrl);
-  await page.goBack();
-  assert.equal(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await granted).json()).data
-      .configurationRead,
-    true,
-  );
-  await page.locator(settledView).waitFor();
-  await openDraft.waitFor();
-  assert.equal(await draftLinks.count(), 0);
-  assert.ok(await hasFocus(page.getByRole("heading", { level: 1 })));
+  await page.getByText("View access", { exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("link", { name: /^Draft / }).count(), 0);
+  const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Configuration",
+    "Plugins",
+    "Channels",
+    "Workspace files",
+    "Deployment",
+  ]);
+  await tabs.getByRole("tab", { name: "Workspace files" }).click();
+  await page.getByRole("tab", { name: /AGENTS.md/ }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Save AGENTS.md" }).count(), 0);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // The permission answer can land after a version's page or the Plugins tab is drawn. A reader's
-// Edit current Configuration turns into Open draft in place, and the Plugins tab waits
+// Edit current Configuration disappears in place, and the Plugins tab waits
 // for the answer before it reads the policy capabilities, which need Agent update (finding 2436).
-test("a late permission answer relabels a reader's version entry and skips plugin capabilities", async (t) => {
+test("a late permission answer hides a reader's draft entry and skips plugin capabilities", async (t) => {
   const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
   const { fixture, namespace } = await createRuntimeAuthFixture(t, "Late plugin reader");
   const agent = await fixture.createAgent(namespace.id, "Late plugin Agent", nativeValues("v1"), {
@@ -3293,19 +3268,25 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   const snapshot = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Configuration snapshot" }) });
-  // The entry to the draft sits in the version's Settings card, below its snapshot summary.
-  const settingsCard = page
+  const settings = page
     .locator("section.agent-card")
     .filter({ has: page.getByRole("heading", { name: "Settings", exact: true }) });
-  // Until the answer lands the page assumes an editor.
-  await settingsCard
-    .getByRole("button", { name: "Edit current Configuration", exact: true })
-    .waitFor();
+  // While permissions are pending, the snapshot is readable without exposing draft actions.
+  await snapshot.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
   const draftLinks = snapshot.getByRole("link", { name: /^Draft (credentials|repositories)$/ });
   assert.equal(await draftLinks.count(), 0);
   firstAnswer.release();
-  await settingsCard.getByRole("button", { name: "Open draft", exact: true }).waitFor();
-  assert.equal(await draftLinks.count(), 2);
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await settings.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
+  assert.equal(
+    await settings.getByRole("button", { name: "Edit current Configuration" }).count(),
+    0,
+  );
+  assert.equal(await draftLinks.count(), 0);
 
   const secondAnswer = await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
     afterServer: true,
@@ -3319,6 +3300,40 @@ test("a late permission answer relabels a reader's version entry and skips plugi
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
   assert.deepEqual(capabilities(), []);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("Agent Refresh restores draft navigation after Configuration read is regranted", async (t) => {
+  const { fixture, namespace } = await createRuntimeAuthFixture(t, "Restored draft read");
+  const agent = await fixture.createAgent(namespace.id, "Draft read Agent", nativeValues("draft"), {
+    harnessAuth: { method: "runtime" },
+  });
+  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const member = await fixture.createNamespaceMember("restored-draft-read", namespace.id, [
+    ...AGENT_READ,
+    ["update", "configuration"],
+  ]);
+  const restore = revokeMemberGrant(fixture, "restored-draft-read", ["read", "configuration"]);
+  const { page } = await newPage(t, fixture);
+  const draft = detailUrl(fixture, namespace.id, agent.id, "draft", "configuration");
+  await login(page, fixture, draft, member.credentials);
+  await page.getByRole("heading", { name: "Configuration unavailable" }).waitFor();
+
+  // Regrant read while this browser tab still remembers the refusal.
+  restore();
+  await page.goto(
+    detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
+  );
+  await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
+  const openDraft = page.getByRole("button", { name: "Open draft", exact: true });
+  assert.equal(await openDraft.count(), 0);
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await openDraft.waitFor();
+  const configUrl = `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const read = responseTo(page, "GET", configUrl);
+  await openDraft.click();
+  assert.equal((await read).status(), 200);
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).waitFor();
 });
 
 // Agent update and Configuration update are separate grants. A member with only Agent update
@@ -3380,80 +3395,6 @@ test("an Agent editor without Configuration update sees the Configuration read-o
     .waitFor();
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByText(CHANNELS_READ_ONLY, { exact: true }).waitFor();
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
-});
-
-// Each Configuration save and each Agent update also checks operate on every Secret the
-// Configuration binds. A member with Agent update and Configuration update but no operate on the
-// bound Secret had every editor disabled, yet the draft still read as a new version they could
-// change (finding 2441). Its labels, notice and card now follow the combined answer.
-test("an editor without operate on a bound Secret views the version draft read-only", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Unoperated Secret editor", { ready: true });
-  const bound = await fixture.createSecret(namespace.id, "Bound token", "bound-token-value");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Unoperated Secret Agent",
-    nativeValues("v1"),
-    {
-      secretBindings: { EXTERNAL_API_TOKEN: { source: bound.ref, delivery: { type: "env" } } },
-    },
-  );
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const member = await fixture.createNamespaceMember("unoperated-secret-editor", namespace.id, [
-    ...AGENT_READ,
-    ["update", "agent"],
-    ["update", "configuration"],
-  ]);
-  const path = "/namespaces/" + namespace.id + "/agents/" + agent.id;
-  const { page } = await newPage(t, fixture);
-  const requests = apiRequests(page, fixture.origin);
-  const permissions = page.waitForResponse((r) => r.url().endsWith(path + "/permissions"));
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
-    member.credentials,
-  );
-  assert.deepEqual(
-    wireBody(fixture, AgentCallerPermissionsResponse, await (await permissions).json()).data,
-    {
-      update: true,
-      deploy: false,
-      operate: false,
-      delete: false,
-      administer: false,
-      configurationUpdate: true,
-      configurationRead: true,
-      configurationSecretsOperate: false,
-      configurationSecretsOperateDeniedBindings: ["EXTERNAL_API_TOKEN"],
-      agentSourcesOperate: false,
-      sandboxPolicyRead: false,
-      readLogs: false,
-    },
-  );
-  await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
-  assert.equal(await page.getByText(/New version\. Changes affect/).count(), 0);
-  const entry = versionChooser(page).locator('option[value="draft"]');
-  await entry.filter({ hasText: "Read-only Configuration" }).waitFor({ state: "attached" });
-  assert.equal(
-    await page.locator("#revision-selector option[value=draft]").textContent(),
-    "Draft · Read-only Configuration",
-  );
-  // No editor's checklist: this member can change nothing here and cannot deploy.
-  await page
-    .getByRole("heading", { name: "Version draft", exact: true, includeHidden: true })
-    .waitFor({ state: "attached" });
-  assert.equal(await page.getByRole("heading", { name: "Prepare this version" }).count(), 0);
-  // The current version's header opens the draft rather than offering to create a version.
-  await page.goto(
-    detailUrl(fixture, namespace.id, agent.id, active.revision.id, "configuration").href,
-  );
-  await page
-    .locator(".agent-toolbar-actions")
-    .getByRole("button", { name: "Open draft", exact: true })
-    .waitFor();
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
@@ -3560,7 +3501,7 @@ test("a late permission answer turns a reader's Channels and channel credentials
     .waitFor({ state: "hidden" });
   await page.getByText(AGENT_DEPLOY_NOT_INCLUDED, { exact: true }).waitFor();
 
-  // The Channel Secrets panel was built before the answer, with enabled pickers.
+  // The Channel credentials panel was built before the answer, with enabled pickers.
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByRole("heading", { name: "Channel credentials" }).waitFor();
   await page
@@ -3582,7 +3523,7 @@ test("a late permission answer turns a reader's Channels and channel credentials
     await channelSecrets.getByText("Choose an existing Secret or create a new one.").count(),
     0,
   );
-  // At desktop width the Channel Secrets card is as wide as the Harness authentication card
+  // At desktop width the Channel credentials card is as wide as the Harness authentication card
   // above it (finding 2438).
   await page.setViewportSize({ width: 1440, height: 900 });
   const width = (locator: Locator) =>
@@ -3594,65 +3535,33 @@ test("a late permission answer turns a reader's Channels and channel credentials
   assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
-// Generic plugin Secret bindings keep metadata and permission-refocus coverage independent of
-// the Slack Source cutover. `agentUpdate` adds access to Agent editing and its Harness key.
-async function pluginSecretFixture(t: TestContext, label: string, { agentUpdate = false } = {}) {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(label, { ready: true });
-  const app = await fixture.createSecret(namespace.id, "Admin plugin A", "synthetic-plugin-a");
-  const bot = await fixture.createSecret(namespace.id, "Admin plugin B", "synthetic-plugin-b");
-  const values = nativeValues("${EXTERNAL_PLUGIN_A}", { harnessId: "codex" });
-  values.plugins.entries.knowledge.config.apiToken = "${EXTERNAL_PLUGIN_B}";
-  const agent = await fixture.createAgent(namespace.id, `${label} Agent`, values, {
-    executionMode: "dedicated",
-    secretBindings: {
-      EXTERNAL_PLUGIN_A: { source: app.ref, delivery: { type: "env" } },
-      EXTERNAL_PLUGIN_B: { source: bot.ref, delivery: { type: "env" } },
+// Agent PATCH checks its direct Harness Secret independently from the Configuration's Source.
+test("Agent save hints name a denied Harness Secret without making Configuration read-only", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(t, "Harness names");
+  const bound = (await enroll("Plugin token", "synthetic")).source;
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Harness names Agent",
+    nativeValues("${EXTERNAL_PLUGIN_A}", { harnessId: "codex" }),
+    {
+      executionMode: "dedicated",
+      secretBindings: { EXTERNAL_PLUGIN_A: { source: bound.ref, delivery: { type: "env" } } },
     },
-  });
-  const slug = label.toLowerCase().replaceAll(" ", "-");
-  const member = await fixture.createNamespaceMember(slug, namespace.id, [
+  );
+  const member = await fixture.createNamespaceMember("harness-names", namespace.id, [
     ...AGENT_READ,
     ["update", "configuration"],
+    ["update", "agent"],
     ["read", "secret"],
-    ...(agentUpdate ? [["update", "agent"] as const] : []),
   ]);
-  const operated = [app.id];
-  if (agentUpdate) {
-    const { data } = wireBody(
-      fixture,
-      AgentResponse,
-      (await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`)).body,
-    );
-    operated.push(secretSource(data.harnessAuth).id);
-  }
-  grantSecretOperate(fixture, namespace.id, member.principal, operated);
-  return {
-    fixture,
-    namespace,
-    agent,
-    member,
-    app,
-    path: `/namespaces/${namespace.id}/agents/${agent.id}`,
-    configurationPath: `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-  };
-}
-
-test("Agent save hints name a denied Harness Secret without making Configuration read-only", async (t) => {
-  const { fixture, namespace, agent, member, configurationPath, path } = await pluginSecretFixture(
-    t,
-    "Harness names",
-    { agentUpdate: true },
-  );
-  const configuration = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  grantSecretOperate(fixture, namespace.id, member.principal, [
-    bindingSource(configuration.data, "EXTERNAL_PLUGIN_B").id,
-  ]);
+  // The caller may operate exactly the Configuration Source, but not the separate Harness Secret.
+  grantRole(fixture.policy, member.principal.id, {
+    id: `source-operate-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: bound.id },
+  });
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const readAgent = await fixture.request("GET", path);
   assert.equal(readAgent.status, 200, JSON.stringify(readAgent.body));
   const auth = wireBody(fixture, AgentResponse, readAgent.body).data.harnessAuth;
@@ -3662,11 +3571,6 @@ test("Agent save hints name a denied Harness Secret without making Configuration
     SecretDetailResponse,
     (await fixture.request("GET", `/namespaces/${namespace.id}/secrets/${harnessId}`)).body,
   ).data.name;
-  const bindingIndex = fixture.policy.bindings.findIndex(
-    (binding) => binding.resourceId === harnessId && binding.subjectId === member.principal.id,
-  );
-  assert.notEqual(bindingIndex, -1);
-  fixture.policy.bindings.splice(bindingIndex, 1);
   const session = await fixture.signIn(member.credentials);
   // Both tabs save through Agent PATCH, which checks the current Harness even when replaced.
   for (const body of [{ plugins: {} }, { harnessAuth: auth }]) {
@@ -3691,324 +3595,6 @@ test("Agent save hints name a denied Harness Secret without making Configuration
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).waitFor();
   assert.equal(await page.getByText(reason, { exact: true }).count(), 0);
 });
-
-for (const heldMetadata of [false, true]) {
-  test(`permission refocus replaces denied Secret names${heldMetadata ? " after obsolete metadata completes" : ""}`, async (t) => {
-    const { fixture, namespace, agent, member, app, path, configurationPath } =
-      await pluginSecretFixture(t, `Rechecked names ${heldMetadata}`, { agentUpdate: true });
-    const configuration = wireBody(
-      fixture,
-      ConfigurationResponse,
-      (await fixture.request("GET", configurationPath)).body,
-    );
-    const botId = bindingSource(configuration.data, "EXTERNAL_PLUGIN_B").id;
-    const { page } = await newPage(t, fixture);
-    const held = heldMetadata
-      ? await holdRequests(
-          t,
-          page,
-          `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-          { method: "GET", once: true, afterServer: true },
-        )
-      : null;
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"),
-      member.credentials,
-    );
-    if (held) {
-      await held.requested;
-    } else {
-      await page
-        .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin plugin B.`, {
-          exact: true,
-        })
-        .waitFor();
-    }
-    // An administrator swaps exact-resource grants while the member's page stays mounted.
-    grantSecretOperate(fixture, namespace.id, member.principal, [botId]);
-    const index = fixture.policy.bindings.findIndex(
-      (binding) => binding.resourceId === app.id && binding.subjectId === member.principal.id,
-    );
-    assert.notEqual(index, -1);
-    fixture.policy.bindings.splice(index, 1);
-    const recheck = held
-      ? await holdRequests(t, page, `${fixture.origin}${path}/permissions`, {
-          method: "GET",
-          once: true,
-          afterServer: true,
-        })
-      : null;
-    const permission = page.waitForResponse((response) =>
-      response.url().endsWith(`${path}/permissions`),
-    );
-    await page.evaluate(() => globalThis.dispatchEvent(new Event("focus")));
-    if (held && recheck) {
-      await recheck.requested;
-      const oldResponse = page.waitForResponse((response) =>
-        response.url().endsWith(`/secrets/${botId}`),
-      );
-      held.release();
-      await oldResponse;
-      await nextFrames(page);
-      // No new metadata read has started: only the permission epoch can fence this completion.
-      assert.equal(await page.getByText(AGENT_SOURCES_DENIED, { exact: true }).count(), 1);
-      recheck.release();
-    }
-    assert.equal(
-      wireBody(fixture, AgentCallerPermissionsResponse, await (await permission).json()).data
-        .agentSourcesOperate,
-      false,
-    );
-    const reason = `${AGENT_SOURCES_DENIED} Missing Secret operate on Admin plugin A.`;
-    await page.getByText(reason, { exact: true }).waitFor();
-    await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-    await page.getByText(reason, { exact: true }).waitFor();
-  });
-}
-
-for (const tab of ["plugins", "credentials"]) {
-  test(`late ${tab} Secret names preserve the focused saved view`, async (t) => {
-    const { fixture, namespace, agent, member, configurationPath } = await pluginSecretFixture(
-      t,
-      `Late ${tab} names`,
-      { agentUpdate: true },
-    );
-    const configuration = wireBody(
-      fixture,
-      ConfigurationResponse,
-      (await fixture.request("GET", configurationPath)).body,
-    );
-    const botId = bindingSource(configuration.data, "EXTERNAL_PLUGIN_B").id;
-    const { page } = await newPage(t, fixture);
-    const requests = apiRequests(page, fixture.origin);
-    const held = await holdRequests(
-      t,
-      page,
-      `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-      {
-        method: "GET",
-        once: true,
-        afterServer: true,
-      },
-    );
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", tab),
-      member.credentials,
-    );
-    await held.requested;
-    await page.getByText(AGENT_SOURCES_DENIED, { exact: true }).waitFor();
-    // Metadata enrichment cannot replace the saved view or disturb an in-progress channel choice.
-    const focus =
-      tab === "plugins"
-        ? page.getByRole("heading", { name: "Plugin selections", exact: true })
-        : page.locator("legend").filter({ hasText: "Harness authentication" });
-    await focus.evaluate((node) => (node.tabIndex = 0));
-    await focus.focus();
-    await focus.evaluate((node) => (node.dataset.retainedView = "yes"));
-    held.release();
-    await page
-      .getByText(`${AGENT_SOURCES_DENIED} Missing Secret operate on Admin plugin B.`, {
-        exact: true,
-      })
-      .waitFor();
-    assert.equal(await focus.getAttribute("data-retained-view"), "yes");
-    assert.equal(await focus.evaluate((node) => node.ownerDocument.activeElement === node), true);
-    assert.deepEqual(nonAuthWriteRequests(requests), []);
-  });
-}
-
-test("late Configuration Secret names preserve an open focused native disclosure", async (t) => {
-  const { fixture, namespace, agent, member } = await pluginSecretFixture(t, "Disclosure names");
-  const { page } = await newPage(t, fixture);
-  const configuration = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (
-      await fixture.request(
-        "GET",
-        `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-      )
-    ).body,
-  );
-  const botId = bindingSource(configuration.data, "EXTERNAL_PLUGIN_B").id;
-  const held = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-    {
-      method: "GET",
-      once: true,
-      afterServer: true,
-    },
-  );
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
-    member.credentials,
-  );
-  await held.requested;
-  const summary = page.getByText("View native Configuration", { exact: true });
-  await summary.click();
-  await summary.focus();
-  held.release();
-  await page
-    .getByText(
-      "Saving this Configuration needs Secret operate on Admin plugin B, which your access does not include. Ask an Installation administrator to grant it.",
-      { exact: true },
-    )
-    .waitFor();
-  assert.equal(
-    await summary.evaluate((node) => {
-      if (!(node.parentElement instanceof HTMLDetailsElement)) {
-        throw new Error("Expected details parent");
-      }
-      return node.parentElement.open;
-    }),
-    true,
-  );
-  assert.equal(await summary.evaluate((node) => node.ownerDocument.activeElement === node), true);
-});
-
-test("a superseded draft Secret metadata read cannot replace the current Configuration hint", async (t) => {
-  const { fixture, namespace, agent, member, configurationPath } = await pluginSecretFixture(
-    t,
-    "Superseded names",
-  );
-  const replacement = await fixture.createSecret(
-    namespace.id,
-    "Current plugin token",
-    "synthetic-current-value",
-  );
-  const configuration = wireBody(
-    fixture,
-    ConfigurationResponse,
-    (await fixture.request("GET", configurationPath)).body,
-  );
-  const botId = bindingSource(configuration.data, "EXTERNAL_PLUGIN_B").id;
-  const { page } = await newPage(t, fixture);
-  const held = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/secrets/${botId}`,
-    {
-      method: "GET",
-      once: true,
-      afterServer: true,
-    },
-  );
-  await login(
-    page,
-    fixture,
-    detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"),
-    member.credentials,
-  );
-  await held.requested;
-  // Another authorized editor changes the binding while the old draft's metadata read waits.
-  const changed = await fixture.request("PATCH", configurationPath, {
-    body: {
-      values: configuration.data.values,
-      expectedGeneration: configuration.data.generation,
-      secretBindings: {
-        ...configuration.data.secretBindings,
-        EXTERNAL_PLUGIN_B: { source: replacement.ref, delivery: { type: "env" } },
-      },
-    },
-  });
-  assert.equal(changed.status, 200, JSON.stringify(changed.body));
-  await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
-  // Let the reload replace its view before changing tabs; the old metadata stays held.
-  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
-  const reason =
-    "Saving this Configuration needs Secret operate on Current plugin token, which your access does not include. Ask an Installation administrator to grant it.";
-  await page.getByText(reason, { exact: true }).waitFor();
-  const oldResponse = page.waitForResponse((response) =>
-    response.url().endsWith(`/secrets/${botId}`),
-  );
-  held.release();
-  await oldResponse;
-  // Let the completed metadata read publish and the browser paint before inspecting the hint.
-  await page.locator("body").evaluate(
-    (node) =>
-      new Promise((resolve) => {
-        const view = node.ownerDocument.defaultView;
-        if (!view) {
-          throw new Error("Expected document window");
-        }
-        view.requestAnimationFrame(() => view.requestAnimationFrame(resolve));
-      }),
-  );
-  assert.equal(await page.getByText(reason, { exact: true }).count(), 1);
-});
-
-// Save hints list the bound Secrets a member lacks operate on in name order, joined as a sentence,
-// whatever order their metadata reads finish in. Plugins, drawn after the names arrive, shows them
-// at once. Only the Secret-operate gap lists them: a member without Agent update gets that reason
-// alone, since Secret grants would not let them save.
-for (const agentUpdate of [false, true]) {
-  test(`save hints name two denied Secrets in order${agentUpdate ? "" : " and not beside an Agent update denial"}`, async (t) => {
-    const { fixture, namespace, agent, member, app, configurationPath } = await pluginSecretFixture(
-      t,
-      `Two names ${agentUpdate}`,
-      { agentUpdate },
-    );
-    // The member loses operate on the app token Secret too.
-    const index = fixture.policy.bindings.findIndex(
-      (binding) => binding.resourceId === app.id && binding.subjectId === member.principal.id,
-    );
-    assert.notEqual(index, -1);
-    fixture.policy.bindings.splice(index, 1);
-    const configuration = wireBody(
-      fixture,
-      ConfigurationResponse,
-      (await fixture.request("GET", configurationPath)).body,
-    );
-    const botId = bindingSource(configuration.data, "EXTERNAL_PLUGIN_B").id;
-    const { page } = await newPage(t, fixture);
-    // The app token's metadata read finishes after the bot token's.
-    const held = await holdRequests(
-      t,
-      page,
-      `${fixture.origin}/namespaces/${namespace.id}/secrets/${app.id}`,
-      {
-        method: "GET",
-        once: true,
-        afterServer: true,
-      },
-    );
-    const botRead = page.waitForResponse((response) =>
-      response.url().endsWith(`/secrets/${botId}`),
-    );
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
-      member.credentials,
-    );
-    await held.requested;
-    await botRead;
-    await nextFrames(page);
-    held.release();
-    const names = "Admin plugin A and Admin plugin B";
-    await page
-      .getByText(
-        `Saving this Configuration needs Secret operate on ${names}, which your access does not include. Ask an Installation administrator to grant it.`,
-        { exact: true },
-      )
-      .waitFor();
-    await page.getByRole("tab", { name: "Plugins", exact: true }).click();
-    await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
-    const reason = agentUpdate
-      ? `${AGENT_SOURCES_DENIED} Missing Secret operate on ${names}.`
-      : AGENT_UPDATE_DENIED;
-    await page.getByRole("status").filter({ hasText: reason }).waitFor();
-    assert.equal(await page.getByText(reason, { exact: true }).count(), 1);
-  });
-}
 
 // An Agent whose harness key is bound, and a member with every write except Secret operate, which
 // it holds on the bound key only. `withSpare` adds a readable Secret the member may not operate.

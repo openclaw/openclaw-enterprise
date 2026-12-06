@@ -912,7 +912,7 @@ test(
       ["occ-db-ca", undefined],
       [
         "occ-private-gateway-key",
-        "gatewayRouting.apiKeySecretName must name a dedicated Secret; occ-private-gateway-key is also database.caSecretName",
+        "gatewayRouting.private.apiKeySecretName must name a dedicated Secret; occ-private-gateway-key is also database.caSecretName",
       ],
       [
         "occ-google-login",
@@ -924,7 +924,7 @@ test(
       ],
       [
         "oce-agent-gateways-tls",
-        "database.caSecretName must name a dedicated Secret; oce-agent-gateways-tls is also gatewayRouting.tlsSecretName",
+        "database.caSecretName must name a dedicated Secret; oce-agent-gateways-tls is also gatewayRouting.private.tlsSecretName",
       ],
     ];
     const cases: ParityCase[] = secretNames.map(([secretName, refusal]) => ({
@@ -1010,9 +1010,9 @@ const resourceNames: Array<
   ],
   [
     "controlPlane.gatewayApiKeySecretName",
-    "gatewayRouting.apiKeySecretName",
+    "gatewayRouting.private.apiKeySecretName",
     (gatewayApiKeySecretName) => ({ gatewayApiKeySecretName }),
-    (apiKeySecretName) => ({ gatewayRouting: { apiKeySecretName } }),
+    (apiKeySecretName) => ({ gatewayRouting: { private: { apiKeySecretName } } }),
   ],
   [
     "controlPlane.gatewayClassName",
