@@ -8,6 +8,8 @@ This record preserves the dated changes to the Strands Box companion flow. See t
 
 ## Changelog
 
+- 2026-12-04: Document Driver-owned Box retirement, the 5-second status read and late-withdrawal settlement
+- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 - 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
 - 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
 - 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)

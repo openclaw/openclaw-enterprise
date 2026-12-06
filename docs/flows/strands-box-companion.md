@@ -143,48 +143,39 @@ Loss of supervision ends the workload.
 
 ### Managed Source startup
 
-In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source),
-the Worker authenticates the idle launcher. Only the trusted launcher mounts
-credentials. Over pinned TLS it reports Source versions, policy and config hashes,
-a challenge and an HMAC. The Worker verifies the HMAC of the challenge and model
-key with a fresh key from the Secret. Neither proof nor key enters the release
-ConfigMap. Verify procfs masks separately.
+In [staged mode](../reference/drivers/strands-box.md#use-a-managed-openai-source), only the trusted
+launcher mounts credentials. Over pinned TLS it reports Source versions, policy/config hashes, a
+challenge and an HMAC. Credential Proxy verifies the challenge and static values (including the model
+key) with the Secret's proof key; neither enters the release ConfigMap. Verify procfs masks separately.
 
-Credential Proxy checks CREATE replies, rereads the Secret even after lost
-replies and preserves it on adoption. TokenService verifies values and versions.
-The Worker rechecks authority. Immediately before each Secret or release CREATE,
-it rechecks the selected Drivers, verifier and observer. For first release it
-matches staged Git expiry against TokenService and checks the earliest deadline.
-Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
-at the convergence deadline (normally 15 minutes). Static credentials have no
-staged deadline. Validity can change during the write.
-
-Sandbox can recover a matching release after expiry. A replacement launcher
-cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
-confirms Pod and credential removal before settling withdrawal.
+Credential Proxy checks CREATE replies, rereads the Secret after reply loss and preserves it on
+adoption. TokenService checks values and versions; the Worker rechecks authority, Drivers, verifier
+and observer immediately before each Secret or release CREATE. First release compares staged Git
+expiry with custody; expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`) and fails past the
+convergence deadline (15 minutes). Static credentials have no staged deadline; validity can change
+during CREATE. Sandbox can recover a matching release after expiry, but replacement launchers cannot
+reuse it—stop and redeploy to replace the immutable seed.
 
 ### Git renewal after release
 
-TokenService saves replacements before the Proxy updates the refresh Secret.
-Worker custody checks bracket the read and compare version, value and expiry.
-The local issuer checks expiry before use. Pending delivery or concurrent rotation
-allows retry next pass. Pending defers DNS refresh, retains the revision and
-grants no access. Persistent mismatches fail. Stop and withdrawal are unchanged.
+TokenService saves replacements before the Proxy updates `-refresh`. Worker custody checks bracket
+the read (version, value, expiry). Pending delivery or concurrent rotation retries next pass, deferring DNS
+refresh without retiring the revision or granting access. Persistent mismatches fail.
 
 Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
 runs `renewalAuthorizer` ([`installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)),
-verifying driver selection, active revision state, binding snapshots, Git routes, and
-revision-wide pending credential or finite repository withdrawals. Live IAM
-`credential_source:operate` is checked only for the pushed Source, so losing `operate`
-on an unrelated Source does not block another Source's renewal without a pending withdrawal.
+checking driver selection, active revision, binding snapshots, Git routes and revision-wide pending
+credential or finite repository withdrawals. Live IAM `credential_source:operate` checks only the
+pushed Source, so losing `operate` on an unrelated Source does not block renewal without a pending
+withdrawal.
 
-After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
-A refresh entry matching custody can still report `ready`, while the daemon checks
-expiry on use. The Proxy rereads the Secret once only when the observed token has
-expired and custody reports a different version. Only a different, unexpired entry
-for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
-until a later pass verifies the replacement against custody before reporting `ready`.
-An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
+After release, an unexpired OAuth token awaiting delivery is `pending`; a matching `-refresh` entry
+can report `ready` while `credsd` enforces expiry. The Proxy rereads `-refresh` once when the
+observed token expires and custody moved on: only a different, unexpired entry for that Source
+defers `CREDENTIAL_SOURCE_VERSION_CHANGED` and stays `pending` until verified against custody. An
+absent first Secret can be pending; an existing Secret without `tokens.json` fails. Behind a
+pending non-model withdrawal, the Worker reads retained status via `observeCredentialDeployment`
+(5-second limit, discarding late results).
 
 [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) closes the socket if
 buffered bytes plus the incoming chunk exceed 64 KiB. It checks before splitting
@@ -196,6 +187,20 @@ After rotation, expired, missing or malformed projections return `REAUTH_REQUIRE
 The daemon rejects superseded versions but cannot order unseen versions or revoke
 cached tokens. It caps `expires_at` at 30 seconds or token expiry, whichever comes
 first. Box can pick up a projected replacement on its next lookup.
+
+### Credential failure and retirement
+
+`StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`. On
+`CredentialDeploymentFailedError`, or when a pending staged withdrawal stops first activation (retry
+exhaustion, convergence deadline, stale-lease or exhausted-queued recovery), the
+[Worker](../../apps/controller/src/worker.ts) and
+[queue](../../packages/occ/src/state/postgres-work-queue.ts) fail (`CREDENTIAL_WITHDRAWN` for
+stopped activations) and queue retirement atomically in `READ COMMITTED` after locking Namespace
+and Agent.
+
+After Compute confirms shutdown and credential removal, retirement and Stop settle late
+withdrawals (`WITHDRAWAL_REVISION_RETIRED`) under those locks before clearing the active pointer.
+Newer deployments supersede Stop.
 
 ## Kubernetes startup convergence
 
@@ -281,6 +286,5 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 ## Changelog
 
 - 2026-12-06 01:22: Explain startup cancellation and credential limits (authoring-run/44368e55-3c0c-4437-b2bc-ff8b1448e9e0 - db47e03a14009e9f130e3c21e6282731c7176f23)
-- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

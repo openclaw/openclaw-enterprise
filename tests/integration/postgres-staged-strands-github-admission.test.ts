@@ -30,9 +30,14 @@ import { type ComputeAgentBinding } from "../../packages/contracts/src/index.ts"
 import {
   ActivationPendingError,
   OpenClawController,
+  PostgresWorkQueue,
   ResourceStateConflictError,
+  ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
-import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
+import {
+  repositoryRemovalWorkKey,
+  repositoryRetirementWorkKey,
+} from "../../packages/occ/src/repository-withdrawal.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
@@ -57,6 +62,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
@@ -184,6 +190,26 @@ const boxGitCases = [
   [
     "Strands Box keeps a released revision active when Git rotation starts after maintenance preparation",
     { kind: "rotation", during: "activation", reason: "REVISION_FINALIZATION_INCOMPLETE" },
+  ],
+  [
+    "Strands Box with Repository access reads only the OAuth delivery status behind a pending withdrawal",
+    { kind: "withdrawal" },
+  ],
+  [
+    "Strands Box with Repository access retires a revision whose activation a pending withdrawal stopped",
+    { kind: "activation-withdrawal" },
+  ],
+  [
+    "Strands Box with Repository access retires an activation-blocked revision after a second lost lease",
+    { kind: "activation-withdrawal-stale-lease" },
+  ],
+  [
+    "Strands Box with Repository access retires an activation-blocked revision on exhausted queued recovery",
+    { kind: "activation-withdrawal-exhausted-queued" },
+  ],
+  [
+    "Strands Box stale-lease recovery sees a withdrawal committed during its Namespace and Agent lock wait",
+    { kind: "activation-withdrawal-lock-wait-snapshot" },
   ],
 ] as const;
 
@@ -1862,6 +1888,384 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(github.issuesOfTokens.length, before);
           assert.equal((await settled(removal)).state, "succeeded");
           await waitFor("withdrawn Box release", () => release() === undefined || undefined);
+        }
+        return;
+      }
+      if (
+        scenario.kind === "activation-withdrawal" ||
+        scenario.kind === "activation-withdrawal-stale-lease" ||
+        scenario.kind === "activation-withdrawal-exhausted-queued" ||
+        scenario.kind === "activation-withdrawal-lock-wait-snapshot"
+      ) {
+        // A withdrawal submitted through the Agent API while first activation still waits for the
+        // Box execution blocks every later pass. Retry exhaustion (in a single Read Committed
+        // transaction), second lost-lease recovery, exhausted-queued recovery, and concurrent
+        // withdrawals committed during the recovery lock wait must all fail the deployment
+        // CREDENTIAL_WITHDRAWN and queue terminal-runtime retirement so the Pod stops, the
+        // withdrawal settles, and the active revision pointer clears.
+        const compute = active.runtime.computeDriver;
+        assert.ok(compute instanceof KubernetesComputeDriver);
+        const boxProxy = active.boxed.selectedDriver("credential_proxy");
+        assert.ok(boxProxy instanceof StrandsBoxCredentialProxyDriver);
+        const stagedRetirementDriver = {
+          id: boxProxy.id,
+          implementation: boxProxy.implementation,
+        };
+        const reconcileKey = `agent_revision:${revisionId}:reconcile`;
+        const pendingActivation = t.mock.method(compute, "activateRevision", async () => {
+          throw new ActivationPendingError(
+            "CREDENTIAL_ACTIVATION_PENDING",
+            "Awaiting the retained Box execution.",
+          );
+        });
+        const queue = new PostgresWorkQueue(pool, {
+          maxAttempts: 5,
+          stagedRetirementDriver,
+        });
+        const findAgent = () => state.read((view) => view.agents.findAgent(namespaceId, agentId));
+        const due = () =>
+          pool.query(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2 AND state='queued'`,
+            [namespaceId, revisionId],
+          );
+        const withdrawViaApi = async (credentialSourceId: string) => {
+          const response = await active.request(
+            "POST",
+            `${base}/agents/${agentId}/credential-sources/${credentialSourceId}/withdraw`,
+          );
+          assert.equal(response.statusCode, 202, response.body);
+          assert.equal(response.json().data.state, "pending");
+        };
+        const expireFinalClaim = async () => {
+          const stale = await pool.query(
+            `UPDATE occ.controller_work
+             SET state = 'claimed',
+                 claim_token = gen_random_uuid(),
+                 lease_expires_at = clock_timestamp() - interval '1 second',
+                 attempt_count = 5,
+                 updated_at = clock_timestamp()
+             WHERE idempotency_key = $1`,
+            [reconcileKey],
+          );
+          assert.equal(stale.rowCount, 1);
+        };
+        let activeWorker = worker;
+        let commitTransitionSpy: ReturnType<typeof t.mock.method> | undefined;
+        try {
+          await activeWorker.start();
+          await waitFor("the activation to wait for the Box execution", async () => {
+            const attempt = await queue.findWorkAttempt(
+              reconcileKey,
+              "CREDENTIAL_ACTIVATION_PENDING",
+            );
+            return attempt && (await findAgent())?.activeRevisionId === revisionId
+              ? attempt
+              : undefined;
+          });
+          if (scenario.kind === "activation-withdrawal") {
+            await withdrawViaApi(sourceId);
+            // Stop the running worker and set attempt_count = 5 so the next pass exhausts
+            // retries inside continueExhaustedActiveRevision without entering
+            // commitRevisionTransition (single-transaction fail + retirement transfer).
+            await activeWorker.stop();
+            pendingActivation.mock.restore();
+            const atLimit = await pool.query(
+              `UPDATE occ.controller_work
+               SET state = 'queued',
+                   attempt_count = 4,
+                   available_at = clock_timestamp(),
+                   updated_at = clock_timestamp()
+               WHERE idempotency_key = $1`,
+              [reconcileKey],
+            );
+            assert.equal(atLimit.rowCount, 1);
+            activeWorker = makeWorker();
+            commitTransitionSpy = t.mock.method(
+              activeWorker as unknown as {
+                commitRevisionTransition: (...args: unknown[]) => unknown;
+              },
+              "commitRevisionTransition",
+            );
+            await activeWorker.start();
+          } else if (scenario.kind === "activation-withdrawal-stale-lease") {
+            // Spend the single ACTIVE_REVISION_RECOVERY requeue BEFORE the withdrawal arrives,
+            // then withdraw via API and lose a second lease so recovery itself must fail
+            // CREDENTIAL_WITHDRAWN and queue terminal-runtime retirement.
+            await activeWorker.stop();
+            pendingActivation.mock.restore();
+            await expireFinalClaim();
+            const firstRecovery = await queue.recoverStale();
+            assert.equal(firstRecovery.requeued, 1);
+            assert.equal(firstRecovery.failedPermanent, 0);
+            assert.ok(
+              await queue.findWorkAttempt(reconcileKey, "ACTIVE_REVISION_RECOVERY"),
+              "first lost lease spent the one ACTIVE_REVISION_RECOVERY requeue",
+            );
+            await withdrawViaApi(sourceId);
+            await expireFinalClaim();
+            activeWorker = makeWorker();
+            await activeWorker.start();
+          } else if (scenario.kind === "activation-withdrawal-exhausted-queued") {
+            // Exhausted queued :reconcile rows have no RECOVERING_ACTIVATIONS_SQL path;
+            // recovery must fail CREDENTIAL_WITHDRAWN and queue retirement atomically.
+            await withdrawViaApi(sourceId);
+            await activeWorker.stop();
+            pendingActivation.mock.restore();
+            const exhausted = await pool.query(
+              `UPDATE occ.controller_work
+               SET state = 'queued',
+                   attempt_count = 5,
+                   available_at = clock_timestamp(),
+                   updated_at = clock_timestamp()
+               WHERE idempotency_key = $1`,
+              [reconcileKey],
+            );
+            assert.equal(exhausted.rowCount, 1);
+            activeWorker = makeWorker();
+            await activeWorker.start();
+          } else {
+            // Kevin's snapshot race: spend the single ACTIVE_REVISION_RECOVERY requeue, then hold
+            // the Namespace and Agent locks while inserting the pending withdrawal so recoverStale
+            // blocks on the lock and must read the withdrawal on a fresh READ COMMITTED snapshot
+            // after the lock is released (even on a Repeatable Read default pool).
+            await activeWorker.stop();
+            pendingActivation.mock.restore();
+            await expireFinalClaim();
+            const firstRecovery = await queue.recoverStale();
+            assert.equal(firstRecovery.requeued, 1);
+            assert.ok(await queue.findWorkAttempt(reconcileKey, "ACTIVE_REVISION_RECOVERY"));
+            await expireFinalClaim();
+
+            // Calling recoverStale with stagedRetirementDriver inside an explicit REPEATABLE READ
+            // transaction must fail closed instead of silently reading a stale snapshot.
+            const rrClient = await pool.connect();
+            try {
+              await rrClient.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+              await assert.rejects(
+                new PostgresWorkQueue(rrClient, {
+                  maxAttempts: 5,
+                  stagedRetirementDriver,
+                }).recoverStale(),
+                ScopeViolationError,
+              );
+            } finally {
+              await rrClient.query("ROLLBACK").catch(() => {});
+              rrClient.release();
+            }
+
+            const rrPool = new pg.Pool({
+              connectionString: databaseUrl,
+              options: "-c default_transaction_isolation=repeatable\\ read",
+            });
+            const blocker = await pool.connect();
+            let blockerCommitted = false;
+            try {
+              const { rows: rrSetting } = await rrPool.query("SHOW default_transaction_isolation");
+              assert.equal(rrSetting[0].default_transaction_isolation, "repeatable read");
+              await blocker.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+              const { rows: pidRows } = await blocker.query<{ pid: number }>(
+                "SELECT pg_backend_pid() AS pid",
+              );
+              const holderPid = pidRows[0]!.pid;
+              await blocker.query("SELECT id FROM occ.namespaces WHERE id = $1 FOR UPDATE", [
+                namespaceId,
+              ]);
+              await blocker.query(
+                "SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR UPDATE",
+                [namespaceId, agentId],
+              );
+              // Insert the pending withdrawal while holding the Namespace and Agent locks
+              // (uncommitted until after recoverStale blocks on the lock).
+              await blocker.query(
+                `INSERT INTO occ.credential_withdrawals (
+                   namespace_id, agent_id, revision_id, credential_source_id,
+                   state, requested_by, requested_at, completed_at
+                 ) VALUES ($1, $2, $3, $4, 'pending', $5, clock_timestamp(), NULL)`,
+                [namespaceId, agentId, revisionId, sourceId, principal.id],
+              );
+              const recoveryPromise = new PostgresWorkQueue(rrPool, {
+                maxAttempts: 5,
+                stagedRetirementDriver,
+              }).recoverStale();
+              await waitForLockWaiter(
+                pool,
+                holderPid,
+                "recoverStale to block on the Namespace lock before withdrawal commits",
+              );
+              await blocker.query("COMMIT");
+              blockerCommitted = true;
+              const summary = await recoveryPromise;
+              assert.equal(summary.failedPermanent, 1);
+              assert.equal(summary.failed[0]?.idempotencyKey, reconcileKey);
+              assert.equal(summary.failed[0]?.reasonCode, "CREDENTIAL_WITHDRAWN");
+              assert.ok(
+                await state.read((view) =>
+                  view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
+                ),
+                "recoverStale must enqueue terminal-runtime retirement atomically with CREDENTIAL_WITHDRAWN",
+              );
+            } finally {
+              if (!blockerCommitted) {
+                await blocker.query("ROLLBACK").catch(() => {});
+              }
+              blocker.release();
+              await rrPool.end();
+            }
+            activeWorker = makeWorker();
+            await activeWorker.start();
+          }
+          const failed = await waitFor("the withdrawn activation to fail", async () => {
+            await due();
+            const work = await state.read((view) => view.operations.findWork(reconcileKey));
+            return work?.state === "failed_permanent" ? work : undefined;
+          });
+          assert.equal(failed.reasonCode, "CREDENTIAL_WITHDRAWN");
+          if (commitTransitionSpy !== undefined) {
+            assert.equal(
+              commitTransitionSpy.mock.callCount(),
+              0,
+              "continueExhaustedActiveRevision must fail and enqueue retirement in one transaction without entering commitRevisionTransition",
+            );
+          }
+          await waitFor("the withdrawn activation to retire", async () => {
+            await due();
+            const [agent, withdrawal] = await Promise.all([
+              findAgent(),
+              state.read((view) =>
+                view.credentialSources.findCredentialWithdrawal(namespaceId, revisionId, sourceId),
+              ),
+            ]);
+            return agent?.activeRevisionId === undefined &&
+              withdrawal?.state === "revoked" &&
+              !harness.hasObject("Deployment", harness.harnessName) &&
+              !harness.hasPod()
+              ? true
+              : undefined;
+          });
+          const withdrawal = await state.read((view) =>
+            view.credentialSources.findCredentialWithdrawal(namespaceId, revisionId, sourceId),
+          );
+          assert.equal(withdrawal?.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+          assert.equal(
+            (
+              await state.read((view) =>
+                view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
+              )
+            )?.state,
+            "succeeded",
+          );
+          const deploymentRead = await active.request(
+            "GET",
+            `${agentPath}/deployments/${revisionId}`,
+          );
+          assert.equal(deploymentRead.statusCode, 200, deploymentRead.body);
+          assert.equal(deploymentRead.json().data.status, "failed");
+          assert.equal(deploymentRead.json().data.error?.code, "CREDENTIAL_WITHDRAWN");
+        } finally {
+          commitTransitionSpy?.mock.restore();
+          pendingActivation.mock.restore();
+          await activeWorker.stop();
+        }
+        return;
+      }
+      if (scenario.kind === "withdrawal") {
+        // With Repository access, active maintenance still checks the retained OAuth delivery
+        // status behind a pending non-model withdrawal (submitted through the real Agent API),
+        // without preparing or delivering credentials.
+        const compute = active.runtime.computeDriver;
+        assert.ok(compute instanceof KubernetesComputeDriver);
+        const prefix = `agent_revision:${revisionId}:`;
+        const maintenanceKey = async () => {
+          const due = await pool.query<{ idempotency_key: string }>(
+            `UPDATE occ.controller_work SET available_at=clock_timestamp()
+             WHERE namespace_id=$1 AND revision_id=$2
+               AND starts_with(idempotency_key,$3) AND state='queued'
+             RETURNING idempotency_key`,
+            [namespaceId, revisionId, `${prefix}maintenance:`],
+          );
+          assert.equal(due.rowCount, 1);
+          return due.rows[0]!.idempotency_key;
+        };
+        const queue = new PostgresWorkQueue(pool);
+        const maintain = async (
+          observe: KubernetesComputeDriver["observeCredentialDeployment"],
+          code: string,
+          reads = true,
+        ) => {
+          const since = Date.now();
+          const observed = t.mock.method(compute, "observeCredentialDeployment", observe);
+          const prepare = t.mock.method(compute, "prepareRevision");
+          try {
+            const key = await maintenanceKey();
+            const attempt = await waitFor(
+              `maintenance behind the withdrawal (${code})`,
+              async () => {
+                const found =
+                  (!reads || observed.mock.callCount() > 0) && (await queue.findWorkAttempt(key));
+                return found && found.at.getTime() >= since ? found : undefined;
+              },
+            );
+            assert.equal(attempt.code, code);
+            assert.equal(observed.mock.callCount() > 0, reads);
+            assert.ok(observed.mock.calls.every(({ arguments: [read] }) => read.id === revisionId));
+            assert.equal(prepare.mock.callCount(), 0);
+            return state.read((view) => view.operations.findWork(key));
+          } finally {
+            observed.mock.restore();
+            prepare.mock.restore();
+          }
+        };
+        const withdrawViaApi = async (credentialSourceId: string) => {
+          const response = await active.request(
+            "POST",
+            `${base}/agents/${agentId}/credential-sources/${credentialSourceId}/withdraw`,
+          );
+          assert.equal(response.statusCode, 202, response.body);
+          assert.equal(response.json().data.state, "pending");
+        };
+        try {
+          await worker.start();
+          const initial = await waitFor("the initial release", async () => {
+            const work = await state.read((view) => view.operations.findWork(`${prefix}reconcile`));
+            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+          });
+          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+          const expiredStatus = async () => ({
+            state: "failed" as const,
+            code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+          });
+          // A pending withdrawal of only the model Source never reads the status, even one that
+          // would report an expiry: the authority check refuses as before.
+          await withdrawViaApi(modelSourceId);
+          const modelOnly = await maintain(expiredStatus, "DEPENDENCY_UNAVAILABLE", false);
+          assert.notEqual(modelOnly?.state, "failed_permanent");
+          // Now withdraw the non-model repository Source via API.
+          await withdrawViaApi(sourceId);
+          // A still-valid token and an unavailable status keep today's refusal.
+          for (const observe of [
+            async () => ({ state: "pending" as const }),
+            async () => {
+              throw new Error("status unavailable");
+            },
+          ]) {
+            const work = await maintain(observe, "DEPENDENCY_UNAVAILABLE");
+            assert.notEqual(work?.state, "failed_permanent");
+          }
+          // An expired OAuth token ends the revision as the unblocked pass does.
+          const expired = await maintain(expiredStatus, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+          assert.equal(expired?.state, "failed_permanent");
+          assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+          // With Repository access the permanent result queues the terminal-runtime cleanup that
+          // retires the Pod, as on the unblocked path.
+          assert.ok(
+            await state.read((view) =>
+              view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
+            ),
+            "the permanent result must queue the terminal-runtime repository cleanup",
+          );
+        } finally {
+          await worker.stop();
         }
         return;
       }
