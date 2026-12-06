@@ -165,14 +165,19 @@ deletion steps.
 
 ## Stock launcher preview
 
-Use a separate, operator-controlled installation. The launcher accepts one
-Kubernetes namespace and rejects others (`SANDBOX_HARNESS_UNSUPPORTED`).
-In managed Source mode, `agentGrants` allows **one Agent per installation**,
-even if Agents share a Source.
+On EKS 1.36, follow the [EKS guide](../../guides/deploy/strands-box-installation.md)
+for an OCE-managed tenant. Verify the independent
+[all-Pod guard](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+before switching enforcement to Baseline. Keep the RuntimeClass exemption off.
+
+For self-managed Kubernetes 1.35, use a separate, isolated, operator-controlled
+installation. The launcher rejects requests outside its one Kubernetes namespace
+(`SANDBOX_HARNESS_UNSUPPORTED`). In managed Source mode, `agentGrants` allows
+**one Agent per installation**, even with a shared Source.
 
 [Build and verify the companion](../../guides/integrations/build-strands-box-companion.md).
-Run the Worker to create a managed tenant. During setup, allow only operator
-access, block deployments and keep the RuntimeClass exemption off.
+Run the Worker to create a managed tenant. During setup, restrict access to
+operators, block deployments and keep the RuntimeClass exemption off.
 
 [Install](../../guides/deploy/production-installation.md) with the stock settings
 below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
@@ -187,7 +192,7 @@ For managed Sources, select the `occ` TokenService now and follow the
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
+2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#self-managed-admission) for that Kubernetes namespace. Verify tenant RBAC and exclude alternate writers before enabling the RuntimeClass exemption.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml

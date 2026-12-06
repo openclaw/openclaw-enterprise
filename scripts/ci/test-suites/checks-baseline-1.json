@@ -404,6 +404,9 @@
       "path": "tests/conformance/strands-box-status.test.ts"
     },
     {
+      "path": "tests/conformance/strands-box-restricted.test.ts"
+    },
+    {
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
