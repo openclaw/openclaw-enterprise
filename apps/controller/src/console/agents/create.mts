@@ -2527,7 +2527,7 @@ function renderAgentForm(
           recovery.hidden = false;
           recoveryMessage.textContent = repositories.scoped()
             ? "Review the retained GitHub selections against the current limits before retrying."
-            : "Select at least one current repository and an authorization level to retry this Agent. To continue without repository access, start a new draft; the saved Configuration will remain available.";
+            : "Select at least one current repository and an authorization level to retry this Agent. To continue without repository grants, start a new draft. The saved Configuration will remain available.";
           savedStatus.textContent = `Repository choices reloaded. Configuration ${savedConfiguration.id} remains saved and will be reused if you retry Agent creation.`;
           return;
         case "denied":
@@ -3678,7 +3678,7 @@ function renderAgentForm(
         } else {
           nextStatus = repositories.bindings().length
             ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
-            : "Save this account on the draft. The Agent has no GitHub access until an editor selects repositories and the draft is deployed.";
+            : "Save this account on the draft. To grant access through this account, select repositories and deploy the draft.";
         }
       } else if (!modeUnavailable && directCredentialSources.hasRows()) {
         // Direct rows take the draft path even where the Installation provisions on create.
