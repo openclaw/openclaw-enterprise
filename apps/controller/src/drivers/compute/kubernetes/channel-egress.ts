@@ -31,6 +31,9 @@ const RECORD = "openclaw.dev/channel-egress-binding";
 const REVISION_LABEL = "openclaw.dev/revision";
 const FLEET = "openclaw.dev/channel-egress-fleet";
 export const CHANNEL_EGRESS_BINDING_LABEL = "openclaw.dev/channel-egress-binding";
+// OpenShell reserves this label for its sandbox boundary Pods; OCE channel Gateways never carry it.
+const KNOWN_ABSENT_CHANNEL_GATEWAY_LABELS = new Set<string>(["openshell.ai/boundary-role"]);
+const NO_KNOWN_ABSENT_LABELS: ReadonlySet<string> = new Set();
 
 function gatewaySourceLabels(
   revision: Pick<AgentRevision, "namespaceId" | "agentId">,
@@ -203,20 +206,34 @@ function canonicalEnvoy(value: unknown): unknown {
 
 // Unknown labels may be present on the eventual Pod. Treat those selectors as
 // potentially matching, rather than overlooking a broader additive grant.
-function maySelect(value: unknown, labels: Readonly<Record<string, string>>): boolean {
+function maySelect(
+  value: unknown,
+  labels: Readonly<Record<string, string>>,
+  knownAbsentLabels: ReadonlySet<string> = NO_KNOWN_ABSENT_LABELS,
+): boolean {
   const selector = asRecord(value);
   if (!selector) {
     return true;
   }
   for (const [key, expected] of Object.entries(asRecord(selector.matchLabels) ?? {})) {
+    if (knownAbsentLabels.has(key)) {
+      return false;
+    }
     if (labels[key] !== undefined && labels[key] !== expected) {
       return false;
     }
   }
   for (const raw of Array.isArray(selector.matchExpressions) ? selector.matchExpressions : []) {
     const expression = asRecord(raw);
-    const actual = labels[String(expression?.key)];
+    const key = String(expression?.key);
+    const actual = labels[key];
     if (actual === undefined) {
+      if (
+        knownAbsentLabels.has(key) &&
+        (expression?.operator === "Exists" || expression?.operator === "In")
+      ) {
+        return false;
+      }
       continue;
     }
     if (
@@ -1600,7 +1617,7 @@ export class KubernetesChannelEgress {
       const selector = policy.spec?.podSelector;
       if (
         dependsOnGeneratedGatewayLabel(selector) ||
-        !sources.some((source) => maySelect(selector, source))
+        !sources.some((source) => maySelect(selector, source, KNOWN_ABSENT_CHANNEL_GATEWAY_LABELS))
       ) {
         continue;
       }
@@ -1638,7 +1655,10 @@ export class KubernetesChannelEgress {
       for (const policy of await this.listNetworkPolicies(namespace)) {
         // Kubernetes list entries can omit kind; the list operation fixes it.
         const spec = networkPolicyFields({ ...policy, kind: "NetworkPolicy" }, false).spec;
-        if (namespace === binding.namespace && maySelect(spec?.podSelector, source)) {
+        if (
+          namespace === binding.namespace &&
+          maySelect(spec?.podSelector, source, KNOWN_ABSENT_CHANNEL_GATEWAY_LABELS)
+        ) {
           for (const { rule, peers } of this.egressRules(spec)) {
             for (const rawPeer of peers) {
               const peer = asRecord(rawPeer) ?? {};

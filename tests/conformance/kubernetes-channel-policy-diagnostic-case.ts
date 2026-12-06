@@ -57,6 +57,23 @@ export async function checkChannelPolicyDiagnostic() {
     },
   });
   const conflicting = policy("fixture-conflicting-egress", conflictUid, revision.agentId);
+  const openshellSupervisorEgress = {
+    kind: "NetworkPolicy",
+    metadata: {
+      name: "openshell-sandbox-supervisors",
+      namespace,
+      uid: "6ac522df-508b-4a76-9b6d-7804f7531c96",
+      labels: {
+        "openshell.ai/managed-by": "openshell",
+        "openshell.ai/component": "sandbox-supervisor-egress",
+      },
+    },
+    spec: {
+      podSelector: { matchLabels: { "openshell.ai/boundary-role": "supervisor" } },
+      policyTypes: ["Egress"],
+      egress: [{}],
+    },
+  };
   const resources = [
     {
       kind: "Gateway",
@@ -93,6 +110,7 @@ export async function checkChannelPolicyDiagnostic() {
       status: { podIP: "10.0.0.21", conditions: [{ type: "Ready", status: "True" }] },
     },
     policy("fixture-unrelated-egress", ignoredUid, "another-agent"),
+    openshellSupervisorEgress,
     conflicting,
   ];
   for (const object of resources) {

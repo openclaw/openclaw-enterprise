@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-12-04
-last_updated_session: authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657
+updated: 2026-12-06
+last_updated_session: authoring-run/53ab0ee0-1ed3-4d1e-b174-0fdc8b1c61e0
 ---
 
 # Channel egress flow
@@ -134,6 +134,11 @@ block outside the allowed ranges. The diagnostic includes the Kubernetes
 namespace and a validated policy UID when available. After Agent Stop,
 activation still checks Envoy inspection, ingress, and the actual assigned
 listener, including conflicts.
+
+Unknown selector keys remain possible matches, except
+`openshell.ai/boundary-role`, which OpenShell reserves for boundary Pods and OCE
+Gateway labels omit. Its supervisor-only unrestricted egress policy therefore
+does not match Gateway Pods.
 
 The preflight Secret reserves space for the API Job's complete drafts when they
 fit beside the candidate Installation. The Worker receives channel targets if
@@ -302,13 +307,9 @@ activation fails. Translation status alone is insufficient; the active listener
 generation must match. Retained revoking records indicate incomplete cleanup.
 Do not delete them to reclaim a port.
 
-If preparation detects an additive NetworkPolicy that lets the Gateway reach
-unrestricted or public destinations directly, check the worker's
-`worker.compute-prepare-failed` event. If the event includes a NetworkPolicy UID,
-find the policy in the Gateway's Kubernetes namespace before correcting it.
-When the forecast identifies a direct-egress guard refusal, `preflight-worker.log`
-reports the unsupported peer type and the validated policy UID when available.
-Run `kubectl get networkpolicy -n <gateway-namespace> -o custom-columns=NAME:.metadata.name,UID:.metadata.uid`.
+When preparation reports direct egress, check the peer type and any available
+NetworkPolicy UID in `worker.compute-prepare-failed` or `preflight-worker.log`. List policies
+in the Gateway namespace with `kubectl get networkpolicy -n <gateway-namespace> -o custom-columns=NAME:.metadata.name,UID:.metadata.uid`.
 
 [The Kubernetes and Slack procedures](../testing/slack.md) select the real
 runtime tests. Controlled endpoint probes prove transport, not another channel
@@ -326,6 +327,7 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-06 16:06: Exclude OpenShell supervisor egress from Gateway selector matches (authoring-run/53ab0ee0-1ed3-4d1e-b174-0fdc8b1c61e0 - 9f7cf4085f92ad04a2b54c1f5f48508602c5f088)
 - 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
 - 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
