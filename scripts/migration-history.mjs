@@ -8,6 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
+  requireLegacyProxyRetirementReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -215,6 +216,21 @@ function catalogAtMigrationCount(count, completedCount) {
   }
   if (count === 112 && completedCount > 112) {
     return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
+    return "preLegacyProxySourceRetirement";
+  }
+  if (count === 115 && completedCount > 115) {
+    return "preGitHubIssueCreation";
+  }
+  if (count === 116 && completedCount > 116) {
+    return "preGitHubRepositoryReads";
+  }
+  if (count === 117 && completedCount > 117) {
+    return "preUpstreamProxyCredentialSources";
   }
   if (count === completedCount) {
     return "completed";
@@ -590,6 +606,37 @@ async function checkMigration0097(client, installedCount, targetCount) {
 }
 
 /**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0120(client, installedCount, targetCount) {
+  // These counts cover the schemas that store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 118 || targetCount < 118) {
+    return;
+  }
+  const { rows } = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM occ.agents WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM occ.agent_revisions WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (
+         SELECT 1 FROM occ.agent_provisioning_work
+         WHERE status IN ('queued', 'running') AND (plan->'networkProxy') ? 'credentialSecretId'
+       ) AS legacy_proxy_references`,
+  );
+  if (rows[0]?.legacy_proxy_references === true) {
+    throw Object.assign(
+      new Error(
+        "Migration 0120 is blocked by legacy authenticated Network proxy selections. " +
+          "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
+          "Back up any data you need. Deletion permanently removes the workspace and version history. " +
+          "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
+      ),
+      { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+    );
+  }
+}
+
+/**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
  */
@@ -660,12 +707,24 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check 0095 credential cutover and 0097 OAuth endpoint authority preconditions before
-    // stopping writers, while the old controller can still settle or revoke affected records.
-    // The 0095 and 0097 SQL transactions recheck atomically on apply.
+    // Check before stopping writers, while the old controller can still retire affected
+    // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
       await checkMigration0097(client, installedCount, migrations.length);
+      const retirement = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_legacy_proxy_sources"),
+      );
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      if (installedCount >= 62 && installedCount <= retirement) {
+        const guard = migrations[retirement]?.sql[0];
+        if (!guard) {
+          refuse("the pending legacy Proxy retirement has no readiness guard");
+        }
+        await requireLegacyProxyRetirementReady(client, guard);
+      }
+      await checkMigration0120(client, installedCount, migrations.length);
     }
     if (!checkOnly) {
       if (history === "completed") {

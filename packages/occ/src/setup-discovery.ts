@@ -31,7 +31,7 @@ import {
 } from "./errors.ts";
 import { exactNamespace } from "./resource-scope.ts";
 import { driverOperation } from "./driver-operation.ts";
-import { PROTECTED_SOURCE_TIMEOUT_MS } from "./credential-source-drivers.ts";
+import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 
 export interface LookupChannelDirectoryInput {
   readonly sourceId: string;
@@ -60,9 +60,10 @@ interface SetupDiscoveryDependencies {
   ) => Promise<{ readonly configuration: DriverConfigurationDescriptor | undefined }>;
   readonly selectCompute: () => ComputeDriver;
   readonly channelDriver: (provider: string) => ChannelDriver | undefined;
-  readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string) => {
+    owner: TokenServiceDriver;
+    compute: ComputeDriver;
+  };
 }
 
 function validateChannelDirectoryInput(
@@ -247,7 +248,7 @@ export class SetupDiscovery {
     await this.authorizeChannelDirectoryUse(principalId, namespaceId, input);
     let token: string;
     try {
-      const timeout = AbortSignal.timeout(PROTECTED_SOURCE_TIMEOUT_MS);
+      const timeout = AbortSignal.timeout(CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS);
       const resolved = await driverOperation(
         () =>
           first.owner.resolveCredential(
@@ -385,13 +386,9 @@ export class SetupDiscovery {
           "Channel directory lookup requires a ready static TokenService Credential Source.",
         );
       }
-      const owner = this.dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
-      const compute = this.dependencies.selectCompute();
-      if (this.dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true) {
-        throw new ResourceStateConflictError(
-          "The selected Compute and TokenService do not support Gateway Source delivery.",
-        );
-      }
+      const { owner, compute } = this.dependencies.requireGatewaySourceDelivery(
+        source.tokenServiceInstanceId,
+      );
       return {
         ref: { kind: "credential_source", namespaceId: namespace.id, id: source.id },
         source,

@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { rootCertificates } from "node:tls";
+import { gatewayRouting } from "../helpers/kubernetes-routed-options.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import {
   loadInstallationConfiguration,
@@ -213,6 +214,9 @@ async function fixture(t: TestContext) {
   };
 }
 
+const retiredRepoSelection =
+  /drivers\.repo startup admission is retired\. Select repository\.nativeSender with repository\.preparedGitHub/;
+
 test("legacy native selection fails before worker composition in every mode", async () => {
   for (const mode of ["production", "development"] as const) {
     await assert.rejects(
@@ -237,7 +241,7 @@ test("legacy native selection fails before worker composition in every mode", as
           },
         },
       }),
-      /Drain accepted work ON THE ORIGINAL owner before cutover/,
+      retiredRepoSelection,
     );
   }
 });
@@ -506,7 +510,7 @@ test("v1 terminal lookup and close preserve the original session and receipt", a
   );
 });
 
-test("complete native configuration requires explicit selection and custody without protected fallback", async (t) => {
+test("native sender startup requires explicit selection, prepared custody, and no Sandbox", async (t) => {
   const f = await fixture(t);
   const registryPath = join(f.directory, "registry.json");
   const publicCaPath = join(f.directory, "ca.pem");
@@ -522,6 +526,8 @@ test("complete native configuration requires explicit selection and custody with
   const drivers = configuration.drivers as Record<string, unknown>;
   delete drivers.plugin;
   const compute = drivers.compute as { configuration: { network: Record<string, unknown> } };
+  // This standalone loader has no release to supply the example's private Gateway.
+  Object.assign(compute.configuration, { gatewayRouting });
   compute.configuration.network.gatewayTrustedProxyCidrs = ["127.0.0.1/32"];
   compute.configuration.network.repositoryCredentials = {
     namespace: "controller",
@@ -555,17 +561,17 @@ test("complete native configuration requires explicit selection and custody with
   assert.ok((await load())?.nativeRepositorySender);
   configuration.repository = { ...repository, preparedGitHub: undefined };
   await assert.rejects(load(), /requires prepared GitHub custody/);
-  // Selecting a Sandbox never downgrades protected delivery to the native socket.
+  // The independent broker requires the bundled Compute without a Sandbox.
   configuration.repository = repository;
   drivers.sandbox = { id: "sandbox", configuration: {} };
-  await assert.rejects(load(), /protected Git cannot fall back/);
+  await assert.rejects(load(), /repository\.nativeSender requires .* without a Sandbox/);
   delete drivers.sandbox;
   delete configuration.repository;
   drivers.repo = {
     id: f.sender.id,
     configuration: { ...repository.configuration, ...repository.nativeSender },
   };
-  await assert.rejects(load(), /Drain accepted work ON THE ORIGINAL owner/);
+  await assert.rejects(load(), retiredRepoSelection);
 });
 
 test("v1 unknown reserved result remains unresolved without a second acquisition", async (t) => {

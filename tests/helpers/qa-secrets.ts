@@ -349,7 +349,11 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
   return value;
 }
 
-export async function protectedText(path: PathLike | undefined, label: string): Promise<string> {
+export async function protectedText(
+  path: PathLike | undefined,
+  label: string,
+  { trim = true } = {},
+): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -359,7 +363,8 @@ export async function protectedText(path: PathLike | undefined, label: string): 
       info.isFile() && (info.mode & 0o077) === 0,
       `${label} must be a private regular file`,
     );
-    const value = (await file.readFile("utf8")).trim();
+    const text = await file.readFile("utf8");
+    const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
     registerQaSecret(value);
     return value;
@@ -381,16 +386,16 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaSecret(
+export async function grantQaCredential(
   f: QaIamTransport,
   agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  secretId: string,
+  credential: { kind: "secret" | "credential_source"; id: string },
   name: string,
 ): Promise<void> {
   const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
+    permissions: [{ action: "operate", resourceKind: credential.kind }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -402,8 +407,8 @@ export async function grantQaSecret(
     subjectKind: "identity",
     subjectId: agent.servicePrincipalId,
     roleId,
-    resourceKind: "secret",
-    resourceId: secretId,
+    resourceKind: credential.kind,
+    resourceId: credential.id,
   };
   await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
 }

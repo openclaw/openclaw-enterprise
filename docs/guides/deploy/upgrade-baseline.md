@@ -193,19 +193,16 @@ Compare the rehearsal database's receipts with the pre-upgrade receipts:
 )
 ```
 
-Compare the data you must retain with the pre-upgrade baseline. The
+Compare restored data with the baseline. The
 [migration history check](../../reference/settings/operations.md#migration-history)
-recognizes a reviewed logical restore of the catalog. A successful check does
-not prove backup completeness or provenance or authorize a launch, recovery,
-or retry. Do not restore over the original database.
+recognizes a reviewed logical catalog restore. It cannot prove backup completeness or
+provenance, or authorize launch, recovery or retry. Never overwrite the original database.
 
 ## Restore the retained candidate database
 
-If an upgrade gate fails after the candidate accepts writes, keep writers
-stopped and retain the candidate database. Reconcile accepted and uncertain
-operations before capture. A pre-upgrade archive can restore successfully and
-omit those writes. Take a fresh archive and receipt snapshot while writers
-remain stopped.
+On failure, keep writers stopped and retain the candidate database. Reconcile
+accepted and uncertain operations before capturing fresh receipts and a backup.
+Older backups can omit writes.
 
 Use the rehearsal's protected password file, TLS settings and PostgreSQL clients.
 Set `CANDIDATE_MIGRATION_DATABASE_URL` privately for the retained candidate's `occ_migrator`.
@@ -215,11 +212,9 @@ does not grant database-level `CREATE`. Confirm `occ_migrator` has it there and
 at that target with the restore and migrator logins respectively. Preserve ownership
 and grants. Never restore over the candidate, add `--clean`, or drop schemas.
 
-Run the block with Bash and jq from the root of the candidate release checkout
-with its dependencies installed. Set `EXPECTED_CANDIDATE_HISTORY` from the
-reconciled migration state. Use `completed` if the candidate applied all its
-migrations. Keep shell tracing disabled. The block stops on a failed command,
-unexpected history, or different receipts.
+Use Bash and jq from the candidate checkout root. Install dependencies and disable
+tracing. Set `EXPECTED_CANDIDATE_HISTORY` from reconciled history (`completed` after
+all migrations). Errors and mismatches stop the block.
 
 ```bash
 (
@@ -247,18 +242,25 @@ unexpected history, or different receipts.
 )
 ```
 
-Confirm the restore includes records for every accepted operation. Compare Agent
-revisions and selections, audit records, queued work IDs and other required data
-with the retained candidate.
+Verify every accepted operation against the candidate, including
+Agent revisions and selections, audit records, queued work IDs and other required data.
 
-Run the
-[read-only check](separate-database-upgrade.md#run-a-selected-image-migration) with
-`CONTROLLER_IMAGE` pinned to the return controller and `OCC_MIGRATION_DATABASE_URL`
-set to `"$RESTORED_MIGRATION_DATABASE_URL"`. Replace `--check` with
-`--require-current`. Require exit zero and `migration.checked` with history
-`completed`. Verify Gateway and workspace volumes and image compatibility. Keep
-writers stopped on discrepancies or uncertainty. After restarting, verify operation
-and queued work outcomes without replay.
+Run the [read-only check](separate-database-upgrade.md#run-a-selected-image-migration)
+with `CONTROLLER_IMAGE` pinned to the return controller,
+`OCC_MIGRATION_DATABASE_URL="$RESTORED_MIGRATION_DATABASE_URL"` and `--require-current`
+instead of `--check`. Require exit 0 and `migration.checked` with history `completed`.
+Verify Gateway and workspace volumes and image compatibility. Keep writers stopped
+on discrepancies or uncertainty. After restart, verify operation and queued work
+outcomes without replay.
+
+Before reopening Console-managed GitHub access, use Installation `administer`
+and `savedOnly=true` to compare each applicable Client's
+[approved installations](../../reference/api.md#get-credentialclientscredentialclientidgithubappinstallations)
+and [repository limits](../../reference/api.md#get-credentialclientscredentialclientidgithubappinstallationsinstallationidrepositories),
+including Namespace grants, with the recovery record and later revocations.
+These reads skip GitHub. Keep the restore isolated on failure or mismatch.
+Older backups can show `read` instead of `none`. An absent `installationLimit`
+adds no restriction.
 
 ## Verify a restored saved Configuration
 

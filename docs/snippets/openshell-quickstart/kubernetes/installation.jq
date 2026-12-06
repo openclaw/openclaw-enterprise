@@ -112,12 +112,6 @@
             "port": 8080
           }
         },
-        "gatewayRouting": {
-          "gatewayName": "oce-agent-gateways",
-          "gatewayNamespace": "oce-system",
-          "envoyNamespace": "envoy-gateway-system",
-          "hostname": $hostname
-        },
         "servicePrincipalCredentials": {
           "mode": "disabled"
         },
@@ -423,9 +417,6 @@
             "runAsUser": "10001",
             "runAsGroup": "10001"
           },
-          "codexArtifactRuleNames": [
-            "codex-plugin-artifacts"
-          ],
           "networkPolicies": [
             {
               "name": "codex-plugin-artifacts",

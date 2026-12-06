@@ -9,6 +9,7 @@ import type {
   AgentStatus,
   CredentialSourceState,
   GitHubAppInstallationScope,
+  GitHubAppInstallation,
   CredentialSourceOwnerCapability,
   BuiltinCodexOAuthAccount,
   HarnessExecutionMode,
@@ -70,6 +71,7 @@ export const installation = occSchema.table(
   "installation",
   {
     id: text("id").primaryKey(),
+    githubPolicyVersion: uuid("github_policy_version").notNull().defaultRandom(),
     name: collatedText("name").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
@@ -341,7 +343,7 @@ export const agents = occSchema.table(
     executionMode: text("execution_mode").$type<HarnessExecutionMode>().notNull(),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
-    networkProxySecretId: text("network_proxy_secret_id"),
+    networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
     sandboxPolicyEditing: boolean("sandbox_policy_editing").notNull().default(false),
     plugins: jsonb("plugins").$type<PluginDesiredState>(),
     pluginDriver: jsonb("plugin_driver").$type<PluginDriverIdentity>(),
@@ -371,7 +373,7 @@ export const agents = occSchema.table(
   (table): PgTableExtraConfigValue[] => [
     check(
       "agents_network_proxy_shape",
-      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxySecretId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxySecretId} IS NULL OR ${table.networkProxySecretId} <> ''))`,
+      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
     ),
     unique("agents_namespace_id_id_unique").on(table.namespaceId, table.id),
     unique("agents_namespace_id_name_unique").on(table.namespaceId, table.name),
@@ -840,16 +842,21 @@ export const agentRevisions = occSchema.table(
     backendId: text("backend_id"),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
-    networkProxySecretId: text("network_proxy_secret_id"),
+    networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
     firstDeploymentDigest: text("first_deployment_digest"),
     networkProxyAdmission: text("network_proxy_admission"),
+    networkProxyTokenServiceInstanceId: uuid("network_proxy_token_service_instance_id"),
     admittedSpec: jsonb("admitted_spec").$type<Record<string, unknown>>().notNull(),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     check(
       "agent_revisions_network_proxy_shape",
-      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxySecretId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxySecretId} IS NULL OR ${table.networkProxySecretId} <> ''))`,
+      sql`(${table.networkProxyUrl} IS NULL AND ${table.networkProxyCredentialSourceId} IS NULL) OR (${table.networkProxyUrl} IS NOT NULL AND length(${table.networkProxyUrl}) <= 2048 AND ${table.networkProxyUrl} ~ '^https?://[^/@[:space:]]+$' AND (${table.networkProxyCredentialSourceId} IS NULL OR ${table.networkProxyCredentialSourceId} ~ ${identifierPatterns.credentialSource}))`.inlineParams(),
+    ),
+    check(
+      "agent_revisions_network_proxy_source_owner_shape",
+      sql`(${table.networkProxyCredentialSourceId} IS NULL) = (${table.networkProxyTokenServiceInstanceId} IS NULL)`,
     ),
     check(
       "agent_revisions_network_proxy_admission_shape",
@@ -2781,6 +2788,8 @@ export const oauthClients = occSchema.table(
       import("@openclaw-enterprise/contracts").OAuthClientAuthMethod
     >(),
     appId: text("app_id"),
+    githubRegistrationId: uuid("github_registration_id").unique(),
+    githubOrigin: text("github_origin"),
     tokenServiceInstanceId: text("token_service_instance_id").references(
       () => tokenServiceInstances.id,
       { onDelete: "restrict", onUpdate: "restrict" },
@@ -2788,6 +2797,10 @@ export const oauthClients = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => [
+    check(
+      "github_registration_kind",
+      sql`(${table.githubRegistrationId} IS NULL AND ${table.githubOrigin} IS NULL) OR (${table.kind}='github-app' AND ${table.githubRegistrationId} IS NOT NULL AND ${table.githubOrigin} IS NOT NULL AND ${table.githubOrigin} ~ '^https://[^/]+$')`,
+    ),
     check(
       "oauth_clients_allowed_token_urls_shape",
       sql`cardinality(${table.allowedTokenUrls})=0 OR
@@ -2846,6 +2859,89 @@ export const oauthClients = occSchema.table(
       "oauth_clients_client_id_valid",
       sql`${table.clientId} ~ '^[!-~]+$' AND length(${table.clientId}) <= 256`,
     ),
+  ],
+);
+
+export const githubInstallations = occSchema.table(
+  "github_installations",
+  {
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClients.id, { onDelete: "cascade" }),
+    installationId: text("installation_id").notNull(),
+    approval: jsonb("approval").$type<GitHubAppInstallation>().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.clientId, t.installationId] }),
+    check(
+      "github_installations_installation_id_check",
+      sql`${t.installationId} ~ '^[1-9][0-9]{0,15}$'`,
+    ),
+    check(
+      "github_installations_check",
+      sql`(
+    ${t.approval}->>'installationId'=${t.installationId} AND ${t.approval}->>'accountId' ~ '^[1-9][0-9]{0,15}$'
+    AND ${t.approval}->>'accountType' IN ('User','Organization') AND length(${t.approval}->>'accountLogin')>0
+    AND ${t.approval}->'suspended'='false'::jsonb AND jsonb_typeof(${t.approval}->'permissions')='object'
+    AND ${t.approval}->>'tokenUrl' LIKE 'https://%/app/installations/' || ${t.installationId} || '/access_tokens'
+  ) IS TRUE`,
+    ),
+  ],
+);
+
+export const githubRepositoryLimits = occSchema.table(
+  "github_repository_limits",
+  {
+    repositoryId: text("repository_id").primaryKey(),
+    repository: text("repository").notNull(),
+    access: text("access").notNull(),
+  },
+  (t) => [
+    check(
+      "github_repository_limits_repository_id_check",
+      sql`${t.repositoryId} ~ '^[1-9][0-9]{0,15}$'`,
+    ),
+    check(
+      "github_repository_limits_repository_check",
+      sql`length(${t.repository}) BETWEEN 3 AND 140`,
+    ),
+    check("github_repository_limits_access_check", sql`${t.access} IN ('none','read','write')`),
+  ],
+);
+
+export const githubRepositoryAssignments = occSchema.table(
+  "github_repository_assignments",
+  {
+    clientId: text("client_id").notNull(),
+    installationId: text("installation_id").notNull(),
+    repositoryId: text("repository_id").notNull(),
+    repository: text("repository").notNull(),
+    namespaceId: text("namespace_id")
+      .notNull()
+      .references(() => namespaces.id, { onDelete: "cascade" }),
+    access: text("access").notNull(),
+    publishPullRequest: boolean("publish_pull_request").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.clientId, t.installationId, t.repositoryId, t.namespaceId] }),
+    foreignKey({
+      columns: [t.clientId, t.installationId],
+      foreignColumns: [githubInstallations.clientId, githubInstallations.installationId],
+    }).onDelete("cascade"),
+    check(
+      "github_repository_assignments_repository_id_check",
+      sql`${t.repositoryId} ~ '^[1-9][0-9]{0,15}$'`,
+    ),
+    check(
+      "github_repository_assignments_repository_check",
+      sql`length(${t.repository}) BETWEEN 3 AND 140`,
+    ),
+    check("github_repository_assignments_access_check", sql`${t.access} IN ('read','write')`),
+    check(
+      "github_repository_assignments_check",
+      sql`NOT ${t.publishPullRequest} OR ${t.access}='write'`,
+    ),
+    index("github_assignments_by_repository").on(t.repositoryId),
   ],
 );
 

@@ -12,14 +12,14 @@ In Create Agent, **Model credential** lists ready static model Sources with a ma
 
 ### OpenAI API key
 
-On first deploy, a Dedicated Agent with no saved grant for the destination uses
-the preset’s exact requests if the Installation ceiling permits its stock executable.
-OpenClaw uses `/usr/local/bin/node`. Codex requires exactly one qualified Codex binary.
-For a custom OpenClaw runtime, save an exact grant for its actual executable.
+On OpenShell, a Dedicated Agent uses the preset’s exact requests with no saved
+network grant and no Installation ceiling entry. OCC renders them for every process in the Sandbox (`binaries: [{ path: "/**" }]`), so
+a custom OpenClaw runtime needs no extra step. A saved exact rule for the host
+loses that port; a saved wildcard rule covering it blocks deployment.
 
 For the static OpenAI API-key preset, the temporary transport exception covers
 `POST api.openai.com:443/v1/responses`. Dedicated Codex with standalone web
-search also permits the fixed executable to send `POST api.openai.com:443/v1/alpha/search`.
+search also permits `POST api.openai.com:443/v1/alpha/search`.
 A matching plaintext request can receive the API key until native substitution
 enforces HTTPS.
 
@@ -32,9 +32,8 @@ Installation-wide or belong to the Agent's Namespace.
 The endpoint host must be a DNS hostname. A Template can list a private IPv4
 address, but OpenShell cannot compile a credential rule for an IP literal, so
 deployment returns `409`. The [native transport limits](../credential-sources.md#implementation-status)
-apply to Template-backed Sources. If the selected executable or one of its
-descendants sends a matching plaintext request, the Proxy may inject the key
-even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+apply to Template-backed Sources. If any process in the Sandbox sends a matching
+plaintext request, the Proxy may inject the key even on a custom port. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
 proposes requiring TLS by default. The exception remains until OCE ships and
 verifies that enforcement on credentialed routes.
 
@@ -43,9 +42,8 @@ base path, depending on the protocol. For example, a Responses base URL ending i
 `/api/v1` requires `POST /api/v1/responses`. OCC checks the exact request against
 the current Template, narrows any matching wildcard to that request, records
 `{ id, version }` on the revision's Source snapshot, and projects `OPENAI_API_KEY`
-as a Bearer credential. The Installation `sandboxNetworkPolicyCeiling` must allow
-that request for one unambiguous executable (one stock Codex binary,
-`/usr/local/bin/node`, or one saved Agent network grant for a custom OpenClaw runtime).
+as a Bearer credential. The Template approves the request; the Installation
+`sandboxNetworkPolicyCeiling` does not gate it. Every process in the Sandbox can use it.
 
 - **Dedicated Codex** uses `openai-responses` on any approved HTTPS port, resolved
   from Installation `runtime.modelProvider` or deployment `harnessOverrides.modelProvider`.
@@ -59,7 +57,7 @@ that request for one unambiguous executable (one stock Codex binary,
 
 The native Proxy has a temporary transport exception for manually enrolled and
 ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. Deployment requires the Installation ceiling to permit the following seven model and account requests on one stock Codex executable. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
+HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |
@@ -105,18 +103,19 @@ Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 
-### Preview OpenShell custody
+<a id="preview-openshell-custody"></a>
+
+### Use OpenShell custody
 
 For Gateway configuration, size limits and supported credentials, see the
-[OpenShell custody preview](openshell.md).
+[OpenShell custody guide](openshell.md).
 
 ## Deploy an Agent with the source
 
-Use a development Installation with the same TokenService that enrolled the
-Source. For OpenShell custody, keep the [preview selections](openshell.md#configure-the-installation).
-For OCC custody, use OCC TokenService and an OpenShell Sandbox registration
-that exposes `credential_proxy_delivery`. Omit the legacy `drivers.credential_proxy`
-selection, which causes the policy PUT below to return `409`. See
+Use the TokenService that enrolled the Source. This example uses an OpenShell
+Sandbox registration that supplies the paired `credential_proxy` capability.
+For OpenShell custody, follow the [Installation setup](openshell.md#configure-the-installation).
+Startup rejects the retired `drivers.credential_proxy` setting. See
 [current support](../credential-sources.md#implementation-status) and
 [supported Driver selections](../drivers/selection.md#supported-selections).
 
@@ -171,25 +170,7 @@ This example covers dedicated OpenClaw. Codex requires a separate Configuration;
    ```
 
 3. The deploying caller needs `agent:deploy` and `credential_source:operate` on the Source. With OCC-managed transactional Native IAM, deployment creates a missing exact Agent service-principal grant when the caller can operate the Source. Otherwise, grant the Agent service principal `credential_source:operate` before deployment.
-4. If the OpenClaw runtime uses a different executable, save the Agent's Sandbox networking policy. Enabling editing requires Installation and Agent `administer`; reading requires Agent and SandboxPolicy `read`; saving requires Agent `manage_policy` and SandboxPolicy `update`. See [policy authority](../sandbox-policies.md#authority-and-admission). Send `PATCH /namespaces/:namespaceId/agents/:agentId/sandbox-policy/networking/editing` with `{ "enabled": true }`. Send `GET /namespaces/:namespaceId/agents/:agentId/sandbox-policy/networking` and use `data.policy.version` as `expectedVersion` in `PUT /namespaces/:namespaceId/agents/:agentId/sandbox-policy/networking`. For example, if the current version is `1`:
-
-   ```json
-   {
-     "expectedVersion": 1,
-     "additions": [
-       {
-         "id": "model-egress",
-         "binary": "<actual runtime executable>",
-         "host": "api.openai.com",
-         "ports": [{ "from": 443, "to": 443 }]
-       }
-     ]
-   }
-   ```
-
-   Replace the executable placeholder with the actual runtime executable allowed by the Installation network ceiling. OCC requires one matching grant and derives the `POST /v1/responses` injection rule from the model provider and Source authority.
-
-5. Send `POST /namespaces/:namespaceId/agents/:agentId/deploy`. OCC checks the Source and policy before queuing deployment. Compute waits for applied network policy and credential delivery, and Worker checks Source authorization again before activation.
+4. Send `POST /namespaces/:namespaceId/agents/:agentId/deploy`. OCC checks the Source and policy before queuing deployment. Compute waits for applied network policy and credential delivery, and Worker checks Source authorization again before activation.
 
 The [implementation status](../credential-sources.md#implementation-status) lists gaps in guided creation, provider coverage, replacement, recovery, withdrawal, and enforcement qualification. The [lifecycle flow](../../flows/credential-source-lifecycle.md) explains the current implementation.
 

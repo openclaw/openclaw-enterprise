@@ -1,27 +1,20 @@
 ---
 created: 2026-11-19
-updated: 2026-11-21
-last_updated_session: authoring-run/b9e0b8fc-0057-44bd-b184-c3de7be3267b
+updated: 2026-12-04
+last_updated_session: authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0
 ---
 
 # Channel egress flow
 
 ## Overview
 
-Kubernetes Compute prepares and retires channel access during the normal Agent
-revision workflow. Channel Drivers declare destinations. Compute reserves a
-listener, verifies Envoy's installed policy and grants access only to the
-Gateway that carries the matching revision and binding labels. This flow ends
-when the Gateway can start, or when revoked access is closed and its slot can
-be reused. Source implementation alone does not establish live acceptance.
+Channel Drivers declare destinations. Kubernetes Compute verifies Envoy's
+policy, limits each listener to the matching Gateway revision and binding,
+and revokes access before reuse.
 
-Managed profiles and the chart default the fleet on. Explicit false remains off.
-Local Kubernetes setup discovers Pod, Service and node exclusions and writes
-matching Helm and Installation settings. Independent production inputs require
-explicit exclusions. Dependency setup checks the pinned controller and actual
-patch delivery before channel resources. Existing Slack-proxy installations use
-[the one-off upgrade flow](coordinated-production-upgrade.md); subsequent image
-upgrades do not replay it.
+Managed profiles and Helm enable channel egress by default. Production
+operators supply Pod, Service and node exclusions. Existing Slack proxies
+require the [one-time upgrade](coordinated-production-upgrade.md).
 
 ## Entry Points
 
@@ -30,9 +23,8 @@ upgrades do not replay it.
 - `apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.prepareRevision`
 - `apps/controller/src/drivers/compute/kubernetes/channel-egress.ts:KubernetesChannelEgress.prepare`
 
-The worker holds its live PostgreSQL work claim and reauthorizes the original
-actor before Compute effects. The managed fleet and enforcing NetworkPolicies
-must be installed. See [controller work](controller-worker.md).
+The [Worker](controller-worker.md) needs a live claim, the original actor's
+authorization, the managed fleet and enforced NetworkPolicies.
 
 ## Flow
 
@@ -79,18 +71,20 @@ config:
     htmlLabels: true
 ---
 flowchart TB
-  Draft["<b>Agent draft</b><br/>Endpoint and Secret ID"] -->|deploy| Revision["<b>Agent revision</b><br/>Admitted route"]
+  Draft["<b>Agent draft</b><br/>Endpoint and optional Source"] -->|deploy| Revision["<b>Agent revision</b><br/>Approved route and owner"]
+  Revision -->|authenticated proxy| Worker["<b>Worker</b><br/>Read authorized Source"]
   Revision -->|reserve| Binding["<b>Compute binding</b><br/>Listener and scoped grant"]
-  Binding -->|if authenticated| Slot["<b>Exact Secret slot</b><br/>ADS SDS reference"]
+  Binding -->|assign slot| Slot["<b>Envoy Secret</b><br/>One slot per listener"]
+  Worker -->|Compute writes header| Slot
   Binding --> Envoy["<b>Envoy listener</b><br/>Authorize CONNECT"]
   Slot -->|inject upstream| Envoy
-  Envoy -->|direct route| Provider["<b>Channel provider</b><br/>End-to-end TLS"]
-  Envoy -->|selected route| Proxy["<b>Upstream proxy</b><br/>Resolve final address"]
+  Envoy -->|no proxy selected| Provider["<b>Channel provider</b><br/>End-to-end TLS"]
+  Envoy -->|proxy selected| Proxy["<b>Upstream proxy</b><br/>Resolve final address"]
   Proxy --> Provider
   classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
   class Draft,Revision state
-  class Binding,Slot,Envoy,Proxy,Provider operation
+  class Binding,Slot,Worker,Envoy,Proxy,Provider operation
 ```
 
 ## Execution Trace
@@ -106,7 +100,10 @@ GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
 ownership; incompatible configuration requires the owner's repair.
 
-`scripts/upgrade-channel-egress:prepare` patches actual legacy input files.
+`scripts/upgrade-channel-egress:prepare` builds candidates from the installed
+files. For flat Gateway routing it also runs
+`scripts/upgrade-gateway-routing.py:convert`. See
+[Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
 Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
 reads a private regular file once and checks the first physical line for
 `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
@@ -145,6 +142,12 @@ warns when targets do not fit or the candidate image reports that the check is
 unavailable. With targets mounted, a successful Job must report a direct-egress
 guard result or explicit unavailability before Stop.
 
+Before the upgrade stops Agents or OCC writers,
+`scripts/migration-history.mjs:checkMigration0120` refuses
+[old proxy Secret selections](../reference/agents/network-proxy.md#existing-namespace-secret-selections)
+in drafts, retained revisions and pending provisioning requests. The SQL
+transaction repeats the check under lock.
+
 For enabled channels, `scripts/upgrade-channel-egress:lifecycle` saves the
 complete original running set in a private journal. Before any new Stop, it
 refuses an uncertain Stop submission anywhere in that set. It then checks every
@@ -158,8 +161,10 @@ evidence, denied reads, an unsupported CLI, or a receipt with different Namespac
 Agent or revision IDs refuses the pass before another Stop. The receipt contains
 those IDs and `canRetainHarnessOverrides: true`, without override values.
 Before Stop, the helper also reads each Agent and its current Configuration through
-the OCC CLI. It refuses the pass if enabled Slack settings reference a binding
-whose source is a public Namespace Secret. It reads no credential values.
+the OCC CLI. For enabled Slack and its active accounts, it refuses a policy
+reference where the destination requires a literal user or channel ID. It also
+refuses a Slack credential bound to a public Namespace Secret. The helper reads
+the settings and binding references without reading credential values.
 
 Each Stop still compares the original active revision. Completion requires the
 Agent to be stopped with no active revision. `stopped_inventory` checks the
@@ -177,23 +182,31 @@ Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
 
 ### 1. Resolve one coherent set of requirements
 
+A public `channels` domain does not change outbound validation. Compute
+publishes no inbound callback route. Slack Socket Mode needs none.
+
 `apps/controller/src/drivers/channel/routing.ts:resolveChannelRouting`
 
-Trusted composition binds each provider ID to a Driver. Compute reads enabled
-providers from the saved revision and resolves each to exactly one instance.
-The shared validator rejects malformed rules and normalizes DNS names and ports.
-Compute rejects unqualified IPv6 rules. Each attempt retains the resulting
-requirements; a retry derives them again. Destination policies are not a
-separate PostgreSQL snapshot.
+Each attempt resolves enabled providers in the saved revision to one Driver
+each. Validation normalizes DNS names and ports and rejects malformed rules
+and unsupported IPv6. Retries derive destinations again.
 
 `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`
 
-Core saves the Agent's proxy selection and private Compute admission in the
-revision. The worker rechecks the caller and Agent principal on the exact
-Secret and passes Compute only its backend identity. No enabled channels means
-Compute creates no listener binding or proxy grant.
+OCC saves the approved proxy route in the revision. For an authenticated
+proxy, it checks the deployer and Agent service principal on the exact
+same-Namespace Source and records its ID and TokenService instance.
+Without enabled channels, Compute creates no listener binding or proxy grant.
 
 ### 2. Reserve and configure a listener
+
+`apps/controller/src/worker.ts:ControllerWorker.withNetworkProxyCredential`
+
+Compute checks that the route still matches admission. For authentication,
+the Worker calls the selected TokenService's `resolveCredential`. It checks
+the claim, Source, owner and both grants before and after the read. An
+OpenShell read uses [operator access](../reference/credential-sources/openshell.md#supply-the-gateway-credentials).
+Compute rejects an invalid Basic header before it reserves the listener.
 
 `apps/controller/src/drivers/compute/kubernetes/channel-egress.ts:KubernetesChannelEgress.reserve`
 
@@ -202,11 +215,14 @@ It recovers an exact existing binding or reserves an idle port through the
 stable EnvoyPatchPolicy's Kubernetes resource version. The initial policy denies
 all targets. A conflicting reservation is read again; exhaustion rejects
 activation. A different rules hash gets a different binding.
-For a proxy selection, the hash also binds the admitted endpoint, scoped
-addresses, trust, and source Secret UID/resource version. Compute fills only
-the assigned preallocated Secret slot and waits for its fixed deny-only route
-to be accepted before activating the listener. A changed credential version
-on retry requires a new deployment.
+For a proxy, the hash includes the approved endpoint, addresses, trust settings
+and any Source ID and version. A changed Source version on retry requires a
+new deployment.
+
+Compute checks access before it fills or reuses the assigned Envoy Secret.
+It waits for acceptance of the deny-only route and rechecks access before
+activation. If either step fails, Compute tries to clear a newly reserved slot.
+Retirement retries incomplete cleanup.
 
 `apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts:channelEgressFilterChain`
 
@@ -217,8 +233,9 @@ inside the declared network. Before forwarding, Envoy rejects literal final IPs
 inside global private/metadata exclusions or Installation-excluded cluster ranges,
 even when an IP or CIDR declaration would otherwise include them. It also rejects
 hexadecimal, octal, shortened, or mixed numeric IPv4 spellings before a DNS rule
-can authorize them. It then checks the selected proxy address and port,
-then injects the slot's SDS credential in the router's upstream filter chain.
+can authorize them. It checks the selected proxy address and port
+and adds the Basic header for an authenticated proxy. Envoy gets the header
+through its Secret Discovery Service (SDS).
 The proxy owns final address resolution. Provider TLS stays end-to-end.
 
 ### 3. Verify enforcement before workload start
@@ -233,26 +250,32 @@ source and Envoy ingress grants, then checks the complete additive policy sets.
 For a proxy binding, it also verifies the exact cluster, SDS name, and scoped
 fleet egress grant before Gateway startup.
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.deployment`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:KubernetesComputeDriver.reconcile`
 
-Only the Gateway receives the assigned proxy URL and binding label. Harness
-transport remains direct and its model credential placement is unchanged.
+Before applying the Gateway Deployment, Compute asks the Worker to recheck
+proxy Source access. The Gateway receives the listener URL and binding label.
+This route delivers the header only to Envoy.
 
 ### 4. Revoke before reuse
 
 `apps/controller/src/drivers/compute/kubernetes/channel-egress.ts:KubernetesChannelEgress.retire`
 
-Cleanup selects only the revision's bindings. It marks each record revoking,
-replaces its filter chain with deny, and checks the active generation plus the
-fleet-wide `listener_manager.total_filter_chains_draining` gauge on every serving
-Pod. Envoy omits in-place filter-chain drains from `config_dump`; a zero gauge
-confirms that all workers removed those chains and their connections. It replaces
-grants with empty policies. Before marking the slot idle, it requires the old
-Gateway Pods to be absent and their Deployments and ReplicaSets to have no
-desired replicas. The stop and retirement callers remove the Gateway first;
-NetworkPolicy readback alone does not confirm CNI revocation. Stable resource
-versions fence late writes by old workers. Missing inspection or uncertain
-ownership leaves the reservation for retry.
+[Withdrawal](../reference/credential-sources/withdrawal.md) blocks new delivery.
+For a revision with enabled channels, withdrawal waits for Stop or retirement
+to clear the proxy copy.
+
+Compute marks the revision's bindings as revoking, installs deny filters and
+empties the access policies. On each serving Pod it checks the active generation
+and waits for `listener_manager.total_filter_chains_draining` to reach zero.
+This fleet-wide gauge covers connections that `config_dump` omits during
+in-place drains.
+
+Stop and retirement remove the Gateway first. Before reuse, Compute requires
+the old Pods to be gone and their Deployments and ReplicaSets to request zero
+replicas. Policy readback alone cannot confirm CNI revocation. Resource versions
+block stale writes. If inspection or ownership is uncertain, Compute keeps the
+reservation for retry.
+
 For an authenticated proxy, Compute updates the exact Secret slot even when it
 is empty, so a delayed fill using its former resource version cannot succeed.
 Fill also checks that the listener still belongs to the non-revoking binding.
@@ -268,7 +291,7 @@ OCC derives its reserved provider endpoint from the same validated installation
 settings. Its Slack Driver uses that listener for credential validation and
 directory requests. Helm generates the OCC policy from the Driver declaration;
 API-only grants do not expose an Agent listener. Envoy receives no Slack token.
-See [directory lookup](agent-channel-directory.md) for Secret authorization.
+See [directory lookup](agent-channel-directory.md) for Source authorization.
 
 ## Debugging and Verification
 
@@ -292,6 +315,7 @@ and remaining acceptance evidence.
 
 ## Related docs
 
+- [Agent proxy credentials](../reference/agents/network-proxy.md)
 - [Managed channel egress](../reference/drivers/kubernetes-compute/channel-egress.md)
 - [Channel Driver](../reference/drivers/channel.md)
 - [RFC implementation plan](../../specs/plans/0043-channel-egress.md)
@@ -299,6 +323,15 @@ and remaining acceptance evidence.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
+- 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
+- 2026-12-04 19:57: Summarize listener ownership and link the current proxy selection check. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)
+- 2026-12-04 14:58: Keep outbound channel checks independent of public domains. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
+- 2026-12-04 09:14: Trace per-Agent proxy Source selection, authorization, delivery to Envoy and retirement. (authoring-run/d9e546b2-b0d9-4584-885d-4669b5f2dc5d - 00c63e5f455ade20ab0d72bc575003653cf37daf)
+- 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+- 2026-12-03 16:49: Record transport admission and Gateway conversion. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
+- 2026-11-26 17:37: Refuse legacy Slack policy references before stopping Agents for the one-off channel transition (authoring-run/a45d74f8-81b7-44d8-af7a-db566e79ea5f - 972a2335)
 
 - 2026-11-23 16:55: Check the original revision again before recording each one-off Deploy as sending.
 

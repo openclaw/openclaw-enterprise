@@ -26,7 +26,7 @@ export function oauthDeleteButton(
     if (kind === "connection template") {
       effect = "This permanently deletes the template and its saved versions.";
       if ("current" in item && item.current.mode !== "static") {
-        effect += " Its registered OAuth clients stay available.";
+        effect += " Registered OAuth clients stay available.";
       }
     }
     const dialog = element("dialog", {

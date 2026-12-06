@@ -35,7 +35,6 @@ import {
   type RepositoryAccess,
   type ResourceRef,
   type SecretBindings,
-  type SecretDriver,
   type ComputeDriver,
 } from "@openclaw-enterprise/contracts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
@@ -69,14 +68,11 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
   ConfigurationHarnessError,
-  NetworkProxySecretDriverError,
-  type SecretDriverOwnershipError,
 } from "./errors.ts";
 import {
   admitNetworkProxy,
-  authorizeNetworkProxySecret,
   requestNetworkProxy,
-  validateNetworkProxyCredential,
+  type createNetworkProxySourceAuthorization,
 } from "./agent-network-proxy.ts";
 import {
   harnessAuthBinding,
@@ -117,7 +113,12 @@ interface AgentDraftDependencies {
   >;
   readonly repositoryPolicy: Pick<
     ReturnType<typeof createRepositoryPolicyOperations>,
-    "repositorySettings" | "reconcileAgentBindings" | "validateRepositoryClientSelection"
+    | "repositorySettings"
+    | "reconcileAgentBindings"
+    | "validateRepositoryClientSelection"
+    | "reviewRepositoryDraft"
+    | "lockLiveReview"
+    | "usesLiveGitHubPolicy"
   >;
   readonly validateSavedAgentTopology: ReturnType<typeof createSavedAgentTopologyValidator>;
   readonly pluginDrivers: () => readonly PluginDriver[];
@@ -168,10 +169,7 @@ interface AgentDraftDependencies {
   ) => Promise<Readonly<Configuration>>;
   readonly installationId: string;
   readonly selectedCompute: () => ComputeDriver | undefined;
-  readonly ownedSecretDriver: (
-    id: string,
-    failure: () => SecretDriverOwnershipError,
-  ) => SecretDriver;
+  readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly refuseRepositoryNetworkOverlap: (
     principalId: string,
     policy: Awaited<ReturnType<PlatformReadView["sandboxPolicies"]["find"]>>,
@@ -439,12 +437,12 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     }
   }
 
-  async function createAgent(
+  async function prepareCreateAgent(
     principalId: string,
     input: CreateAgentInput,
     resolveHarness?: HarnessResolver,
     configurationPreparation?: AgentConfigurationPreparation,
-  ): Promise<Readonly<Agent>> {
+  ): Promise<() => Promise<Readonly<Agent>>> {
     if (!isName(input.name)) {
       throw new ScopeViolationError("The Agent name is invalid.");
     }
@@ -474,7 +472,13 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     const plugins = normalizeAgentPlugins(input.plugins);
     const pluginApprovers = normalizeAgentPluginApprovers(input.pluginApprovers);
     namespaceIdentity(input.namespaceId);
-    return dependencies.transactions.transact(async (state) => {
+    const review = await dependencies.repositoryPolicy.reviewRepositoryDraft(
+      principalId,
+      input.namespaceId,
+      undefined,
+      input.repositoryAccess,
+    );
+    const save = async (state: PlatformUnitOfWork) => {
       await dependencies.authority.holdAuthority(state);
       const target: ResourceRef = {
         kind: "agent",
@@ -485,6 +489,14 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await authorizeGatewayManagedModeChange(principalId, input.gatewayManagedMode === false);
       requireGatewayManagedModeSupport(gatewayManagedMode);
       const namespace = await lockNamespace(state, input.namespaceId);
+      if (review?.current) {
+        await dependencies.repositoryPolicy.lockLiveReview(
+          state,
+          namespace.id,
+          review.access,
+          review.current,
+        );
+      }
       // AccessBinding deletes hold this lock: authorize again so a revocation that committed
       // while this write waited stops it before it leaves a durable Owner binding or grant.
       await dependencies.authority.authorize(principalId, "create", target);
@@ -522,13 +534,11 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       assertDistinctBindingEnvironments(credentialSources ?? [], configurationBindings);
       requireDedicatedGatewaySources(configurationBindings, executionMode);
       await dependencies.authorizeBindings(state, principalId, namespace.id, configurationBindings);
-      await authorizeNetworkProxySecret(
-        state,
-        dependencies.authority,
-        dependencies.ownedSecretDriver,
+      await dependencies.authorizeNetworkProxySource(
         principalId,
         namespace.id,
         networkProxy,
+        (id) => state.credentialSources.lockCredentialSource(namespace.id, id),
       );
       const configuration =
         configurationPreparation === undefined
@@ -572,11 +582,19 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       const repositoryAccess = dependencies.repositoryPolicy.repositorySettings(
         namespace.id,
         input.repositoryAccess,
+        "request",
+        review,
       );
-      await dependencies.repositoryPolicy.validateRepositoryClientSelection(state, principalId, {
-        namespaceId: namespace.id,
-        ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
-      });
+      await dependencies.repositoryPolicy.validateRepositoryClientSelection(
+        state,
+        principalId,
+        {
+          namespaceId: namespace.id,
+          ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
+        },
+        undefined,
+        review,
+      );
       await dependencies.validateSavedAgentTopology(
         resolveHarness,
         {
@@ -638,7 +656,8 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         });
       }
       return agent;
-    });
+    };
+    return () => dependencies.transactions.transact(save);
   }
 
   async function validateAgentCreate(
@@ -685,27 +704,12 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       }
       const values = freezeConfigurationValues(input.configuration.values);
       await admitNetworkProxy(dependencies.selectedCompute(), networkProxy, executionMode, values);
-      if (networkProxy?.credentialSecretId !== undefined) {
-        await dependencies.authority.authorize(principalId, "operate", {
-          kind: "secret",
-          namespaceId: namespace.id,
-          id: networkProxy.credentialSecretId,
-        });
-        const secret = await state.secrets.findSecret(
-          namespace.id,
-          networkProxy.credentialSecretId,
-        );
-        if (!secret) {
-          throw new ScopeViolationError(
-            "The Network proxy Secret does not belong to the exact Namespace.",
-          );
-        }
-        const driver = dependencies.ownedSecretDriver(
-          secret.driverId,
-          () => new NetworkProxySecretDriverError(),
-        );
-        await validateNetworkProxyCredential(driver, secret);
-      }
+      await dependencies.authorizeNetworkProxySource(
+        principalId,
+        namespace.id,
+        networkProxy,
+        (id) => state.credentialSources.findCredentialSource(namespace.id, id),
+      );
       const secretBindings =
         input.configuration.secretBindings === undefined
           ? undefined
@@ -778,11 +782,11 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     });
   }
 
-  async function updateAgent(
+  async function prepareUpdateAgent(
     principalId: string,
     input: UpdateAgentInput,
     resolveHarness?: HarnessResolver,
-  ): Promise<Readonly<Agent>> {
+  ): Promise<() => Promise<Readonly<Agent>>> {
     if (!isNonEmptyString(input.agentId)) {
       throw new ScopeViolationError("The exact Agent identity is missing.");
     }
@@ -814,13 +818,37 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     const pluginApprovers =
       input.pluginApprovers === null ? null : normalizeAgentPluginApprovers(input.pluginApprovers);
     namespaceIdentity(input.namespaceId);
-    return dependencies.transactions.transact(async (state) => {
-      if (input.repositoryStandingApproval !== undefined) {
+    const review = await dependencies.repositoryPolicy.reviewRepositoryDraft(
+      principalId,
+      input.namespaceId,
+      input.agentId,
+      input.repositoryAccess,
+    );
+    const save = async (state: PlatformUnitOfWork) => {
+      // Discovery can outlive the session. Hold authority before taking the
+      // Namespace lock, including when this edit clears the assigned account.
+      if (
+        input.repositoryStandingApproval !== undefined ||
+        (input.repositoryAccess !== undefined &&
+          dependencies.repositoryPolicy.usesLiveGitHubPolicy())
+      ) {
         await dependencies.authority.holdAuthority(state);
       }
-      const target = { kind: "agent", id: input.agentId, namespaceId: input.namespaceId } as const;
+      const target = {
+        kind: "agent",
+        id: input.agentId,
+        namespaceId: input.namespaceId,
+      } as const;
       await dependencies.authority.authorize(principalId, "update", target);
       const namespace = await lockNamespace(state, input.namespaceId);
+      if (review?.current) {
+        await dependencies.repositoryPolicy.lockLiveReview(
+          state,
+          namespace.id,
+          review.access,
+          review.current,
+        );
+      }
       // Namespace IAM writes share this lock. Use the policy after any writer ahead of us.
       await dependencies.authority.authorize(principalId, "update", target);
       const agent = await state.agents.lockAgent(namespace.id, input.agentId);
@@ -849,21 +877,19 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await dependencies.guardAgentProvisioning(state, namespace.id, agent.id);
       await dependencies.guardProvisioningConfiguration(state, namespace.id, configurationId);
       const previousAuth = harnessAuthBinding(agent.harnessAuth);
-      if (agent.networkProxy?.credentialSecretId !== undefined) {
+      if (agent.networkProxy?.credentialSourceId !== undefined) {
         await dependencies.authority.authorize(principalId, "operate", {
-          kind: "secret",
+          kind: "credential_source",
           namespaceId: namespace.id,
-          id: agent.networkProxy.credentialSecretId,
+          id: agent.networkProxy.credentialSourceId,
         });
       }
       if (requestedProxy != null) {
-        await authorizeNetworkProxySecret(
-          state,
-          dependencies.authority,
-          dependencies.ownedSecretDriver,
+        await dependencies.authorizeNetworkProxySource(
           principalId,
           namespace.id,
           requestedProxy,
+          (id) => state.credentialSources.lockCredentialSource(namespace.id, id),
         );
       }
       // Every update needs the caller's grant on each source the Agent binds now, but not a
@@ -1033,13 +1059,16 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       const repositoryAccess = dependencies.repositoryPolicy.repositorySettings(
         namespace.id,
         input.repositoryAccess,
+        "request",
+        review,
       );
       if (repositoryAccess !== undefined) {
         await dependencies.repositoryPolicy.validateRepositoryClientSelection(
           state,
           principalId,
           { namespaceId: namespace.id, repositoryAccess },
-          agent.repositoryAccess?.githubAppClientId,
+          agent.repositoryAccess,
+          review,
         );
       }
       // The pair as it will be stored. A pending workspace setup is delivered by the first
@@ -1118,8 +1147,9 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         input.repositoryStandingApproval,
       );
       return updated;
-    });
+    };
+    return () => dependencies.transactions.transact(save);
   }
 
-  return { createAgent, validateAgentCreate, updateAgent };
+  return { prepareCreateAgent, validateAgentCreate, prepareUpdateAgent };
 }

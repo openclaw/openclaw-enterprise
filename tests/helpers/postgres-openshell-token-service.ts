@@ -1,53 +1,43 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
-import {
-  MANAGED_BY,
-  MANAGED_BY_LABEL,
-  createOpenShellBackend,
-} from "../../apps/controller/src/backends/openshell/backend.ts";
-import {
-  credentialSourceDeliveryBinding,
-  loadInstallationConfiguration,
-} from "../../apps/controller/src/composition/installation-config.ts";
-import {
-  installTokenServiceDriver,
-  oauthIssuerForTokenService,
-} from "../../apps/controller/src/composition/token-service.ts";
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { credentialSourceDeliveryBinding } from "../../apps/controller/src/composition/installation-config.ts";
+import {
+  gatewayStartupSourceDelivery,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
+import { oauthIssuerOperations } from "../../apps/controller/src/connections/oauth-issuer.ts";
 import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
-import type { ControllerOptions } from "../../packages/occ/src/index.ts";
+import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
+import { OpenClawController, type ControllerOptions } from "../../packages/occ/src/index.ts";
 import { controllerIAMConfiguration, defaultUsersIAM } from "./default-users-iam.ts";
 import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { useInstallationSecretDriver } from "./kubernetes-secret-core.ts";
 import type { startOpenShellGitHubIssuer } from "./openshell-github-app-issuer.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
-import { createRuntimeLogComputeDriver } from "./runtime-logs.ts";
-import { temporaryDirectory } from "./temporary-directory.mjs";
+import { loadInstallationFile } from "./installation-file.ts";
+import {
+  createSourceWorkspace,
+  openShellSourceBackend,
+  operatorTls,
+} from "./openshell-token-service.ts";
 
-function required(name: string): string {
-  const value = process.env[`OCC_TEST_OPENSHELL_TOKEN_SERVICE_${name}`];
-  assert.ok(value, `Missing OpenShell TokenService test input: ${name}`);
-  return value;
+interface Options {
+  publicOrigin?: string;
+  oauthIssuer?: ControllerOptions["oauthIssuer"];
+  mcp?: Pick<ControllerAppOptions, "discoverMcpAuthorization" | "managedMcpDiscoveryTransport">;
+  now?: ControllerOptions["now"];
+  operatorTls?: true;
+  repeatableRead?: true;
+  liveGitHub?: boolean;
 }
 
-/** Use the real API, PostgreSQL and an exclusively owned Gateway without starting Kubernetes or an Agent. */
-export async function createPostgresOpenShellTokenService(
-  t: TestContext,
-  options: {
-    publicOrigin?: string;
-    now?: ControllerOptions["now"];
-    operatorTls?: true;
-    repeatableRead?: true;
-    startGitHubIssuer?: typeof startOpenShellGitHubIssuer;
-  } = {},
-) {
+async function prepareController(t: TestContext, options: Options) {
   assert.ok(databaseUrl, "Prepare an owned PostgreSQL database before running this test.");
   const database = new URL(databaseUrl);
   assert.ok(
@@ -57,77 +47,35 @@ export async function createPostgresOpenShellTokenService(
       database.pathname.startsWith("/openclaw_ci_"),
     "Use an isolated loopback PostgreSQL database with the limited application role.",
   );
-  const endpoint = new URL(required("GATEWAY_ENDPOINT"));
-  assert.equal(endpoint.protocol, "https:");
-  assert.ok(["127.0.0.1", "[::1]", "localhost"].includes(endpoint.hostname));
-
-  const operatorTls = {
-    certificatePath: required("OPERATOR_CERT_FILE"),
-    privateKeyPath: required("OPERATOR_KEY_FILE"),
-  };
-  const ownerId = "openshell";
-  const installationFixture = createCredentialProxyInstallationConfiguration();
-  const { configuration, iam, compute, secret, sandbox } = installationFixture.drivers;
-  const directory = await temporaryDirectory(t, "oce-openshell-token-service-");
-  const startupPath = join(directory, "installation.yaml");
-  await writeFile(
-    startupPath,
-    JSON.stringify({
-      occ: installationFixture.occ,
-      presets: { includeDefaults: false },
-      drivers: {
-        configuration,
-        iam,
-        compute,
-        secret,
-        sandbox,
-        token_service: { id: ownerId, configuration: {} },
-      },
-      backend: [
-        {
-          type: "openshell",
-          id: "openshell-token-service-gateway",
-          drivers: { sandbox: sandbox.id, token_service: ownerId },
-          configuration: {
-            endpoint: endpoint.origin,
-            ...(options.operatorTls && { operatorTls }),
-            rootCertificatePath: required("CA_FILE"),
-            auth: {
-              mode: "mtls",
-              certificatePath: required("MANAGEMENT_CERT_FILE"),
-              privateKeyPath: required("MANAGEMENT_KEY_FILE"),
-            },
-          },
-        },
-      ],
+  const installation = createCredentialProxyInstallationConfiguration();
+  const { configuration, iam, compute, secret, sandbox } = installation.drivers;
+  const openShell = openShellSourceBackend(sandbox.id, options.operatorTls === true);
+  const startup = {
+    occ: installation.occ,
+    ...(options.liveGitHub && {
+      repository: { id: "repos", configuration: { sessionDurationSeconds: 600 } },
     }),
-    { mode: 0o600 },
-  );
-  const loaded = await loadInstallationConfiguration({
-    mode: "development",
-    environment: { OCC_CONFIG_PATH: startupPath },
-  });
-  assert.ok(loaded?.openShellTokenServiceBackend);
-  const backend = loaded.openShellTokenServiceBackend;
-  const gatewayDefinition = loaded.installation.backend.find(({ type }) => type === "openshell");
-  assert.ok(gatewayDefinition?.type === "openshell");
-  const verificationBackend = createOpenShellBackend({
-    ...gatewayDefinition,
-    configuration: {
-      ...gatewayDefinition.configuration,
-      operatorTls,
+    presets: { includeDefaults: false },
+    drivers: {
+      configuration,
+      iam,
+      compute,
+      secret,
+      sandbox,
+      token_service: { id: "openshell", configuration: {} },
     },
-  });
-  t.after(() => verificationBackend.client.close());
-  const proxy = loaded.credentialDeliveryRegistration?.require("credential_proxy_delivery");
-  assert.ok(proxy);
-  // Resolve fixture-selected placement without allocating a Kubernetes Namespace or workload.
-  const drivers = {
-    ...loaded,
-    computeDriver: createRuntimeLogComputeDriver({
-      sandboxNamespaceName: kubernetesNamespaceName,
-    }),
+    backend: [
+      ...(options.liveGitHub
+        ? [{ id: "github", type: "github", drivers: { repo: "repos" }, configuration: {} }]
+        : []),
+      openShell,
+    ],
   };
+  const drivers = await loadInstallationFile(t, startup);
+  assert.ok(drivers?.openShellTokenServiceBackend);
+  const backend = drivers.openShellTokenServiceBackend;
+  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy");
+  assert.ok(proxy);
 
   const authSecret = "openshell-token-service-test-session-secret";
   const { app, createApp, controller, inject, pool, principal, state } =
@@ -138,14 +86,18 @@ export async function createPostgresOpenShellTokenService(
       }),
       authSecret,
       requestAudit: true,
+      repositoryAdmission: drivers.repositoryAdmission,
       controllerOptions: {
+        ...(options.liveGitHub && { backends: drivers.installation.backend }),
         iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
-        oauthIssuer: oauthIssuerForTokenService(drivers),
+        oauthIssuer: options.oauthIssuer ?? oauthIssuerOperations,
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         authenticationStateEncryptionSecret: authSecret,
         ...(options.now && { now: options.now }),
       },
       appOptions: {
+        ...options.mcp,
         ...(options.publicOrigin && { publicOrigin: options.publicOrigin }),
         provisionAuthAccount: (
           ...args: Parameters<ReturnType<typeof createPostgresAuthAccountProvisioner>>
@@ -156,63 +108,74 @@ export async function createPostgresOpenShellTokenService(
     state,
     installationId: controller.installation.id,
   });
-  await controller.applyIAMConfiguration();
-  const { core: occSecretStorage, driver: fixtureSecretDriver } =
-    useInstallationSecretDriver(controller);
+  // Use the installed Compute Driver for placement. Only its Kubernetes transport is a fixture.
+  const { core: occSecretStorage, driver: secretDriver } = useInstallationSecretDriver(controller);
+  Object.assign(drivers.computeDriver, { apiClients: Promise.resolve({ core: occSecretStorage }) });
+  controller.registerDriver(drivers.computeDriver);
+  controller.registerDriver(proxy);
+  controller.selectDriver("credential_proxy", proxy.id);
+  return {
+    startup,
+    drivers: { ...drivers, secretDriver },
+    connection: {
+      app,
+      authSecret,
+      createApp,
+      controller,
+      inject,
+      pool,
+      principal,
+      state,
+      backend,
+      proxy,
+      occSecretStorage,
+      computeId: drivers.computeDriver.id,
+    },
+  };
+}
 
-  // The fixture creates the Workspace that the Kubernetes Sandbox Driver would provision.
-  // Source ownership and mutations use the production installer, HTTP handlers and Gateway.
+// A second controller can open the same store with its own operator identity.
+export async function connectPostgresOpenShellTokenService(t: TestContext, options: Options) {
+  const { drivers, connection } = await prepareController(t, options);
+  await installTokenServiceDriver(connection.controller, drivers, connection.state);
+  return connection;
+}
+
+export async function createPostgresOpenShellTokenService(
+  t: TestContext,
+  options: Options & { startGitHubIssuer?: typeof startOpenShellGitHubIssuer } = {},
+) {
+  const { drivers, startup, connection } = await prepareController(t, options);
+  const { controller, inject, principal, backend, occSecretStorage, state } = connection;
+  await controller.applyIAMConfiguration();
   const createdNamespace = await inject("POST", "/namespaces", {
     name: `OpenShell custody proof ${randomUUID()}`,
   });
   assert.equal(createdNamespace.statusCode, 201, createdNamespace.body);
   const namespaceId: string = createdNamespace.json().data.id;
-  const workspace = kubernetesNamespaceName(namespaceId);
+  const workspace = occSecretStorage.addNamespace(namespaceId);
   await controller.handleNamespaceLifecycle(principal.id, namespaceId, "ready");
+  const { client, workspaceId } = await createSourceWorkspace(
+    t,
+    backend.client,
+    workspace,
+    namespaceId,
+  );
+
+  // The GitHub issuer scopes its repository grants to the Namespace we just created.
   const github = await options.startGitHubIssuer?.(t, namespaceId);
-  const client = backend.client.clientForNamespace(workspace);
-  const { id: workspaceId } = await client
-    .createWorkspace(
-      workspace,
-      { [MANAGED_BY_LABEL]: MANAGED_BY, "openclaw.dev/namespace-id": namespaceId },
-      t.signal,
-    )
-    .catch((error: unknown) => {
-      backend.client.close();
-      throw error;
-    });
-  assert.ok(workspaceId);
-  t.after(async () => {
-    try {
-      const signal = AbortSignal.timeout(15_000);
-      const current = await client.getWorkspace(workspace, signal);
-      if (current !== undefined) {
-        assert.equal(
-          current.id,
-          workspaceId,
-          "Cleanup owns only the Workspace created by this test.",
-        );
-        await client.deleteWorkspace(workspace, signal);
-        assert.equal(await client.getWorkspace(workspace, signal), undefined);
-      }
-    } finally {
-      backend.client.close();
-    }
-  });
-  controller.registerDriver(proxy);
-  controller.selectDriver("credential_proxy_delivery", proxy.id);
   await installTokenServiceDriver(
     controller,
     {
       ...drivers,
-      secretDriver: fixtureSecretDriver,
-      ...(github && {
-        repositoryRegistry: github.registry,
-        installation: {
-          ...drivers.installation,
-          repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
-        },
-      }),
+      ...(github &&
+        !options.liveGitHub && {
+          repositoryRegistry: github.registry,
+          installation: {
+            ...drivers.installation,
+            repositoryNetworkPolicyCeiling: github.repositoryNetworkPolicyCeiling,
+          },
+        }),
     },
     state,
     github ? { githubAppIssuerOptions: github.issuerOptions } : {},
@@ -220,17 +183,44 @@ export async function createPostgresOpenShellTokenService(
   const owner = controller.selectedDriver("token_service");
   assert.ok(owner instanceof OpenShellTokenServiceDriver);
 
-  const verifier = verificationBackend.client.credentialClientForNamespace(workspace);
+  async function createDiscoveryWorker({ mountOperatorTls }: { mountOperatorTls: boolean }) {
+    assert.ok(github);
+    // Load fresh Gateway clients so the Worker cannot reuse the API's operator connection.
+    const workerBackend = openShellSourceBackend(startup.drivers.sandbox.id, mountOperatorTls);
+    const workerDrivers = await loadInstallationFile(t, {
+      ...startup,
+      backend: startup.backend.map((backend) =>
+        backend.type === "openshell" ? workerBackend : backend,
+      ),
+    });
+    const gateway = workerDrivers?.openShellTokenServiceBackend;
+    assert.ok(workerDrivers && gateway);
+    t.after(() => gateway.client.close());
+    const worker = OpenClawController.forInstallation(
+      controller.installation,
+      { state, backends: workerDrivers.installation.backend },
+      workerDrivers.repositoryAdmission,
+    );
+    await installTokenServiceDriver(
+      worker,
+      { ...workerDrivers, computeDriver: drivers.computeDriver },
+      state,
+      { role: "worker", githubAppIssuerOptions: github.issuerOptions },
+    );
+    return worker;
+  }
+
+  // Inspect native writes independently of the application's credentials and transport.
+  const definition = drivers.installation.backend.find(({ type }) => type === "openshell");
+  assert.ok(definition?.type === "openshell");
+  const verification = createOpenShellBackend({
+    ...definition,
+    configuration: { ...definition.configuration, operatorTls: operatorTls() },
+  });
+  t.after(() => verification.client.close());
+  const verifier = verification.client.credentialClientForNamespace(workspace);
   return {
-    app,
-    authSecret,
-    createApp,
-    controller,
-    inject,
-    pool,
-    principal,
-    state,
-    backend,
+    ...connection,
     namespaceId,
     workspace,
     workspaceId,
@@ -238,8 +228,7 @@ export async function createPostgresOpenShellTokenService(
     verifier,
     owner,
     github,
-    occSecretStorage,
-    proxy,
+    createDiscoveryWorker,
   };
 }
 

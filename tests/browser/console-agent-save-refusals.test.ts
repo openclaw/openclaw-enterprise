@@ -9,6 +9,7 @@ import type { Restriction } from "../../packages/contracts/src/index.ts";
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { responseTo } from "./console-action-helpers.ts";
 import {
   AGENT_READ,
   apiRequests,
@@ -633,8 +634,9 @@ for (const c of readRefusals) {
           ),
     );
     await c.save(page);
-    assert.equal((await response).status(), 403);
-    const requestId = (await (await response).json()).meta.requestId;
+    const refusal = await response;
+    assert.equal(refusal.status(), 403);
+    const requestId = (await refusal.json()).meta.requestId;
     await page.getByText(SAVE_READ_REFUSED, { exact: true }).waitFor();
     assert.ok(requestId);
     await page.getByText(`Request ID: ${requestId}`, { exact: true }).waitFor();
@@ -692,10 +694,10 @@ for (const c of readRefusals) {
     await absent();
     assert.deepEqual(nonAuthWriteRequests(requests), []);
     liftRestriction(fixture.policy, restriction);
+    const restored = responseTo(page, "GET", refusal.url());
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    assert.equal((await restored).status(), 200);
     if (c.tab === "configuration") {
-      await page.getByRole("heading", { name: "Configuration unavailable", exact: true }).waitFor();
-      await page.getByRole("button", { name: "Retry", exact: true }).click();
       // Restoring access reads saved values, never the draft captured before revocation.
       await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
       await openAdvancedSettings(page);
@@ -751,7 +753,7 @@ const OPERATE_REASON = WORKSPACE_SAVE_DENIED;
 // 521, D443). When the Agent permission answer denies operate, each Save is marked unavailable
 // up front, its description names the grant, the files stay readable but not editable, and
 // activating Save sends nothing.
-test("a member without Agent operate sees workspace Saves unavailable with the reason", async (t) => {
+test("a member without Agent operate reads workspace files without Save actions", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Workspace Reader", { ready: true });
@@ -777,21 +779,26 @@ test("a member without Agent operate sees workspace Saves unavailable with the r
       });
     },
   );
+  const permissions = await holdRequests(
+    t,
+    page,
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+    { once: true, method: "GET", afterServer: true },
+  );
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, active.revision.id, "workspace").href,
     member.credentials,
   );
-  await page.getByText(OPERATE_REASON, { exact: true }).waitFor();
-  const focusRing = (node: Element) => {
-    const style = globalThis.getComputedStyle(node);
-    return node.matches(":focus-visible") &&
-      style.outlineStyle !== "none" &&
-      Number.parseFloat(style.outlineWidth) > 0
-      ? { outline: style.outline, opacity: style.opacity }
-      : null;
-  };
+  await permissions.requested;
+  const heading = page.getByRole("heading", { name: "Live Agent workspace", exact: true });
+  await heading.waitFor();
+  await page.getByText("AGENTS.md loaded.", { exact: true }).waitFor();
+  permissions.release();
+  await page.getByText("View access", { exact: true }).waitFor();
+  assert.equal(await heading.isVisible(), false);
+  assert.equal(await page.getByText(OPERATE_REASON, { exact: true }).isVisible(), false);
   for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]) {
     await page
       .getByRole("tablist", { name: "Workspace file", exact: true })
@@ -802,29 +809,8 @@ test("a member without Agent operate sees workspace Saves unavailable with the r
     assert.equal(await editor.inputValue(), `# ${name}\n`);
     assert.equal(await editor.isEditable(), false, `${name} is read-only`);
     const save = page.getByRole("button", { name: `Save ${name}`, exact: true });
-    assert.equal(await save.getAttribute("aria-disabled"), "true");
-    assert.equal(
-      await save.evaluate(
-        (node) => document.getElementById(node.getAttribute("aria-describedby") ?? "")?.textContent,
-      ),
-      OPERATE_REASON,
-    );
-    // Save stays a keyboard stop. Even with a changed file (set by script, past readOnly),
-    // activating it sends no write.
-    await editor.evaluate((node: HTMLTextAreaElement) => {
-      node.value = "changed";
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const reload = page.getByRole("button", { name: `Reload ${name}`, exact: true });
-    await editor.focus();
-    await page.keyboard.press("Tab");
-    const reloadRing = await reload.evaluate(focusRing);
-    assert.equal(reloadRing?.opacity, "1");
-    await page.keyboard.press("Tab");
-    const saveRing = await save.evaluate(focusRing);
-    assert.equal(saveRing?.outline, reloadRing?.outline);
-    assert.equal(saveRing?.opacity, reloadRing?.opacity, "Save must not dim its focus ring");
-    await page.keyboard.press("Enter");
+    assert.equal(await save.count(), 0);
+    await page.getByRole("button", { name: `Reload ${name}`, exact: true }).waitFor();
   }
   await nextFrames(page);
   assert.deepEqual(writes, []);
@@ -854,7 +840,11 @@ async function operateScenario(t: TestContext, name: string) {
   const namespace = await fixture.createNamespace(name, { ready: true });
   const agent = await fixture.createAgent(namespace.id, name, nativeValues("ws-operate"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const member = await createReader(fixture, namespace);
+  const member = await fixture.createNamespaceMember("workspace-operate-reader", namespace.id, [
+    ...AGENT_READ,
+    ["update", "agent"],
+    ["read_logs", "agent"],
+  ]);
   const { page } = await newPage(t, fixture, { browser });
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const permissionsUrl = `${fixture.origin}${agentPath}/permissions`;

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Locator, Page, Response, Route } from "playwright";
+import type { Locator, Page, Request, Response, Route } from "playwright";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   settledFetches,
@@ -4671,9 +4671,13 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   };
   let directoryAvailable = true;
   let directoryDenied = false;
+  let nameDelivery: Promise<void> | undefined;
   // The browser test owns Console selection and saved API state; only provider directory data is simulated.
   await page.route(directoryUrl, async (route) => {
     const body = lookupBody(route.request().postDataJSON());
+    if (body.kind === "users" && body.ids?.includes("UTEST123")) {
+      await nameDelivery;
+    }
     if (directoryDenied) {
       await route.fulfill(
         apiErrorResponse(
@@ -4764,7 +4768,7 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.equal(await peopleNode.evaluate((node) => node.isConnected), true);
   assert.equal(await resultNode.evaluate((node) => node.isConnected), true);
   assert.equal(await people.inputValue(), "Alex");
-  async function expectAlexLookup() {
+  async function alexLookup() {
     const request = await page.waitForRequest(
       (request) =>
         request.url() === directoryUrl &&
@@ -4772,6 +4776,9 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
         lookupBody(request.postDataJSON()).ids?.includes("UTEST123") === true,
     );
     assert.deepEqual(lookupBody(request.postDataJSON()), { ...userLookup, ids: ["UTEST123"] });
+    return request;
+  }
+  async function expectAlexResponse(request: Request) {
     const response = await within(
       request.response(),
       "the selected Slack user's directory response",
@@ -4780,7 +4787,8 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   }
   await people.focus();
   await result.waitFor();
-  await Promise.all([expectAlexLookup(), result.click()]);
+  const [selected] = await Promise.all([alexLookup(), result.click()]);
+  await expectAlexResponse(selected);
   await picker
     .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
     .getByText("Alex (@alex)")
@@ -4885,16 +4893,53 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   ]);
   directoryAvailable = true;
 
-  // Saving can refresh names in the old document. Observe only requests started after navigation.
-  const navigated = page.waitForEvent(
-    "framenavigated",
-    (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
-  );
-  await Promise.all([navigated.then(expectAlexLookup), page.goto(pluginsUrl.href)]);
-  await page
-    .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
-    .getByText("Alex (@alex)", { exact: true })
-    .waitFor();
+  const removeAlex = picker.getByRole("button", { name: "Remove Alex (@alex)", exact: true });
+  async function reopenWithPendingName(target: "search" | "remove") {
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    // Saving can refresh names in the old document. Hold only lookups started after navigation.
+    const navigated = page.waitForEvent(
+      "framenavigated",
+      (frame) => frame === page.mainFrame() && frame.url() === pluginsUrl.href,
+    );
+    const lookup = navigated.then(() => {
+      nameDelivery = release.promise;
+      return alexLookup();
+    });
+    const [request] = await Promise.all([lookup, page.goto(pluginsUrl.href)]);
+    const loading = picker.getByRole("button", {
+      name: "Remove selected person 1 (loading name…)",
+      exact: true,
+    });
+    await loading.waitFor();
+    await defaultMode.press("Tab");
+    assert.ok(
+      await loading.evaluate(hasVisibleFocus),
+      "Tab reaches Remove before the name arrives",
+    );
+    if (target === "search") {
+      await page.keyboard.press("Tab");
+      assert.ok(await people.evaluate(hasVisibleFocus));
+    } else {
+      await page.keyboard.down("Space");
+    }
+    release.resolve();
+    await expectAlexResponse(request);
+    await picker
+      .locator('.slack-directory-chip[data-value="team:TTEST123:user:UTEST123"]')
+      .getByText("Alex (@alex)", { exact: true })
+      .waitFor();
+    assert.ok(
+      await (target === "search" ? people : removeAlex).evaluate(hasVisibleFocus),
+      "Resolving the saved name keeps visible focus where the user left it",
+    );
+    assert.equal(
+      await page.getByRole("button", { name: "Save plugin selections" }).isDisabled(),
+      true,
+    );
+  }
+
+  await reopenWithPendingName("search");
 
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const reopenedPlugins = page.getByRole("dialog", { name: "Configure plugins", exact: true });
@@ -4909,7 +4954,15 @@ test("Agent plugin approver selectors save inheritance and workspace-qualified u
   assert.deepEqual(inheritedPlugin.approvers, []);
   assert.deepEqual(record(inheritedPlugin.tools)[toolId], { enabled: true });
 
-  await page.goto(pluginsUrl.href);
+  // Releasing Space after the label changes still removes the selected person from the draft.
+  await reopenWithPendingName("remove");
+  await page.keyboard.up("Space");
+  assert.equal(await removeAlex.count(), 0);
+  assert.equal(
+    await accessibleDescription(defaultMode),
+    "No Slack user can approve until people are selected.",
+  );
+  await page.getByText("Unsaved plugin changes.", { exact: true }).waitFor();
   await defaultMode.selectOption("inherit");
   await page.getByRole("tab", { name: "Channels", exact: true }).click();
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
