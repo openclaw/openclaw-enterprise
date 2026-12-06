@@ -38,12 +38,13 @@ function record(value: unknown): Record<string, unknown> {
   return value;
 }
 
-export function registerFirstAgentFailureAdviceCases({
+export function registerFirstAgentDeploymentCases({
   k3dFixture,
   runFirstAgentAsync,
 }: LifecycleDependencies): void {
-  test("first-Agent deployment failure advice follows the reported cause", async (t) => {
+  test("first-Agent follows the saved deployment outcome", async (t) => {
     for (const { code, waitCode, pendingReads } of [
+      { code: undefined, waitCode: undefined, pendingReads: 0 },
       {
         code: "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE",
         waitCode: "REVISION_IMAGE_PULL_FAILED",
@@ -56,18 +57,27 @@ export function registerFirstAgentFailureAdviceCases({
       },
       { code: "RUNTIME_STARTUP_FAILED", waitCode: "NAMESPACE_POD_QUOTA_EXCEEDED", pendingReads: 1 },
     ]) {
-      await t.test(code, async (t) => {
+      const embedded = code === undefined;
+      const caseName =
+        code ?? "embedded first-Agent retries Deploy with the replaced Source after a lost reply";
+      await t.test(caseName, async (t) => {
         const suffix = "00000000-0000-4000-8000-000000000001";
         const installationId = `ins_${suffix}`;
         const namespaceId = `ns_${suffix}`;
         const agentId = `agt_${suffix}`;
         const configurationId = `cfg_${suffix}`;
-        const revisionId = `rev_${suffix}`;
+        let revisionId = `rev_${suffix}`;
         const base = `/namespaces/${namespaceId}`;
         const agentPath = `${base}/agents/${agentId}`;
         const name = "state-contract-test";
         const sourceId = `cs_${suffix}`;
         const sourceName = "saved-model-source";
+        const harness = embedded ? "openclaw" : "codex";
+        const mode = embedded ? "embedded" : "dedicated";
+        const sandboxDriver = embedded ? "none" : "openshell";
+        const providerPreset = embedded ? "openai" : "codex-pat";
+        const credential = embedded ? "synthetic-model-key" : "at-synthetic-source-enrollment";
+        const sourceAuth = { method: "credential_source", sourceId };
         const resume = code === "RUNTIME_STARTUP_FAILED";
         let configuration: Record<string, unknown> | undefined;
         let agent: Record<string, unknown> | undefined;
@@ -77,14 +87,15 @@ export function registerFirstAgentFailureAdviceCases({
               id: sourceId,
               name: sourceName,
               type: "static",
-              config: { provider_preset: "codex-pat" },
+              config: { provider_preset: providerPreset },
               state: "ready",
             }
           : undefined;
         let role: Record<string, unknown> | undefined;
         let binding: Record<string, unknown> | undefined;
         let transportConfigured = false;
-        let interruptBeforeTransport = code === "RUNTIME_STARTUP_FAILED";
+        let interruptBeforeTransport = resume;
+        let replaced = false;
         const networkPath = `${agentPath}/sandbox-policy/networking`;
         const modelGrants = ["auth.openai.com", "chatgpt.com"].map((host) => ({
           id: `fixture-${host.replaceAll(".", "-")}`,
@@ -101,7 +112,7 @@ export function registerFirstAgentFailureAdviceCases({
         // this does not exercise a controller, database, cluster, or model provider.
         const { directory, engineLog, env } = await k3dFixture(
           t,
-          "openshell",
+          sandboxDriver,
           async (request, response) => {
             const chunks: Buffer[] = [];
             const requestBody: AsyncIterable<unknown> = request;
@@ -114,7 +125,9 @@ export function registerFirstAgentFailureAdviceCases({
               : undefined;
             let data: Record<string, unknown> | Record<string, unknown>[] | undefined;
             let status = 200;
-            const meta: { requestId: string; nextCursor?: null } = { requestId: `req_${suffix}` };
+            const meta: { requestId: string; nextCursor?: string | null } = {
+              requestId: `req_${suffix}`,
+            };
             switch (`${request.method} ${request.url}`) {
               case "GET /installation":
                 data = { id: installationId };
@@ -138,20 +151,33 @@ export function registerFirstAgentFailureAdviceCases({
                 data = binding ? [binding] : [];
                 break;
               case `POST ${base}/credential-sources`:
+                assert.ok(body);
+                assert.equal(source, undefined, "a retry must reuse the enrolled Source");
                 assert.deepEqual(body, {
-                  name: sourceName,
+                  name: embedded ? body.name : sourceName,
                   type: "static",
-                  config: { provider_preset: "codex-pat" },
-                  secret: "at-synthetic-source-enrollment",
+                  config: { provider_preset: providerPreset },
+                  secret: credential,
                 });
                 status = 201;
                 source = {
                   id: sourceId,
-                  name: sourceName,
+                  name: body.name,
                   type: "static",
-                  config: { provider_preset: "codex-pat" },
+                  config: { provider_preset: providerPreset },
                   state: "ready",
                 };
+                data = source;
+                break;
+              case `PATCH ${base}/credential-sources/${sourceId}`:
+                assert.deepEqual(body, { secret: "replacement-model-key" });
+                assert.equal(replaced, false);
+                // Another operator deployed the same Agent while the helper collected
+                // the key. That revision could already have staged the old value.
+                assert.ok(revision);
+                revisionId = "rev_00000000-0000-4000-8000-000000000002";
+                revision = { ...revision, id: revisionId };
+                replaced = true;
                 data = source;
                 break;
               case `POST ${base}/configurations`:
@@ -168,6 +194,9 @@ export function registerFirstAgentFailureAdviceCases({
                 data = configuration;
                 break;
               case `POST ${base}/agents`:
+                assert.equal(body?.executionMode, mode);
+                assert.deepEqual(body?.harnessAuth, sourceAuth);
+                assert.deepEqual(body?.credentialSources, [{ sourceId }]);
                 status = 201;
                 agent = {
                   ...body,
@@ -207,7 +236,7 @@ export function registerFirstAgentFailureAdviceCases({
                 break;
               case `GET ${agentPath}/revisions?limit=1`:
                 data = revision ? [{ id: revision.id }] : [];
-                meta.nextCursor = null;
+                meta.nextCursor = replaced ? "v1.2" : null;
                 break;
               case `GET ${networkPath}`:
                 data = {
@@ -228,7 +257,11 @@ export function registerFirstAgentFailureAdviceCases({
                 data = { version: 2, additions: savedGrants };
                 break;
               case `POST ${agentPath}/deploy`: {
-                assert.deepEqual(savedGrants, modelGrants);
+                if (replaced) {
+                  response.writeHead(503, { "content-type": "application/json" });
+                  response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
+                  return;
+                }
                 status = 202;
                 assert.ok(agent);
                 assert.ok(configuration);
@@ -240,12 +273,15 @@ export function registerFirstAgentFailureAdviceCases({
                   name,
                 );
                 const values = record(withGatewaySecurityDefaults(record(servedConfiguration)));
-                record(record(values.agents).defaults).workspace = "/sandbox/enterprise";
-                const appServer = record(
-                  record(record(record(record(values.plugins).entries).codex).config).appServer,
-                );
-                appServer.sandbox = "danger-full-access";
-                appServer.approvalsReviewer = "user";
+                if (!embedded) {
+                  assert.deepEqual(savedGrants, modelGrants);
+                  record(record(values.agents).defaults).workspace = "/sandbox/enterprise";
+                  const appServer = record(
+                    record(record(record(record(values.plugins).entries).codex).config).appServer,
+                  );
+                  appServer.sandbox = "danger-full-access";
+                  appServer.approvalsReviewer = "user";
+                }
                 revision = {
                   id: revisionId,
                   agentId: agent.id,
@@ -258,10 +294,15 @@ export function registerFirstAgentFailureAdviceCases({
                     logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
                     diagnostics: { otel: { logs: false } },
                   },
-                  harness: { id: "codex", mode: "dedicated" },
+                  harness: { id: harness, mode },
                   harnessAuth: agent.harnessAuth,
                   backendId: null,
                 };
+                if (embedded) {
+                  // The controller accepted this revision but the helper lost the reply.
+                  response.destroy();
+                  return;
+                }
                 data = revision;
                 break;
               }
@@ -290,7 +331,12 @@ export function registerFirstAgentFailureAdviceCases({
                       }
                     : null,
                   warnings: [],
-                  error: pending ? null : { code, message: "private-provider-message" },
+                  error: pending
+                    ? null
+                    : {
+                        code: code ?? "RUNTIME_AUTHENTICATION_FAILED",
+                        message: "private-provider-message",
+                      },
                 };
                 break;
               }
@@ -311,28 +357,28 @@ export function registerFirstAgentFailureAdviceCases({
         const state = record(JSON.parse(await readFile(statePath, "utf8")));
         state.installationId = installationId;
         await writeFile(statePath, JSON.stringify(state));
-        // One run has interrupted after Source enrollment. The other verifies the new Source request.
         const recordPath = join(
           directory,
           `first-agent-${createHash("sha256").update(name).digest("hex").slice(0, 32)}.json`,
         );
-        await writeFile(
-          recordPath,
-          JSON.stringify({
-            version: 3,
-            name,
-            namespaceId: namespaceId,
-            model: "fixture-model",
-            harness: "codex",
-            sandboxDriver: "openshell",
-            controlUi: false,
-            authMethod: "codex_pat",
-            secretName: "saved-model-key",
-            credentialSourceName: sourceName,
-            ...(resume ? { credentialSourceId: sourceId } : {}),
-          }),
-          { mode: 0o600 },
-        );
+        if (!embedded) {
+          await writeFile(
+            recordPath,
+            JSON.stringify({
+              version: 3,
+              name,
+              namespaceId: namespaceId,
+              model: "fixture-model",
+              harness,
+              sandboxDriver,
+              controlUi: false,
+              authMethod: "codex_pat",
+              credentialSourceName: sourceName,
+              ...(resume ? { credentialSourceId: sourceId } : {}),
+            }),
+            { mode: 0o600 },
+          );
+        }
         for (const key of [
           "OPENCLAW_FIRST_AGENT_MODEL",
           "OPENAI_API_KEY",
@@ -344,11 +390,38 @@ export function registerFirstAgentFailureAdviceCases({
         }
         // The operator credential can reach enrollment, while child processes such as kubectl
         // must not inherit it. Resuming does not need the credential file to exist.
-        env.CODEX_ACCESS_TOKEN_FILE = join(directory, "local-model-token");
+        const credentialFile = join(directory, "local-model-token");
+        env[embedded ? "OPENAI_API_KEY_FILE" : "CODEX_ACCESS_TOKEN_FILE"] = credentialFile;
         if (!resume) {
-          await writeFile(env.CODEX_ACCESS_TOKEN_FILE, "at-synthetic-source-enrollment", {
+          await writeFile(credentialFile, credential, {
             mode: 0o600,
           });
+        }
+        if (embedded) {
+          const enrolled = await runFirstAgentAsync(env);
+          assert.match(enrolled, /did not answer POST .*\/deploy/);
+          assert.ok(binding);
+          assert.equal(binding.subjectId, "sp_agent");
+          assert.deepEqual(role?.permissions, [
+            { action: "operate", resourceKind: "credential_source" },
+          ]);
+          assert.equal(binding.resourceKind, "credential_source");
+          assert.equal(binding.resourceId, sourceId);
+
+          // The concurrent revision can still use the old key. Retry its replacement
+          // after Deploy refuses, without asking for or saving the credential again.
+          await writeFile(credentialFile, "replacement-model-key");
+          const refused = /rejected POST .*\/deploy \(HTTP 503 DEPENDENCY_UNAVAILABLE/;
+          const replacement = await runFirstAgentAsync(env, "--replace-key");
+          assert.match(replacement, refused);
+          assert.doesNotMatch(
+            enrolled + replacement + (await readFile(recordPath, "utf8")),
+            /synthetic-model-key|replacement-model-key/,
+          );
+          await unlink(credentialFile);
+          assert.match(await runFirstAgentAsync(env), refused);
+          assert.deepEqual(unexpected, []);
+          return;
         }
         if (interruptBeforeTransport) {
           // Stop after the draft Agent was saved. A later controller outage must
@@ -444,6 +517,11 @@ export function registerFirstAgentLockAndRecordCases({
           return;
         }
       }
+      if (request.url === "/namespaces/ns_test/credential-sources") {
+        response.writeHead(403, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { code: "FORBIDDEN" } }));
+        return;
+      }
       const responses: Record<string, unknown> = {
         "/installation": { id: "ins_test" },
         "/namespaces": [{ id: "ns_test", name: "default" }],
@@ -530,7 +608,7 @@ export function registerFirstAgentLockAndRecordCases({
     // The preserved record is reused, and an ordinary action error releases the new lock.
     await unlink(lockPath);
     const resumed = await runFirstAgentAsync(env);
-    assert.match(resumed, /kubectl did not complete successfully \(exit 23\)/);
+    assert.match(resumed, /credential-sources \(HTTP 403 FORBIDDEN\)/);
     assert.equal(agentReads, 2);
     assert.equal(await readFile(recordPath, "utf8"), record);
     await assert.rejects(lstat(lockPath), { code: "ENOENT" });
@@ -574,7 +652,7 @@ export function registerFirstAgentLockAndRecordCases({
           `${env.NODE_OPTIONS ?? ""} --import=data:text/javascript,process.umask(0o777)`.trim(),
       };
       const first = await runFirstAgentAsync(strict);
-      assert.match(first, /kubectl did not complete successfully \(exit 23\)/);
+      assert.match(first, /credential-sources \(HTTP 403 FORBIDDEN\)/);
       const path = join(
         directory,
         `first-agent-${createHash("sha256").update("state-contract-test").digest("hex").slice(0, 32)}.json`,
@@ -591,19 +669,17 @@ export function registerFirstAgentLockAndRecordCases({
       assert.equal(saved.mode, 0o600);
       await writeFile(engineLog, "", { mode: 0o600 });
       const retry = await runFirstAgentAsync(env);
-      assert.match(retry, /kubectl did not complete successfully \(exit 23\)/);
-      assert.match(await readFile(engineLog, "utf8"), /exec -i statefulset\/postgres/);
+      assert.match(retry, /credential-sources \(HTTP 403 FORBIDDEN\)/);
       assert.deepEqual(await readRecord(), saved);
     },
   );
 
-  test("first-Agent explains an invalid saved Secret reference without changing the run", async (t) => {
+  test("first-Agent explains an invalid saved credential reference without changing the run", async (t) => {
     const requests: string[] = [];
     const reads: Record<string, unknown> = {
       "/installation": { id: "ins_test" },
       "/namespaces": [{ id: "ns_test", name: "default" }],
       "/namespaces/ns_test": { id: "ns_test", status: "ready" },
-      "/namespaces/ns_test/agents": [],
     };
     const { directory, engineLog, env } = await k3dFixture(t, "none", (request, response) => {
       const url = request.url ?? "";
@@ -620,29 +696,40 @@ export function registerFirstAgentLockAndRecordCases({
       `first-agent-${createHash("sha256").update(name).digest("hex").slice(0, 32)}.json`,
     );
 
-    for (const [secretId, ...args] of [
-      ["sec_abcd", "--prompt", "hello"],
-      ["sec_abcd", "--replace-key"],
-      ["placeholder/../fixture-private-marker"],
-    ]) {
+    for (const [harness, id, ...args] of [
+      ["codex", "sec_abcd", "--prompt", "hello"],
+      ["codex", "sec_abcd", "--replace-key"],
+      ["codex", "placeholder/../fixture-private-marker"],
+      ["openclaw", "", "--replace-key"],
+    ] as const) {
+      const source = harness === "openclaw";
       const saved = `${JSON.stringify({
         version: 3,
         authMethod: "api_key",
         name,
         namespaceId: "ns_test",
         model: "gpt-test",
-        harness: "openclaw",
+        harness,
         sandboxDriver: "none",
         controlUi: false,
-        secretName: "fixture-secret-name",
-        secretId,
+        ...(source
+          ? { credentialSourceName: "fixture-secret-name", credentialSourceId: id }
+          : { secretName: "fixture-secret-name", secretId: id }),
       })}\n`;
       await writeFile(recordPath, saved, { mode: 0o600 });
 
-      const output = await runFirstAgentAsync(env, ...args);
-      assert.match(output, /invalid saved Secret reference/);
+      const output = await runFirstAgentAsync(env, "--harness", harness, ...args);
+      assert.match(
+        output,
+        source ? /invalid saved Credential Source reference/ : /invalid saved Secret reference/,
+      );
       assert.match(output, /Keep the record.*occ namespace list/);
-      assert.match(output, /occ --namespace <namespace-id> secret list/);
+      assert.match(
+        output,
+        source
+          ? /occ --namespace <namespace-id> credential-source list/
+          : /occ --namespace <namespace-id> secret list/,
+      );
       assert.doesNotMatch(output, /sec_abcd|fixture-private-marker|fixture-secret-name/);
       assert.deepEqual(requests.splice(0), [
         "GET /installation",
@@ -670,7 +757,7 @@ export function registerFirstAgentLockAndRecordCases({
       harness: "openclaw",
       sandboxDriver: "none",
       controlUi: false,
-      secretName: "first-agent-test",
+      credentialSourceName: "first-agent-test",
     };
     const run = async (record: unknown, extraEnv: NodeJS.ProcessEnv = {}) => {
       requests.length = 0;
@@ -679,15 +766,15 @@ export function registerFirstAgentLockAndRecordCases({
       return runFirstAgentAsync({ ...env, ...extraEnv });
     };
 
-    // The current record shape passes the check and reaches the database step.
-    assert.match(await run(current), /kubectl did not complete successfully \(exit 23\)/);
-
-    // Versions 1 and 2, version 3 without authMethod, a string version, and a
-    // newer numeric version cannot be verified. The refusal does not call the
-    // record old or tell the operator that a new name recovers it (issue 3362).
+    // The current record reaches discovery. Refuse unknown formats before enrollment.
+    assert.match(await run(current), /credential-sources \(HTTP 403 FORBIDDEN\)/);
     const beforePat: Partial<typeof current> = { ...current };
     delete beforePat.authMethod;
     for (const [label, record, extraEnv] of [
+      [
+        "embedded Secret record",
+        { ...current, credentialSourceName: undefined, secretName: "former-model-key" },
+      ],
       ["null", null],
       ["false", false],
       ["zero", 0],

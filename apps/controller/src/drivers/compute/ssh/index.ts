@@ -788,7 +788,7 @@ export class SshComputeDriver implements ComputeDriver {
     }
     sshGatewayConfigurationDocument(revision.configuration);
     if (
-      (context?.secretEnvironment.length ?? 0) > 0 ||
+      context?.gatewayStartupCredentials !== undefined ||
       Object.keys(revision.secretBindings ?? {}).length > 0
     ) {
       throw new ConfigurationFailure(

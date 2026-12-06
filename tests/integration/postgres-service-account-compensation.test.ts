@@ -580,12 +580,36 @@ async function account(label: string): Promise<Account> {
   assert.equal(result.rowCount, 1);
   return { id, externalId: result.rows[0]!.external_account_id, name };
 }
+async function assertSourceToken(sourceId: string, token: string): Promise<void> {
+  const storedSource = await live.state!.read((view) =>
+    view.credentialSources.findCredentialSource(live.namespaceId, sourceId),
+  );
+  assert.ok(storedSource?.ownerCapability === "token_service" && storedSource.type === "static");
+  const owner = live.controller!.selectedDriver("token_service");
+  const resolved = await owner.resolveCredential(
+    {
+      sourceRef: { kind: "credential_source", namespaceId: live.namespaceId, id: sourceId },
+      tokenServiceInstanceId: storedSource.tokenServiceInstanceId,
+    },
+    AbortSignal.timeout(5_000),
+  );
+  assert.equal(
+    resolved.credential === token,
+    true,
+    "selected TokenService holds the issued bearer",
+  );
+}
 async function binding(
   a: Account,
-): Promise<{ credential: unknown; external_credential_id: string | null } | undefined> {
+): Promise<
+  { credential_source_id: string | null; external_credential_id: string | null } | undefined
+> {
   return (
-    await live.pool!.query<{ credential: unknown; external_credential_id: string | null }>(
-      "SELECT s.credential,b.external_credential_id FROM occ.service_accounts s JOIN occ.service_account_driver_bindings b ON b.service_account_id=s.id WHERE s.id=$1 AND s.namespace_id=$2",
+    await live.pool!.query<{
+      credential_source_id: string | null;
+      external_credential_id: string | null;
+    }>(
+      "SELECT s.credential_source_id,b.external_credential_id FROM occ.service_accounts s JOIN occ.service_account_driver_bindings b ON b.service_account_id=s.id WHERE s.id=$1 AND s.namespace_id=$2",
       [a.id, live.namespaceId],
     )
   ).rows[0];
@@ -593,7 +617,7 @@ async function binding(
 async function noBinding(a: Account): Promise<void> {
   assert.deepEqual(
     await binding(a),
-    { credential: null, external_credential_id: null },
+    { credential_source_id: null, external_credential_id: null },
     "failed issuance must roll back both fields",
   );
 }
@@ -785,6 +809,7 @@ async function prepare(): Promise<void> {
         ...conf.drivers,
         service_account: { id: "recovery-service-account", configuration: {} },
         token_service: { id: "occ", configuration: {} },
+        credential_proxy: { id: conf.drivers.sandbox.id, implementation: "openshell" },
       },
     }),
     { mode: 0o600 },
@@ -793,7 +818,7 @@ async function prepare(): Promise<void> {
   live.noDriverConfigPath = join(live.directory, "installation-no-driver.json");
   const unselected = safeObject(JSON.parse(await readFile(configPath, "utf8")) as unknown);
   delete safeObject(unselected.drivers).service_account;
-  unselected.backend = [];
+  unselected.backend = conf.backend;
   await writeFile(live.noDriverConfigPath, JSON.stringify(unselected), { mode: 0o600 });
   const boot = await ensureDevelopmentBootstrap(
     { after: () => {} },
@@ -989,9 +1014,7 @@ test(
     );
     const issued = await issue(a, { key });
     expect(issued, 201);
-    const credential = safeObject(data(issued).credential);
-    assert.equal(credential.kind, "access_token");
-    const sourceId = textField(credential, "sourceId");
+    const sourceId = textField(data(issued), "credentialSourceId");
     assert.match(sourceId, /^cs_/);
     const c = credentialFor(a);
     assert.ok(
@@ -1010,23 +1033,7 @@ test(
       false,
       "public Source metadata excludes private custody owner",
     );
-    const storedSource = await live.state!.read((view) =>
-      view.credentialSources.findCredentialSource(live.namespaceId, sourceId),
-    );
-    assert.ok(storedSource?.ownerCapability === "token_service" && storedSource.type === "static");
-    const owner = live.controller!.selectedDriver("token_service");
-    const resolved = await owner.resolveCredential(
-      {
-        sourceRef: { kind: "credential_source", namespaceId: live.namespaceId, id: sourceId },
-        tokenServiceInstanceId: storedSource.tokenServiceInstanceId,
-      },
-      AbortSignal.timeout(5_000),
-    );
-    assert.equal(
-      resolved.credential === c.token,
-      true,
-      "selected TokenService holds the issued bearer",
-    );
+    await assertSourceToken(sourceId, c.token);
     assert.equal(source.type, "static");
     assert.deepEqual(source.config, { provider_preset: "codex-pat" });
     assert.equal(
@@ -1112,9 +1119,7 @@ test(
         });
       }
     };
-    const failedReply = await issue(failed);
-    live.beforeSecretCreate = undefined;
-    expect(failedReply, 409, "RESOURCE_CONFLICT");
+    expect(await issue(failed), 409, "RESOURCE_CONFLICT");
     assert.equal(providerEvents(failed).length, 1);
     assert.equal(
       [...live.credentials.values()].filter((x) => x.accountId === failed.externalId).length,
@@ -1136,6 +1141,29 @@ test(
       [...live.secrets.keys()].filter((name) => !beforeCustody.has(name)),
       [],
       "known failed association removes newly created private custody",
+    );
+
+    // If the issuer also refuses revocation, the account must retain the Source and the
+    // private issuer ID so ordinary account deletion can revoke the outstanding token.
+    const retained = await account("refused-revocation");
+    live.deleteModes.set(retained.externalId, "503");
+    expect(await issue(retained), 503, "DEPENDENCY_UNAVAILABLE");
+    live.beforeSecretCreate = undefined;
+    const outstanding = credentialFor(retained);
+    const url = `/namespaces/${live.namespaceId}/service-accounts/${retained.id}`;
+    const recovered = await request("GET", url);
+    expect(recovered, 200);
+    const retainedSourceId = textField(data(recovered), "credentialSourceId");
+    assert.equal((await binding(retained))?.external_credential_id, outstanding.id);
+    await assertSourceToken(retainedSourceId, outstanding.token);
+    live.deleteModes.delete(retained.externalId);
+    expect(await request("DELETE", url), 204);
+    // Deleting the provider account also clears its tokens. Verify explicit revocation.
+    assert.ok(
+      providerEvents(retained, "credential-delete").some(
+        (event) =>
+          event.id === `${retained.externalId}/${outstanding.id}` && event.outcome === "confirmed",
+      ),
     );
   },
 );

@@ -234,8 +234,9 @@ Its closed `configuration` accepts:
   connection, and OCC cannot verify the NetworkPolicy itself.
 
 Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
-match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
-which supplies native Credential Proxy delivery with either TokenService.
+match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md).
+The [selected OpenShell Credential Proxy](drivers/selection.md#select-a-credential-proxy)
+uses that Sandbox and its Gateway connection.
 For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 `endpoint` with authenticated management access and set the Backend's
 `drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
@@ -243,9 +244,16 @@ For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 Mount management credentials in both the API and Worker. After rotating a
 certificate, restart each process that uses it to replace cached TLS connections.
 
-The Sandbox registration provides the `credential_proxy` capability. The
-Backend configuration needs only its Sandbox member and, when selected, its
-OpenShell TokenService member.
+The Installation selects the Credential Proxy. The Backend lists its Sandbox
+member and, when selected, its OpenShell TokenService member.
+
+Keep the original Gateway and backing store for an existing Installation.
+Restarting the Gateway with its original store preserves its ownership.
+Switching to another Gateway or store is unsupported, even if it uses the same
+Backend ID or endpoint. If you already made this change, verify which retained
+Sandboxes, Providers, and profiles belong to the Installation on the original
+system and retire them manually. Revoke affected credentials at their issuer
+if you cannot confirm retirement.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,

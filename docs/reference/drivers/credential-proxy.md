@@ -72,9 +72,8 @@ an exact scheme or username.
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
 
-OCC currently registers native delivery with Sandbox; independent composition is
-planned. OpenShell prepares admitted HTTP and managed MCP projections with a
-Provider per projection. See [current support and limits](../credential-sources.md#implementation-status).
+OpenShell prepares admitted HTTP and managed MCP projections with one Provider
+per projection. See [current support and limits](../credential-sources.md#implementation-status).
 
 ### Startup write dispatch
 
@@ -160,9 +159,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService and the bundled OpenShell Sandbox. Its registration supplies
-`credential_proxy` automatically. Startup rejects the old
-`drivers.credential_proxy` setting. See [supported selections](selection.md#supported-selections).
+Select TokenService, a compatible Sandbox, and an explicit
+[`drivers.credential_proxy` implementation](selection.md#select-a-credential-proxy).
+Bundled OpenShell can serve both capabilities from one registration and shares
+the configured OpenShell Backend across them.
 
 ## Limits
 

@@ -73,6 +73,7 @@ export const CredentialsSlackPartial = {
 };
 export const AuthMissing = { ...story("authMissing"), name: "No authentication source" };
 export const ReplaceExistingCredentialSource = story("credentialsReplaceExistingSource");
+export const ReplaceEmbeddedCredentialSource = story("credentialsReplaceEmbeddedSource");
 export const FirstManagedCredentialSource = story("credentialsFirstManagedSource");
 export const CodexPatFixedDestination = story("credentialsCodexPatFixedDestination");
 export const CodexOAuthFixedDestination = story("credentialsCodexOAuthFixedDestination");

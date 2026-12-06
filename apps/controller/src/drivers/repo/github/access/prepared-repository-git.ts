@@ -252,7 +252,7 @@ const active = (sessions: string) =>
   `EXISTS (SELECT FROM (${sessions}) l WHERE l.session = f.source->'session')`;
 
 /** Identifies the actual installed sender observation to the transaction recording possible use. */
-export interface InstalledGitMaterial {
+interface InstalledGitMaterial {
   readonly preparationAttemptId: string;
   readonly materialVersion: string;
   readonly route?: RepositoryGitInstallationFence;
