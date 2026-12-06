@@ -337,7 +337,8 @@ Select Compute under `drivers.compute` in Installation startup YAML. Restart API
 
 See [selection and validation](selection.md#configuration-definitions-and-discovery)
 and the [implementation references](#implementations). Docker uses development
-environment settings instead.
+environment settings instead. Agent Configuration and Harness bindings are
+separate inputs saved with each revision.
 
 ## Limits
 
@@ -357,7 +358,7 @@ for topology, deletion support, and private gateway access.
 
 ## Implementations
 
-- [Docker ComputeDriver](docker-compute.md) runs the local development stack.
+- [Docker ComputeDriver](docker-compute.md) runs the local development stack. It rejects current Harness authentication bindings for new Agent deployments.
 - [Kubernetes ComputeDriver](kubernetes-compute.md) supports embedded and dedicated workloads.
 - [SSH ComputeDriver](ssh-compute.md) runs embedded OpenClaw on Linux hosts with operator-managed model authentication.
 
