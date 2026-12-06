@@ -590,7 +590,7 @@ export function registerFleetAdmissionCases({
     // Replace the selected node between preparation and the mutation boundary.
     await f.failNext("change-node");
     await assert.rejects(f.run(), /eligible control-plane nodes changed/);
-    assert.deepEqual(await f.events(), []);
+    assert.deepEqual(await f.events(), ["revision-read rev_old"]);
   });
 
   test(

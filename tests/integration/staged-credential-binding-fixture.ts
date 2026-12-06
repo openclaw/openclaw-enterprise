@@ -179,11 +179,13 @@ export function stagedCredentialWork({
     run: () => Promise<T>,
     maxAttempts = 1,
     emit: (event: Readonly<Record<string, unknown>>) => void = () => {},
+    convergenceTimeoutMs?: number,
   ): Promise<T> => {
     const worker = createControllerWorker({
       pool: new pg.Pool({ connectionString: databaseUrl }),
       drivers: withCustody(drivers),
       pollIntervalMs: 15,
+      ...(convergenceTimeoutMs !== undefined && { convergenceTimeoutMs }),
       maxAttempts,
       emit,
     });

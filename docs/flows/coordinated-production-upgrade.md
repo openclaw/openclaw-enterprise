@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-06
-last_updated_session: authoring-run/53138a6b-663a-4686-8320-df5a0836f13e
+last_updated_session: authoring-run/b6c32ce6-af7a-47be-b915-6ae3731ebe45
 ---
 
 # Production image upgrade flow
@@ -112,19 +112,25 @@ copies and preserves the original files for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For split stock Box images, `preview_inputs` and `check_stock_box_images` reject
+fresh runtime selection. Recheck against the live Secret. Preserve prepared recovery.
 
-Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
-
-`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
-Running revisions need saved Harness settings and an accepted
+Reject extra active Deployments or StatefulSets matching the drain selector.
+`read_restart_inventory` rejects incomplete inventory and pending deployments.
+Retained running Agents need readable Harness settings and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments from the incumbent API block rehearsal.
-Runtime upgrades record replacements and check draft images, sizes, baseline versions
-and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
+Unknown assessments block rehearsal. Before switching controller digests,
+check each selected revision’s `sandboxDriverId`, including during Stop and deletion.
+Older Harness descriptors suffice for retirement. The enabled channel migration
+handles selected revisions separately.
+
+Failed activation can leave managed Box material. When controller digests change,
+the Worker Job checks managed admissions alongside Installation identity,
+including on resume. Selection, deletion, pending Stop or no successful latest
+Stop after admission blocks the switch. Verify removal separately. Superseded
+Stops can report success.
+
+Runtime upgrades check running replacements’ drafts, images, sizes, versions and Namespace readiness. Repository cleanup may continue.
 
 `deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
 reports unreadable snapshots as unknown and propagates database or identity errors.
@@ -136,8 +142,8 @@ and image digests. With reports, preview and preflight warn unless the sole hist
 result is `current`. `unsupported` wins. Warnings never block.
 Qualify recovery separately. Resume verifies hashes.
 
-Authorized Agent reads bracket runtime inspection. `verify_agent_continuity`
-records revision and Driver roles (`agent-continuity.json`).
+Authorized reads bracket runtime inspection. `verify_agent_continuity` records
+revision and Driver roles in `agent-continuity.json`.
 
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
@@ -380,6 +386,12 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-06 16:29: Check managed Box retirement during application preflight. (authoring-run/b6c32ce6-af7a-47be-b915-6ae3731ebe45 - 4feba4ab96a2cf302af55fb99ad2bf0bc25f56cd)
+
+- 2026-12-06 14:21: Check revisions during Stop and deletion. (authoring-run/0ff66eac-cf41-4041-a359-39a1c0729f10 - 8846ff074881dd46977f82168fc7b8dce77bb177)
+
+- 2026-12-06 13:22: Check retained Box revisions before controller changes. (authoring-run/005e01b4-5648-4853-baf2-8a432b42f677 - d7063e636bdb98ffb390989c2a9b172f035b8f78)
+
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
@@ -422,16 +434,5 @@ requires no Agents or Secrets.
 - 2026-11-22 17:37: Preview Worker stop. (authoring-run/8a4cdeff-6237-46d6-ad85-7ea5bfa0c302 - 3eedffbaae63cdc1b006e51d49b88504462d2a5c)
 - 2026-11-21 09:16: Trace rendered mode and retry. (authoring-run/06420637-f403-4d0d-a6b1-acf2f522dcb0 - f9fb2a1f6fed7afd4ba8e69737f611e55604f587)
 - 2026-11-21 03:11: Reconcile publication selection with current upgrade admission and recovery. (authoring-run/5e8acf3b-45b0-4fbd-801d-493e4787e9dc - e67cd3cd0357e002ccc62f410454649ea4bfefd9)
-
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-20 16:29: Update source pointers for runtime observation and fleet inventory. (authoring-run/c41017eb-dc85-4c43-90e8-3040fbace6ac - c6acc7271f7753f74d3657251f23a036c08e671c)
-
-- 2026-11-20 17:42: Refuse Helm credential overrides. (authoring-run/e16304ce-2b94-4022-a90d-9ab2e235d1d4 - aff441a5df9e3258752b034fb694e06333c0b231)
-
-- 2026-11-20 11:52: Trace sibling receipt selection and credential rules. (authoring-run/50e3a914-60d2-4d1e-9fbd-8bb9fc214ad5 - d215c0d95c2336244519eca4968df04ec4376ae2)
-
-- 2026-11-20 09:47: Trace immutable Installation refusals and the Certificate admission timeout. (authoring-run/d0f76046-8ddd-44e6-a67f-29c2288c9e33 - 9092839d0c3b9598e85300451f425ac6d3084fe5)
-
-- 2026-11-20 03:27: Check writer identity across the one-off Agent Stop phase. (authoring-run/835f8811-dc27-47d1-b27d-5d20413085f7 - 0e158e5f10ed1e65be1f6d64ff0f62cffb6f3283)
 
 [History](coordinated-production-upgrade/history.md)
