@@ -1136,6 +1136,8 @@ function openShellGitCase(mode: "configured" | "live") {
         repositoryAccess: writable(["write", "write"]),
       });
       assert.equal(wider.statusCode, 200, wider.body);
+      const undeployed = await create(writable(["write", "write"]));
+      assert.equal(undeployed.statusCode, 201, undeployed.body);
       await change("read");
       const rotate = () =>
         request("POST", `${base}/credential-sources/${binding.sourceRef.id}/rotate`);
@@ -1150,6 +1152,15 @@ function openShellGitCase(mode: "configured" | "live") {
       // A new Installation cap on the second repository still permits both
       // exact Read revisions, including renewal after the first loses access.
       await setLimit("read");
+      // Deploying a saved Write selection is refused with the lowered access as its cause.
+      const lowered = await request(
+        "POST",
+        `${base}/agents/${undeployed.json().data.id}/deploy`,
+        {},
+      );
+      assert.equal(lowered.statusCode, 409, lowered.body);
+      assert.equal(lowered.json().error.code, "RESOURCE_CONFLICT");
+      assert.match(lowered.json().error.message, /only Read access .* the Namespace grant/);
       const provider = await prepareOccTokenServiceProviderCopy({
         client: gatewayClient,
         workspace,
@@ -5407,8 +5418,13 @@ test(
     const revocationsBeforeBound = github.trace.filter(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     ).length;
-    // The scheduled maintenance loop logs GIT_SOURCE_RENEWAL_FAILED whenever this reports failed.
-    assert.equal((await owner.maintainGitSources(100)).failed, true);
+    // Maintenance reports the failed Source once, then waits a minute before rechecking it:
+    // a grant that is no longer approved cannot recover on its own.
+    const scan = await owner.maintainGitSources(100);
+    assert.equal(scan.failed, true);
+    assert.ok(scan.failures.some(({ id }) => id === boundSourceId));
+    const waiting = await owner.maintainGitSources(100);
+    assert.ok(!waiting.failures.some(({ id }) => id === boundSourceId));
     await assert.rejects(
       () => owner.forceRefresh(boundInstance, t.signal),
       /The GitHub App Source scope is no longer approved\./,

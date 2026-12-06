@@ -27,6 +27,46 @@ const requestTimeoutMs = 10_000;
 const responseLimitBytes = 256 * 1024;
 const minimumValidityMs = 60_000;
 
+/** A refused grant waits a minute before the next mint, like a refused OAuth client. */
+export const refusedMintRetryMs = 60_000;
+
+/** GitHub refused (4xx) or throttled the mint, so retrying before `retryAfterMs` cannot help. */
+export class GitHubTokenRefusedError extends Error {
+  readonly retryAfterMs: number;
+
+  constructor(retryAfterMs: number) {
+    super("GitHub did not issue a usable installation token.");
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/**
+ * GitHub throttles with 429, or with 403 and an exhausted quota, a Retry-After header or a
+ * rate-limit message. Returns the wait it asks for: the later of the retry and reset times,
+ * or a minute when it gives neither. The anonymous reader keeps its own copy of this rule:
+ * it is one file that imports nothing from the Controller.
+ */
+function throttledMintWaitMs(
+  status: number,
+  headers: Readonly<Record<string, string | string[] | undefined>>,
+  body: Buffer,
+  now: number,
+): number | undefined {
+  const exhausted = headers["x-ratelimit-remaining"] === "0";
+  const throttled =
+    status === 429 ||
+    (status === 403 &&
+      (exhausted ||
+        Boolean(headers["retry-after"]) ||
+        /rate limit|abuse detection/i.test(body.subarray(0, 4096).toString())));
+  if (!throttled) {
+    return undefined;
+  }
+  const reset = exhausted ? Math.max(1, Number(headers["x-ratelimit-reset"]) - now / 1000) : 0;
+  const seconds = Math.max(Number(headers["retry-after"]) || 0, reset || 0) || 60;
+  return Math.max(1, seconds) * 1000;
+}
+
 export interface GitHubAppIssuerOptions {
   readonly apiOrigin?: string;
   readonly ca?: Uint8Array;
@@ -152,6 +192,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         }
         return {
           status: response.statusCode,
+          headers: response.headers,
           link: response.headers.link,
           body: Buffer.from(await response.body.arrayBuffer()),
         };
@@ -236,7 +277,12 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
   async function mint(id: string, jwt: string, body: object, signal: AbortSignal) {
     const reply = await request("POST", tokenPath(id), jwt, signal, body);
     try {
-      return { status: reply.status, ...parseInstallationTokenResponse(reply.body) };
+      return {
+        status: reply.status,
+        // Set only for a throttled reply, which carries no token.
+        throttledMs: throttledMintWaitMs(reply.status, reply.headers, reply.body, now()),
+        ...parseInstallationTokenResponse(reply.body),
+      };
     } finally {
       reply.body.fill(0);
     }
@@ -280,6 +326,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       mode: "due" | "forced" = "due",
     ) {
       let candidate: string | undefined;
+      let retryAfterMs: number | undefined;
       try {
         const appId = parseGitHubNumericId(scope.appId);
         const installationId = parseGitHubNumericId(scope.installationId);
@@ -320,6 +367,11 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const { expected, body } = selectedScope(selection);
         const reply = await mint(scope.installationId, jwt, body, signal);
         candidate = reply.token;
+        if (reply.status >= 400 && reply.status < 500) {
+          // Wait as long as GitHub asks for a throttle, but at most one token lifetime
+          // (an hour, GitHub's longest quota window), so a wrong value cannot park the Source.
+          retryAfterMs = Math.min(reply.throttledMs ?? refusedMintRetryMs, tokenLifetimeMs);
+        }
         if (
           projection?.expiresAt === invalidGitHubGrantExpiry &&
           candidate === projection.credential
@@ -398,7 +450,9 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
       if (isGitHubWireCredential(candidate)) {
         await revoke(candidate, AbortSignal.timeout(3_000)).catch(() => false);
       }
-      throw new Error("GitHub did not issue a usable installation token.");
+      throw retryAfterMs === undefined
+        ? new Error("GitHub did not issue a usable installation token.")
+        : new GitHubTokenRefusedError(retryAfterMs);
     },
     revoke,
   };
