@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
-updated: "2026-12-03 23:27"
-last_updated_session: "authoring-run/1f7a2394-6305-4fd9-a417-fb84301be92a"
+updated: "2026-12-06 03:24"
+last_updated_session: "authoring-run/e3c7b26a-da84-4480-98a1-e945c9d5215d"
 ---
 
 # Local k3d launcher
@@ -75,28 +75,41 @@ before or after canonicalization without falling back to another engine. It
 requires `CONTAINER_CONNECTION` to be unset, exports the resolved path to both
 clients, and verifies an explicit socket with `podman info`.
 
-`scripts/ci/prepare.ts:baseState` records `OCC_K3D_CONTAINER_ENDPOINT` in the
-journal. Under the lifecycle lock for mutating actions,
-`scripts/k3d:require_state_endpoint` verifies the recorded endpoint before
-displaying, reusing, resetting, or cleaning state; a mismatch fails closed and
-leaves journals and markers intact. Use a separate `OCC_K3D_STATE_DIR` per VM
-(see the [launcher guide](../testing/kubernetes.md#develop-with-local-containers-and-k3d)).
+`scripts/ci/prepare.ts:baseState` records the selected endpoint in `state.json`.
+`scripts/k3d:require_state_endpoint` checks it before displaying, reusing,
+resetting or cleaning that environment. Mutations hold the lifecycle lock.
+A mismatch preserves that Harness's journal and markers. Bare `down` can
+clean several Harnesses in sequence. Linux Podman children inherit the socket.
+macOS children repeat the selection and stop if the endpoint changes.
 
-- **Explicit macOS Podman sockets:** `down` refuses to clean a Harness if
-  `demo.json`, `env`, `ready`, or `reset` exists without a verified journal
-  (including dangling symlinks). Restore a verified journal or start in a new
-  `OCC_K3D_STATE_DIR`.
-- **Other selections:** An absent journal still lets `info` show a live demo,
-  `copy` copy its password, and `down` remove a stale `demo.json`. An unreadable
-  or endpoint-less journal (including a directory or dangling symlink at
-  `state.json`) makes `info` report incomplete state without inspecting
-  containers and blocks `copy` and `down`; a pre-journal default Podman Machine
-  state remains cleanable via default discovery.
-- **Bare `down`:** Selects one engine and endpoint for all Harnesses. On Linux,
-  children inherit the selected socket; on macOS, children repeat the caller's
-  selection and stop if the resolved endpoint changes between Harnesses. If an
-  older journal recorded a mutable socket alias, verify the original VM before
-  cleaning it with the previous launcher or move to a new state directory.
+#### Clean up older environments
+
+Verify the original engine and resources independently before running `down`.
+A socket path can point to a different VM. Use the original checkout path
+recorded in `repositoryRoot`. Select the original state directory and pass
+`--harness` to limit cleanup to one Harness.
+
+- **No journal.** With an explicit macOS Podman socket, leftover markers
+  (`demo.json`, `env`, `ready` or `reset`, including dangling links) block
+  cleanup. Other selections still allow `info` and `copy` for a live demo
+  and `down` can remove a stale demo marker.
+- **Missing `containerEndpoint` field.** Only `down` can use an otherwise
+  valid older journal. Docker, Linux Podman and default macOS Podman Machine
+  discovery allow this recovery. In these cases `info` reports incomplete
+  state without listing containers and `copy` refuses. An explicit macOS
+  Podman socket also refuses cleanup. Never switch engines to get past
+  that refusal. An unreadable journal or an invalid endpoint value blocks
+  cleanup for every selection.
+- **Recorded socket alias.** The resolved path can differ from the saved
+  spelling. If they differ, leave the journal unchanged. To clean up with
+  the previous launcher, first verify that the saved alias points to the
+  original VM. Point Podman and k3d at the saved socket path. The previous
+  `down` can remove a marker before checking the endpoint, so never use
+  it as a probe.
+
+Leave uncertain state intact. Restore a verified journal if available.
+Starting with a separate `OCC_K3D_STATE_DIR` per VM leaves the old resources
+in place. See the [launcher guide](../testing/kubernetes.md#develop-with-local-containers-and-k3d).
 
 ### 2. Run the Linux Podman preflight
 
@@ -154,6 +167,8 @@ and teardown for both routes are documented in
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-06 03:24: Explain cleanup from the original checkout when an older journal omits the endpoint or records a socket alias. (authoring-run/e3c7b26a-da84-4480-98a1-e945c9d5215d - 4505d3d2243b34d5483c4d9e82debe8edd339691)
 
 - 2026-12-03 23:27: Trace macOS Podman socket selection, path validation, and journal ownership checks across info, copy, and cleanup. (authoring-run/1f7a2394-6305-4fd9-a417-fb84301be92a - bcb01634067c)
 - 2026-12-03 06:15: Describe demo selection before copying a password. (authoring-run/33ceeffc-4f01-49a0-a635-55fa5b21a600 - 62072de9d4)
