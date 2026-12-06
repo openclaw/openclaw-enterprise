@@ -51,6 +51,18 @@ each independent turn can trigger an additional provider request. To disable
 utility routing, see
 [Stop background model requests](../guides/agent-http-chat.md#stop-background-model-requests).
 
+### Session storage
+
+Omitting `user` creates a distinct durable Gateway session for every turn on the
+Agent's persistent volume. When a Kubernetes Compute Agent revision omits
+`session.maintenance.maxDiskBytes`, Kubernetes Compute derives a disk budget from
+`runtime.gatewayStorageSizeGiB`; because OpenClaw keeps active, protected session
+entries and age-archived (`pruneAfter`) sessions even above `maxDiskBytes`,
+high-volume stateless callers should also set `session.maintenance.maxEntries` so
+older sessions archive under the active-session cap and become eligible for
+disk-budget eviction. See
+[Gateway session retention](drivers/kubernetes-compute/configuration.md#gateway-session-retention).
+
 ## Availability and failures
 
 After authentication, lookup and exact-Agent authorization, OCC first checks for

@@ -98,6 +98,7 @@ import {
 import { managedNamespaceName } from "./namespace-name.ts";
 import { isKubernetesNamespaceName, isKubernetesResourceName } from "./resource-name.ts";
 import { auditMessageRoute, AUDIT_MESSAGE_SCOPE } from "../../../gateway/audit-message-route.ts";
+import { withSessionDiskBudget } from "./session-disk-budget.ts";
 import {
   MODEL_EGRESS_EXCLUDED_IPV4_CIDRS,
   MODEL_EGRESS_PORT,
@@ -7750,34 +7751,66 @@ export class KubernetesComputeDriver implements ComputeDriver {
       nativeRuntime,
       pluginRuntime?.runtime,
     );
-    const nativeDocument = runtimeAuditEnabled
+    const unbudgeted = runtimeAuditEnabled
       ? gatewayAuditPluginDocument(baseDocument, "current")
       : baseDocument;
+    const nativeDocument =
+      this.options.runtime === undefined
+        ? unbudgeted
+        : withSessionDiskBudget(unbudgeted, this.gatewayStorageSizeGiB());
     const document = JSON.stringify(nativeDocument);
+    const beforeBudget = nativeDocument === unbudgeted ? undefined : unbudgeted;
     // Before the prepared sender omitted the gh api skill, Compute rendered it into every
     // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
     const withRestSkill = this.preparedRepositoryIngress
       ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
       : undefined;
     const earlierDocuments: string[] = [];
+    if (beforeBudget !== undefined) {
+      earlierDocuments.push(JSON.stringify(beforeBudget));
+    }
     // Re-preparing an immutable revision cannot grant new conversation access.
     // Reconstruct the exact prior plugin entry, including any submitted hooks.
     const previousDocument = (base: OpenClawConfigurationDocument) =>
       runtimeAuditEnabled ? gatewayAuditPluginDocument(base, "beforeConversationCapture") : base;
     if (runtimeAuditEnabled) {
-      earlierDocuments.push(JSON.stringify(previousDocument(baseDocument)));
+      const priorAudit = previousDocument(baseDocument);
+      const priorAuditCandidates =
+        this.options.runtime === undefined
+          ? [priorAudit]
+          : [withSessionDiskBudget(priorAudit, this.gatewayStorageSizeGiB()), priorAudit];
+      for (const candidate of priorAuditCandidates) {
+        if (!isDeepStrictEqual(candidate, nativeDocument)) {
+          const serialized = JSON.stringify(candidate);
+          if (!earlierDocuments.includes(serialized)) {
+            earlierDocuments.push(serialized);
+          }
+        }
+      }
     }
     if (withRestSkill !== undefined) {
       const rendering = previousDocument(
         gatewayConfigurationDocument(withRestSkill, nativeRuntime, pluginRuntime?.runtime),
       );
-      if (!isDeepStrictEqual(rendering, nativeDocument)) {
-        earlierDocuments.push(JSON.stringify(rendering));
+      const candidates =
+        this.options.runtime === undefined
+          ? [rendering]
+          : [withSessionDiskBudget(rendering, this.gatewayStorageSizeGiB()), rendering];
+      for (const candidate of candidates) {
+        if (!isDeepStrictEqual(candidate, nativeDocument)) {
+          const serialized = JSON.stringify(candidate);
+          if (!earlierDocuments.includes(serialized)) {
+            earlierDocuments.push(serialized);
+          }
+        }
       }
     }
-    const lanBindDocument = gatewayDocumentBeforeLanBind(nativeConfiguration, nativeDocument);
-    if (lanBindDocument !== undefined) {
-      earlierDocuments.push(lanBindDocument);
+    const beforeLanBind = gatewayDocumentBeforeLanBind(
+      nativeConfiguration,
+      beforeBudget ?? nativeDocument,
+    );
+    if (beforeLanBind !== undefined && !earlierDocuments.includes(beforeLanBind)) {
+      earlierDocuments.push(beforeLanBind);
     }
     const pluginStatusContainer =
       sandboxDriver?.provisionHarness === undefined &&
@@ -17526,6 +17559,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     };
   }
 
+  private gatewayStorageSizeGiB(): number {
+    return this.options.runtime?.gatewayStorageSizeGiB ?? DEFAULT_GATEWAY_STORAGE_SIZE_GIB;
+  }
+
   private gatewayPrivateStateClaim(
     agentId: string,
     ownership: Ownership,
@@ -17548,7 +17585,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         ),
         resources: {
           requests: {
-            storage: `${this.options.runtime?.gatewayStorageSizeGiB ?? DEFAULT_GATEWAY_STORAGE_SIZE_GIB}Gi`,
+            storage: `${this.gatewayStorageSizeGiB()}Gi`,
           },
         },
       },
