@@ -113,20 +113,20 @@ and **Configure plugins → Configured**. Choose **Done** to return to JSON.
   the missing catalog credential without a count or invitation to add a plugin.
 - Enter `{"sample":{"enabled":false}}`. Both count the disabled plugin once.
 
-On a saved Agent with a working catalog, repeat the invalid edit at 390 px.
-**Configured** should direct you to **Done** and the JSON editor. In **Available**,
-open a plugin. Check that it has no **Not selected** label. Use the keyboard to
-activate **Back to plugins**. Focus should return to **Search plugins**.
+While signed in, repeat the invalid edit at 390 px on a saved Agent with a
+working catalog. **Configured** should direct you to **Done** and the JSON
+editor. In **Available**, open a plugin. Check that it has no **Not selected**
+label. Use the keyboard to activate **Back to plugins**. Focus should return
+to **Search plugins**.
 
-Restore valid JSON on that signed-in Agent. At 390 px, open a plugin and focus
-**Back to plugins** while tools load. Focus should stay there when they arrive.
-Press Enter to return to the list with **Search plugins** focused. Open another
-plugin and check that **Done** also keeps focus through loading.
+Restore valid JSON. Open a plugin. Focus **Back to plugins** while tools load.
+Check that it keeps focus. Enter should focus **Search plugins** in the list.
+Check that **Done** keeps focus as another plugin loads.
 
-At 1440 and 390 px, open a plugin with a saved tool override on the signed-in Agent. Tab to
-**Tool policy** while the tool shows its ID. When its name appears, Enter
-should open that policy. Repeat, moving back to **Filter tools** with Shift+Tab.
-Focus should stay there.
+At 1440 and 390 px, open a plugin with a saved tool override. Tab to its
+**Tool policy** while the ID shows. When the name appears, Enter should open
+that policy. Repeat, pressing Shift+Tab back to **Filter tools** before
+loading finishes. Focus should stay there.
 
 At both widths, open **Pages → Agent detail → Saved Tool Policy While
 Loading**. Reset or reload before each check. In **Calendar**, find
@@ -140,7 +140,8 @@ Loading**. Reset or reload before each check. In **Calendar**, find
   visible there when **Create event** appears. Enter should reach Calendar’s
   default reviewer without changing the draft.
 - Press the summary outside the switch. Release in place after loading. Only
-  **Create event** should open.
+  **Create event** should open. Its full description and provider should each
+  appear once.
 - Repeat, releasing over **Delete event**. Both should stay closed.
 - Hold the checkbox, follow it if it shifts, and release on it after loading.
   Only **Create event** should toggle, once.
