@@ -174,8 +174,8 @@ export function supportsOpenShellCredentialDeployment({
   sandbox: OpenShellSandboxDriver;
   proxy: OpenShellCredentialProxyDriver;
   policy: DeploymentPolicy;
-  gatewayEndpoint?: string;
-  explain?: (reason: string) => void;
+  gatewayEndpoint?: string | undefined;
+  explain?: ((reason: string) => void) | undefined;
 }): boolean {
   try {
     const defaults = sandbox.admitNetworkPolicy([], 1).defaults;
