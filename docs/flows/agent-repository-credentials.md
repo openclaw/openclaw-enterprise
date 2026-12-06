@@ -8,17 +8,17 @@ last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
 
 ## Overview
 
-OCC saves grants on each revision. OpenShell and Box enforce Source-backed Git rules.
+OCC pins grants at deployment. OpenShell and Box enforce Source-backed access.
 [Prepared Git](#prepared-repository-sessions) uses a broker.
-Branch protection remains outside Credential Design 1.0.
+Credential Design 1.0 excludes branch protection.
 [Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
 
 ## Entry Points
 
 - `apps/controller/src/console/agents/repositories.mts:createRepositoryFields`
-  lists repository choices.
+  lists repositories.
 - `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` resolves the Source.
-- `apps/controller/src/worker.ts:ControllerWorker.prepareRevision` prepares the revision.
+- `apps/controller/src/worker.ts:ControllerWorker.prepareRevision` prepares execution.
 
 ## Flow
 
@@ -36,16 +36,11 @@ graph TD
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
   Revision --> Git["Worker checks access"]
-  Git --> Inject["OpenShell or Box adds the token<br/>on credential routes"]
-  Revision -->|Access reduced| Remove["Worker processes withdrawal"]
-
-  classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
-  classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
-  class Draft,Revision,Registry state
-  class Preview,Approve,Deploy,Source,Git,Inject,Remove operation
+  Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
+  Revision -->|Access reduced| Remove["Worker withdraws access"]
 ```
 
-Git can still work during [withdrawal](../reference/credential-sources/withdrawal.md). OpenShell can detach in place.
+Git may continue during [withdrawal](../reference/credential-sources/withdrawal.md). [OpenShell](openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution) can detach in place.
 [Box](../reference/credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent) requires retiring the Pod and credential copies.
 
 ### Prepared repository sessions
@@ -353,8 +348,7 @@ See [tests](../../tests/integration/postgres-standing-expiry-authority.test.ts).
 
 `PostgresWorkQueue.repositoryExpiryState` prioritizes retirement.
 `completeActivatedRevision` supervises pending removal. `REPOSITORY_ACCESS_WITHDRAWN`
-records withdrawal. [OpenShell](openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution)
-can remove Git and publication rules for the affected binding.
+records withdrawal. OpenShell can remove the binding’s Git and publication rules.
 
 `ControllerWorker.processAgentDeletion` retires Compute and queues version-keyed cleanup
 without waiting for sessions. `PostgresWorkQueue.completeAgentDeletion`
