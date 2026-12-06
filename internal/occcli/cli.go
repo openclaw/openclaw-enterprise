@@ -825,7 +825,7 @@ func (app *application) agentCommand() *cobra.Command {
 			}
 			revision, err := client.DeployAgent(namespace, args[0], overrides)
 			if err != nil {
-				if lostMutationReply(err) {
+				if lostMutationReply(err) || errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
 					notices := command.ErrOrStderr()
 					fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Another deploy can create a second revision.")
 					fmt.Fprintf(notices, "Keep the same connection options and use these read-only commands, replacing REVISION_ID with the matching revision ID.\n  occ --namespace %s agent revisions %s\n  occ --namespace %s agent deployment-status %s REVISION_ID\n", namespace, args[0], namespace, args[0])

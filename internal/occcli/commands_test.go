@@ -2179,7 +2179,7 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 						}
 					}
 					w.WriteHeader(http.StatusAccepted)
-					data = map[string]any{"id": testRevision2ID, "revision": 2, "agentId": testAgentID, "configurationId": "cfg_55555555-5555-4555-8555-555555555555"}
+					data = map[string]any{"id": testRevision2ID, "revision": 2, "namespaceId": testNamespaceID, "agentId": testAgentID, "configurationId": "cfg_55555555-5555-4555-8555-555555555555"}
 				case "GET " + base + "/deployments/" + testRevision2ID:
 					data = map[string]any{"deploymentId": testRevision2ID, "namespaceId": testNamespaceID, "agentId": testAgentID, "status": "queued"}
 				default:
