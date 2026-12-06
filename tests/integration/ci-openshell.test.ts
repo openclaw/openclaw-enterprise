@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import pg from "pg";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, resemblesCredential } from "../../apps/controller/src/logging.ts";
 import {
@@ -40,8 +41,9 @@ import {
   openShellGatewayNetworkPolicies,
   outageAttemptRead,
   waitForOpenShellRevisionActivation,
+  waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
 function jsonObject(text: string) {
@@ -698,6 +700,61 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     { activeRevisionId: revisionId },
     "initial activation keeps its existing pointer-first behavior",
   );
+});
+
+test("OpenShell worker completion requires the original activation event", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  const activation = {
+    ...identity,
+    event: "worker.completed",
+    workId: "agent_revision:rev:reconcile",
+    outcome: "success",
+    code: "REVISION_ALREADY_ACTIVE",
+  };
+  const events = [{ ...activation, workId: "maintenance" }];
+  const options = { ...identity, description: "scratch sibling worker completion", events, pool };
+  const query = t.mock.method(pool, "query", async () => ({
+    rows: [{ state: "succeeded", reason_code: activation.code }],
+  }));
+  const once: PollOnce = (label, read) => waitForResult(label, read, { timeoutMs: 0 });
+  await assert.rejects(waitForOpenShellWorkerCompletion(once, options), /Timed out waiting/);
+  events.push(activation);
+  await waitForOpenShellWorkerCompletion(once, options);
+  events[1] = { ...activation, code: "REVISION_ACTIVATED" };
+  await waitForOpenShellWorkerCompletion(once, options);
+  assert.equal(query.mock.callCount(), 1);
+});
+
+test("OpenShell worker completion reports committed failure after an unavailable read", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const workId = "agent_revision:rev:reconcile";
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  let reads = 0;
+  t.mock.method(pool, "query", async ({ values }: { values: string[] }) => {
+    assert.deepEqual(values, ["ns", "agent", "rev", workId]);
+    if (++reads === 1) {
+      throw new Error("observer unavailable");
+    }
+    return { rows: [{ state: "failed_permanent", reason_code: code }] };
+  });
+  const poll: PollOnce = async (label, read) => {
+    assert.equal(await read(), undefined);
+    return waitForResult(label, read, { timeoutMs: 0 });
+  };
+  await assert.rejects(
+    waitForOpenShellWorkerCompletion(poll, {
+      ...identity,
+      description: "worker completion for rev",
+      pool,
+      events: [{ ...identity, event: "worker.completed", workId, outcome: "retry", code }],
+    }),
+    { code, message: `OpenShell revision rev deployment failed (${code}).` },
+  );
+  assert.equal(reads, 2);
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
