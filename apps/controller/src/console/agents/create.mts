@@ -840,10 +840,14 @@ export function renderCreateAgent(
   renderAgentForm(context, {}, {}, {}, namespaceSecretOperateAnswer(context), returning);
 }
 
-// Moves focus to the page heading when the control that had it left with a replaced form
-// (findings 1446, 2098).
-function focusHeading(context: CreateAgentContext) {
-  if (document.activeElement === document.body && context.isCurrent()) {
+// When replacement removes the focused control, fall back to the page heading
+// (findings 1446, 2098). Leave focus alone if it moved elsewhere.
+function focusAfterReplacement(context: CreateAgentContext, preferred?: HTMLInputElement) {
+  if (document.activeElement !== document.body || !context.isCurrent()) {
+    return;
+  }
+  preferred?.focus();
+  if (document.activeElement === document.body) {
     context.view.closest(".content")?.querySelector("h1")?.focus();
   }
 }
@@ -2435,7 +2439,7 @@ function renderAgentForm(
     if (!discardsWork() || window.confirm("Discard this draft and start again?")) {
       context.drafts.forget("channels");
       renderCreateAgent(context);
-      focusHeading(context);
+      focusAfterReplacement(context);
     }
   });
   // A refusal of a Configuration setting the Preset's variables filled names those variables, and
@@ -2644,15 +2648,19 @@ function renderAgentForm(
     options: PresetOptions,
     replacement: Partial<CreateAgentDraft>,
   ) => {
+    const hasChanges = isTouched();
     if (
       startOver.disabled ||
-      (isTouched() && !window.confirm("Discard this draft and fill the form again?"))
+      (hasChanges && !window.confirm("Discard this draft and fill the form again?"))
     ) {
       return false;
     }
+    // The default Preset can arrive between focusing Agent name and typing the first letter.
+    // A confirmed discard still starts at the heading.
+    const keepNameFocus = !hasChanges && document.activeElement === name;
     context.drafts.forget("channels");
-    renderAgentForm(context, settings, options, replacement, operateAnswer);
-    focusHeading(context);
+    const nextName = renderAgentForm(context, settings, options, replacement, operateAnswer);
+    focusAfterReplacement(context, keepNameFocus ? nextName : undefined);
     return true;
   };
   const presets = createPresetFields(secretContext, replaceForm, returning, {
@@ -5104,4 +5112,5 @@ function renderAgentForm(
   context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
   context.setDiscardOnExit(false);
+  return name;
 }
