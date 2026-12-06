@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/a078fc36-c196-4fa5-898a-090572529bbd"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/bb14e3cf-c6a3-46a3-8163-be76c59f1d08"
 ---
 
 # Agent repository credential flow
@@ -126,6 +126,7 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
+The [picker](../reference/console/repository-access.md) defaults new selections to Write where allowed, otherwise Read.
 The picker and OCC require matching token permissions. Before discovery,
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the Agent's
 assignment version. At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
@@ -390,6 +391,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-06 02:35: Document initial Git access and retained Read choices. (authoring-run/bb14e3cf-c6a3-46a3-8163-be76c59f1d08 - e4784800653d86cc1ae6fb2956154beac084d49f)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
 - 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
