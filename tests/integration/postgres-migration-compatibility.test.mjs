@@ -3329,11 +3329,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     { old_dropped: true, app_exec: true, public_exec: false },
   );
 
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyCredentialSources(pool) {
     const state = new PostgresPlatformState(pool);
 
     const preRevisions = await state.read((view) =>
@@ -3543,9 +3539,8 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       path: "/mcp",
     };
     await refused(mcpRequest);
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyCredentialSources, { max: 1 });
 }
 
 test(
