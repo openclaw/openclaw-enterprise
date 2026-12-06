@@ -14,8 +14,14 @@ minimumReleaseAgeIgnoreMissingTime: false
 verifyDepsBeforeRun: error
 # cross-spawn 7.1.2 fixes CVE-2026-137199 (GHSA-ghv9-86vm-4v8m).
 # TODO: remove on or after 2026-12-06 04:00 UTC, when 7.1.2 passes the seven-day window.
+# ws 8.23.0 fixes CVE-2026-140009 (GHSA-37g9-w4hg-h9qr).
+# TODO: remove the ws age exception on or after 2026-12-08, when 8.23.0 passes the seven-day window.
 minimumReleaseAgeExclude:
   - cross-spawn@7.1.2
+  - ws@8.23.0
+
+overrides:
+  ws: 8.23.0
 
 allowBuilds:
   esbuild: true
