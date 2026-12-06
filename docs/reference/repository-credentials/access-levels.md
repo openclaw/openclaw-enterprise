@@ -46,18 +46,19 @@ and [withdrawal](../credential-sources/withdrawal.md).
 
 ### Reading private issues and pull requests
 
-On OpenShell with OCC TokenService and a Console-managed App account, both
-Read and Write can read issues and pull requests on the selected repositories
-when the App grants both Issues and Pull requests read (or write). Each GET
+On OpenShell or Strands Box with OCC TokenService and a Console-managed App
+account, both Read and Write can include issue and pull request reads. The App,
+Source and Namespace must allow at least read access to both Issues and Pull
+requests on every repository on the token. Each GET
 family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
 and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
 `/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
-headers. It adds no write operations; existing issue and pull request creation
-keep their own checks.
+headers. Issue and pull request creation keep their own checks.
 
 Review the selection and deploy a new revision. A running Agent cannot gain
-these reads by renewing its token. Box and configured registries retain their
-current routes. Stock OpenShell does not yet require TLS on inspected read
+these reads by renewing its token. Box requires `api.github.com:443` and applies
+the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
+Configured registries keep their current routes. Stock OpenShell does not yet require TLS on inspected read
 routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
 
 ### Optional Installation limit across Clients
@@ -196,8 +197,8 @@ without that list. [Repository network policy](../sandbox-policies.md#repository
 
 TokenService holds the installation token. Credential Proxy injects it only
 on the Agent's admitted Git and pull request creation requests. On OpenShell,
-any process in the Sandbox can send the Git requests: each Git route names `/**`,
-not a list of Git executables. A revision deployed earlier keeps its executables
+any process in the Sandbox can send these requests: each route names `/**`,
+not a list of Git executables or `gh`. A revision deployed earlier keeps its executables
 until the next deployment. Read-only permits Git discovery, clone, and fetch.
 Read/write also permits push.
 
@@ -244,14 +245,17 @@ The Agent needs Write on the target and at least Read on every repository
 covered by the Source token. GitHub can read a fork head named in the request
 body, so a missing Read grant withholds publication for the entire Source.
 
-The Proxy rule covers `/usr/local/bin/gh` and one operation at
-`api.github.com:443`, `POST /repos/{owner}/{repo}/pulls`. Use `gh api` with
-an authorized head and base. The GitHub endpoint also accepts an `issue` field
-to create a pull request from an issue in the target repository.
+The Proxy rule covers one operation at `api.github.com:443`,
+`POST /repos/{owner}/{repo}/pulls`. On OpenShell any process in the Sandbox
+can send it: the rule names `/**`, as issue creation does. A revision deployed
+earlier keeps its `/usr/local/bin/gh` rule until the next deployment. Use
+`gh api` or another HTTP client with an authorized head and base. The GitHub
+endpoint also accepts an `issue` field to create a pull request from an issue
+in the target repository.
 
-Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
-match descendants of `gh`. These temporary exceptions apply to the exact
-publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+Stock OpenShell can inject the token on matching plaintext HTTP port 443. This
+temporary exception applies to the exact publication route. Stock `gh` uses
+verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).

@@ -562,10 +562,10 @@ export function githubCredentialRule(request: DeploymentRequestMatch): Credentia
   return { ...request, presentation: { header: "authorization" } };
 }
 
-/** The exact request used by stock gh for publication in an authorized repository. */
+/** Pull request creation in an authorized repository, for every process in the Sandbox. */
 export function githubPullRequestCreationRequest(repository: string) {
   return {
-    binary: "/usr/local/bin/gh",
+    binary: "/**",
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },
@@ -603,6 +603,19 @@ export function githubRepositoryReadRequests(
   );
 }
 
+/** Only whole-workload reads can be projected onto an Agent subject. */
+export function githubRepositoryReadForAgent({
+  binary,
+  host,
+  ports,
+  requestPolicy,
+}: DeploymentRequestMatch): DeploymentRequestMatch {
+  if (binary !== "/**" || requestPolicy?.type !== "http" || requestPolicy.method !== "GET") {
+    throw new Error("An Agent repository read requires a whole-workload GET.");
+  }
+  return { subject: "agent", host, ports, requestPolicy };
+}
+
 export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): boolean {
   const match =
     request.requestPolicy?.type === "http"
@@ -623,7 +636,10 @@ export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): 
     return false;
   }
   return githubRepositoryReadRequests(kind, target).some((expected) =>
-    isDeepStrictEqual(request, expected),
+    isDeepStrictEqual(
+      request,
+      request.subject === "agent" ? githubRepositoryReadForAgent(expected) : expected,
+    ),
   );
 }
 

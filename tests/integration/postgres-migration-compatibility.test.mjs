@@ -1886,6 +1886,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3649,6 +3651,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6541,6 +6545,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6708,6 +6714,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7377,6 +7385,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7409,6 +7419,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
@@ -7465,9 +7476,23 @@ test(
               ].find(([minimum]) => prefix >= minimum)[1];
         // A fresh install fails inside 0085 after its table exists. Drizzle must
         // roll back the whole install so retry starts from empty history.
+        let rollbackEvent = "ddl_command_start";
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (
+          history === "preStrandsBoxGitHubRepositoryReads" ||
+          history === "prePullRequestCreationAnyExecutable"
+        ) {
+          // Both migrations replace the same validator. Abort after the replacement
+          // so rollback must restore the previous definition.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preEmbeddedModelCredentialSources") {
           // Abort after replacing the execution check, before validation.
           failAt = `IF NOT EXISTS (
@@ -7584,7 +7609,7 @@ test(
           db,
           db.name,
           `CREATE FUNCTION public.reject_migration_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN ${failAt} RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
-        CREATE EVENT TRIGGER reject_migration_ddl ON ddl_command_start WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
+        CREATE EVENT TRIGGER reject_migration_ddl ON ${rollbackEvent} WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
         );
         assert.deepEqual(
           await runHistoryMigration(

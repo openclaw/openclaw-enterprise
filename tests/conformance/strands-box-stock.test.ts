@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -902,6 +903,23 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
       path: "/repos/acme/app/pulls",
     },
   };
+  const ghIssueCreate = {
+    ...ghPrCreate,
+    requestPolicy: { ...ghPrCreate.requestPolicy, path: "/repos/acme/app/issues" },
+  };
+  function repositoryReads(repository: string, id: number) {
+    return [`/repos/${repository}`, `/repositories/${id}`].flatMap((base) =>
+      ["issues", "pulls"].map((family) => ({
+        ...ghPrCreate,
+        requestPolicy: {
+          type: "http" as const,
+          method: "GET" as const,
+          path: `${base}/${family}/**`,
+        },
+      })),
+    );
+  }
+  const ghReads = repositoryReads("acme/app", 42);
   const ghPublicMeta = {
     subject: "agent" as const,
     host: "api.github.com",
@@ -932,6 +950,11 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
           { ...gitUpload, presentation: { header: "authorization" } },
           { ...gitReceive, presentation: { header: "authorization" } },
           { ...ghPrCreate, presentation: { header: "authorization" } },
+          { ...ghIssueCreate, presentation: { header: "authorization" } },
+          ...ghReads.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" as const },
+          })),
         ],
       },
     ],
@@ -942,6 +965,8 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         gitUpload,
         gitReceive,
         ghPrCreate,
+        ghIssueCreate,
+        ...ghReads,
         ghPublicMeta,
       ],
     },
@@ -1000,6 +1025,27 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.ok(
     policy.includes('context.input.method == "GET" && context.input.path == "/repos/acme/app"'),
   );
+  assert.ok(
+    policy.includes(
+      'context.input.method == "POST" && context.input.path == "/repos/acme/app/issues"',
+    ),
+  );
+  for (const base of [
+    "/repos/acme/app/issues",
+    "/repos/acme/app/pulls",
+    "/repositories/42/issues",
+    "/repositories/42/pulls",
+  ]) {
+    assert.equal(toml.split(`"api.github.com:443${base}"`).length - 1, 1, base);
+    assert.ok(
+      policy.includes(
+        `context.input.method == "GET" && (context.input.path == "${base}" || context.input.path like "${base}/*")`,
+      ),
+    );
+    for (const unsafe of ["*%*", "*;*", "*//*", `${base}/*..*`, `${base}/*.+*.*`]) {
+      assert.ok(policy.includes(`!(context.input.path like "${unsafe}")`));
+    }
+  }
   assert.ok(policy.includes('@id("admitted_tools")'));
   assert.ok(policy.includes('action == Box::Action::"shell:spawn"'));
   assert.ok(policy.includes('context.input.program_path == "/usr/bin/git"'));
@@ -1047,6 +1093,102 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
       .map((m) => [c.name, m.mountPath, m.readOnly, m.subPath]),
   );
   assert.deepEqual(refreshMounts, [["box-workload", "/run/strands-refresh", true, undefined]]);
+
+  function renderRepositories(count: number, reads: boolean) {
+    const repos = Array.from({ length: count }, (_, index) => ({
+      repository: reads && index === 0 ? "acme/repo..one" : "acme/repo" + (index + 1),
+      access: "write" as const,
+    })).sort((a, b) => a.repository.localeCompare(b.repository));
+    const requests = [
+      ...strandsBoxRepositoryCredentialRequests(repos),
+      ...(reads
+        ? repos.flatMap(({ repository }, index) => repositoryReads(repository, index + 1))
+        : []),
+    ];
+    const credentialDeployment = {
+      ...repoDeployment,
+      injectionPolicies: [
+        repoDeployment.injectionPolicies[0]!,
+        {
+          bindingRef: "repository",
+          allowedRequests: requests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" as const },
+          })),
+        },
+      ],
+      networkAccessPolicy: {
+        allowed: [
+          repoDeployment.networkAccessPolicy.allowed[0]!,
+          ...repos.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository)),
+          ...requests,
+        ],
+      },
+    };
+    return render(
+      { ...repoContext, revision: { ...repoContext.revision, credentialDeployment } },
+      repoOptions,
+    ).data;
+  }
+
+  // Restart compares the saved policy byte for byte. This digest predates repository reads.
+  const beforeReads = renderRepositories(5, false);
+  assert.equal(
+    createHash("sha256").update(beforeReads["policy.dw"]!).digest("hex"),
+    "9b447cc92c8500e47ce078916f1c422f38622f0bad45f07a79c5723c73c6024d",
+  );
+  // All 16 repositories must keep their named and numeric families in the rendered policy.
+  const full = renderRepositories(16, true);
+  for (let i = 1; i <= 16; i++) {
+    const slug = i === 1 ? "acme/repo..one" : `acme/repo${i}`;
+    for (const prefix of [`/repos/${slug}`, `/repositories/${i}`]) {
+      for (const family of ["issues", "pulls"]) {
+        assert.ok(full["box.toml"]!.includes(`"api.github.com:443${prefix}/${family}"`));
+        assert.ok(full["policy.dw"]!.includes(`context.input.path like "${prefix}/${family}/*"`));
+      }
+    }
+  }
+
+  // Frozen rules must keep the canonical repository and read-only method.
+  const capabilities = {
+    endpoints: repoOptions.policy.network.endpoints,
+    allowRepositoryAccess: true,
+  };
+  for (const [method, path] of [
+    ["POST", "/repositories/42/issues/**"],
+    ["HEAD", "/repositories/42/pulls/**"],
+    ["POST", "/repos/acme/app/issues/**"],
+    ["GET", "/repos/ACME/App/issues/**"],
+    ["GET", "/repos/acme/app.git/pulls/**"],
+    ["GET", "/repositories/042/issues/**"],
+    ["GET", "/repositories/9007199254740992/issues/**"],
+    ["GET", "/repositories/42/**"],
+    ["GET", "/repositories/42/issuesx/**"],
+    ["GET", "/repositories/42/actions/**"],
+  ] as const) {
+    const forged = structuredClone(repoDeployment);
+    for (const request of [
+      ...forged.networkAccessPolicy.allowed,
+      ...forged.injectionPolicies[1]!.allowedRequests,
+    ]) {
+      if (request.requestPolicy?.path === "/repositories/42/issues/**") {
+        Object.assign(request.requestPolicy, { method, path });
+      }
+    }
+    assert.equal(supportsStockPolicy(forged, capabilities), false, method + " " + path);
+  }
+  const publicRead = structuredClone(repoDeployment);
+  publicRead.injectionPolicies[1] = {
+    ...publicRead.injectionPolicies[1]!,
+    allowedRequests: publicRead.injectionPolicies[1]!.allowedRequests.filter(
+      (request) => request.requestPolicy?.path !== "/repositories/42/issues/**",
+    ),
+  };
+  assert.equal(
+    supportsStockPolicy(publicRead, capabilities),
+    false,
+    "repository read must stay credentialed",
+  );
 
   // Plugin-bound managed API Sources are refused by stock Strands Box.
   const vendorRequest = {
