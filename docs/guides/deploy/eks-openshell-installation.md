@@ -25,6 +25,12 @@ GitHub omits steps 2 and 3. In a separate shell, start the [local preview](../..
 
 <Snippet file="../../snippets/openshell-quickstart/cluster-installation.md" />
 
+The fresh Installation configures the Console-managed GitHub Backend and
+Repo Driver with OCC TokenService and OpenShell Credential Proxy. It
+contains no GitHub App key or repository grants. To give an Agent access,
+[register the App and assign repositories](../repository-credentials.md#register-the-app),
+then save and deploy the Agent's repository selections.
+
 <a id="4-enroll-linear-and-protected-git"></a>
 <a id="5-deploy-and-open-the-owners-agent"></a>
 
