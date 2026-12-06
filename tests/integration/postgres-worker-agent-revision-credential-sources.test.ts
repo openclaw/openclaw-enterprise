@@ -53,7 +53,6 @@ import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
-import { readyServiceEndpointSliceList } from "../conformance/kubernetes-gateway-readiness-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -70,6 +69,7 @@ import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transp
 import {
   createCredentialSourceRevisionCases,
   gatewaySourceWorkerFixture,
+  reportGatewayReady,
   removeSourceGrant,
 } from "./postgres-worker-credential-scenarios.ts";
 
@@ -2179,19 +2179,7 @@ cases.revisionTest(
       credentialSources: [{ sourceId: source.id }],
     });
     const agentPath = `/agents/${agent.id}`;
-    const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-    const patchDeployment = clients.apps.patchNamespacedDeployment!;
-    // Kubernetes availability is controlled. Compute and Worker still perform every real
-    // stage and activation step, including replacing the shared Gateway Deployment.
-    clients.apps.patchNamespacedDeployment = async (input) => {
-      const deployment = await patchDeployment(input);
-      transport.markReady(input.body.metadata.name);
-      return deployment;
-    };
-    clients.discovery.listNamespacedEndpointSlice = async (query?: { labelSelector?: string }) => {
-      assert.ok(query?.labelSelector);
-      return readyServiceEndpointSliceList(query.labelSelector.split("=")[1]!);
-    };
+    const clients = await reportGatewayReady(compute, transport);
     const deploy = async () => {
       const revision = await request<AgentRevision>("POST", `${agentPath}/deploy`, 202, {});
       placeholder.id = revision.id;
@@ -2314,7 +2302,7 @@ cases.revisionTest(
 cases.revisionTest(
   "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects",
   async (fixture, context) => {
-    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { sandbox: true });
     const { controller, compute, runtime, namespaceId } = worker;
     const {
       configuration,
@@ -2402,7 +2390,7 @@ cases.revisionTest(
 cases.revisionTest(
   "guided provisioning admits a dedicated model Source through the Worker handoff",
   async (fixture, context) => {
-    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { sandbox: true });
     const { controller, compute, runtime, namespaceId, enroll, core } = worker;
     const { channel, configuration, configurationDriver, effects } = await enrollSlack(worker);
     const before = new Set(core.secrets.keys());

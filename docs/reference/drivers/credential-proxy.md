@@ -7,8 +7,15 @@ kind: reference/driver
 **Interface contents**
 
 - [Properties](#properties)
+  - [`id`](#property-id)
+  - [`implementation`](#property-implementation)
+  - [`capability`](#property-capability)
 - [Methods](#methods)
-- [Historical protected egress](#historical-protected-egress)
+  - [`deployProxy`](#method-deployproxy)
+  - [`configureDeployment`](#method-configuredeployment)
+  - [`getDeploymentStatus`](#method-getdeploymentstatus)
+  - [`removeDeployment`](#method-removedeployment)
+  - [`notifyCredentialUpdated`](#method-notifycredentialupdated)
 
 ## Overview
 
@@ -29,10 +36,10 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
 
-| Property                                     | Requirement | Value and meaning                                    |
-| -------------------------------------------- | ----------- | ---------------------------------------------------- |
-| `id`, `implementation`                       | Required    | Identify the selected Driver and its implementation. |
-| <a id="property-capability"></a>`capability` | Required    | `credential_proxy`; native managed delivery.         |
+| Property                                                                           | Requirement | Value and meaning                                    |
+| ---------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------- |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation` | Required    | Identify the selected Driver and its implementation. |
+| <a id="property-capability"></a>`capability`                                       | Required    | `credential_proxy`; native managed delivery.         |
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
@@ -65,9 +72,9 @@ an exact scheme or username.
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
 
-OCC currently registers native delivery with Sandbox; independent composition is
-planned. OpenShell prepares admitted HTTP and managed MCP projections with a
-Provider per projection. See [current support and limits](../credential-sources.md#implementation-status).
+[Select the Proxy explicitly](selection.md#select-a-credential-proxy) for native
+Sandbox delivery. OpenShell can use a separate Proxy ID with the same Sandbox
+and Gateway. OpenShell TokenService can store credentials without a Proxy. See [current support and limits](../credential-sources.md#implementation-status).
 
 <a id="legacy-protected-egress"></a>
 <a id="delivery-profiles"></a>
@@ -144,16 +151,17 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-- If deployment remains unready, inspect the exact target, policy, binding, and
-  expected credential version. Do not treat desired configuration as receipt.
-- If update delivery fails after commit, retry the committed version through the
-  [Source API](../credential-sources.md#retry-credential-delivery).
+| Symptom                              | Check                                                              | Recovery and expected result                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| Native delivery is unavailable       | Check the selected Sandbox, Proxy and Backend.                     | [Select a compatible Proxy](selection.md#select-a-credential-proxy) and retry deployment.                 |
+| Deployment stays pending             | Check the target, policy, binding and expected credential version. | Correct the mismatch and confirm that the target reports readiness.                                       |
+| Delivery fails after a Source update | Check which version committed.                                     | [Retry delivery](../credential-sources.md#retry-credential-delivery) of that version and confirm receipt. |
 
 ## Implementations
 
-The bundled OpenShell Sandbox supplies native managed delivery. Its
-[Sandbox reference](openshell-sandbox.md) and the [Source lifecycle flow](../../flows/credential-source-lifecycle.md)
-state the current scope and evidence limits.
+See the [OpenShell](openshell-sandbox.md) and [Strands Box](strands-box.md)
+references for supported Sandbox pairings and the
+[Source lifecycle flow](../../flows/credential-source-lifecycle.md) for delivery checks.
 
 ## Related
 

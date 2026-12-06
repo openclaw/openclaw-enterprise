@@ -485,12 +485,13 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     row.deleted_at === null || row.deleted_at === undefined
       ? undefined
       : timestamp(row, "deleted_at");
-  // Only the reads that decide deletion select this column; the public projection omits it.
+  // Public reads omit the private lifecycle fields.
   const participantsRan = row.participants_ran;
   if (participantsRan !== undefined && typeof participantsRan !== "boolean") {
     throw new PersistedStateInvalidError("Persisted Namespace participant history is invalid.");
   }
   const existingNamespace = optionalText(row, "existing_namespace");
+  const cleanupOwner = optionalText(row, "cleanup_owner");
   return immutableCopy({
     id: text(row, "id"),
     name: text(row, "name"),
@@ -499,6 +500,7 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     createdAt: timestamp(row, "created_at"),
     ...(deletedAt === undefined ? {} : { deletedAt }),
     ...(participantsRan === undefined ? {} : { participantsRan }),
+    ...(cleanupOwner === undefined ? {} : { cleanupOwner }),
   });
 }
 
@@ -3369,7 +3371,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       findNamespaceRecord: async (namespaceId) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
                FROM occ.namespaces WHERE id = $1 AND deleted_at IS NULL`,
             [namespaceId],
           ),
@@ -3404,7 +3406,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       lockNamespace: async (namespaceId, options = {}) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran, cleanup_owner
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
                FOR UPDATE`,
@@ -3465,13 +3467,17 @@ export class PostgresPlatformState implements PlatformStateStore {
         )[0];
         return found === undefined ? undefined : namespaceFromRow(found);
       },
-      noteParticipantsRan: async (namespaceId) => {
+      noteParticipantsRan: async (namespaceId, cleanupOwner) => {
         await this.requireInitialized(context);
-        await client.query(
-          `UPDATE occ.namespaces SET participants_ran = true
-             WHERE id = $1 AND deleted_at IS NULL`,
-          [namespaceId],
+        const updated = await client.query(
+          `UPDATE occ.namespaces SET participants_ran = true, cleanup_owner = $2
+             WHERE id = $1 AND deleted_at IS NULL
+               AND (NOT participants_ran OR cleanup_owner IS NOT DISTINCT FROM $2)`,
+          [namespaceId, cleanupOwner ?? null],
         );
+        if (updated.rowCount !== 1) {
+          throw new ResourceStateConflictError("The Namespace or its cleanup owner changed.");
+        }
       },
       markNamespaceDeleted: async (namespaceId, deletedAt) => {
         await this.requireInitialized(context);
