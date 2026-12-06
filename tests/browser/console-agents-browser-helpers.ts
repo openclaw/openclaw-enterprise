@@ -37,6 +37,7 @@ import type {
 import type {
   Permission,
   OpenClawConfigurationDocument,
+  BackendDefinition,
   Secret,
   Agent,
   AgentRevision,
@@ -113,6 +114,8 @@ export async function createSlackSourceConsoleFixture(
   t: TestContext,
   name: string,
   options: {
+    backends?: readonly BackendDefinition[];
+    repositoryCredentials?: boolean;
     defaultPresets?: unknown[];
     filesystemConfiguration?: boolean;
     computeImplementation?: string;

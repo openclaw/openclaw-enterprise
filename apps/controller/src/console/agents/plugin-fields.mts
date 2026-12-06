@@ -16,6 +16,7 @@ import {
   element,
   button,
   dismissOnBackdrop,
+  isUnavailable,
   jsonObjectDiagnostic,
   mayReturnFocus,
   patchChildren,
@@ -443,6 +444,7 @@ export function createPluginFields({
     "aria-labelledby": "plugin-dialog-title",
   });
   dismissOnBackdrop(dialog);
+  let awaitingClose = false;
   const done = button("Done", () => dialog.close());
   const configure = button("Configure plugins", () => {
     if (disabled) {
@@ -452,6 +454,7 @@ export function createPluginFields({
       showConfigured(true);
     }
     dialog.showModal();
+    awaitingClose = true;
     search.focus();
     loadOrWaitForCatalog();
   });
@@ -486,6 +489,11 @@ export function createPluginFields({
     workspace,
   );
   dialog.addEventListener("close", () => {
+    // A queued close can arrive after access returned or the picker reopened.
+    if (!awaitingClose || dialog.open) {
+      return;
+    }
+    awaitingClose = false;
     pendingCatalogTab = null;
     onCancelDiscovery?.();
     if (mayReturnFocus(dialog)) {
@@ -859,7 +867,7 @@ export function createPluginFields({
     control.value = value;
     control.addEventListener("change", () => {
       const choice = choices.find(([key]) => key === control.value);
-      if (supported && choice && !choice[2]) {
+      if (control.isConnected && supported && choice && !choice[2]) {
         onChange(choice[0]);
       }
     });
@@ -1528,7 +1536,10 @@ export function createPluginFields({
           checked: selected.enabled,
           "aria-label": `Enable ${entry.name}`,
         });
-        enabled.addEventListener("change", () =>
+        enabled.addEventListener("change", () => {
+          if (!enabled.isConnected || isUnavailable(enabled)) {
+            return;
+          }
           updateSelection(entry.id, (selection) => {
             selection.enabled = enabled.checked;
             if (
@@ -1540,8 +1551,8 @@ export function createPluginFields({
                 delete selection.tools;
               }
             }
-          }),
-        );
+          });
+        });
         const actionsId = `${input.id}-plugin-actions`;
         details.append(
           element(
@@ -1568,6 +1579,15 @@ export function createPluginFields({
             ),
           ),
         );
+        if (savedAgent && selected.enabled && selected.driverPolicy && !capabilities) {
+          const reason = element(
+            "p",
+            { className: "hint" },
+            "To disable this plugin, the Console needs its policy rules to check which settings to clear.",
+          );
+          setUnavailable(enabled, true, reason);
+          details.append(reason);
+        }
       }
       const credentialSlots =
         capabilities?.credentialSlots?.filter((slot) => slot.pluginId === entry.id) ?? [];
@@ -1640,8 +1660,12 @@ export function createPluginFields({
             if (!canStage()) {
               return false;
             }
-            updateSelection(entry.id, (selection) => bindPluginAccount(selection, slot, sourceId));
-            return true;
+            let staged = false;
+            updateSelection(entry.id, (selection) => {
+              bindPluginAccount(selection, slot, sourceId);
+              staged = true;
+            });
+            return staged;
           };
           details.append(
             select(
@@ -2278,6 +2302,15 @@ export function createPluginFields({
   return {
     section,
     refresh: () => render(),
+    retirePicker() {
+      awaitingClose = false;
+      pendingCatalogTab = null;
+      // Close account consent before its parent picker leaves the document.
+      const dialogs = section.querySelectorAll<HTMLDialogElement>("dialog[open]");
+      for (const modal of [...dialogs].reverse()) {
+        modal.close();
+      }
+    },
     setDisabled(value: boolean) {
       disabled = value;
       if (value) {

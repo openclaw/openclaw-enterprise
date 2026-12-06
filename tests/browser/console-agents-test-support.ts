@@ -263,6 +263,10 @@ export const repositoryBackendFixture = Object.freeze({
   drivers: Object.freeze({ repo: "console-repository-driver" }),
 });
 
+export function repositoryFixtureOptions() {
+  return { backends: [...backendFixtures, repositoryBackendFixture], repositoryCredentials: true };
+}
+
 export async function createRepositoryLaunchFixture(
   t: TestContext,
   buildRepositories: (namespaceId: string) => readonly GitHubRepositoryRegistration[],
@@ -273,8 +277,7 @@ export async function createRepositoryLaunchFixture(
 ) {
   const fixture = await createConsoleAppFixture(t, {
     defaultPresets: [defaultCodexPreset],
-    backends: [...backendFixtures, repositoryBackendFixture],
-    repositoryCredentials: true,
+    ...repositoryFixtureOptions(),
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Repository launch", { ready: true });
@@ -310,7 +313,7 @@ export async function createRepositoryLaunchFixture(
   };
 }
 
-function repositoryPolicyDriver(
+export function repositoryPolicyDriver(
   repositories: readonly GitHubRepositoryRegistration[],
   installationNamespaceId?: string,
 ) {

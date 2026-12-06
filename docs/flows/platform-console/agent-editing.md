@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-05
-last_updated_session: authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e
+updated: 2026-12-06
+last_updated_session: authoring-run/d79d34c9-f287-4b4b-99f9-392356b01882
 ---
 
 # Console Agent editing and runtime requests
@@ -140,28 +140,31 @@ pending or dirty repository edits.
 Blocked Back/Forward calls `apps/controller/src/console/navigation.mts:traverse`, which
 restores the address without reload for missing or equal markers or impossible steps.
 Overflowed markers are untracked.
-Write refusals list required grants without guessing which failed. Preflight refusals name
-read access, Workspace saves Agent `operate`. Without Agent `update`, Configuration `read` or
-bound-source grants (the note names `operate` and Harness ServiceAccount `read`), the Console summarizes
-plugins and repositories, drops retained plugin edits, disables authentication and skips denied reads.
-Configuration and channel edits require Configuration `update` and exact Source `operate`.
-Read-only drafts say so and omit the checklist without `deploy`.
+Write refusals list required grants. Preflight identifies missing read access.
+Workspace saves require Agent `operate`. Without Agent `update`, Configuration
+`read` or required credential grants, the Console summarizes plugins and
+repositories, disables authentication and skips denied reads. Notices cover
+`operate` and Harness ServiceAccount `read`. Read-only drafts hide the checklist
+without `deploy`.
 
-**Plugins** (`agents/plugin-fields.mts:createPluginFields`) reports access failures
-immediately. Unsupported-policy warnings and JSON guidance wait for the catalog check.
+**Plugins** (`agents/plugin-fields.mts:createPluginFields`) preserves edits during
+access checks. Confirmed refusals can discard edits while Plugins is open.
+After an observed restriction, Plugins refreshes account choices when editing
+resumes, even across tabs. Use **Reload plugin selections** if the editor missed
+a confirmed attachment.
 
-The picker can switch to **Available** automatically. Choosing **Available** preserves
-a pending first page. **Configured** cancels it. Searches wait for discovery. Closing
-keeps the query even if discovery prefetches an unfiltered page. **Configured** keeps
-filters and open plugins across reopening and name updates. When names arrive, focus
-stays on **Enable plugin** or **Back to plugins**.
+The picker can switch to **Available** automatically. Choosing **Available** keeps
+a pending first page. **Configured** can cancel discovery but keeps local catalog
+reads for names. Searches wait for discovery. Reopening preserves
+the query across prefetch. **Configured** also keeps filters and expanded plugins.
+Name updates preserve focus on **Enable plugin** or **Back to plugins**.
 
-`agents/plugins.mts:savePlugins` rereads without locking. Changes to the Agent,
-Namespace, Configuration, selections or approvers block PATCH. Only a response
-confirming identity and submitted settings clears the draft. The page reflects
-intervening stops and deployments. **Reload plugin selections** discards edits and
-rereads without PATCH. Success restores saved settings. Failure reopens the draft page.
-The Plugin Driver validates selections before deployment [snapshots saved settings](../agent-plugins.md).
+`agents/plugins.mts:savePlugins` rereads without locking. Agent, Namespace,
+Configuration, selection or approver changes block PATCH. Confirmation must match
+identity and settings before clearing edits. The page reflects intervening stops
+and deployments. Reload discards edits and rereads without PATCH, reopening the
+draft on failure. The Plugin Driver validates selections before deployment
+[snapshots saved settings](../agent-plugins.md).
 
 **Repositories** uses `createRepositoryFields` with exact-Agent discovery and
 PATCHes `repositoryAccess`. Unsaved edits also block tabs; failed discovery leaves
@@ -192,7 +195,16 @@ only **Open draft** permits editing. The
 [console reference](../../reference/console/versions-and-channel-drafts.md)
 owns Slack requirements and rejected native shapes; Teams remains native JSON.
 
-The Slack drawer and Agent Credentials panel use `credential-source-picker.mts` to discover same-Namespace ready static Sources. The drawer selects app and bot tokens. The panel also selects Sources for signing, user, relay, and named-account credential references. The persisted Configuration binding is `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`. Ordinary edits preserve admitted Source references; a previous Namespace Secret binding requires a newly created Source. `agents/slack-directory.mts` sends `sourceId` to Channel directory lookup for channel, user, and approver search and name hydration. The API authorizes the target and exact Source `operate`, and rejects an unsupported owner before resolving custody. Console never exports a Source value.
+`agents/detail.mts:renderAgentDetail` supplies the Slack drawer's Namespace and bindings.
+`credential-source-picker.mts` lists readable, ready static Sources via
+`GET /namespaces/:namespaceId/credential-sources`. The drawer stages app and bot Source references.
+**Credentials** covers all enabled settings, including signing, user, relay and named
+accounts. Configuration stores `{source:{kind:"credential_source",namespaceId,id},delivery:{type:"env"}}`.
+Edits preserve references. Replace legacy Namespace Secrets with Sources.
+
+`agents/slack-directory.mts` uses `sourceId` for channel, user and approver lookups.
+The API checks target access and exact Source `operate`, rejecting unsupported owners
+before resolving custody. The Console never exports stored Source values.
 
 With the drawer closed, `console.mts` rechecks draft
 **Channels** access on tab return. Header **Refresh** uses `confirmForAgent` to require a valid
@@ -223,11 +235,20 @@ and native `dm.enabled` remain unchanged. Configuration save persists the
 selection; redeployment applies it. See
 [Slack policies](../../reference/configuration/secrets.md#native-channel-configuration).
 
-`apps/controller/src/console/agents/detail.mts:renderAgentDetail` supplies the Namespace and saved bindings to the Slack drawer. `credential-source-picker.mts` lists readable ready static Sources from `GET /namespaces/:namespaceId/credential-sources`. Selection is staged until save. The Agent Credentials panel derives every required Slack binding name from the saved settings, including named accounts, and renders the same picker for each name.
+Before saving channel credentials, the Console rereads the Agent and Configuration. **Credentials** checks their IDs and the Configuration generation. The **Channels** drawer also checks the service principal. Changes require **Reload draft**.
 
-Channel saves reread the Agent and Configuration. A changed Configuration, service principal, or generation requires **Reload draft** before writing. The Configuration JSON editor derives Source fields from the unsaved Slack references, so adding a reference and binding can be one atomic PATCH. PATCH sends `{values, expectedGeneration}` and the canonical binding map when bindings change. The API authorizes Configuration update and exact Source operate on every submitted Source. For a known denied binding, Console compares the submitted and saved Source identities; an unchanged denied binding blocks the save or Disable locally, while an operable replacement may proceed. A permission reread updates the dependent draft controls.
+The JSON editor derives Source fields from unsaved Slack references. One PATCH sends `{values, expectedGeneration}` and the full binding map if it changes. The JSON editor blocks Save if any binding keeps a denied Source. Channels and Credentials refuse saves that retain a denied binding. **Disable** keeps all bindings, so replace denied Sources before disabling Slack. The API checks Configuration `update` and exact `operate` on every submitted Source.
 
-Source-bound Slack credentials require no Console IAM mutation. Deployment admission checks the deploying caller's exact Source `operate`. `agent-deployment-admission.ts` passes the saved Configuration bindings to `agent-credential-access.ts:grantDeployedAgentSources`. With OCC-managed transactional Native IAM, it can create missing exact grants for the Agent principal in the deploy unit. Otherwise, the selected IAM Driver must already authorize the Agent. Admission checks the Agent's authority. The Source owner and Compute must support Gateway startup delivery; selection metadata alone does not prove that capability.
+A replacement invalidates the binding’s earlier permission answer. Deploy and
+dependent actions wait for confirmation. Failed or malformed checks leave the
+replacement saved. Select **Refresh** to retry.
+
+Slack Source binding needs no Console IAM mutation. Deployment checks caller
+`operate` on each Source. `agent-deployment-admission.ts` passes bindings to
+`agent-credential-access.ts:grantDeployedAgentSources`. With OCC-managed transactional
+Native IAM, deployment can grant the Agent exact Source `operate` access.
+Otherwise the Agent needs prior access. Admission verifies that access. The Source owner and Compute
+must support Gateway startup delivery.
 
 Still-supported Namespace Secret consumers use `agents/secret-picker.mts` and their existing exact Secret permissions and access recovery. These paths are separate from Slack Source selection. `agents/credentials.mts:missingChannelCredentialGroups` blocks deploy until each enabled Slack reference has a Source binding. A channel validation 400 names the affected setting. An uncertain PATCH blocks another write until Refresh. Disabling a draft channel changes Configuration but does not stop a running Agent.
 
@@ -333,6 +354,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-06 11:27: Explain access checks after Source changes and plugin account recovery. (authoring-run/d79d34c9-f287-4b4b-99f9-392356b01882 - 143a068bee814ec5b9416f29bcfdd418ef96fed1)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

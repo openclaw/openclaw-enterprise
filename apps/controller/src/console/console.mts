@@ -4309,6 +4309,9 @@ async function revalidateMountedAgent(current: Route) {
             return { ...rechecked, reload: true };
           }
         }
+        if (selected === "draft") {
+          return { ...rechecked, draft: snapshot };
+        }
       }
       return rechecked;
     };

@@ -12,6 +12,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { responseTo } from "./console-action-helpers.ts";
 import {
   AGENT_READ,
+  accessibleDescription,
   apiRequests,
   createSlackSourceConsoleFixture,
   detailUrl,
@@ -541,16 +542,25 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
   revokeMemberGrant(fixture, READER, ["update", "agent"]);
   await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
   await page.getByRole("status").filter({ hasText: AGENT_UPDATE_DENIED }).waitFor();
-  await held.waitFor();
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  const warning =
+    "Unsaved plugin changes block deployment. If you lack permission to save, the Console may discard them while Plugins is open. Select Refresh to check access again, then return to Plugins.";
+  const blocked = page.getByText(warning, { exact: true });
+  await blocked.waitFor();
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(await accessibleDescription(deploy), warning);
+  assert.equal(await held.count(), 0);
 
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   await page.getByRole("heading", { name: "Plugin selections", exact: true }).waitFor();
   await page.getByText("No plugins are selected.", { exact: true }).waitFor();
-  await held.waitFor({ state: "detached" });
+  await blocked.waitFor({ state: "detached" });
+  await waitForEnabled(deploy);
   // The kept edit is gone for good: leaving and reopening the tab does not bring it back.
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByRole("status").filter({ hasText: AGENT_UPDATE_DENIED }).waitFor();
   assert.equal(await held.count(), 0);
+  assert.equal(await blocked.count(), 0);
 });
 
 // A save first rereads what it saves. A 403 from that read is a missing read grant, not a

@@ -124,6 +124,7 @@ export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading"
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");
+export const DraftSlackSourceAccessRecheck = story("draftSlackSourceAccessRecheck");
 export const PluginsToolRefusal = story("pluginsToolRefusal");
 export const PluginsDetailIdentityRefused = story("pluginsDetailIdentityRefused");
 export const PluginsCatalogConflict = story("pluginsCatalogConflict");

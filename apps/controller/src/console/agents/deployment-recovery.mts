@@ -14,7 +14,7 @@ import {
   MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED,
   modelCredentialRejectedAsk,
 } from "./access-reasons.mjs";
-import { agentSaveDenial, agentSaveGap, namespacePath } from "./list.mjs";
+import { agentSaveGap, namespacePath } from "./list.mjs";
 import { runtimeReadDenials } from "./logs.mjs";
 
 type RecoveryTab = "credentials" | "configuration" | "logs";
@@ -31,6 +31,9 @@ interface FailureToShow {
   failedModel: string | undefined;
   agent: AgentRead;
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null;
+  agentEditable: boolean;
+  configurationCheck: string | undefined;
+  credentialAdvice: string | undefined;
   currentLabel: string;
   selectionStale: boolean;
   servingImpact: "replacement-failed" | "selected-failed" | null;
@@ -62,11 +65,12 @@ export function credentialRejectedAsk(
   code: string | null | undefined,
   harnessAuth: Parameters<typeof secretBackedCredential>[0],
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null | undefined,
+  checkingSources = false,
 ) {
   if (code !== "RUNTIME_AUTHENTICATION_FAILED" || harnessAuth?.method === "runtime") {
     return undefined;
   }
-  const access = credentialFixAccess(harnessAuth, permissions);
+  const access = credentialFixAccess(harnessAuth, permissions, checkingSources);
   if (access) {
     return modelCredentialRejectedAsk(access);
   }
@@ -77,11 +81,13 @@ export function credentialRejectedAsk(
 export function credentialFixAccess(
   harnessAuth: Parameters<typeof secretBackedCredential>[0],
   permissions: Static<typeof AgentCallerPermissionsResponse>["data"] | null | undefined,
+  checkingSources = false,
 ): CredentialFixAccess | undefined {
   const gap = agentSaveGap(permissions, { harnessAuth });
-  return gap === undefined
-    ? undefined
-    : { secretBacked: secretBackedCredential(harnessAuth), gap, deploy: permissions?.deploy };
+  if (!gap || (checkingSources && gap !== "update" && gap !== "configurationRead")) {
+    return undefined;
+  }
+  return { secretBacked: secretBackedCredential(harnessAuth), gap, deploy: permissions?.deploy };
 }
 
 /** A model credential held in an OCC Secret, whose value Secret update replaces in place. */
@@ -197,6 +203,8 @@ export function createDeploymentRecovery(
       record,
       agent,
       permissions,
+      agentEditable,
+      configurationCheck,
       currentLabel,
       selectionStale,
       servingImpact,
@@ -243,6 +251,7 @@ export function createDeploymentRecovery(
     // Agent permissions can support opening a draft; they do not grant Configuration access.
     const configurationId = agent.configurationId;
     const configurationAvailable =
+      permissions?.configurationRead !== false &&
       typeof configurationId === "string" &&
       configurationId.length > 0 &&
       !("configurationReadError" in agent) &&
@@ -258,8 +267,6 @@ export function createDeploymentRecovery(
     const generic = logsAllowed
       ? "Check the failed version’s logs before deploying a new version."
       : "Ask someone with log access to check the failed version’s logs before deploying a new version.";
-    const harnessAuth = "harnessAuth" in agent ? agent.harnessAuth : undefined;
-    const credentialFixAsk = credentialRejectedAsk(code, harnessAuth, permissions);
     const unavailable = modelUnavailable(record?.error);
     // Deploying again is the whole next step only where OCC's table says so. The draft
     // it opens builds Deploy new version only from a readable Configuration, so the link waits
@@ -271,14 +278,11 @@ export function createDeploymentRecovery(
       code && Object.hasOwn(DEPLOYMENT_FAILURE_LINKS, code)
         ? DEPLOYMENT_FAILURE_LINKS[code]
         : undefined;
-    // Agent-side saves need Agent update and the source grants each update also checks; the draft
-    // page disables its editors without them (finding 2441). Open Credentials leads to one.
-    const agentEditable =
-      permissions?.update === true && agentSaveDenial(permissions) === undefined;
     // The link opens the Configuration draft. Saving it requires Configuration update
     // and Secret operate on each Secret the Configuration binds, not with an Agent update
     // (finding 2450). A positive answer is required, as before.
     const configurationEditable =
+      !configurationCheck &&
       permissions?.configurationUpdate === true &&
       permissions.configurationSecretsOperate !== false;
     // Without them, the draft's only step is Deploy new version, which it builds only from a
@@ -298,9 +302,15 @@ export function createDeploymentRecovery(
     const modelLabel = failure.failedModel
       ? `Model ${failure.failedModel}`
       : "The configured model";
+    const modelStep =
+      configurationCheck ??
+      modelRecoveryStep(
+        canOpenConfiguration && configurationEditable,
+        canOpenConfiguration && permissions?.deploy === true,
+      );
     const failureText = unavailable
-      ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelRecoveryStep(canOpenConfiguration && configurationEditable, canOpenConfiguration && permissions?.deploy === true)}`
-      : (credentialFixAsk ?? errorMessage);
+      ? `${modelLabel} is unavailable with this credential (model_not_found). ${modelStep}`
+      : (failure.credentialAdvice ?? errorMessage);
     const runtimeImpact = selectionStale
       ? `${currentLabel} was the last known selection. Its runtime`
       : `${currentLabel} is still selected, but its runtime`;
