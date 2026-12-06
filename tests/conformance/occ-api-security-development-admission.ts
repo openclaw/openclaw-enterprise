@@ -12,14 +12,17 @@ import {
 
 export function registerDevelopmentAdmissionCases() {
   test("development admission fails closed outside explicit loopback-only development", async () => {
-    await assert.rejects(
-      createFixture({ development: { trustedCidrs: ["not-a-cidr"] } }),
-      /IPv4 CIDR/,
-    );
     // "08" is prefix 8, and "010" is decimal 10. Production trusted proxies refuse both.
-    for (const cidr of ["192.168.0.0/08", "10.0.0.010/32", "10.0.0.0/032"]) {
+    for (const cidr of [
+      "not-a-cidr",
+      "192.168.0.0/08",
+      "10.0.0.010/32",
+      "10.0.0.0/032",
+      "10.0.0.0/33",
+      "10.0.0.0/8/",
+    ]) {
       await assert.rejects(
-        createFixture({ development: { trustedCidrs: [cidr] } }),
+        createFixture({ development: { trustedCidrs: ["127.0.0.0/8", cidr] } }),
         /IPv4 CIDR/,
         cidr,
       );
@@ -76,39 +79,44 @@ export function registerDevelopmentAdmissionCases() {
   });
 
   test("a trusted development CIDR admits its own range and nothing else", async (t) => {
-    const development = { trustedCidrs: ["10.89.0.0/16"] };
+    const development = { trustedCidrs: ["10.89.7.2/16", "203.0.113.9/32"] };
     const fixture = await createFixture({ development });
     await bootstrap(fixture);
     // app.fetch always injects from 127.0.0.1; Fastify inject can name the peer address.
     const app = fixture.createApp(fixture.administrator, { development }, createFastifyApp);
     t.after(() => app.close());
-    const list = (remoteAddress: string) =>
-      app.inject({
-        url: "/namespaces",
-        remoteAddress,
-        headers: {
-          host: new URL(fixture.app.defaultSession.origin).host,
-          ...authenticatedHeaders(fixture.app.defaultSession),
-        },
-      });
-    for (const admitted of ["127.0.0.1", "10.89.0.1", "10.89.255.254", "::ffff:10.89.3.4"]) {
-      assert.equal((await list(admitted)).statusCode, 200, admitted);
+    async function expectPeers(status: 200 | 403, ...peers: string[]) {
+      for (const remoteAddress of peers) {
+        const response = await app.inject({
+          url: "/namespaces",
+          remoteAddress,
+          headers: {
+            host: new URL(fixture.app.defaultSession.origin).host,
+            ...authenticatedHeaders(fixture.app.defaultSession),
+          },
+        });
+        assert.equal(response.statusCode, status, remoteAddress);
+        if (status === 403) {
+          assert.match(
+            responseError(response.json<unknown>()).message,
+            /restricted to direct loopback requests/,
+            remoteAddress,
+          );
+        }
+      }
     }
-    for (const refused of [
-      "10.90.0.1",
-      "10.88.255.255",
-      "192.0.2.10",
-      "fd00::1",
-      "::ffff:10.90.0.1",
-    ]) {
-      const response = await list(refused);
-      assert.equal(response.statusCode, 403, refused);
-      assert.match(
-        responseError(response.json<unknown>()).message,
-        /restricted to direct loopback requests/,
-        refused,
-      );
-    }
+
+    await expectPeers(200, "127.0.0.1", "10.89.0.1", "10.89.255.254", "::ffff:10.89.3.4");
+    await expectPeers(403, "10.90.0.1", "10.88.255.255", "::ffff:10.90.0.1");
+    await expectPeers(200, "203.0.113.9");
+    await expectPeers(403, "203.0.113.8", "192.0.2.10", "fd00::1");
+
+    // A zero prefix covers IPv4 peers only, including their mapped spelling.
+    development.trustedCidrs.push("0.0.0.0/0");
+    await expectPeers(200, "192.0.2.10", "::ffff:192.0.2.10");
+    await expectPeers(403, "fd00::1", "10.089.0.1");
+    development.trustedCidrs.pop();
+    await expectPeers(403, "192.0.2.10");
   });
 
   test("an exact development browser origin admits only its trusted proxy", async (t) => {
