@@ -1440,6 +1440,17 @@ test("native Proxy delivers a managed Slack MCP binding and rejects broadened po
   });
 });
 
+const deploymentRefused = {
+  state: "failed",
+  code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
+} as const;
+
+function publishSourcePolicy(f: Awaited<ReturnType<typeof fixture>>, effective: Wire) {
+  const source = sourcePolicyFrom(effective);
+  f.sandbox.spec.policy = source;
+  record(f.state.policyStatus!.revision).policy = structuredClone(source);
+}
+
 async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string) {
   const f = await fixture(t);
   const google = managedGoogleInstall;
@@ -1641,8 +1652,7 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
       },
     ],
   };
-  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
+  publishSourcePolicy(f, evidence.policy);
   const pluginStatus = structuredClone(f.state.providerStatus!);
   const receipt = record(pluginStatus.receipt);
   receipt.provider = pluginName;
@@ -1651,28 +1661,25 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
     provider_resource_version: pluginProvider.metadata.resource_version,
   });
   f.state.additionalProviderStatuses.set(pluginName, pluginStatus);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+
+  const status = () => f.proxy.getDeploymentStatus(context, configuration);
+  assert.deepEqual(await status(), { state: "ready" });
 
   // A loaded GET without the HEAD denial also grants a method absent from admission.
   const denies = pluginEndpoint.deny_rules;
   Reflect.deleteProperty(pluginEndpoint, "deny_rules");
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  assert.deepEqual(await status(), deploymentRefused);
   pluginEndpoint.deny_rules = denies;
 
   // A ready Plugin cannot establish deployment readiness after the required model has detached.
   const networks = record(evidence.policy.network_policies);
   f.sandbox.spec.providers = [pluginName];
   Reflect.deleteProperty(networks, "model");
-  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "pending" });
+  publishSourcePolicy(f, evidence.policy);
+  assert.deepEqual(await status(), { state: "pending" });
   f.sandbox.spec.providers = [modelName, pluginName];
   networks.model = evidence.rule;
-  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
+  publishSourcePolicy(f, evidence.policy);
 
   // The Google Source update leaves the separately authorized model Source untouched.
   f.proxy.bindSourceRevisionResolver(async (_sourceRef, agentId, revisionId) => {
@@ -1703,31 +1710,19 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
 
   // A loaded route must use the projection for its own Source.
   pluginEndpoint.credential_binding.provider = modelName;
-  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  publishSourcePolicy(f, evidence.policy);
+  assert.deepEqual(await status(), deploymentRefused);
   pluginEndpoint.credential_binding.provider = pluginName;
   const discoveryEndpoint = (
     record(record(evidence.policy.network_policies).discovery).endpoints as Wire[]
   )[0]!;
   discoveryEndpoint.path = "/drive/v3/files";
-  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  publishSourcePolicy(f, evidence.policy);
+  assert.deepEqual(await status(), deploymentRefused);
   discoveryEndpoint.path = "/discovery/v1/apis/drive/v3/rest";
   Reflect.deleteProperty(record(evidence.policy.network_policies), "plugin");
-  f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(evidence.policy);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  publishSourcePolicy(f, evidence.policy);
+  assert.deepEqual(await status(), deploymentRefused);
 
   // The Sandbox has withdrawn the Plugin route. Detaching its copy must leave the model attached.
   await f.proxy.removeDeployment(context, {
@@ -1768,23 +1763,19 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   record(reduced.policy.network_policies).discovery = structuredClone(
     record(evidence.policy.network_policies).discovery,
   );
-  f.sandbox.spec.policy = sourcePolicyFrom(reduced.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(reduced.policy);
+  publishSourcePolicy(f, reduced.policy);
   const admission = record(record(f.sandbox.status).configuration_admission);
   const currentProviderEnvironment = String(f.state.config!.provider_env_revision);
   const differentProviderEnvironment = String(BigInt(currentProviderEnvironment) - 1n);
   // The Provider environment is an opaque fingerprint; either numeric direction can be stale.
   admission.provider_env_revision = differentProviderEnvironment;
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "pending" });
+  assert.deepEqual(await status(), { state: "pending" });
   admission.provider_env_revision = String(BigInt(currentProviderEnvironment) + 1n);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "pending" });
+  assert.deepEqual(await status(), { state: "pending" });
   admission.provider_env_revision = "invalid";
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  assert.deepEqual(await status(), deploymentRefused);
   admission.provider_env_revision = currentProviderEnvironment;
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+  assert.deepEqual(await status(), { state: "ready" });
 
   // The post-detach effective policy must not reopen the withdrawn path as a public route.
   const staleRule = {
@@ -1794,20 +1785,13 @@ async function isolateModelAndPluginDelivery(t: TestContext, modelBinary: string
   };
   record(reduced.policy.network_policies).stale = staleRule;
   admission.provider_env_revision = differentProviderEnvironment;
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  assert.deepEqual(await status(), deploymentRefused);
   admission.provider_env_revision = currentProviderEnvironment;
 
   // A retained credential route for the withdrawn Provider is never accepted as readiness.
   staleRule.endpoints = [pluginEndpoint];
-  f.sandbox.spec.policy = sourcePolicyFrom(reduced.policy);
-  record(f.state.policyStatus!.revision).policy = sourcePolicyFrom(reduced.policy);
-  assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
-    state: "failed",
-    code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED",
-  });
+  publishSourcePolicy(f, reduced.policy);
+  assert.deepEqual(await status(), deploymentRefused);
 }
 
 test("native Proxy isolates model and Google Plugin delivery and rotates only the selected Source", async (t) => {
@@ -2934,7 +2918,7 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
   assert.deepEqual(await status(), { state: "pending" });
   f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_FAILED";
   f.state.providerStatus!.reason = "PROVIDER_READINESS_REASON_CREDENTIAL_INSTALL_FAILED";
-  assert.equal((await status()).state, "failed");
+  assert.deepEqual(await status(), deploymentRefused);
 
   // Status may read evidence, but it must not resolve material, repair, or reattach a Provider.
   assert.equal(f.resolutions(), 1);
@@ -2946,102 +2930,79 @@ test("staged OpenShell Proxy reobserves the canonical serving model policy from 
 test("staged OpenShell Proxy refuses a loaded policy outside the admitted request", async (t) => {
   const f = await fixture(t);
   await f.configure();
-  type Evidence = ReturnType<typeof f.observeServing>;
-  const scenarios: readonly {
-    name: string;
-    change: (evidence: Evidence) => void;
-  }[] = [
-    {
-      name: "wrong destination",
-      change: ({ endpoint }) => {
-        endpoint.host = "other.example.test";
-      },
+  type ChangePolicy = (evidence: ReturnType<typeof f.observeServing>) => void;
+  const changes: Record<string, ChangePolicy> = {
+    "wrong destination"({ endpoint }) {
+      endpoint.host = "other.example.test";
     },
-    {
-      name: "wrong port",
-      change: ({ endpoint }) => {
-        endpoint.ports = [8443];
-      },
+    "wrong port"({ endpoint }) {
+      endpoint.ports = [8443];
     },
-    {
-      name: "wrong binary",
-      change: ({ rule }) => {
-        rule.binaries[0]!.path = "/usr/bin/other";
-      },
+    "wrong binary"({ rule }) {
+      rule.binaries[0]!.path = "/usr/bin/other";
     },
-    {
-      name: "wrong method",
-      change: ({ endpoint }) => {
-        endpoint.rules[0]!.allow.method = "GET";
-      },
+    "wrong method"({ endpoint }) {
+      endpoint.rules[0]!.allow.method = "GET";
     },
-    {
-      name: "wrong path",
-      change: ({ endpoint }) => {
-        endpoint.rules[0]!.allow.path = "/v1/models";
-      },
+    "wrong path"({ endpoint }) {
+      endpoint.rules[0]!.allow.path = "/v1/models";
     },
-    {
-      name: "body substitution bypasses header placement",
-      change: ({ endpoint }) => {
-        Object.assign(endpoint, { request_body_credential_rewrite: true });
-      },
+    "body substitution bypasses header placement"({ endpoint }) {
+      Object.assign(endpoint, { request_body_credential_rewrite: true });
     },
-    {
-      name: "WebSocket substitution bypasses header placement",
-      change: ({ endpoint }) => {
-        Object.assign(endpoint, { websocket_credential_rewrite: true });
-      },
+    "WebSocket substitution bypasses header placement"({ endpoint }) {
+      Object.assign(endpoint, { websocket_credential_rewrite: true });
     },
-    {
-      name: "missing credential binding",
-      change: ({ endpoint }) => {
-        Reflect.deleteProperty(endpoint, "credential_binding");
-        Reflect.deleteProperty(endpoint, "provider_credentialed");
-      },
+    "missing credential binding"({ endpoint }) {
+      Reflect.deleteProperty(endpoint, "credential_binding");
+      Reflect.deleteProperty(endpoint, "provider_credentialed");
     },
-    {
-      name: "uninspected route with an unsupported overlapping selector",
-      change: ({ policy }) => {
-        record(policy.network_policies).overlap = {
-          name: "overlap",
-          binaries: [{ path: request.binary }],
-          endpoints: [{ host: "api.*.com", ports: [443] }],
-        };
-      },
+    "uninspected route with an unsupported overlapping selector"({ policy }) {
+      record(policy.network_policies).overlap = {
+        name: "overlap",
+        binaries: [{ path: request.binary }],
+        endpoints: [{ host: "api.*.com", ports: [443] }],
+      };
     },
-  ];
-  for (const scenario of scenarios) {
-    await t.test(scenario.name, async () => {
-      const evidence = f.observeServing();
-      scenario.change(evidence);
-      // The Gateway and supervisor consistently report this different policy as loaded;
-      // rejection must come from checking its content against the admitted request.
-      const changedHash = "c".repeat(64);
-      f.state.config!.policy_hash = changedHash;
-      const revision = record(f.state.policyStatus!.revision);
-      revision.policy_hash = "d".repeat(64);
-      revision.policy = sourcePolicyFrom(evidence.policy);
-      f.sandbox.spec.policy = sourcePolicyFrom(evidence.policy);
-      record(f.sandbox.status.configuration_admission).policy_hash = changedHash;
-      evidence.desired.policy_hash = changedHash;
-      evidence.observed.policy_hash = changedHash;
-      assert.equal((await f.proxy.getDeploymentStatus(f.context, configuration)).state, "failed");
+  };
+  const status = () => f.proxy.getDeploymentStatus(f.context, configuration);
+  const loadPolicy = (change?: ChangePolicy) => {
+    const evidence = f.observeServing();
+    change?.(evidence);
+    // The Gateway and supervisor agree on the loaded policy, so its content
+    // determines whether it matches the admitted request.
+    const effectiveHash = "c".repeat(64);
+    f.state.config!.policy_hash = effectiveHash;
+    record(f.state.policyStatus!.revision).policy_hash = "d".repeat(64);
+    publishSourcePolicy(f, evidence.policy);
+    record(f.sandbox.status.configuration_admission).policy_hash = effectiveHash;
+    evidence.desired.policy_hash = effectiveHash;
+    evidence.observed.policy_hash = effectiveHash;
+  };
+
+  loadPolicy();
+  assert.deepEqual(await status(), { state: "ready" });
+  for (const [name, change] of Object.entries(changes)) {
+    await t.test(name, async () => {
+      loadPolicy(change);
+      const readsBefore = f.state.statusReads.length;
+      assert.deepEqual(await status(), deploymentRefused);
+      assert.equal(
+        f.state.statusReads.length,
+        readsBefore,
+        "refuse before reading Provider status",
+      );
     });
   }
   await t.test("policy not loaded", async () => {
     f.observeServing();
     record(f.state.policyStatus!.revision).status = "POLICY_STATUS_PENDING";
-    assert.deepEqual(await f.proxy.getDeploymentStatus(f.context, configuration), {
-      state: "pending",
-    });
+    assert.deepEqual(await status(), { state: "pending" });
   });
   await t.test("policy history not found", async () => {
     f.observeServing();
     f.state.policyStatus = undefined;
-    assert.deepEqual(await f.proxy.getDeploymentStatus(f.context, configuration), {
-      state: "pending",
-    });
+    assert.deepEqual(await status(), { state: "pending" });
   });
   await t.test(
     "missing last-delivered Source version still permits exact binding cleanup",
@@ -3050,7 +3011,7 @@ test("staged OpenShell Proxy refuses a loaded policy outside the admitted reques
       f.state.provider!.metadata.resource_version = "8";
       f.state.provider!.config = {};
       f.observeServing();
-      assert.notEqual((await f.proxy.getDeploymentStatus(f.context, configuration)).state, "ready");
+      assert.notEqual((await status()).state, "ready");
       const provider = structuredClone(f.state.provider);
       f.removeCredentialRoute();
       await f.proxy.removeDeployment(f.context, {

@@ -157,33 +157,37 @@ export function registerCredentialsCases(): void {
       endpoint: `http://127.0.0.1:${port}`,
       auth: { mode: "unauthenticated" },
     });
+    const workspace = "tenant-workspace";
+    const sandbox = "sandbox-wire";
+    const runtimeProvider = "oce-runtime-0000000000000000";
+    const credentialProvider = "oce-cs-000000000000000000000000";
     try {
       const updated = await client.updateProviderConfig(
-        "tenant-workspace",
-        "oce-runtime-0000000000000000",
+        workspace,
+        runtimeProvider,
         { node_setup_json: '{"bootstrapToken":"renewed"}' },
         "7",
         AbortSignal.timeout(2_000),
       );
       await client.updateProviderCredentials(
-        "tenant-workspace",
-        "oce-cs-000000000000000000000000",
+        workspace,
+        credentialProvider,
         { OPENAI_API_KEY: "wire-rotated-value" },
         AbortSignal.timeout(2_000),
         { OPENAI_API_KEY: "2026-10-01T18:00:00Z" },
       );
       const detached = await client.detachSandboxProvider(
-        "tenant-workspace",
-        "sandbox-wire",
-        "oce-cs-000000000000000000000000",
+        workspace,
+        sandbox,
+        credentialProvider,
         AbortSignal.timeout(2_000),
         { expectedResourceVersion: "17", requestId: "expiry-detach-wire" },
       );
       assert.ok(detached);
       const status = await client.getSandboxProviderStatus(
-        "tenant-workspace",
-        "sandbox-wire",
-        "oce-cs-000000000000000000000000",
+        workspace,
+        sandbox,
+        credentialProvider,
         AbortSignal.timeout(2_000),
         detached.receiptId,
       );
@@ -191,8 +195,8 @@ export function registerCredentialsCases(): void {
       // Config reconciliation fences the exact provider version and merges only
       // the renewed setup field.
       const [configUpdate, credentialUpdate] = requests.updates;
-      assert.equal(configUpdate?.workspace_scope?.workspace, "tenant-workspace");
-      assert.equal(configUpdate?.provider?.metadata?.name, "oce-runtime-0000000000000000");
+      assert.equal(configUpdate?.workspace_scope?.workspace, workspace);
+      assert.equal(configUpdate?.provider?.metadata?.name, runtimeProvider);
       assert.equal(configUpdate?.provider?.metadata?.resource_version, "7");
       assert.deepEqual(configUpdate?.provider?.config, {
         node_setup_json: '{"bootstrapToken":"renewed"}',
@@ -200,15 +204,15 @@ export function registerCredentialsCases(): void {
       assert.ok(configUpdate?.request_id);
       assert.match(configUpdate.request_id, /^[0-9a-f-]{36}$/);
       assert.deepEqual(updated, {
-        name: "oce-runtime-0000000000000000",
+        name: runtimeProvider,
         type: "oce-codex-runtime",
         labels: { "app.kubernetes.io/managed-by": "openclaw-enterprise" },
         config: { node_setup_json: '{"bootstrapToken":"renewed"}' },
         resourceVersion: "8",
       });
       // Credential rotation retains the existing merge-only request.
-      assert.equal(credentialUpdate?.workspace_scope?.workspace, "tenant-workspace");
-      assert.equal(credentialUpdate?.provider?.metadata?.name, "oce-cs-000000000000000000000000");
+      assert.equal(credentialUpdate?.workspace_scope?.workspace, workspace);
+      assert.equal(credentialUpdate?.provider?.metadata?.name, credentialProvider);
       assert.deepEqual(credentialUpdate?.provider?.credentials, {
         OPENAI_API_KEY: "wire-rotated-value",
       });
@@ -217,20 +221,26 @@ export function registerCredentialsCases(): void {
       });
       assert.ok(credentialUpdate?.request_id);
       assert.match(credentialUpdate.request_id, /^[0-9a-f-]{36}$/);
-      // Detach names the exact Sandbox and provider; status then follows the detach receipt.
-      assert.equal(requests.detaches[0]?.workspace_scope?.workspace, "tenant-workspace");
-      assert.equal(requests.detaches[0]?.sandbox, "sandbox-wire");
-      assert.equal(requests.detaches[0]?.provider, "oce-cs-000000000000000000000000");
-      assert.equal(requests.detaches[0]?.expected_resource_version, "17");
-      assert.equal(requests.detaches[0]?.request_id, "expiry-detach-wire");
+
+      // A receipt identifies the detach, but the status request must still target the same Provider.
+      const [detach] = requests.detaches;
+      assert.equal(detach?.workspace_scope?.workspace, workspace);
+      assert.equal(detach?.sandbox, sandbox);
+      assert.equal(detach?.provider, credentialProvider);
+      assert.equal(detach?.expected_resource_version, "17");
+      assert.equal(detach?.request_id, "expiry-detach-wire");
       assert.deepEqual(detached, { receiptId: "receipt-detach", detached: true });
-      assert.equal(requests.statuses[0]?.receipt_id, "receipt-detach");
+      const [statusRequest] = requests.statuses;
+      assert.equal(statusRequest?.workspace_scope?.workspace, workspace, "status workspace");
+      assert.equal(statusRequest?.sandbox, sandbox, "status Sandbox");
+      assert.equal(statusRequest?.provider, credentialProvider, "status Provider");
+      assert.equal(statusRequest?.receipt_id, "receipt-detach");
       assert.equal(status.state, "PROVIDER_READINESS_STATE_REVOKED");
       // An empty value would leave the old credential in place, so the client refuses it.
       await assert.rejects(
         client.updateProviderCredentials(
-          "tenant-workspace",
-          "oce-cs-000000000000000000000000",
+          workspace,
+          credentialProvider,
           { OPENAI_API_KEY: "" },
           AbortSignal.timeout(2_000),
         ),
@@ -240,6 +250,11 @@ export function registerCredentialsCases(): void {
       client.close();
       await shutdownWireServer(server);
     }
+
+    // The refused empty update must never reach the Gateway.
+    assert.equal(requests.updates.length, 2, "UpdateProvider count");
+    assert.equal(requests.detaches.length, 1, "DetachSandboxProvider count");
+    assert.equal(requests.statuses.length, 1, "GetSandboxProviderStatus count");
   });
 
   test(
