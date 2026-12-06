@@ -228,7 +228,8 @@ Malformed successes and incorrect names or contents fail the phase.
 - `firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
   measure completion from the start of sampling. Their difference cannot
   establish downtime. Missing times use `-1`.
-- During the move, A's first unconfirmed read triggers `peer file check`.
+- The first unconfirmed read that **finishes** during the move starts
+  `peer file check` and one extra Gateway lookup.
   If B's read matches before deployment ends, `peer save check` writes once
   and verifies the edit. Check `peerReadCompletedMs` and `peerSaveCompletedMs`
   on A's clock for late results. A skipped save reports `not-attempted`. B must
@@ -236,9 +237,8 @@ Malformed successes and incorrect names or contents fail the phase.
   deployment error takes precedence.
 
 Compare the `Gateway EndpointSlices` samples before and after the move.
-The first unconfirmed read that finishes during deployment starts one extra
-lookup. `completion=late` means it finished after deployment. Each lookup
-uses A's Service label in the previous Gateway's Kubernetes namespace.
+For the extra lookup, `completion=late` means it finished after deployment.
+Each lookup uses A's Service label in the previous Gateway's Kubernetes namespace.
 
 - `state=unknown` includes incomplete lists and failures (limits of two
   seconds and 64 KiB). An empty list differs from a slice without endpoints.
