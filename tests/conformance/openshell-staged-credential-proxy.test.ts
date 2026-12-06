@@ -5159,7 +5159,10 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
           { bindingRef: overlapBinding.bindingRef, allowedRequests: [bearer(overlapRequest)] },
         ],
       }),
-    /staged native credential policy is unsupported/i,
+    {
+      message:
+        "The direct credential Sources bound to STRIPE_API_KEY and OTHER_API_KEY approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.",
+    },
   );
 
   // One binary can use both Sources on the same host only when their paths are disjoint.
@@ -5605,8 +5608,15 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
       endpoints: [{ host, ports: [port] }],
     },
   });
-  refused(policyWith([daily]), "default rule, same host", defaultRule(reports, 443));
-  refused(policyWith([daily]), "default rule, wildcard host", defaultRule("*.example.com", 443));
+  for (const host of [reports, "*.example.com"]) {
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policyWith([daily]), defaultRule(host, 443)),
+      {
+        message:
+          "An Installation default network rule already reaches a destination that the direct credential Source bound to REPORTS_TOKEN approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.",
+      },
+    );
+  }
   for (const defaults of [defaultRule(reports, 8443), defaultRule("other.example.com", 443)]) {
     assert.deepEqual(routesOf(policyWith([daily]), defaults), [directRoute]);
   }
@@ -5633,7 +5643,10 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
     ],
   );
   assert.equal(new Set(two.map(({ provider }) => provider)).size, 2);
-  refused(policyWith([daily], [other("/v1/**")]), "two direct bindings, overlapping paths");
+  assert.throws(() => compileOpenShellCredentialPolicy(policyWith([daily], [other("/v1/**")])), {
+    message:
+      "The direct credential Sources bound to OTHER_TOKEN and REPORTS_TOKEN approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.",
+  });
 
   // The model route keeps its executable while a direct route on the same host names every
   // executable. Their paths must be disjoint, whatever the methods.

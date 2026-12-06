@@ -5075,16 +5075,10 @@ test(
           [crm, { sourceId: contactsSource.id, environment: "CRM_CONTACTS_TOKEN" }],
           409,
         );
-        for (const cause of ["CRM_API_TOKEN", "CRM_CONTACTS_TOKEN", "overlapping paths"]) {
-          assert.ok(overlappingPaths.error.message.includes(cause), overlappingPaths.error.message);
-        }
-        for (const hidden of ["CRM Direct Source", "CRM Contacts Source", "api.crm.example"]) {
-          assert.equal(
-            overlappingPaths.error.message.includes(hidden),
-            false,
-            overlappingPaths.error.message,
-          );
-        }
+        assert.equal(
+          overlappingPaths.error.message,
+          "The direct credential Sources bound to CRM_API_TOKEN and CRM_CONTACTS_TOKEN approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.",
+        );
         // Disjoint paths on one host still deploy, beside the Installation default rule for
         // baseline.example.test, which reaches another host.
         await deployWithDirect(
@@ -5103,12 +5097,10 @@ test(
           [{ sourceId: workspaceSource.id, environment: "WORKSPACE_TOKEN" }],
           409,
         );
-        for (const cause of ["WORKSPACE_TOKEN", "Workspace route"]) {
-          assert.ok(workspace.error.message.includes(cause), workspace.error.message);
-        }
-        for (const hidden of ["Workspace Host Source", "agents.example.test"]) {
-          assert.equal(workspace.error.message.includes(hidden), false, workspace.error.message);
-        }
+        assert.equal(
+          workspace.error.message,
+          "The direct credential Source bound to WORKSPACE_TOKEN approves the Installation's Workspace route host and port. Remove that destination from its Template or remove the binding.",
+        );
 
         // An Installation default network rule already reaches baseline.example.test, so the
         // Sandbox could not limit that host to the Template's requests.
@@ -5121,19 +5113,9 @@ test(
           [{ sourceId: baselineSource.id, environment: "BASELINE_TOKEN" }],
           409,
         );
-        for (const cause of ["Installation default", "BASELINE_TOKEN"]) {
-          assert.ok(
-            shadowedByDefault.error.message.includes(cause),
-            shadowedByDefault.error.message,
-          );
-        }
-        for (const hidden of ["Baseline Host Source", "baseline.example.test"]) {
-          assert.equal(
-            shadowedByDefault.error.message.includes(hidden),
-            false,
-            shadowedByDefault.error.message,
-          );
-        }
+        const reachedByDefault = (environment: string) =>
+          `An Installation default network rule already reaches a destination that the direct credential Source bound to ${environment} approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`;
+        assert.equal(shadowedByDefault.error.message, reachedByDefault("BASELINE_TOKEN"));
         // A wildcard default rule reaches every host under it.
         const wildcardSource = await directSourceFor(
           "Wildcard Host Source",
@@ -5144,19 +5126,7 @@ test(
           [{ sourceId: wildcardSource.id, environment: "WILDCARD_TOKEN" }],
           409,
         );
-        for (const cause of ["Installation default", "WILDCARD_TOKEN"]) {
-          assert.ok(
-            shadowedByWildcard.error.message.includes(cause),
-            shadowedByWildcard.error.message,
-          );
-        }
-        for (const hidden of ["Wildcard Host Source", "api.wild.example.test"]) {
-          assert.equal(
-            shadowedByWildcard.error.message.includes(hidden),
-            false,
-            shadowedByWildcard.error.message,
-          );
-        }
+        assert.equal(shadowedByWildcard.error.message, reachedByDefault("WILDCARD_TOKEN"));
 
         // A delegated deployer with exact credential_source:operate (and without
         // credential_source:read or Template administration) gets the same 409 diagnostics

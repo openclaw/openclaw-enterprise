@@ -485,6 +485,16 @@ export function compileOpenShellCredentialPolicy(
           openShellCredentialPathsOverlap(route.path, path)
         ) {
           // OpenShell's Source resolver distinguishes endpoint paths, but not HTTP methods or executables.
+          // Name direct bindings only by environment variable: an operate-only deployer reads the 409.
+          if (
+            binding.consumer.kind === "credential_source" &&
+            route.binding.consumer.kind === "credential_source" &&
+            route.binding.bindingRef !== binding.bindingRef
+          ) {
+            throw new OpenShellSandboxConfigurationFailure(
+              `The direct credential Sources bound to ${route.binding.projection.environment} and ${environment} approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.`,
+            );
+          }
           credentialPolicyFailure();
         }
       }
@@ -565,6 +575,11 @@ export function compileOpenShellCredentialPolicy(
         );
       }
       if (!onModel && openShellNetworkRouteMayOverlap(defaultNetworks, route)) {
+        if ("binding" in route && route.binding.consumer.kind === "credential_source") {
+          throw new OpenShellSandboxConfigurationFailure(
+            `An Installation default network rule already reaches a destination that the direct credential Source bound to ${route.binding.projection.environment} approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`,
+          );
+        }
         credentialPolicyFailure();
       }
     }
