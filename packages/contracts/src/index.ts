@@ -1907,6 +1907,7 @@ export type {
   RepositoryWorkerRestartDisposition,
   ComputeDriver,
   CredentialAttachmentStatus,
+  AgentChatCompletionsParameterPolicy,
   AgentChatCompletionsEndpoint,
   AgentChatCompletionsResolution,
   ComputeRevisionContext,

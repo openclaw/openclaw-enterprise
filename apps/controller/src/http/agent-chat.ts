@@ -9,6 +9,12 @@ import { AgentChatAccessUnavailableError, type OpenClawController } from "@openc
 import type { AdmittedCaller } from "../admission/admission-verifier.ts";
 import type { RequestContext } from "./types.ts";
 import { dependencyUnavailable, failure, requestFailure } from "./errors.ts";
+import {
+  formatUnappliedChatParametersMessage,
+  InvalidChatParameterPolicyError,
+  MAX_UNAPPLIED_CHAT_PARAMETER_DETAILS,
+  unappliedChatParameters,
+} from "./agent-chat-parameters.ts";
 
 export const AGENT_CHAT_BODY_LIMIT = 20 * 1024 * 1024;
 
@@ -196,6 +202,32 @@ export async function relayAgentChat(options: AgentChatOptions): Promise<void> {
     const url = new URL(endpoint.url);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) {
       throw dependencyUnavailable();
+    }
+    let unapplied: string[];
+    try {
+      unapplied = unappliedChatParameters(endpoint.parameterPolicy, body);
+    } catch (error) {
+      if (error instanceof InvalidChatParameterPolicyError) {
+        request.log.warn(
+          { agentId: agent.id, revisionId: revision.id },
+          "Compute Driver returned an invalid chat endpoint parameter policy.",
+        );
+        throw dependencyUnavailable();
+      }
+      throw error;
+    }
+    if (unapplied.length > 0) {
+      const capped = unapplied.slice(0, MAX_UNAPPLIED_CHAT_PARAMETER_DETAILS);
+      throw failure(
+        400,
+        "INVALID_REQUEST",
+        formatUnappliedChatParametersMessage(unapplied),
+        capped.map((name) => ({
+          path: `/${name}`,
+          code: "INVALID_VALUE",
+          message: `Parameter "${name}" is not supported by this Agent's chat endpoint.`,
+        })),
+      );
     }
     const headers: Record<string, string> = {
       "content-type": "application/json",
