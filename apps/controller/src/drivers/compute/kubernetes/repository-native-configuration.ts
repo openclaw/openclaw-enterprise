@@ -207,3 +207,13 @@ export function repositoryRestSkillConfiguration(
     skillsDirectory,
   );
 }
+
+/** Box's Shell cannot read the image's bundled skills, and most run programs Box refuses; a user's own list stays. */
+export function withoutBundledSkills(
+  configuration: OpenClawConfigurationDocument,
+): OpenClawConfigurationDocument {
+  const skills = object(configuration.skills, "skills");
+  return skills.allowBundled === undefined
+    ? { ...configuration, skills: { ...skills, allowBundled: [] } }
+    : configuration;
+}
