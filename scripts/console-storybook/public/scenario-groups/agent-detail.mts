@@ -94,6 +94,10 @@ type AgentDetailScenario = {
   policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
   repositoryAccess?: RepositoryAccess;
   repositoryAssignmentVersion?: string;
+  repositoryAssignmentChangedOnSave?: {
+    repositoryAccess: RepositoryAccess;
+    repositoryAssignmentVersion: string;
+  };
   repositoryOptions?: RepositoryOption[];
   repositoryNotConfigured?: true;
   observabilityDenied?: true;
@@ -157,6 +161,8 @@ export function createAgentDetailScenarios({
     ...pluginSelectionState,
     [longPluginId]: { enabled: true },
   };
+  // With three versions in the fixture, v3 serves and the first historical snapshot is v1.
+  const historicalVersion = "rev_00000000-0000-4000-8000-000000000101";
   const newerDeployment: AgentRevisionSummaryWire = {
     id: "rev_00000000-0000-4000-8000-000000000008",
     namespaceId: "ns_00000000-0000-4000-8000-000000000001",
@@ -786,9 +792,13 @@ export function createAgentDetailScenarios({
           "The version picker loads history one page at a time, newest first. Browsing does not deploy or roll back.",
         steps: [
           "Open Viewing version and check Draft, v8, v7, and v6. Selected for service identifies the service target.",
-          "Choose Load older versions. During the five-second read the button keeps focus and ignores repeat activation.",
+          "Choose Load older versions. Leave focus on the button. It ignores repeat activation during the five-second read.",
           "When v5, v4, and v3 load, the button keeps focus. Load the final page; focus returns to Viewing version without changing the viewed version.",
           "Choose v6, then Open draft. Neither action changes the version selected for service.",
+          "Reset the story and choose v7. Press Enter on Load older versions, then Tab to Version details while the page loads.",
+          "When loading finishes, focus stays on Version details. Press Enter to open it.",
+          "Reset the story and choose v7 again. Press Enter on Load older versions, then Tab twice to View current version.",
+          "When loading finishes, focus stays on View current version. Press Enter to view v8.",
           "Reload the story on Draft. Press Enter on Load older versions. During the five-second read, press Shift+Tab to return to Viewing version, then Alt+ArrowDown and ArrowDown to highlight v8.",
           "Wait for v5, v4, and v3 to load. The menu stays open with v8 highlighted, and Configuration still shows Draft.",
           "Press ArrowUp to highlight Draft, then Escape to close the menu without changing the viewed version.",
@@ -4043,6 +4053,62 @@ export function createAgentDetailScenarios({
           "Select Open draft. The healthy current draft remains editable independently of the unreadable historical snapshot.",
         ],
       },
+      listedVersionAccess: {
+        group: "Pages/Agent detail",
+        name: "Listed version access",
+        path: `${revision}&tab=configuration`,
+        deployed: true,
+        scrollToTabs: false,
+        rules: [
+          {
+            suffix: "/revisions/rev_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+        ],
+        description:
+          "The list still includes v1 when the next reads of its settings and deployment record are refused.",
+        steps: [
+          "At 1440 and 390 pixels, open the preview in its own tab. Check that Configuration shows v1.",
+          "Tab to the page Refresh button and press Enter. Tab to Viewing version. Check which version remains selected and how to check read access. Read the explanation in Configuration.",
+          "Return to Refresh and press Enter. Confirm the same settings return and the refusal clears.",
+        ],
+        gap: "The preview simulates a change in read access. It does not change grants.",
+      },
+      olderVersionAccess: {
+        group: "Pages/Agent detail",
+        name: "Older version access",
+        path: draft.replace("revision=draft", `revision=${historicalVersion}&tab=configuration`),
+        deployed: true,
+        revisionHistory: 3,
+        revisionPageSize: 2,
+        scrollToTabs: false,
+        rules: [
+          {
+            suffix: `/revisions/${historicalVersion}`,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+        ],
+        description:
+          "A link opens a version outside the first page of history. Its first snapshot read is refused. Loading older versions identifies it as v1.",
+        steps: [
+          "Open the preview in its own tab. Check that Configuration leaves open whether the linked version exists.",
+          "Tab to Load older versions and press Enter. Focus returns to Viewing version on v1. Check that Configuration now explains the refused read and how to check again.",
+          "Use Refresh at the top of the page. The v1 snapshot opens and Read denied clears. v3 stays selected for service.",
+        ],
+        gap: "The preview simulates two versions per page and a change in read access.",
+      },
       deploymentSnapshotUnavailable: {
         group: "Pages/Agent detail",
         name: "Deployment snapshot unavailable",
@@ -4601,10 +4667,41 @@ export function createAgentDetailRepositoryScenarios(
     ],
     gap: "Simulated API refusal. The controller-backed browser test covers the race and saved assignment.",
   } satisfies AgentDetailScenario;
+  const competingRepositoryAccess = {
+    ...staleGitHubAccountClear.repositoryAccess,
+    repositories: [
+      { repositoryRef: "7102", repository: "acme/docs", access: "read", review: "b".repeat(64) },
+    ],
+  } satisfies RepositoryAccess;
+  const staleRepositorySelection = {
+    ...staleGitHubAccountClear,
+    name: "Reload after a stale repository selection Save",
+    repositoryAccess: {
+      ...competingRepositoryAccess,
+      repositories: [
+        { repositoryRef: "7101", repository: "acme/site", access: "read", review: "a".repeat(64) },
+        ...competingRepositoryAccess.repositories,
+      ],
+    },
+    rules: [],
+    repositoryAssignmentChangedOnSave: {
+      repositoryAccess: competingRepositoryAccess,
+      repositoryAssignmentVersion: "b".repeat(32),
+    },
+    description:
+      "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
+    steps: [
+      "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
+      "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
+    ],
+    gap: "Simulated API state. The Controller-backed browser test checks the conflict, winning saved selection, and version sent on retry.",
+  } satisfies AgentDetailScenario;
   return {
     repositoryCollaborator,
     repositoryCollaboratorSaved,
     repositoryCollaboratorReadOnly,
     staleGitHubAccountClear,
+    staleRepositorySelection,
   };
 }

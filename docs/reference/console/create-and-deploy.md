@@ -50,10 +50,12 @@ as the reason Dedicated OpenClaw is disabled.
    Provider lists take model objects with string `id` values in an array.
    `plugins.allow` takes a string array.
 5. On **Repositories**, optionally select up to 16 approved repositories
-   and set their [access levels](repository-access.md). Kubernetes supports Codex (Dedicated) and Embedded
-   OpenClaw without a Sandbox Driver, not Dedicated OpenClaw. Use Codex for repositories
-   with Slack. If they block **Create Agent**, the action row says so beside
-   **Open Repositories**.
+   and set their [access levels](repository-access.md). On Kubernetes without a
+   Sandbox, the [GitHub App broker](../repository-credentials/prepared-native-git.md)
+   requires **Dedicated Codex**. With a supported Sandbox, use Dedicated Codex
+   or, on managed OpenShell, Dedicated OpenClaw. Choose Codex for use with Slack.
+   If repository settings block **Create Agent**, select **Open Repositories**
+   beside the explanation.
 
 6. For Slack, select **Dedicated** and open **Channels**. Select or create a
    static Credential Source for each token. **Apply channel settings** keeps
