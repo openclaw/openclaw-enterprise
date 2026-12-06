@@ -36,7 +36,7 @@ import {
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { withEnvironment } from "../helpers/environment.ts";
-import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
+import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
 import { waitUntil, within } from "../helpers/wait-for.ts";
 import {
@@ -1863,10 +1863,65 @@ test("the Actions smoke command reports no retirement waits when image setup is 
   );
 });
 
+function runSmokeWithInstaller(installer: string, directory: string, env: NodeJS.ProcessEnv) {
+  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
+  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
+  const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+os.networkInterfaces = () => ({ lo: [{ family: "IPv4", address: "127.0.0.1" }] });
+globalThis.fetch = () => { throw new Error("Unexpected API call before installation checks completed"); };
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) =>
+  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
+syncBuiltinESMExports();`;
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"];
+  const child = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+    env: { ...env, OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory, PATH: directory },
+    timeout: 10_000,
+  });
+  assert.ifError(child.error);
+  return child;
+}
+
+test("smoke stops after Local Setup if the channel proxy bridge is unavailable", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-bridge-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const installer = await writeCommand(
+    directory,
+    "occ",
+    `import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const dir = process.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+mkdirSync(dir, { recursive: true });
+const keyPath = join(dir, "key");
+writeFileSync(keyPath, JSON.stringify({ data: { key: "unused" } }));
+writeFileSync(join(dir, "state.json"), JSON.stringify({ cluster: "selected", apiPort: 3000, keyPath }));`,
+    { interpreter: process.execPath },
+  );
+  for (const [response, reason] of [
+    ['[{"IPAM":{"Config":[]}}]', /local IPv4 gateway/],
+    ['[{"IPAM":{"Config":[{"Gateway":"192.0.2.1"}]}}]', /local IPv4 gateway/],
+    ["private-inspect-output", /Cannot inspect the k3d bridge/],
+  ] as const) {
+    const log = join(directory, "docker.log");
+    await writeCommand(directory, "docker", `echo '${response}'`, { log });
+    const child = runSmokeWithInstaller(installer, directory, {
+      OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: directory,
+    });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, reason);
+    assert.match(child.stderr, /Linux Docker host/);
+    assert.doesNotMatch(child.stdout + child.stderr, /private-inspect-output/);
+    assert.deepEqual(await commandCalls(log), ["network inspect k3d-selected"]);
+    await rm(log);
+  }
+});
+
 test("the smoke installer reads a complete saved image selection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "first-agent-images-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
   const installer = await writeCommand(
     directory,
     "occ",
@@ -1879,13 +1934,6 @@ console.error("INSTALLER_OBSERVED");
 process.exit(71);`,
     { interpreter: process.execPath },
   );
-  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
-  const preload = `import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
-const spawn = childProcess.spawn;
-childProcess.spawn = (command, args, options) =>
-  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
-syncBuiltinESMExports();`;
   const image = (name: string, digest: string) =>
     `127.0.0.1:15012/oce-smoke/${name}@sha256:${digest.repeat(64)}`;
   const withoutOptional = {
@@ -1933,21 +1981,10 @@ syncBuiltinESMExports();`;
     } else {
       await rm(path, { force: true });
     }
-    const child = spawnSync(
-      process.execPath,
-      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"],
-      {
-        encoding: "utf8",
-        env: {
-          ...inputs,
-          IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
-          OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory,
-          PATH: directory,
-        },
-        timeout: 10_000,
-      },
-    );
-    assert.ifError(child.error);
+    const child = runSmokeWithInstaller(installer, directory, {
+      ...inputs,
+      IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
+    });
     assert.equal(child.status, 1);
     assert.match(child.stderr, /dev up exited 71\nINSTALLER_OBSERVED/);
     const selections = child.stdout.match(/^\[dev-up\] (\{.*\})$/gm) ?? [];
