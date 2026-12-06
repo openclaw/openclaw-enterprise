@@ -307,22 +307,24 @@ point. A matching Agent ID and migration history cannot verify the saved draft.
 
 ## Record Agent data
 
-Pause writes to each workspace you need to preserve. Choose a trusted
-regular file the Agent or user wrote in its root. Enter its basename.
-The command accepts spaces but rejects paths and symlinks.
+Freeze workspace writes. Set `TENANT_NAMESPACE` and `AGENT_ID` per the
+[production Agent guide](production-agents.md).
 
-For a dedicated Codex Harness, compare each edited file on the volume with an
-independent copy of its latest submission **before restarting or replacing the
-Gateway Pod**. Unless all match, keep the Pod running. It may hold the only
-copy. Leave writes and the upgrade paused until an authorized operator preserves
-and reconciles the files.
+**Before restarting or replacing a dedicated Codex Gateway**, compare each edited
+volume file with its independent latest submitted copy. Run the single-file
+verifier manually for all edited Console filenames (`node scripts/verify-upgrade-workspace.ts --help`);
+check other edits separately. Use a trusted Linux host with procfs, trusted `kubectl`
+and reviewed original context. It binds the target at startup. Keep trusted external
+inputs and noninteractive credential helpers unchanged; PATH-resolved
+and relative helpers work. `auth-provider` and `tokenFile` are refused before network
+access. Stop on mismatch or incomplete verification; retain the original Gateway Pod
+if present (possibly the only copy) and keep writes frozen through authorized operator
+preservation and reconciliation.
 
-Set `TENANT_NAMESPACE` and `AGENT_ID` per the [production Agent guide](production-agents.md).
-Specify the exact Harness Pod. It must belong to the Agent,
-be running and ready, and have no deletion timestamp.
-Only one writer may update the private baseline. The host needs Bash,
-`kubectl`, `jq`, `mktemp`, `mv` and `rm`. The container needs Bash, `sha256sum`,
-`wc` and `find` with `-printf`.
+Record a representative regular workspace-root basename (spaces allowed; no paths or
+symlinks). Select the Agent's running, ready Harness Pod without a deletion timestamp.
+Use one writer. Host: Bash, `kubectl`, `jq`, `mktemp`, `mv`, `rm`. Container: Bash,
+`sha256sum`, `wc`, `find` with `-printf`.
 
 ```bash
 (
@@ -357,14 +359,13 @@ Only one writer may update the private baseline. The host needs Bash,
 )
 ```
 
-Require exit 0. Failed or incomplete reads leave the evidence file unchanged.
-It records the SHA-256 hash and regular-file count on separate lines. `find`
-emits one byte per file. Recheck the same workspace and file after upgrading.
+Require exit 0; incomplete or failed reads preserve evidence. The lines record
+SHA-256 and regular-file count (`find` emits one byte per file). Recheck the same
+workspace and file after upgrading.
 
-For embedded Agents, specify the exact Gateway Pod, use `gateway` for the
-workload role and container, and set `WORKSPACE=/home/node/.openclaw/workspace`.
-If you use the dedicated Codex seccomp profile, [record its hash](codex-sandbox.md)
-on every eligible node.
+For embedded Agents, use the exact Gateway Pod, `gateway` role and container, and
+`WORKSPACE=/home/node/.openclaw/workspace`. With the dedicated Codex seccomp profile,
+[record its hash](codex-sandbox.md) on every eligible node.
 
 ## Compare the candidate with the installed manifest
 
