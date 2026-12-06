@@ -47,18 +47,22 @@ unknown creates. Use the original, hash-matching checkout to run
 `--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
-`agent-continuity-after*.json`. Restore readiness of the recorded revision and
-workload roles, then resume with the same selection. Resume skips successful
-Helm work. A replacement revision requires separate recovery and verification.
+`agent-continuity-after*.json`. Restore readiness for the recorded revision
+and workload roles. Resume with the same selection. Recover and verify
+replacement revisions separately.
 
 Settle outstanding operations. Review `native-command-failures.tsv` and
-`quiescence-<component>-preview.err`. Privately back up journals,
-`quiescence-<component>-patch.json` and `current-<component>-deployment.json`
-before retrying. Compare both Deployments. Saved requests cannot prove acceptance.
+`quiescence-<component>-preview.err`. Before retrying, privately back up journals,
+`quiescence-<component>-patch.json`, `current-<component>-deployment.json`,
+`observed-api-deployment.json` and `quiescence-api-deployment.json` if present.
+Requests cannot prove acceptance.
+
+Compare both Deployments with the evidence. Reconcile API UID changes first.
+`--resume` rereads both Deployments and can stop the Worker if the replacement
+requests zero replicas.
 
 At zero Worker replicas, further shutdown requires this attempt's
-`worker-stop-confirmed.json`. Only restore an authentic private copy.
-Live state and handoff records cannot reconstruct it.
+`worker-stop-confirmed.json`. Never reconstruct it. Restore only an authentic private copy.
 
 After handoff or possible SQL or Helm submission, keep both writers stopped.
 Restarting either invalidates the handoff. Consult the release and database owners.
@@ -67,9 +71,11 @@ Restarting either invalidates the handoff. Consult the release and database owne
 
 Before handoff or submission, the release owner can restore compatible writers
 under exclusive maintenance. Check Helm, the mounted Installation Secret,
-database history and outstanding work. If only the API stopped, use one JSON Patch.
-Test the original UID, verified resource version and zero replicas before restoring
-the recorded count. Verify inventory access before resuming.
+database history and outstanding work.
+
+If only the API stopped, use one JSON Patch. Test the original UID, verified
+resource version and zero replicas before restoring the recorded count.
+Verify inventory access before resuming.
 
 Preserve `channel-agent-operations.json`. A Stop marked `sending` blocks resume.
 Reconcile Agent state, revisions and audit records. Resolve permission or admission denials.
