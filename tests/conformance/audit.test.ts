@@ -45,6 +45,7 @@ import {
 } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { selfSigned } from "../helpers/certificates.ts";
+import { setEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
@@ -1662,7 +1663,12 @@ async function registeredDelivery(
     lifecycle({ ...scope, ts: Date.now(), data: { phase: "start" } });
     model({ ...scope, callId: "model", model: "gpt-4.1", provider: "openai" });
   };
-  const observeArguments = () =>
+  const observeArguments = (
+    tool: { name: string; arguments: Record<string, string> } = {
+      name: "read",
+      arguments: { path: "README.md" },
+    },
+  ) =>
     transcript({
       target: { sessionId: scope.sessionId },
       messageId: "assistant",
@@ -1670,7 +1676,7 @@ async function registeredDelivery(
       message: {
         role: "assistant",
         __openclaw: { runId: scope.runId },
-        content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "README.md" } }],
+        content: [{ type: "toolCall", id: "call", ...tool }],
       },
     });
   return {
@@ -1905,6 +1911,69 @@ test("tool delivery with the HTTPS receipt withheld preserves effects and eviden
         }
         assert.equal(counts.calls, 1);
       }
+    });
+  }
+});
+
+test("dedicated worker calls without a Gateway hook follow tool delivery", async (t) => {
+  setEnvironment(t, { OPENCLAW_NATIVE_WORKER_PROFILE: "dedicated-native" });
+  for (const mode of ["async", "none"] as const) {
+    await t.test(mode, async (t) => {
+      const actions: unknown[] = [];
+      const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(t, (_path, row) => {
+        actions.push(row.action);
+        return 204;
+      });
+      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+      await initial.close();
+      const { service, native, observeArguments } = await registeredDelivery(t, mode, paths);
+      service.start();
+
+      // The worker relays its review and attempt without a Gateway admission.
+      const scope = { sessionId: "session", runId: "run" };
+      const call = { name: "exec", toolCallId: "call" };
+      native({
+        ...scope,
+        data: {
+          ...call,
+          phase: "review",
+          reviewId: "review",
+          reviewTrigger: "allowlist-miss",
+          decision: "allow-once",
+        },
+      });
+      const attempt = { ...call, attemptId: "attempt" };
+      native({ ...scope, data: { ...attempt, phase: "attempt_started" } });
+      native({ ...scope, data: { ...attempt, phase: "attempt_completed", outcome: "succeeded" } });
+      observeArguments({ name: "exec", arguments: { command: "cat README.md" } });
+
+      // Wait for a later worker observation in both modes before checking for missing rows.
+      channel("openclaw.worker.model").publish({
+        ...scope,
+        modelCallId: "model",
+        provider: "openai",
+        model: "gpt-4.1",
+        stage: "started",
+        occurredAtMs: Date.now(),
+      });
+      const model = "openclaw.runtime.model_call.started";
+      await waitUntil(
+        "worker observations to drain",
+        () => actions.includes(model) && queue.readRows().length === 0,
+      );
+      assert.deepEqual(
+        actions,
+        mode === "none"
+          ? [model]
+          : [
+              "openclaw.runtime.tool_call.requested",
+              "openclaw.runtime.approval.resolved",
+              "openclaw.runtime.tool_attempt.started",
+              "openclaw.runtime.tool_attempt.completed",
+              "openclaw.runtime.tool_content.linked",
+              model,
+            ],
+      );
     });
   }
 });
