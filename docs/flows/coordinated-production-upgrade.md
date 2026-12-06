@@ -126,7 +126,8 @@ Standalone preflight records original-worker requirements. Unknown assessments f
 Runtime upgrades record replacements and check draft images, sizes, baseline versions
 and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 
-`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
+`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot.
+Credential withdrawal is separate. It skips finished work. `findRevisionForBrowsing`
 reports unreadable snapshots as unknown and propagates database or identity errors.
 `readDeploymentInventory` gives Compute ten seconds outside transactions, then
 rechecks fleet authorization and Driver selections. Owner failures return unknown.
