@@ -18,7 +18,7 @@
     "tests/integration/runtime-image-gateway-retained-state.test.ts",
     "tests/integration/runtime-image-startup.test.ts",
     "tests/integration/runtime-image-gateway-workspace.test.ts",
-    "tests/integration/runtime-image-public-github-read.test.mjs",
+    "tests/integration/runtime-image-public-github-read.test.ts",
     "tests/integration/runtime-image-managed-files.test.ts",
     "tests/integration/workspace-files-native.test.ts"
   ],
@@ -31,7 +31,7 @@
       ]
     },
     {
-      "path": "tests/integration/runtime-image-public-github-read.test.mjs",
+      "path": "tests/integration/runtime-image-public-github-read.test.ts",
       "expectedTests": [
         "stock Codex reads the projected public GitHub skill and returns a provider-only pull title"
       ]
