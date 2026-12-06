@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-11-21"
-last_updated_session: authoring-run/e0eab11e-42e2-49a4-bb29-18490c7d2429
+updated: "2026-12-04"
+last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
 ---
 
 # Managed OpenShell workload flow
@@ -97,7 +97,7 @@ Before replacing runtime Provider material or reconciling the owned Sandbox,
 `SandboxRevisionUnsupportedError` as permanent. See
 [recovery before upgrade](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 `reconcilePolicy` reads the latest policy separately from the creation
-specification and checks static policy and non-Git middleware.
+specification and checks the fixed policy, including middleware.
 For changed attachments, it clears base rules while stopped.
 `reconcileProviders` verifies that intermediate policy, detaches obsolete
 Providers, then attaches replacements. Readback after each write verifies
@@ -106,58 +106,21 @@ the final policy. A rejected policy leaves the attachments in place so the
 next attempt can resume while stopped. With unchanged attachments, OCE updates
 policy directly.
 
-`ManagedOpenShellSandbox.gitScopeAnnotations` fingerprints the repository
-Driver and bindings. `verifyRetiredGit` checks the stopped predecessor's
-ownership and the absence of Git middleware and its revision-owned Provider.
-Enabling Git creates a fresh Provider and middleware binding. Disabling Git
-removes its environment, annotations and enrollment configuration.
-`verifyGitSandbox` checks workload, ownership and live policy. Confirmed
-mismatches close the route. See the
-[repository flow](agent-repository-credentials.md) for identity checks.
+`ManagedOpenShellSandbox.gitScopeAnnotations` fingerprints the Repository Driver
+and the saved Agent bindings. For Source-backed Git, the native Credential Proxy
+installs the admitted Git and model rules. Each credentialed rule names an
+attached Provider. Compute checks the loaded policy and Provider readiness
+before it reports preparation complete. The Worker then activates the revision.
+See the [repository flow](agent-repository-credentials.md).
 
-`OpenShellSandboxDriver.gitContinuity` checks ownership, readiness and process
-identity across two reads. Git verifies Provider receipts, network and supervisor
-identities against [OpenShell execution reports](../reference/repository-credentials/protected-openshell-git.md#execution-identity).
-The launch fingerprint excludes OpenShell-internal annotations.
+`apps/controller/src/backends/openshell/gateway-client.ts:updateSandbox` sends the latest resource version.
+Before starting the Sandbox, the Driver verifies the workload and reads back the
+stored policy separately because the specification retains the creation policy.
 
-For a deployment-scoped Git grant (protected execution version 9), the Sandbox binds each
-repository route to one attached Provider. Its profile supplies credentials and
-contributes zero endpoints. The Worker compares the loaded policy with the
-authored rules, the sibling Providers and the current supervisor generation.
-It binds the held launcher to that observation before selecting the finite
-credential and checks the recipient again before rotation and release. OpenShell
-authorizes Git locally. Replacing the launcher requires a new revision.
-Standalone managed credentials retain execution version 8 and use a separate
-activation path. Each revision can admit only one of these delivery modes.
-
-For an online grant after a restart, `observeHeldPreview` requires a fresh authenticated denial before
-`releasePreview` acknowledges the launcher. The original worker records release
-intent before sending. Uncertain release or worker replacement requires a new
-revision. Git lookup checks the same startup acknowledgment after observation.
-PostgreSQL checks durable acknowledgment before credential use. Stop withdraws
-the binding.
-
-`openshell-gateway-client.ts:updateSandbox` sends the latest resource version.
-The Driver verifies the workload and live policy separately before start because
-the specification retains the creation policy.
-
-`ManagedOpenShellSandbox.observeHarness` reports running when OpenShell
-loads the latest policy. The Driver checks the policy fingerprint saved in
-the Sandbox annotations before live edits and Git continuity checks. Agent
-grants can change independently. Replacement saves the successor's fingerprint.
-
-`apps/controller/src/drivers/egress-proxy/openshell.ts:loadedPolicyVersion`
-checks OpenShell's loaded version against its active version. OCE's egress
-plan has a separate generation. `wiringStatus` verifies the expected policy
-and execution evidence before enrollment or revalidation.
-
-`apps/controller/src/worker.ts:retireEgressInstallation` retires the
-predecessor's enrollment after Compute confirms its stop.
-`recordEgressInstallation` records the eligible successor under the Agent
-lock. PostgreSQL stores one immutable receipt per revision and permits one
-non-retired receipt per sender and Sandbox. Request lookup excludes retired
-receipts. Cleanup names the predecessor revision, leaving the successor eligible
-for its own enrollment.
+`ManagedOpenShellSandbox.observeHarness` reports running after OpenShell loads
+the latest policy. The Driver checks the policy baseline fingerprint in the
+Sandbox annotations before live network policy edits. Replacement saves the
+successor's fingerprint.
 
 Before restarting a native OpenClaw Sandbox whose new revision has not enrolled,
 `reconcileHarness` restores a missing startup exposure through `ExposeService`.
@@ -169,14 +132,42 @@ its service for the app-server transport.
 
 ### 3. Select storage paths and connect the node
 
-For a saved native Git grant, Kubernetes Compute freezes the inspected image
-pair and the Agent's Gateway node URL. The Sandbox verifies the node setup
+For a saved native Git grant, OCC checks the selected Sandbox and Credential Proxy, then asks Kubernetes Compute to validate the Dedicated Harness. Compute freezes the configured immutable image and the Agent's Gateway node URL. `repositoryRuntimeInputs` admits staged
+version 8 for Dedicated Codex or OpenClaw when the selected managed Sandbox,
+Credential Proxy, canonical Repository binding, immutable image and managed
+Workspace route agree. A changed image or route blocks deployment. OpenClaw also
+requires service mode. The Sandbox verifies the node setup
 against that URL and checks the exact Workspace rule during policy readback.
+When the Proxy attaches a model Provider without Git, Compute asks the Sandbox
+to apply the admitted HTTP policy. The [managed Sandbox](../../apps/controller/src/drivers/sandbox/openshell/managed.ts)
+checks the creation digest against the fixed rules. It excludes a generated
+`oce-staged-http-` rule only when its name and contents match the revision's
+policy for the attached Providers. Compute still requires the full policy to
+match before activation.
+
+For staged Repository delivery, the creation digest binds the fixed baseline
+while excluding Proxy-owned dynamic rules; observation separately verifies the
+complete configured and loaded credential policy. While OpenShell loads an
+approved Repository policy, the Credential Proxy leaves activation pending.
+The Worker rechecks the same Sandbox. Credential delivery requires an active,
+approved policy, and Harness release requires the combined policy and ready Providers.
+The Worker revalidates the
+saved Repository binding before preparation and activation. A shared Source may cover other repositories. Only the Agent's admitted grants enter its Sandbox policy. Withdrawal removes
+that Agent's effective Repository binding without retiring a shared Source.
 The generated Gateway pairs the node identified by the revision's binding.
 If an installed binding disappears, becomes invalid, or changes, the Gateway
 drops its acknowledgment and stops the process that holds the old File Transfer
 policy. The restart reads the current binding and rebuilds the policy from the
 admitted configuration. A changed image or route blocks startup.
+
+For a Dedicated OpenClaw Agent with an OCC TokenService Git Source, the staged
+Sandbox launcher selects the Runner's read-only Git configuration and passes
+the worker its admitted repository paths and the attached Provider's stable
+`GITHUB_TOKEN` placeholder. Stock Git verifies
+HTTPS with the managed Supervisor's mounted CA bundle and asks the image's
+credential helper for the exact repository. OpenShell substitutes the
+installation token only on the admitted request. This path
+requires an OpenClaw worker build that supports node-owned execution settings.
 
 `deploy/runtime/openshell-bootstrap.cjs:prepareManaged` creates the private
 home at `/opt/oce/managed/private/home` and links retained workspace, generated images
@@ -200,19 +191,21 @@ selects `/sandbox/oce/workspace`. See
 
 ### 4. Retain or delete
 
-`apps/controller/src/drivers/sandbox/openshell/managed.ts:cleanup`
-preserves a successor workload when retiring an older revision. For the current
-revision it calls `StopSandbox` and confirms stopped state. It does not delete storage.
+`apps/controller/src/drivers/sandbox/openshell/managed.ts:cleanup` checks the
+Sandbox owner and revision. For the current running revision, it calls
+`StopSandbox` and reads the Sandbox again to confirm that it stopped. A stop
+retains Sandbox storage. Cleanup for an older revision leaves the successor
+workload running.
 
-For a Git revision, `OpenShellGitRuntime.withdrawConfirmed` first blocks local use
-and waits for the route store to record withdrawal. Failure prevents replacement.
-After stop, `ManagedOpenShellSandbox.retireGit` removes Git middleware and clears
-base network rules, then detaches the old Git Provider with readback. It deletes
-only Providers and profiles marked for that revision, including artifacts left by
-an interrupted attempt. Cleanup does not resolve current repository policy.
-`releaseWithdrawn` releases the in-memory route while retaining its tombstone.
-Late predecessor cleanup can remove its detached artifacts but cannot stop or
-change the successor. The successor restores its complete policy before start.
+When a stopped revision has staged credentials, Compute reads the saved Sandbox
+target and calls `CredentialProxyDriver.removeDeployment`. The native Proxy
+verifies the target is stopped, then updates the stored policy to remove
+endpoints that reference the revision's credential Providers. It reads back the
+stored policy and confirms the Sandbox is still stopped before detaching those
+Providers. It checks the resulting Sandbox attachments. Compute deletes the
+saved target after Proxy cleanup succeeds.
+TokenService retains the Sources. See the
+[Credential Proxy lifecycle](../reference/drivers/credential-proxy.md#lifecycle).
 
 `KubernetesComputeDriver.deleteAgentRuntimeCredentials` resolves the tenant's
 Kubernetes namespace name and calls `ManagedOpenShellHarnessRuntime.deleteAgent`.
@@ -244,6 +237,20 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-04 01:21: Explain how managed activation verifies model routes after attachment. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
+
+- 2026-11-30 17:43: Remove the obsolete native Git release-pin requirement. (authoring-run/01a22edc-be90-7bd2-a305-6e44abb9ef13 - bb80049225cc00b968c723d8bf25726ec157db72)
+
+- 2026-11-26 11:37: Trace Credential Proxy policy reduction before managed Sandbox Provider detachment. (authoring-run/9e7eba0e-3ac2-4ff9-acbb-585d79e9b823 - 601dde30e759198c4db615a105846c4f3c0e6ad7)
+
+- 2026-11-25 23:14: Use the managed Supervisor CA bundle for Dedicated OpenClaw Git HTTPS. (authoring-run/54f2bbef-5382-4917-8b10-9f9feba47c47 - 34c49c709384dbaa815bdd931eb22c75778052ad)
+
+- 2026-11-25 15:17: Trace activation while OpenShell loads the approved Repository policy. (authoring-run/3a63e1a9-f687-4e19-9a63-f0b30ad5c0b2 - 2c1e993be144fa534cedf292aa82c5e54455b9eb)
+
+- 2026-11-25 06:17: Trace Compute placement and per-Agent grants for shared Git Sources. (authoring-run/ee533e3c-94ac-4b41-8155-e9b2afede620 - 2b7559218658c2260ae534e96a86d956df100c04)
+
+- 2026-11-24 05:22: Trace staged Repository runtime qualification. (authoring-run/522ebc0c-e6e7-4b4a-9225-54318de68516 - e06270a6179d60c2aa88647bf8e71382589e81bb)
 
 - 2026-11-21 08:42: Require a current Workspace binding for the Gateway acknowledgment. (authoring-run/e0eab11e-42e2-49a4-bb29-18490c7d2429 - 785f76cca5bf3e6fa2f836c86389016dbc6f31db)
 

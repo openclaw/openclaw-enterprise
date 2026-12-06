@@ -2,7 +2,7 @@
 
 This page details the Agent detail page of the [platform console](../console.md):
 tabs and drafts, deployment details, diagnostics, authentication, versions, and the
-Slack channel editor with its Secret picker.
+Slack channel editor with its Credential Source selectors.
 
 Agent tabs change only their panel; Back/Forward restores the selected tab.
 Unsaved JSON, plugin policies, workspace text, authentication, Slack drawers,
@@ -11,9 +11,10 @@ scoped to user, Namespace, and Agent. Passwords clear; reload warns; sign-out
 clears drafts.
 
 **Cancel** and **Start over** discard edits. **Refresh** can retain them.
-After a conflict, **Reload draft** can reapply edits for review.
-Saving clears drafts. Concurrent changes require reload; unsaved edits block
-deployment. Pending or uncertain saves require readback, never automatic retries.
+Unsaved changes block deployment. A successful save clears the draft.
+For Configuration and channel conflicts, **Reload draft** can reapply edits.
+After **Outcome unknown**, **Reload draft** discards edits. Check the saved
+settings before saving again. The Console never retries these saves automatically.
 Backdrop clicks or Escape close the topmost channel, Secret, or plugin editor:
 discard channel edits, clear Secret inputs, retain plugin selections.
 Pending channel saves and Secret creation block dismissal.
@@ -37,6 +38,9 @@ OpenClaw; OCC neither validates host credentials nor generates metadata for that
 binding, but API permissions and topology checks still apply. **Selected for service** shows `activeRevisionId`, a selected pointer, not serving health.
 **Viewing version** chooses the draft or a saved version without deploying it.
 **Load older versions** adds the next page and keeps the viewed version.
+If a version from a link appears with **Read denied**, the Console has identified
+the version but has not read its settings. Choose **Refresh** at the top of the
+page to check again after your access changes.
 **Deployment** contains the newest readable deployment activity, the viewed
 version's record, and diagnostics. These panels keep polling across tabs.
 Pending work, startup warnings, and incomplete cleanup also show an attention
@@ -48,6 +52,10 @@ expand it. Later routine polls preserve your expanded or folded choice through
 queued/running updates and transient read failures, including recovery. A final
 refusal reveals its error; an explicit refresh of a failed read also reveals the
 error, even if unchanged. Refreshing unchanged healthy evidence keeps your choice.
+If the version list reports that a completed deployment failed, the Console clears the earlier
+success and reads the record again. If the two still disagree, use **Refresh deployment**
+or **Refresh record** to check again.
+
 The viewed version retains its own result. A failed shared read clears that
 version's older result and shows the error outside the fold, with one visible
 alert for the same failure. An older in-flight success cannot restore that result.
@@ -61,9 +69,9 @@ output or the applicable access or availability message, even from the draft or 
 
 **Run diagnostics for this version** fills **Current observations** with a
 bodyless POST that checks the exact viewed version. It requires Agent
-`read`/`operate` and exact AgentRevision `read`. On Kubernetes, channel checks cover only
+`read`/`operate` and exact AgentRevision `read`. Kubernetes channel checks cover
 Slack (`NOT_CONFIGURED` means no Slack channel). Diagnostics can also report
-startup failures and Harness Sandbox status. They don’t test model credentials. Each check
+startup failures and Harness Sandbox status. They do not test model credentials. Each check
 is timestamped `succeeded`, `failed`, or `unknown`; recorded failures stay shown,
 and unavailable requests show an error. Results do not change deployment
 history, repeat the startup model probe, or prove message delivery.
@@ -78,15 +86,10 @@ deployment while that grant is missing. A refused or failed grant request offers
 without repeating the Agent update. Partial saves survive navigation. Grants do not prove runtime or
 provider readiness.
 
-Configuration and Slack summaries show bound Secret names and IDs for the viewed
-draft or version. Names require exact same-Namespace Secret `read`; a denied
-read says a Secret is bound and its name is hidden, with the ID in the tooltip, and
-missing or failed reads show the ID with **Metadata unavailable**. For a caller
-who is not an Installation administrator, a Secret that the readable Secret list
-leaves out is not read: it shows as unavailable, because the caller cannot read
-it or it was deleted, with the ID in the tooltip. **No Secret
-bound** means no binding. Values are never read, and metadata does not prove
-credential validity.
+Configuration and Slack credential summaries show Source references for the viewed draft or
+version. Direct Harness Secret names require exact same-Namespace Secret `read`; an unlisted
+Secret is not read and appears unavailable with its ID. **No Secret bound** applies only to a
+direct Harness Secret. Console does not read credential values, and metadata does not prove validity.
 
 AgentRevision snapshots cannot be edited, rolled back, or redeployed.
 **Draft credentials** and **Draft repositories** link to the saved draft when the Console
@@ -101,23 +104,26 @@ and [deployment reference](../agents/deployment.md#versions-and-deployment).
 Channels edits the saved Slack draft. Teams credentials and Bot Framework ingress
 require operator setup; Teams has no editor, its settings remain in Configuration
 JSON, and it blocks Console deployment. Saving Slack patches `values` and
-includes `secretBindings` only for changed tokens. Existing plugin allowlists are
+includes `secretBindings` when credential bindings change. Existing plugin allowlists are
 extended; omitted ones stay omitted. Channel allowlists remain native
 Configuration changes, and shared Configurations can affect other Agents' future
 deployments.
 
-Before saving, Agent and Configuration reads verify association and generation;
-concurrent changes can still race the PATCH.
+Before you save, note any non-sensitive choices you may need to enter again.
+The Slack drawer can close before you know whether the save succeeded.
+The Console checks the Agent’s Configuration and its generation before saving.
+Another change can still race the PATCH.
 
-- **Save conflict.** Select **Reload draft**. If the Agent still uses the same
-  Configuration and you can edit its Slack settings, review which edits the
-  Console reapplied before saving again.
-- **Outcome unknown.** The save may have succeeded. The Console blocks channel
-  writes and never retries automatically. Select **Reload draft** and inspect
-  the saved settings. This reload does not reapply your edits.
+- **Save conflict.** Select **Reload draft**. If you can still edit Slack for
+  the same Configuration, review the changes and eligible Source choices the
+  Console could reapply. Check anything it skipped before saving again.
+- **Outcome unknown.** The save may have succeeded. The drawer closes and the
+  Console blocks channel writes. Select **Reload draft** and inspect the saved
+  settings before editing again. The Console never retries the save automatically.
+  If you leave and return to an editor with an unresolved save, cancel the editor
+  and reload the page to inspect the saved settings.
 
-**Disable Slack** changes only
-the draft, not access, execution, or saved versions.
+**Disable Slack** changes the draft. Access, execution and saved versions stay unchanged.
 
 Slack requires dedicated execution and Kubernetes runtime projection. Socket Mode
 uses unresolved `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` references.
@@ -129,27 +135,11 @@ Channel edits preserve group policies. Change DM access with
 **Direct-message policy** and **Allowed people in direct messages** in the same drawer; see
 [Slack policies](../configuration/secrets.md#native-channel-configuration).
 
-Model, Harness, and Slack credentials share one searchable Secret picker; the
-[Slack editor](../../guides/console/channels-and-credentials.md#slack-editor) lists
-its controls. On the Agent page and in Create Agent, it lists a readable Secret the caller may
-not `operate` disabled with the reason, because a save that binds it is refused. Escape restores the binding, and **Create new Secret...** stays
-available without matches, with **Name** defaulting to the Agent name and
-purpose. A name conflict keeps both inputs and overwrites no Secret. Namespace
-readiness errors require refresh.
+Slack credential selectors list readable, ready static Credential Sources in the selected Namespace. The simple editor selects app and bot tokens. Create Agent and the Configuration JSON editor derive binding selectors from unsaved native references. The Agent **Credentials** tab can replace bindings for saved references, including signing secrets, user tokens, relay authentication tokens, and named accounts. Saving stores the Source reference with the Configuration values and checks exact Source `operate`. The API can refuse Sources whose owner cannot deliver credentials to the Gateway. Recreate older Slack token Secrets as Credential Sources.
 
-Creation stores the Secret immediately, under existing
-[Secret IAM checks](../drivers/secret.md#iam); cancelling the surrounding editor
-does not delete it, and values are never read back. An uncertain creation blocks
-resubmission: the Secret may exist, so refresh and inspect metadata first.
+Deployment requires exact Source `operate` for the Agent service principal. OCC-managed transactional Native IAM can create a missing Agent grant. With other IAM policies, the Agent must already have access. See [Credential Source grants](../credential-sources.md#bind-a-source-to-an-agent).
 
-Selections stay staged until **Save configuration**; Cancel discards them.
-Saving patches Configuration, then grants Agent access through Namespace IAM;
-both require caller permission. A failed grant leaves Configuration saved and
-requires access recovery. A member's session sends no grant and reports that access
-was not verified until **Reload draft**. Neither creation nor saving deploys a Secret.
-
-Secret metadata links open new tabs, preserving edits. Save channel changes
-before editing credentials on the Credentials tab.
+Directory and approver discovery send the selected bot Source ID to the Channel directory lookup operation. That operation checks exact Source `operate` and permission on the Agent or Configuration target. Model and Harness Secret pickers remain available for their separate supported paths.
 
 The simple editor may reject native channel documents it cannot round-trip,
 including non-Socket Slack settings, non-standard credential references, mixed

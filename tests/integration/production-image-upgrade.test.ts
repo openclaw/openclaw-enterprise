@@ -50,6 +50,7 @@ const upgradeScript = fileURLToPath(
 );
 
 test("quickstart Installation updates preserve the bound Secret and stop on unsafe outcomes", async (t) => {
+  const toolPath = process.env.PATH ?? "";
   let kubectl: string;
   try {
     kubectl = (
@@ -173,13 +174,13 @@ case "$*" in
     done
     cp "$patch" "$RUN_DIR/submitted-patch.json"
     if [[ $FAILURE == patch ]]; then exit 9; fi
-    "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
     cp "$RUN_DIR/merged.json" "$RUN_DIR/secret.json"
     cat "$RUN_DIR/secret.json" ;;
   *"create secret generic"*)
     # Keep the old implementation runnable: its actual client-side create loses identity.
     while [[ $1 != generic ]]; do shift; done
-    "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
   *"rollout status"*) ;;
   *) exit 91 ;;
 esac
@@ -226,7 +227,9 @@ esac
           cwd: repository,
           env: {
             ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
+            PATH: toolPath ? `${bin}:${toolPath}` : bin,
+            // A command proxy must resolve its target without reentering this fixture.
+            ORIGINAL_TOOL_PATH: toolPath,
             REAL_KUBECTL: kubectl,
             SNIPPET: snippet,
             RUN_DIR: directory,
@@ -328,8 +331,8 @@ test("production image upgrades preserve controller/runtime ownership and wait f
 
   const bin = join(directory, "bin");
   await mkdir(bin);
-  // Use real JSON operations for the run's dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json ]]; then
+  // Use real JSON operations for the comparison files, dispatch journal and receipts.
+  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -418,7 +421,7 @@ if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
   exit $?
 fi
 if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
-      "$1" == scripts/upgrade-preflight-state.py ||
+      "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
@@ -591,6 +594,77 @@ fi
     },
   );
 
+  // Direct callers bypass the profile. Refuse even an empty fleet and a rehearsal
+  // before reserving evidence or dispatch state, regardless of the selected digest.
+  const stockInstallation = JSON.stringify({
+    drivers: {
+      sandbox: {
+        id: "strands-box-sandbox",
+        configuration: { kubernetes: { stockLauncher: { namespace: "oce-0123456789abcde" } } },
+      },
+      compute: {
+        configuration: { images: { gateway: runtimeImage, agent: baselineRuntimeImage } },
+      },
+    },
+  });
+  await writeFile(protectedFiles.installation, stockInstallation);
+  await writeFile(liveInstallation, stockInstallation);
+  for (const [name, flags] of [
+    ["apply", []],
+    ["preflight", ["--preflight-only"]],
+  ] as const) {
+    const evidence = join(directory, "stock-" + name);
+    await assert.rejects(
+      execute(upgradeScript, [...upgradeArguments(evidence, ["runtime"]), ...flags], {
+        cwd: repository,
+        env: environment,
+      }),
+      /separate Gateway and Agent images.*production-installation-changes.md/u,
+    );
+    for (const path of [evidence, evidence + ".dispatch-state"]) {
+      await assert.rejects(stat(path), { code: "ENOENT" });
+    }
+  }
+  // The initial input can change before the protected copy is made. Simulate the
+  // operator replacing it with the actual split baseline just before that copy.
+  await writeFile(protectedFiles.installation, installationDocument);
+  const copy = await writeCommand(
+    bin,
+    "cp",
+    `if [ "$1" = "$BASELINE" ]; then
+  command -p cp "$LIVE_INSTALLATION_FILE" "$BASELINE" || exit 1
+fi
+command -p cp "$@"
+`,
+  );
+  const swapped = join(directory, "stock-replaced");
+  try {
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(swapped, ["runtime"]), {
+        cwd: repository,
+        env: { ...environment, BASELINE: protectedFiles.installation },
+      }),
+      /separate Gateway and Agent images/u,
+    );
+    assert.equal(
+      await readFile(join(swapped, "before-live-installation.yaml"), "utf8"),
+      stockInstallation,
+    );
+    await assert.rejects(stat(join(swapped, "candidate-installation.yaml")), { code: "ENOENT" });
+  } finally {
+    await rm(copy);
+  }
+  // Controller-only still reaches the fixture's Helm template failure.
+  await assert.rejects(
+    execute(upgradeScript, upgradeArguments(join(directory, "stock-controller"), ["controller"]), {
+      cwd: repository,
+      env: environment,
+    }),
+    { code: 47 },
+  );
+  await writeFile(protectedFiles.installation, installationDocument);
+  await writeFile(liveInstallation, installationDocument);
+
   // The baseline yq branch cats JSON streams; jq's object validation is real.
   // Explicit null is the JSON output real yq emits for a trailing empty document.
   // Preserve ordered mapping documents, but refuse non-mappings anywhere.
@@ -609,6 +683,23 @@ fi
         return true;
       },
     );
+
+    // A later document cannot supply routing for the first document's Compute
+    // selection. Refuse the conversion before Helm can submit the candidate.
+    const extraRouting = JSON.stringify({
+      drivers: { compute: { configuration: { gatewayRouting: { gatewayName: "other" } } } },
+    });
+    const ambiguous = `${installationDocument}\n${extraRouting}\n`;
+    await writeFile(liveInstallation, ambiguous);
+    await writeFile(protectedFiles.installation, ambiguous);
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(join(directory, "ambiguous-routing-evidence")), {
+        cwd: repository,
+        env: environment,
+      }),
+      /Gateway conversion requires one mapping/,
+    );
+    await writeFile(liveInstallation, installationDocuments);
 
     // Two valid maps in a different order remain a genuine baseline difference.
     await writeFile(
@@ -744,7 +835,7 @@ fi
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 case "\${!#}" in
-  */observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
+  */before-workloads.json|*/observed-api-deployment.json|*/observed-worker-deployment.json|*/current-api-deployment.json|*/current-worker-deployment.json|*/quiescence-api-deployment.json|*/quiescence-worker-deployment.json|*/quiescence-pods.json|*/worker-stop-confirmed.json)
     PATH="$ORIGINAL_TOOL_PATH" exec jq "$@" ;;
 esac
 if [[ "$*" == '-S '* || "$*" == '-eS '* ]]; then
@@ -886,12 +977,16 @@ case "$*" in
     if [[ "$1" == get ]]; then
       [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
       read_writer "$component"
-      printf '{"metadata":{"uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
-        "$component" "$generation" "$generation" "$component" "$replicas"
+      printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
+        "$component" "$component" "$generation" "$generation" "$component" "$replicas"
       exit
     fi
     [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
-    if [[ "$component" == worker ]]; then
+    preview=0
+    if [[ "$7" == --dry-run=server ]]; then
+      [[ $# == 9 && "$8" == --output && "$9" == 'jsonpath={.spec.replicas}' ]] || exit 91
+      preview=1
+    elif [[ "$component" == worker ]]; then
       [[ $# == 8 && "$7" == --output && "$8" == 'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}' ]] || exit 91
     else
       [[ $# == 6 ]] || exit 91
@@ -904,6 +999,10 @@ case "$*" in
         {op: "test", path: "/spec/replicas", value: $replicas},
         {op: "replace", path: "/spec/replicas", value: 0}
       ]]' "$6" >/dev/null || exit 91
+    if ((preview)); then
+      printf '0'
+      exit
+    fi
     write_writer 0 || exit
     if [[ "$component" == worker ]]; then
       printf 'fixture-worker\\t%s\\t0\\n' "$((generation + 1))"
@@ -931,7 +1030,7 @@ case "$*" in
     exec "$(dirname "$0")/preflight-kubectl" "$@" ;;
 
   *'jsonpath='*) printf '%s\\n' "$OBSERVED_CONTROLLER_IMAGE" ;;
-  *'get pods'*) printf '%s\\n' '{"items":[]}' ;;
+  *'get deployments,statefulsets,pods,persistentvolumeclaims '*|*'get pods'*) printf '%s\\n' '{"items":[]}' ;;
   *' get pod/'*) printf '%s\\n' '{"status":{"phase":"Succeeded"}}' ;;
   *' logs pod/'*) printf 'agent-drafts-accepted\\ninstallation-startup-ready\\n' ;;
 esac
@@ -946,7 +1045,7 @@ case "$*" in
   *'deployment-inventory'*) printf '%s\\n' '{"installationId":"ins_upgrade_test","namespaces":[{"id":"ns_test","status":"ready","agents":[{"id":"agt_test","status":"active","desiredRuntimeState":"running","executionMode":"dedicated","activeRevisionId":"rev_test","deploymentInProgress":false,"repositoryWorkerRestart":"reverification-supported"}]}]}' ;;
   *'agent revision '*) printf '%s\\n' '{"id":"rev_test","namespaceId":"ns_test","agentId":"agt_test","harness":{"overrides":{},"configuration":{}}}' ;;
   *'agent deploy '*) printf '%s\\n' "$AGENT_DEPLOY_RESPONSE" ;;
-  *'deployment-status'*) printf '%s\\n' '{"status":"succeeded"}' ;;
+  *'deployment-status'*) printf '%s\\n' '{"namespaceId":"ns_test","agentId":"agt_test","deploymentId":"rev_candidate","status":"succeeded"}' ;;
   *'agent get'*) printf '%s\\n' '{"activeRevisionId":"rev_candidate","configurationId":"cfg_test"}' ;;
   *'configuration get'*) printf '%s\\n' '{"id":"cfg_test","values":{}}' ;;
   *) printf '%s\\n' '{"id":"ins_upgrade_test","name":"Production"}' ;;
@@ -1227,7 +1326,16 @@ esac
   assert.match(completed.stdout, /native rollout output/u);
   assert.match(completed.stdout, /native Helm output/u);
   assert.match(completed.stderr, /Upgrade: Reconciling and deploying Agent revisions\./u);
-  assert.match(completed.stderr, /Upgrade: Checking Agent readiness and OpenClaw Doctor\./u);
+  assert.deepEqual(
+    completed.stderr
+      .split("\n")
+      .filter((line) => /^Upgrade: (Waiting for Agent|Starting OpenClaw Doctor)/u.test(line))
+      .map((line) => line.replace(timestampSuffix, "")),
+    [
+      "Upgrade: Waiting for Agent revisions and Pods to become ready.",
+      "Upgrade: Starting OpenClaw Doctor checks for Agent 1 of 1.",
+    ],
+  );
   assert.deepEqual(lastDispatchEntry(await readFile(readyEvidence + ".dispatch-state")), [
     "accept",
     "ns_test",

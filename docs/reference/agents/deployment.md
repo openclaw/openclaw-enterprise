@@ -20,56 +20,49 @@ Create and update requests cannot set or replace it.
 
 The [Kubernetes Compute Driver](../drivers/kubernetes-compute.md) can project a
 short-lived, audience-scoped token for the Agent's existing `servicePrincipalId`.
-For dedicated Codex without a Sandbox Driver, the gateway and Codex use separate
-ServiceAccounts. Only Codex receives the projected token.
+With dedicated Codex and no Sandbox Driver, the gateway and Codex use separate
+ServiceAccounts. Only Codex receives the projected token. An embedded gateway
+shares the built-in Harness's identity and model credential.
 
 Production Kubernetes requires `servicePrincipalCredentials.mode` to be
 `projectedServiceAccountToken` unless the Installation selects a Sandbox Driver.
-OpenShell requires `disabled`. OCC token verification, identity exchange, and
-ServicePrincipal authentication through the controller API remain deferred.
+[OpenShell](../drivers/openshell-sandbox.md#workload-identity) requires `disabled`.
+OCC token verification, identity exchange and ServicePrincipal authentication
+through the controller API remain deferred.
 
-An Agent may also reference one same-Namespace, OCC-owned
-[service account](../service-accounts.md) through
-`harnessAuth: { method: "codex_pat", source: { kind: "service_account", namespaceId, id: serviceAccountId } }`; setting
-`harnessAuth` to `null` clears it. This credential binding does not
-replace its ServicePrincipal or Kubernetes ServiceAccount.
+To use a PAT issued for a same-Namespace [ServiceAccount](../service-accounts.md#version-snapshots-and-credential-delivery),
+bind its Credential Source through `harnessAuth`. Model authentication is
+separate from the Agent's ServicePrincipal and Kubernetes ServiceAccount.
 
 ## Execution mode
 
 Each Agent explicitly records how its selected Harness runs:
 
-- `embedded` (default on creation) runs the built-in OpenClaw Harness in the gateway.
-  They share the Agent's workload identity and model credential.
-- `dedicated` runs the Harness separately. Codex uses an authenticated
-  app-server connection. The gateway does not receive the selected Harness model
-  credential. A selected Sandbox requires dedicated execution.
+- `embedded` (default on creation) runs the built-in OpenClaw Harness in the
+  gateway. Development and production support this mode.
+- `dedicated` starts an Agent-owned gateway and a separate Harness. Codex uses
+  an authenticated app-server transport. Dedicated native OpenClaw enrolls a
+  worker with the gateway. Only the Harness can use the model credential.
 
-Kubernetes supports embedded OpenClaw and dedicated Codex in production.
-[OpenShell](../drivers/openshell-sandbox.md#qualification-contract) is for development only.
-Dedicated native OpenClaw is experimental and requires a compatible Sandbox
-and native worker support.
-
-Model or provider policy selects the [Harness](../harness-execution.md) through
-`agentRuntime.id`. If a required ID is missing or a configured ID is unknown,
-conflicting, or incompatible with the execution mode, OCC rejects deployment
-before creating a version. For these policy errors, deploy returns
-`400 INVALID_REQUEST` and names the setting to change.
+The Agent's native Configuration selects a Harness through model/provider
+`agentRuntime.id` policy. The [Harness execution reference](../harness-execution.md)
+owns supported runtime selections, model catalogs, transport, and credential
+boundaries. OCC rejects conflicting, unknown, missing, or mode-incompatible
+selections before admitting a version: deploy returns `400 INVALID_REQUEST`
+with a reason that names the setting to change. A selected Sandbox Driver
+requires `dedicated` execution. Check the supported Harnesses for that Driver.
 
 An Agent update may include `executionMode`, `harnessAuth`, and `backendId`
 alongside its required `configurationId`. Omission preserves the current value;
 `harnessAuth: null` clears authentication and `backendId: null` clears the
 Backend. Existing versions retain their immutable placement, auth binding, and
 Backend association. For the current `harnessAuth` source, an update checks only
-the caller's grant (Secret or credential source `operate`, account `read`) and
-reads no record. After the Installation selects another Secret Driver or
-Credential Gateway, an update can still omit, clear, or replace the old binding;
-naming it again fails with `503`, and so does deploying with it. For a Secret,
-that `503`, like creating an Agent with one, says to bind a Secret stored
-through the selected driver. The named Configuration's Secret bindings get the
-full check on every update, even when `configurationId` is unchanged: until
-that Configuration's `secretBindings` name Secrets stored through the selected
-driver, updates and deploys fail with `503` and a message that says so.
-Updating that Configuration, or naming another one, resolves it. See the
+the caller's grant on the existing credential without reading its record.
+An update can omit, clear, or replace that binding after its owner becomes
+unavailable. Naming it again or deploying with it requires the correct owner.
+OCC checks the named Configuration's Secret bindings on every update. Updates
+and deploys return `503` until the Configuration binds Secrets stored through
+the selected Driver. Update the Configuration or select another one. See the
 [Harness execution topology flow](../../flows/harness-execution-topology.md) for
 runtime selection, identity boundaries, and activation.
 
@@ -169,17 +162,20 @@ startup failure (such as `WORKSPACE_SETUP_REFUSED` or a Kubernetes
 convergence deadline passes. The worker rechecks an unready
 version after 500 ms, growing with the deployment's age to 5 s at 200 s.
 
-On Kubernetes, dedicated Codex activation fails with
-`AGENT_GATEWAY_UNAUTHORIZED` if the gateway permanently rejects in-Pod CLI
-credentials while applying the workspace node. Retryable refusals, including
-rate limits and pairing, leave activation pending. Check the gateway container
-log for `runtime.workspace_node` and its optional `reason`.
+On Kubernetes, `AGENT_GATEWAY_UNAUTHORIZED` means the dedicated gateway
+permanently refused its in-Pod CLI while applying the workspace node. The
+wrapper reports `GATEWAY_UNAUTHORIZED` only for a recognized authentication
+error that the gateway did not mark retryable. Rate
+limits, pairing, device identity checks and token mismatches alone leave
+activation pending.
+Check `runtime.workspace_node` and its optional `reason` in the gateway log.
 
-Check that `gateway.auth.password` is an environment SecretRef for
-`OPENCLAW_GATEWAY_PASSWORD`. In an [editable Console draft](../../guides/console/configuration-plugins-and-files.md#configuration-tab),
-fix and save any flagged settings, including the reference if required.
-If still needed, select **Enable gateway password access**, then
-**Save Configuration**. Apply saved changes with **Deploy new version**.
+If the diagnosis points to `gateway.auth.password`, check its environment
+reference to `OPENCLAW_GATEWAY_PASSWORD`. In the
+[Configuration draft](../../guides/console/configuration-plugins-and-files.md#configuration-tab),
+fix any flagged settings. If needed, select **Enable gateway password access**
+to stage the generated reference. Apply changes with **Save Configuration**,
+then **Deploy new version**.
 
 A dependency that fails while it converges is pending too.
 `AGENT_GATEWAY_UNAVAILABLE` means the worker could not reach the new gateway
@@ -231,11 +227,15 @@ an optional `detail` token from this closed vocabulary. A Codex `detail` ending
 
 OpenClaw's `format` covers an unknown model or a request the provider rejected
 as malformed, such as invalid provider settings. A 429 or usage limit is
-`rate_limit`. A rejected credential is
-`RUNTIME_AUTHENTICATION_FAILED` and a timeout `RUNTIME_MODEL_PROBE_TIMEOUT`;
-neither has a cause. Compute drops any other cause but keeps the
-code, so a cause never carries native output, provider text, or credentials. The
-console shows it as **Cause**, and `occ agent deployment-status` prints it.
+`rate_limit`. Compute drops unknown causes but keeps the code, so a cause never
+carries native output, provider text, or credentials. The console shows it as
+**Cause**, and `occ agent deployment-status` prints it.
+
+`RUNTIME_AUTHENTICATION_FAILED` means authentication failed during startup.
+For example, a missing external access token can stop Codex startup before any
+model request. A login or model check that reports HTTP 401 or 403 can produce
+the same code. Check the credential and its access to the selected model.
+Neither this code nor `RUNTIME_MODEL_PROBE_TIMEOUT` includes a `cause` field.
 
 <a id="the-active-revision-after-a-failed-deployment" class="anchor-alias"></a>
 
@@ -243,10 +243,10 @@ console shows it as **Cause**, and `occ agent deployment-status` prints it.
 
 `activeRevisionId` names the version the worker last committed to run. Stop
 shuts it down first, coordinated runtime upgrades require it, and runtime
-inspection reads its containers. Unless Compute activates before commit, the
-worker sets the pointer before activation finishes. Check that version’s
-[deployment status](../agents.md#deployment-status) for the recorded outcome.
-Use [runtime diagnostics](../agents.md#current-runtime-diagnostics) for fresh checks.
+inspection reads its containers. Unless Compute activates before commit,
+the worker sets the pointer before activation finishes. Check the recorded
+[deployment status](../agents.md#deployment-status) and use
+[runtime diagnostics](../agents.md#current-runtime-diagnostics) for fresh observations.
 
 Failure before the worker sets the pointer leaves it unchanged: unset for a
 first deployment.
@@ -267,7 +267,7 @@ it remains selected; credential disposal may remain pending.
 Kubernetes embedded replacement reports ready while the predecessor still
 serves, so the worker sets the pointer first. Activation then replaces the
 shared gateway, and the new gateway runs the startup model probe. If that
-probe rejects the credential, the deployment fails with
+probe reports an authentication failure, the deployment fails with
 `RUNTIME_AUTHENTICATION_FAILED` (or, for a probe that timed out after its retries,
 `RUNTIME_MODEL_PROBE_TIMEOUT`). Unless cleanup stops it, the failed version stays selected;
 its predecessor has already been replaced. OCC

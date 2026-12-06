@@ -16,7 +16,6 @@ import {
   type Namespace,
   type PluginApprovers,
   type PluginDesiredSelection,
-  type RepositoryBindingRequest,
   type SecretBindings,
   type SecretReference,
 } from "@openclaw-enterprise/contracts";
@@ -38,7 +37,6 @@ import {
 } from "./deployment-work-status.ts";
 import { driverOperation } from "./driver-operation.ts";
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
-import { normalizedRepositoryAccess } from "./repository-credential-validation.ts";
 import type { createRepositoryPolicyOperations } from "./repository-policy.ts";
 import { lockNamespace } from "./resource-scope.ts";
 import type { createProvisioningRequests } from "./agent-provisioning-requests.ts";
@@ -57,10 +55,8 @@ import {
   ComputeProvisioningRefusedError,
   ComputeRepositoryCredentialsUnsupportedError,
   ConfigurationHarnessError,
-  CredentialProxyAdmissionError,
-  CredentialProxyRepositoryOnlyError,
-  CredentialSourceUnprotectedError,
   DependencyUnavailableError,
+  InstallationRepositoryAccessRetiredError,
   ModelProviderSettingError,
   NamespaceNotReadyError,
   NativeWorkerSupportError,
@@ -137,9 +133,8 @@ class ProvisioningConfigurationSettlingError extends DependencyUnavailableError 
 
 /**
  * The provisioning status message for a worker failure. Only the shared duplicate-name,
- * Compute refusal, Secret Driver ownership, missing ChatGPT Backend, repository and Credential
- * Proxy texts and the
- * plugin-policy, native-support and Configuration Harness refusals pass through; other error
+ * Compute refusal, Secret Driver ownership, missing ChatGPT Backend, repository,
+ * plugin-policy, native-support and Configuration Harness refusals pass through. Other error
  * messages stay internal. Those refusals name only Installation configuration, the work's own
  * plugin selection and settings in its own Configuration, and HTTP returns them verbatim. The
  * status contract caps `error.message` at 256 characters.
@@ -148,9 +143,6 @@ function provisioningFailureMessage(code: string, error: unknown): string {
   if (code === "PROVISIONING_REJECTED") {
     if (
       (error instanceof ResourceStateConflictError && error.message === AGENT_NAME_CONFLICT) ||
-      // Fixed, id-free text naming the Credential Proxy refusal (finding 2360).
-      error instanceof CredentialProxyRepositoryOnlyError ||
-      error instanceof CredentialSourceUnprotectedError ||
       error instanceof ComputeGatewaySettingError ||
       error instanceof ComputeProvisioningRefusedError ||
       // Fixed, id-free text that names the fix (save replacement Secrets, submit a new request).
@@ -160,13 +152,11 @@ function provisioningFailureMessage(code: string, error: unknown): string {
       error instanceof ServiceAccountBackendBindingError ||
       // Fixed, id-free text naming the missing repository settings (finding 2362).
       error instanceof RepositoryDriverNotConfiguredError ||
-      // Fixed, id-free repository and protected admission texts (finding 2536): a Compute
-      // Driver without repository credentials, selections the request or the queued work holds
-      // that are not (or no longer) approved, and a Credential Proxy that cannot start the Agent.
+      error instanceof InstallationRepositoryAccessRetiredError ||
+      // Fixed, ID-free refusals for unsupported Compute and unapproved repository selections.
       error instanceof ComputeRepositoryCredentialsUnsupportedError ||
       error instanceof RepositoryBindingSelectionError ||
-      error instanceof SavedRepositorySelectionError ||
-      error instanceof CredentialProxyAdmissionError
+      error instanceof SavedRepositorySelectionError
     ) {
       return error.message;
     }
@@ -202,7 +192,7 @@ interface ProvisioningWorkerDependencies {
   readonly backendId: (ref: BackendRef | undefined) => string | null;
   readonly repository: Pick<
     ReturnType<typeof createRepositoryPolicyOperations>,
-    "repositoryBindingSelections"
+    "repositorySettings"
   >;
   readonly hasConfigurationDriver: () => boolean;
   readonly configuration: Pick<ConfigurationOperations, "selectedDriver">;
@@ -1059,23 +1049,21 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
   function savedAgentOptions(
     namespaceId: string,
     plan: Readonly<Record<string, unknown>>,
-  ): Pick<Agent, "plugins" | "pluginApprovers" | "repositoryBindings" | "repositoryAccess"> {
+  ): Pick<Agent, "plugins" | "pluginApprovers" | "repositoryAccess"> {
     const plugins = normalizeAgentPlugins(
       plan.plugins as Readonly<Record<string, PluginDesiredSelection>> | undefined,
     );
     const pluginApprovers = normalizeAgentPluginApprovers(
       plan.pluginApprovers as PluginApprovers | undefined,
     );
-    const repositoryBindings = dependencies.repository.repositoryBindingSelections(
+    const repositoryAccess = dependencies.repository.repositorySettings(
       namespaceId,
-      plan.repositoryBindings as readonly RepositoryBindingRequest[] | undefined,
+      plan.repositoryAccess,
       "saved",
     );
-    const repositoryAccess = normalizedRepositoryAccess(plan.repositoryAccess, repositoryBindings);
     return {
       ...(plugins === undefined ? {} : { plugins }),
       ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
-      ...(repositoryBindings === undefined ? {} : { repositoryBindings }),
       ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
     };
   }
@@ -1393,29 +1381,25 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       readonly networkProxy?: AgentNetworkProxy;
     },
   ): Promise<readonly (SecretReference | CredentialSourceReference)[]> {
-    const ids = new Set<string>();
-    for (const binding of Object.values(input.secretBindings ?? {})) {
-      ids.add(binding.source.id);
-    }
-    if (isSecretHarnessAuth(input.harnessAuth)) {
-      ids.add(input.harnessAuth.source.id);
-    }
-    if (input.networkProxy?.credentialSecretId !== undefined) {
-      ids.add(input.networkProxy.credentialSecretId);
+    const sourceIds = new Set(
+      Object.values(input.secretBindings ?? {}).map(({ source }) => source.id),
+    );
+    if (input.networkProxy?.credentialSourceId !== undefined) {
+      sourceIds.add(input.networkProxy.credentialSourceId);
     }
     const sources: (SecretReference | CredentialSourceReference)[] = [];
-    for (const id of ids) {
-      const secret = await state.secrets.lockSecret(namespaceId, id);
+    if (isSecretHarnessAuth(input.harnessAuth)) {
+      const secret = await state.secrets.lockSecret(namespaceId, input.harnessAuth.source.id);
       if (secret === undefined) {
         throw new ScopeViolationError("Agent provisioning Secret grant source is unavailable.");
       }
       sources.push({ kind: "secret", namespaceId, id: secret.id });
     }
     if (input.harnessAuth?.method === "credential_source") {
-      const source = await state.credentialSources.lockCredentialSource(
-        namespaceId,
-        input.harnessAuth.sourceId,
-      );
+      sourceIds.add(input.harnessAuth.sourceId);
+    }
+    for (const id of sourceIds) {
+      const source = await state.credentialSources.lockCredentialSource(namespaceId, id);
       if (source === undefined || source.state !== "ready") {
         throw new ScopeViolationError("Agent provisioning credential source is unavailable.");
       }

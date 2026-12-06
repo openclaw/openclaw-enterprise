@@ -1,10 +1,14 @@
+import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
+import { AuditEventFactory } from "@openclaw-enterprise/audit";
 import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
   assertExecutionAdmission,
+  projectRuntimeAgentAuditDetails,
   CONFIGURED_IAM_ID_PREFIXES,
   CONTROLLER_WORK_AUDIT_ACTIONS,
+  isAgentAuditMessageLink,
   isConfiguredRoleId,
   normalizeAgentNetworkProxy,
 } from "@openclaw-enterprise/contracts";
@@ -25,6 +29,8 @@ import type { PredecessorReplacement } from "../ports/agent-reads.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { DatabaseError } from "pg";
+import { createPostgresAuthTransactionBinding } from "../auth-persistence/postgres-auth-binding.ts";
+import type { SchemaAuthBoundaryV1 } from "../auth-persistence/schema-auth-boundary-v1.ts";
 
 import {
   CREDENTIAL_WITHDRAWAL_TARGET,
@@ -38,13 +44,17 @@ import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindRepository } from "../ports/repository-factory.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import { createPlatformReadView } from "../ports/platform-read-view.ts";
-import { postgresSavedConnections } from "./postgres-saved-connections.ts";
+import { postgresOAuthCredentials } from "./postgres-oauth-credentials.ts";
 import { postgresAuthenticationStates } from "./postgres-authentication-states.ts";
 import { postgresConnectionTemplates } from "./postgres-connection-templates.ts";
+import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
-import { projectAgentAuditRow, SELECT_AGENT_AUDIT } from "./postgres-agent-audit.ts";
 import {
-  validRepositoryBindingSelections,
+  projectAgentAuditRow,
+  SELECT_AGENT_AUDIT,
+  SELECT_LINKED_AUDIT_MESSAGE,
+} from "./postgres-agent-audit.ts";
+import {
   normalizedRepositoryAccess,
   validRepositoryRevisionState,
 } from "../repository-credential-validation.ts";
@@ -61,12 +71,14 @@ import type {
   WorkspaceSetup,
   AgentRevision,
   AuditEvent,
-  CredentialSource,
+  StoredCredentialSource as CredentialSource,
+  GitHubAppInstallationScope,
   Group,
   GroupMembership,
   Identity,
   Installation,
   Namespace,
+  InspectedPluginPackage,
   PluginDesiredState,
   PluginDriverIdentity,
   PluginApprovers,
@@ -78,10 +90,11 @@ import type {
   Secret,
   SecretBindings,
   ServiceAccount,
-  ServiceAccountCredential,
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
 import {
+  DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
+  DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
   normalizePluginDesiredState,
   normalizePluginApprovers,
   normalizeHarnessAuthBinding,
@@ -114,6 +127,7 @@ import {
   PostgresCommitOutcomeUnknownError,
   ResourceConflictError,
   ResourceStateConflictError,
+  LegacyRepositoryPolicyResetNotReadyError,
   SECRET_NAME_CONFLICT,
   SERVICE_ACCOUNT_NAME_CONFLICT,
   ScopeViolationError,
@@ -126,8 +140,9 @@ import type { ConfigurationOwnership, ConfigurationRepository } from "../ports/c
 import type { InstallationRepository } from "../ports/installations.ts";
 import type { IAMPolicyRepository } from "@openclaw-enterprise/contracts";
 import type { NamespaceRepository, PersistedNamespace } from "../ports/namespaces.ts";
+import type { PluginReleaseRepository } from "../ports/plugin-releases.ts";
 import type { PlatformAuditSink } from "./platform-state.ts";
-import type { PlatformOperation } from "../ports/platform-operations.ts";
+import type { AgentOperation, PlatformOperation } from "../ports/platform-operations.ts";
 import type { PlatformReadView } from "../ports/platform-read-view.ts";
 import type {
   PlatformStateStore,
@@ -161,7 +176,7 @@ import {
   credentialSourcesMatch,
   validCredentialSourceSnapshots,
   validStandaloneCredentialDeployment,
-  namespaceRoleGrantsBeyondRead,
+  namespaceRoleGrantsLifecycleAccess,
   assertBindingSubjectNotEmail,
   validHarnessAuthSnapshot,
 } from "./platform-state.ts";
@@ -225,6 +240,7 @@ export interface PersistedNativeIAMState {
 }
 
 export interface PostgresPlatformStateOptions {
+  readonly auditReceiptAuthorizations?: boolean;
   /** Installed Token Service binds its custody proof to this exact transaction. */
   readonly preparedTokenProof?:
     ((transaction: PostgresQueryClient) => PreparedTokenCurrentProof) | undefined;
@@ -288,6 +304,7 @@ function checkoutFailure(error: unknown): Error {
 interface TransactionContext {
   readonly lifetime: RepositoryTransactionLifetime;
   readonly client: PostgresClient;
+  readonly bindAuthDatabase: () => Promise<SchemaAuthBoundaryV1>;
   installation: Readonly<Installation> | undefined;
   installationLoaded: boolean;
   /** A READ ONLY REPEATABLE READ unit: every statement sees one snapshot and nothing writes. */
@@ -317,8 +334,10 @@ const TRANSACTION_BEGIN = {
 const PERMISSION_ACTIONS = new Set<string>(PLATFORM_PERMISSION_ACTIONS);
 const RESOURCE_KINDS = new Set<string>(PLATFORM_RESOURCE_KINDS);
 const AUDIT_METADATA_KEY = "__occAuditMetadata";
-const SECRET_IDENTIFIER =
-  /^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CREDENTIAL_SOURCE_IDENTIFIER =
+  /^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const TOKEN_SERVICE_INSTANCE_IDENTIFIER =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const NAMESPACE_IDENTIFIER =
   /^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -449,22 +468,6 @@ function pluginStateFromJson(value: unknown): PluginDesiredState | undefined {
   return normalizePluginDesiredState(parsed, invalidPersistedPluginState);
 }
 
-function repositoryBindingsFromJson(value: unknown): Agent["repositoryBindings"] {
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-  } catch {
-    throw new PersistedStateInvalidError("Persisted Agent repository bindings are invalid.");
-  }
-  if (!validRepositoryBindingSelections(parsed)) {
-    throw new PersistedStateInvalidError("Persisted Agent repository bindings are invalid.");
-  }
-  return parsed;
-}
-
 function installationFromRow(row: PostgresRow): Readonly<Installation> {
   return immutableCopy({
     id: text(row, "id"),
@@ -482,6 +485,11 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     row.deleted_at === null || row.deleted_at === undefined
       ? undefined
       : timestamp(row, "deleted_at");
+  // Only the reads that decide deletion select this column; the public projection omits it.
+  const participantsRan = row.participants_ran;
+  if (participantsRan !== undefined && typeof participantsRan !== "boolean") {
+    throw new PersistedStateInvalidError("Persisted Namespace participant history is invalid.");
+  }
   const existingNamespace = optionalText(row, "existing_namespace");
   return immutableCopy({
     id: text(row, "id"),
@@ -490,6 +498,7 @@ function namespaceFromRow(row: PostgresRow): Readonly<PersistedNamespace> {
     status: status as Namespace["status"],
     createdAt: timestamp(row, "created_at"),
     ...(deletedAt === undefined ? {} : { deletedAt }),
+    ...(participantsRan === undefined ? {} : { participantsRan }),
   });
 }
 
@@ -530,9 +539,6 @@ function agentMetadataFromRow(row: PostgresRow): Readonly<AgentMetadata> {
 
 function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): Readonly<Agent> {
   const networkProxy = configurationRead("networkProxy", () => networkProxyFromRow(row));
-  const repositoryBindings = configurationRead("repositoryBindings", () =>
-    repositoryBindingsFromJson(row.repository_bindings),
-  );
   const pluginApprovers = configurationRead("pluginApprovers", () =>
     pluginApproversFromJson(row.plugin_approvers),
   );
@@ -553,7 +559,6 @@ function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): R
   try {
     repositoryAccess = normalizedRepositoryAccess(
       row.repository_access == null ? undefined : jsonObject(row.repository_access),
-      repositoryBindings,
     );
   } catch {
     throw new SavedConfigurationReadError(
@@ -568,7 +573,6 @@ function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): R
       : { pluginDriver: row.plugin_driver as PluginDriverIdentity }),
     ...(plugins === undefined ? {} : { plugins }),
     ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
-    ...(repositoryBindings === undefined ? {} : { repositoryBindings }),
     ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
     ...(networkProxy === undefined ? {} : { networkProxy }),
     harnessAuth,
@@ -578,16 +582,16 @@ function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): R
 
 function networkProxyFromRow(row: PostgresRow): Agent["networkProxy"] {
   const url = optionalText(row, "network_proxy_url");
-  const credentialSecretId = optionalText(row, "network_proxy_secret_id");
+  const credentialSourceId = optionalText(row, "network_proxy_credential_source_id");
   if (url === undefined) {
-    if (credentialSecretId !== undefined) {
+    if (credentialSourceId !== undefined) {
       throw new Error("Invalid persisted Network proxy selection.");
     }
     return undefined;
   }
   const selection = normalizeAgentNetworkProxy({
     url,
-    ...(credentialSecretId === undefined ? {} : { credentialSecretId }),
+    ...(credentialSourceId === undefined ? {} : { credentialSourceId }),
   });
   if (selection.url !== url) {
     throw new Error("Invalid persisted Network proxy selection.");
@@ -601,19 +605,42 @@ function agentCredentialSourcesFromJson(
   if (value == null) {
     return undefined;
   }
-  if (
-    !Array.isArray(value) ||
-    !value.every(
-      (entry: unknown) =>
-        typeof entry === "object" &&
-        entry !== null &&
-        Object.keys(entry).length === 1 &&
-        isNonEmptyString((entry as { sourceId?: unknown }).sourceId),
-    )
-  ) {
+  if (!Array.isArray(value)) {
     throw new Error("Persisted Agent credential sources are invalid.");
   }
-  return Object.freeze(value.map(({ sourceId }: { sourceId: string }) => ({ sourceId })));
+  const seenIds = new Set<string>();
+  const seenEnvironments = new Set<string>();
+  const parsed: AgentCredentialSourceBinding[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    const record = entry as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (
+      keys.some((key) => key !== "sourceId" && key !== "environment") ||
+      !isNonEmptyString(record.sourceId) ||
+      seenIds.has(record.sourceId)
+    ) {
+      throw new Error("Persisted Agent credential sources are invalid.");
+    }
+    seenIds.add(record.sourceId);
+    if (Object.hasOwn(record, "environment")) {
+      if (
+        typeof record.environment !== "string" ||
+        record.environment.length > DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH ||
+        !DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN.test(record.environment) ||
+        seenEnvironments.has(record.environment)
+      ) {
+        throw new Error("Persisted Agent credential sources are invalid.");
+      }
+      seenEnvironments.add(record.environment);
+      parsed.push({ sourceId: record.sourceId, environment: record.environment });
+    } else {
+      parsed.push({ sourceId: record.sourceId });
+    }
+  }
+  return Object.freeze(parsed);
 }
 
 function agentForBrowsingFromRow(row: PostgresRow): Readonly<AgentRead> {
@@ -622,12 +649,12 @@ function agentForBrowsingFromRow(row: PostgresRow): Readonly<AgentRead> {
 }
 
 function serviceAccountFromRow(row: PostgresRow): Readonly<ServiceAccount> {
-  const credential = row.credential as ServiceAccountCredential | null;
+  const credentialSourceId = optionalText(row, "credential_source_id");
   return immutableCopy({
     id: text(row, "id"),
     namespaceId: text(row, "namespace_id"),
     name: text(row, "name"),
-    ...(credential === null ? {} : { credential }),
+    ...(credentialSourceId === undefined ? {} : { credentialSourceId }),
   });
 }
 
@@ -664,7 +691,7 @@ function secretFromRow(row: PostgresRow): Readonly<Secret> {
 
 const CREDENTIAL_SOURCE_COLUMNS = `cs.id, cs.namespace_id, cs.name, cs.type, cs.config,
   cs.driver_id, cs.owner_capability, cs.state, cs.created_at, cs.egress,
-  cs.token_service_instance_id, cs.backend_ref,
+  cs.token_service_instance_id, cs.backend_ref, cs.connection_template_id, cs.oauth_provenance, cs.oauth_account, cs.oauth_consent_version, cs.oauth_client_id, cs.oauth_owner_principal_id, cs.oauth_requested_scopes, cs.oauth_granted_scopes, cs.oauth_revocation_requested_by, cs.oauth_revoked_at, cs.github_app_client_id, cs.github_app_scope,
   COALESCE((
     SELECT jsonb_object_agg(css.field, css.secret_id)
     FROM occ.credential_source_secrets AS css
@@ -708,27 +735,135 @@ function credentialWithdrawalFromRow(row: PostgresRow): Readonly<StoredCredentia
 function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
   const namespaceId = text(row, "namespace_id");
   const state = text(row, "state");
-  if (state !== "registering" && state !== "ready" && state !== "deleting") {
-    throw new PersistedStateInvalidError("Persisted credential source state is invalid.");
-  }
+  const type = text(row, "type");
+  const ownerCapability = text(row, "owner_capability");
   const config = jsonObject(row.config);
   const secretIds = jsonObject(row.secret_ids);
-  const ownerCapability = text(row, "owner_capability");
   if (
-    (ownerCapability !== "credential_gateway" &&
-      ownerCapability !== "token_service" &&
-      (ownerCapability !== "credential_proxy" || row.egress == null)) ||
+    (state !== "registering" && state !== "ready" && state !== "deleting") ||
     Object.values(config).some((value) => typeof value !== "string") ||
     Object.values(secretIds).some((value) => typeof value !== "string")
   ) {
     throw new PersistedStateInvalidError("Persisted credential source metadata is invalid.");
   }
-  return immutableCopy({
+  const common = {
     id: text(row, "id"),
     namespaceId,
     name: text(row, "name"),
-    type: text(row, "type"),
+    createdAt: timestamp(row, "created_at"),
+  };
+  if (ownerCapability === "token_service") {
+    if (Object.keys(secretIds).length !== 0) {
+      throw new PersistedStateInvalidError("Persisted TokenService Source is invalid.");
+    }
+    const owned = {
+      ...common,
+      ownerCapability,
+      tokenServiceInstanceId: text(row, "token_service_instance_id"),
+      ...(row.backend_ref == null
+        ? {}
+        : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
+    } as const;
+    if (type === "static" || type === "github-app-installation") {
+      if (type === "static") {
+        if (state === "registering") {
+          throw new PersistedStateInvalidError("Static Sources cannot be registering.");
+        }
+        return immutableCopy({
+          ...owned,
+          state,
+          type,
+          config: config as Record<string, string>,
+          ...(row.connection_template_id == null
+            ? {}
+            : { connectionTemplateId: text(row, "connection_template_id") }),
+        });
+      }
+      return immutableCopy({
+        ...owned,
+        state,
+        type,
+        credentialClientId: text(row, "github_app_client_id"),
+        scope: jsonObject(row.github_app_scope) as unknown as GitHubAppInstallationScope,
+      });
+    }
+    if (
+      type !== "oauth2-refresh-token" ||
+      !Array.isArray(row.oauth_requested_scopes) ||
+      !Array.isArray(row.oauth_granted_scopes)
+    ) {
+      throw new PersistedStateInvalidError("Persisted OAuth Source consent is invalid.");
+    }
+    const consent = {
+      ownerPrincipalId: text(row, "oauth_owner_principal_id"),
+      requestedScopes: row.oauth_requested_scopes as string[],
+      grantedScopes: row.oauth_granted_scopes as string[],
+      ...(row.oauth_revocation_requested_by == null
+        ? {}
+        : { revocationRequestedBy: text(row, "oauth_revocation_requested_by") }),
+      ...(row.oauth_revoked_at == null ? {} : { revokedAt: timestamp(row, "oauth_revoked_at") }),
+    };
+    if (
+      row.oauth_provenance === "connection_template" &&
+      Number.isSafeInteger(row.oauth_consent_version)
+    ) {
+      return immutableCopy({
+        ...owned,
+        state,
+        type,
+        connectionTemplateId: text(row, "connection_template_id"),
+        credentialClientId: text(row, "oauth_client_id"),
+        consent: {
+          ...consent,
+          kind: "connection_template",
+          version: row.oauth_consent_version as number,
+        },
+      });
+    }
+    if (row.oauth_provenance === "builtin_codex") {
+      const account = jsonObject(row.oauth_account);
+      if (
+        typeof account.accountId !== "string" ||
+        typeof account.planType !== "string" ||
+        typeof account.isFedramp !== "boolean" ||
+        [account.userId, account.email, account.accountUserId].some(
+          (value) => value !== undefined && typeof value !== "string",
+        )
+      ) {
+        throw new PersistedStateInvalidError("Persisted Codex OAuth account is invalid.");
+      }
+      return immutableCopy({
+        ...owned,
+        state,
+        type,
+        consent: {
+          ...consent,
+          kind: "builtin_codex",
+          account: {
+            accountId: account.accountId,
+            planType: account.planType,
+            isFedramp: account.isFedramp,
+            ...(account.userId === undefined ? {} : { userId: account.userId as string }),
+            ...(account.email === undefined ? {} : { email: account.email as string }),
+            ...(account.accountUserId === undefined
+              ? {}
+              : { accountUserId: account.accountUserId as string }),
+          },
+        },
+      });
+    }
+    throw new PersistedStateInvalidError("Persisted OAuth Source provenance is invalid.");
+  }
+  if (ownerCapability !== "credential_gateway" && ownerCapability !== "credential_proxy") {
+    throw new PersistedStateInvalidError("Persisted credential source owner is invalid.");
+  }
+  return immutableCopy({
+    ...common,
     config: config as Record<string, string>,
+    type,
+    ownerCapability,
+    driverId: text(row, "driver_id"),
+    state,
     ...(row.egress == null
       ? {}
       : { egress: jsonObject(row.egress) as unknown as ProtectedEgressSource }),
@@ -738,19 +873,6 @@ function credentialSourceFromRow(row: PostgresRow): Readonly<CredentialSource> {
         { kind: "secret" as const, namespaceId, id },
       ]),
     ),
-    ...(ownerCapability === "token_service"
-      ? {
-          ownerCapability,
-          ...(row.token_service_instance_id == null
-            ? {}
-            : { tokenServiceInstanceId: text(row, "token_service_instance_id") }),
-          ...(row.backend_ref == null
-            ? {}
-            : { backendRef: jsonObject(row.backend_ref) as Record<string, string> }),
-        }
-      : { ownerCapability, driverId: text(row, "driver_id") }),
-    state,
-    createdAt: timestamp(row, "created_at"),
   });
 }
 
@@ -814,7 +936,7 @@ function executionAdmissionFromRow(
   policy: RepositoryNetworkPolicy | undefined,
   revision: Pick<
     AgentRevision,
-    "egressPlan" | "credentialDeployment" | "harnessAuth" | "credentialSources"
+    "egressPlan" | "credentialDeployment" | "harness" | "harnessAuth" | "credentialSources"
   >,
 ): AgentRevision["executionAdmission"] {
   try {
@@ -859,8 +981,8 @@ function revisionFromRow(
     credential_deployment?: AgentRevision["credentialDeployment"];
     egress_plan?: AgentRevision["egressPlan"];
     execution_admission: StoredExecutionAdmission;
-    secret_driver_id?: AgentRevision["secretDriverId"];
     secret_bindings?: AgentRevision["secretBindings"];
+    gateway_token_service_instance_id?: AgentRevision["gatewayTokenServiceInstanceId"];
     plugins?: AgentRevision["plugins"];
     plugin_approvers?: AgentRevision["pluginApprovers"];
     repository_credentials?: AgentRevision["repositoryCredentials"];
@@ -872,6 +994,7 @@ function revisionFromRow(
     admitted.execution_admission,
     admitted.sandbox_policy?.repositoryNetworkPolicy,
     {
+      harness: admitted.harness,
       harnessAuth,
       ...(admitted.egress_plan === undefined ? {} : { egressPlan: admitted.egress_plan }),
       ...(admitted.credential_deployment === undefined
@@ -906,6 +1029,16 @@ function revisionFromRow(
       namespaceId: metadata.namespaceId,
       executionAdmission,
       harnessAuth,
+      harness: admitted.harness,
+      ...(admitted.sandbox_driver_id === undefined
+        ? {}
+        : { sandboxDriverId: admitted.sandbox_driver_id }),
+      ...(admitted.sandbox_policy === undefined ? {} : { sandboxPolicy: admitted.sandbox_policy }),
+      ...(admitted.repository_credentials === undefined
+        ? {}
+        : { repositoryCredentials: admitted.repository_credentials }),
+      ...(admitted.egress_plan === undefined ? {} : { egressPlan: admitted.egress_plan }),
+      ...(admitted.plugins === undefined ? {} : { plugins: admitted.plugins }),
       ...(admitted.credential_deployment === undefined
         ? {}
         : { credentialDeployment: admitted.credential_deployment }),
@@ -925,6 +1058,17 @@ function revisionFromRow(
       : configurationRead("secretBindings", () =>
           secretBindingsFromJson(admitted.secret_bindings, metadata.namespaceId),
         );
+  const hasGatewaySource = Object.keys(secretBindings ?? {}).length > 0;
+  if (
+    hasGatewaySource !== (admitted.gateway_token_service_instance_id !== undefined) ||
+    (admitted.gateway_token_service_instance_id !== undefined &&
+      !TOKEN_SERVICE_INSTANCE_IDENTIFIER.test(admitted.gateway_token_service_instance_id))
+  ) {
+    throw new SavedConfigurationReadError(
+      "secretBindings",
+      "Persisted AgentRevision Gateway credential owner is inconsistent.",
+    );
+  }
   if (!validPluginRevisionState(admitted.plugins)) {
     throw new SavedConfigurationReadError(
       "plugins",
@@ -939,7 +1083,9 @@ function revisionFromRow(
   }
   if (
     admitted.repository_credentials !== undefined &&
-    !validRepositoryRevisionState(admitted.repository_credentials)
+    (!validRepositoryRevisionState(admitted.repository_credentials) ||
+      (executionAdmission.mode === "standalone" && executionAdmission.version === 8) !==
+        (admitted.repository_credentials.authorization === "credential_source"))
   ) {
     throw new SavedConfigurationReadError(
       "repositoryCredentials",
@@ -948,6 +1094,10 @@ function revisionFromRow(
   }
   const networkProxy = configurationRead("networkProxy", () => networkProxyFromRow(row));
   const networkProxyAdmission = optionalText(row, "network_proxy_admission");
+  const networkProxyTokenServiceInstanceId = optionalText(
+    row,
+    "network_proxy_token_service_instance_id",
+  );
   return immutableCopy({
     ...metadata,
     configurationId: admitted.configuration_id,
@@ -956,6 +1106,9 @@ function revisionFromRow(
     configuration: admitted.draft_spec,
     gatewayManagedMode: boolean(row, "gateway_managed_mode"),
     ...(networkProxy === undefined ? {} : { networkProxy }),
+    ...(networkProxyTokenServiceInstanceId === undefined
+      ? {}
+      : { networkProxyTokenServiceInstanceId }),
     harness: admitted.harness,
     compute: {
       ...admitted.compute,
@@ -965,10 +1118,10 @@ function revisionFromRow(
     ...(admitted.sandbox_driver_id === undefined
       ? {}
       : { sandboxDriverId: admitted.sandbox_driver_id }),
-    ...(admitted.secret_driver_id === undefined
-      ? {}
-      : { secretDriverId: admitted.secret_driver_id }),
     ...(secretBindings === undefined ? {} : { secretBindings }),
+    ...(admitted.gateway_token_service_instance_id === undefined
+      ? {}
+      : { gatewayTokenServiceInstanceId: admitted.gateway_token_service_instance_id }),
     ...(admitted.plugins === undefined ? {} : { plugins: admitted.plugins }),
     ...(admitted.plugin_approvers === undefined
       ? {}
@@ -1020,8 +1173,10 @@ function secretBindingsFromJson(value: unknown, namespaceId: string): SecretBind
     throw new PersistedStateInvalidError("Persisted Secret bindings are invalid.");
   }
   for (const { source } of Object.values(normalized)) {
-    if (source.namespaceId !== namespaceId || !SECRET_IDENTIFIER.test(source.id)) {
-      throw new PersistedStateInvalidError("Persisted Secret bindings reference invalid Secrets.");
+    if (source.namespaceId !== namespaceId || !CREDENTIAL_SOURCE_IDENTIFIER.test(source.id)) {
+      throw new PersistedStateInvalidError(
+        "Persisted Secret bindings reference invalid resources.",
+      );
     }
   }
   return Object.keys(normalized).length === 0 ? undefined : immutableCopy(normalized);
@@ -1050,18 +1205,9 @@ function serializeSecretBindings(
   return normalized === undefined ? null : JSON.stringify(normalized);
 }
 
-function referencedSecretIds(
-  namespaceId: string,
-  bindings: SecretBindings | undefined,
-): readonly string[] {
-  const normalized =
-    bindings === undefined ? undefined : secretBindingsFromState(bindings, namespaceId);
-  if (normalized === undefined) {
-    return Object.freeze([]);
-  }
-  return Object.freeze(
-    Array.from(new Set(Object.values(normalized).map(({ source }) => source.id))),
-  );
+function referencedBindingIds(namespaceId: string, bindings?: SecretBindings): readonly string[] {
+  const normalized = bindings && secretBindingsFromState(bindings, namespaceId);
+  return [...new Set(Object.values(normalized ?? {}).map(({ source }) => source.id))];
 }
 
 /**
@@ -1071,6 +1217,7 @@ function referencedSecretIds(
  * name is taken, so naming the kind discloses nothing new.
  */
 const NAME_CONFLICTS: Readonly<Record<string, string>> = Object.freeze({
+  oauth_template_callback_collision: "This callback belongs to different OAuth endpoints.",
   agents_namespace_id_name_unique: AGENT_NAME_CONFLICT,
   secrets_namespace_id_name_unique: SECRET_NAME_CONFLICT,
   presets_namespace_id_name_unique: PRESET_NAME_CONFLICT,
@@ -1088,6 +1235,11 @@ const AUDIT_ROW_CHECKS = new Set([
   "audit_events_id_format",
   "audit_events_outcome_valid",
   "audit_events_details_object",
+]);
+// Tiers that refuse workload-produced rows below the shared limit.
+const AUDIT_HEADROOM_CONSTRAINTS = new Set([
+  "gateway_runtime_audit_capacity",
+  "openshell_audit_capacity",
 ]);
 
 function databaseError(error: unknown): Error {
@@ -1107,6 +1259,9 @@ function databaseError(error: unknown): Error {
   if (constraint === "control_plane_audit_capacity") {
     return new AuditAppendUnavailableError("AUDIT_CAPACITY_EXCEEDED");
   }
+  if (constraint !== undefined && AUDIT_HEADROOM_CONSTRAINTS.has(constraint)) {
+    return new AuditAppendUnavailableError("AUDIT_HEADROOM_EXCEEDED");
+  }
   // Preserve the existing scope error for an audit row that violates the ledger schema.
   const invalidAuditRow =
     code === "23502" || (constraint !== undefined && AUDIT_ROW_CHECKS.has(constraint));
@@ -1118,6 +1273,9 @@ function databaseError(error: unknown): Error {
   }
   if (code === "23514" && constraint === "held_authentication_session_is_current") {
     return new CallerStateDeniedError("The assigning session is no longer current.");
+  }
+  if (code === "23514" && constraint === "legacy_repository_policy_reset_not_ready") {
+    return new LegacyRepositoryPolicyResetNotReadyError();
   }
   if (code === "23514" && constraint === "repository_session_admission_not_withdrawn") {
     return new RepositorySessionWithdrawnError();
@@ -1222,6 +1380,224 @@ function auditDetails(event: AuditEvent): Record<string, unknown> | undefined {
   return Object.keys(details).length > 0 ? details : undefined;
 }
 
+async function appendAuditRow(
+  client: PostgresQueryClient,
+  event: AuditEvent,
+  matchOccurredAt = true,
+) {
+  const details = auditDetails(event);
+  const values = [
+    event.id,
+    event.occurredAt,
+    event.kind,
+    event.actorId,
+    event.action,
+    event.namespaceId ?? null,
+    event.resource.kind,
+    event.resource.id,
+    event.outcome,
+    details === undefined ? null : JSON.stringify(details),
+  ];
+  let inserted;
+  try {
+    // Skip known IDs before the insert trigger checks capacity. A concurrent
+    // delivery may still win the insert, so read the stored row on either conflict.
+    inserted = await client.query(
+      `INSERT INTO occ.audit_events
+       (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id,
+        outcome, details)
+       SELECT $1, $2::timestamptz, $3, $4, $5, $6, $7, $8, $9, $10::jsonb
+       WHERE NOT EXISTS (SELECT 1 FROM occ.audit_events WHERE id = $1)
+       ON CONFLICT (id) DO NOTHING`,
+      values,
+    );
+  } catch (error) {
+    const mapped = databaseError(error);
+    throw mapped instanceof AuditAppendUnavailableError || mapped instanceof ScopeViolationError
+      ? mapped
+      : new AuditAppendUnavailableError();
+  }
+  if (inserted.rowCount === 0) {
+    // Runtime producers with deterministic eventIds can re-emit identical evidence with
+    // a new wall-clock occurredAt after a restart. Keep the original occurred_at immutable
+    // and accept only when every non-timestamp evidence field matches exactly.
+    const sameEvent = matchOccurredAt
+      ? await client.query(
+          `SELECT id FROM occ.audit_events
+           WHERE id = $1 AND occurred_at = $2::timestamptz AND kind = $3
+             AND actor_id = $4 AND action = $5 AND namespace_id IS NOT DISTINCT FROM $6
+             AND resource_kind = $7 AND resource_id = $8 AND outcome = $9
+             AND details IS NOT DISTINCT FROM $10::jsonb`,
+          values,
+        )
+      : await client.query(
+          `SELECT id FROM occ.audit_events
+           WHERE id = $1 AND kind = $2 AND actor_id = $3 AND action = $4
+             AND namespace_id IS NOT DISTINCT FROM $5 AND resource_kind = $6
+             AND resource_id = $7 AND outcome = $8
+             AND details IS NOT DISTINCT FROM $9::jsonb`,
+          [values[0], ...values.slice(2)],
+        );
+    if (sameEvent.rowCount !== 1) {
+      throw new ResourceConflictError("The audit event ID already identifies different evidence.");
+    }
+  }
+}
+
+const SANDBOX_UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+function assertSandboxUuid(sandboxId: string): void {
+  if (!SANDBOX_UUID_PATTERN.test(sandboxId)) {
+    throw new ScopeViolationError("The Sandbox ID must be a lowercase UUID.");
+  }
+}
+
+async function appendAuditRows(client: PostgresQueryClient, events: readonly AuditEvent[]) {
+  if (events.length === 0) {
+    return;
+  }
+  const ids: string[] = [];
+  const occurredAts: string[] = [];
+  const kinds: string[] = [];
+  const actorIds: string[] = [];
+  const actions: string[] = [];
+  const namespaceIds: (string | null)[] = [];
+  const resourceKinds: string[] = [];
+  const resourceIds: string[] = [];
+  const outcomes: string[] = [];
+  const detailsValues: (string | null)[] = [];
+  for (const event of events) {
+    const details = auditDetails(event);
+    ids.push(event.id);
+    occurredAts.push(event.occurredAt);
+    kinds.push(event.kind);
+    actorIds.push(event.actorId);
+    actions.push(event.action);
+    namespaceIds.push(event.namespaceId ?? null);
+    resourceKinds.push(event.resource.kind);
+    resourceIds.push(event.resource.id);
+    outcomes.push(event.outcome);
+    detailsValues.push(details === undefined ? null : JSON.stringify(details));
+  }
+  const values = [
+    ids,
+    occurredAts,
+    kinds,
+    actorIds,
+    actions,
+    namespaceIds,
+    resourceKinds,
+    resourceIds,
+    outcomes,
+    detailsValues,
+  ];
+  let inserted;
+  try {
+    // Skip known IDs before the insert trigger checks capacity. A concurrent
+    // delivery may still win the insert, so verify every event on any conflict.
+    inserted = await client.query(
+      `INSERT INTO occ.audit_events
+       (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id,
+        outcome, details)
+       SELECT incoming.id, incoming.occurred_at, incoming.kind, incoming.actor_id, incoming.action,
+              incoming.namespace_id, incoming.resource_kind, incoming.resource_id,
+              incoming.outcome, incoming.details
+       FROM unnest(
+         $1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::text[],
+         $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[]
+       ) AS incoming(
+         id, occurred_at, kind, actor_id, action, namespace_id,
+         resource_kind, resource_id, outcome, details
+       )
+       WHERE NOT EXISTS (SELECT 1 FROM occ.audit_events AS existing WHERE existing.id = incoming.id)
+       ON CONFLICT (id) DO NOTHING`,
+      values,
+    );
+  } catch (error) {
+    const mapped = databaseError(error);
+    throw mapped instanceof AuditAppendUnavailableError || mapped instanceof ScopeViolationError
+      ? mapped
+      : new AuditAppendUnavailableError();
+  }
+  if ((inserted.rowCount ?? 0) < events.length) {
+    const sameEvents = await client.query(
+      `SELECT count(*)::integer AS matched
+       FROM unnest(
+         $1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::text[],
+         $6::text[], $7::text[], $8::text[], $9::text[], $10::jsonb[]
+       ) AS incoming(
+         id, occurred_at, kind, actor_id, action, namespace_id,
+         resource_kind, resource_id, outcome, details
+       )
+       JOIN occ.audit_events AS existing
+         ON existing.id = incoming.id
+        AND existing.occurred_at = incoming.occurred_at
+        AND existing.kind = incoming.kind
+        AND existing.actor_id = incoming.actor_id
+        AND existing.action = incoming.action
+        AND existing.namespace_id IS NOT DISTINCT FROM incoming.namespace_id
+        AND existing.resource_kind = incoming.resource_kind
+        AND existing.resource_id = incoming.resource_id
+        AND existing.outcome = incoming.outcome
+        AND existing.details IS NOT DISTINCT FROM incoming.details`,
+      values,
+    );
+    const matched = Number(decodeQueryRows(sameEvents)[0]?.matched ?? 0);
+    if (matched !== events.length) {
+      throw new ResourceConflictError("The audit event ID already identifies different evidence.");
+    }
+  }
+}
+
+const receiptAuditFactory = new AuditEventFactory();
+
+// Called by the receipt owner inside the transaction that authorizes its send.
+export async function appendReceiptAuthorization(
+  client: PostgresQueryClient,
+  scope: { installationId: string; namespaceId: string; agentId: string; revisionId: string },
+  receipt:
+    | { policy: "repository_send"; receiptId: string; operationId?: string }
+    | {
+        policy: "egress_send";
+        senderId: string;
+        senderGeneration: number;
+        instanceId: string;
+        useId: string;
+        attemptId: string;
+      },
+) {
+  const action = "openclaw.runtime.policy.decided";
+  const projection = projectRuntimeAgentAuditDetails(action, {
+    ...receipt,
+    decision: "allow",
+    runtimeSource: "occ",
+    agentRevisionId: scope.revisionId,
+  });
+  if (!projection) {
+    throw new ScopeViolationError("Invalid audit receipt reference.");
+  }
+  const installation = await client.query("SELECT id FROM occ.installation WHERE id = $1", [
+    scope.installationId,
+  ]);
+  if (installation.rowCount !== 1) {
+    throw new ScopeViolationError("The audit event Installation does not match.");
+  }
+  const event = receiptAuditFactory.create({
+    installationId: scope.installationId,
+    namespaceId: scope.namespaceId,
+    resource: { kind: "agent", id: scope.agentId, namespaceId: scope.namespaceId },
+    kind: "runtime_activity",
+    actor: { unresolved: true },
+    action,
+    outcome: "success",
+    details: projection.details,
+  });
+  if (!isDeepStrictEqual(event.details, projection.details)) {
+    throw new ScopeViolationError("Invalid audit receipt reference.");
+  }
+  await appendAuditRow(client, event);
+}
+
 function auditFromRow(row: PostgresRow, installationId: string): Readonly<AuditEvent> {
   const namespaceId = optionalText(row, "namespace_id");
   const resourceKind = text(row, "resource_kind");
@@ -1230,7 +1606,14 @@ function auditFromRow(row: PostgresRow, installationId: string): Readonly<AuditE
   if (
     !RESOURCE_KINDS.has(resourceKind) ||
     !["success", "denied", "failure"].includes(outcome) ||
-    !["bootstrap", "mutation", "access", "authorization_denial", "api_request"].includes(kind)
+    ![
+      "bootstrap",
+      "mutation",
+      "access",
+      "authorization_denial",
+      "api_request",
+      "runtime_activity",
+    ].includes(kind)
   ) {
     throw new PersistedStateInvalidError("Persisted audit evidence contains an invalid event.");
   }
@@ -1462,9 +1845,64 @@ function prefixPattern(prefix: string): string {
   return `${prefix.replaceAll("_", "\\_")}%`;
 }
 
+/**
+ * Cap transaction-local millisecond GUC timeouts using `current_setting(name)` instead of
+ * scanning `pg_catalog.pg_settings` (which materializes every server GUC on every call).
+ * Preserves `0` as unlimited, unit-suffixed values (`ms`/`s`/`min`/`h`/`d`), tighter caller
+ * `SET LOCAL` values, and transaction-local scope (failing closed on unknown parameters).
+ */
+async function capLocalTimeoutsMs(
+  query: (
+    statement: string,
+    parameters?: readonly unknown[],
+  ) => Promise<{ rows: unknown[]; rowCount: number | null }>,
+  limits: readonly (readonly [name: string, maxMs: number])[],
+): Promise<void> {
+  const names = limits.map(([name]) => name);
+  const maximums = limits.map(([, maxMs]) => maxMs);
+  await query(
+    `SELECT pg_catalog.set_config(
+       limits.name,
+       CASE WHEN limits.current_ms = 0 THEN limits.maximum::text
+            ELSE LEAST(limits.current_ms, limits.maximum)::text END,
+       true
+     )
+     FROM (
+       SELECT
+         v.name,
+         v.maximum,
+         round(EXTRACT(EPOCH FROM pg_catalog.current_setting(v.name)::interval) * 1000)::bigint AS current_ms
+       FROM unnest($1::text[], $2::bigint[]) AS v(name, maximum)
+     ) AS limits`,
+    [names, maximums],
+  );
+}
+
+export interface GatewayRuntimeAuditGrant {
+  readonly namespaceId: string;
+  readonly agentId: string;
+  readonly agentRevisionId: string;
+  readonly runtimeSource: "openclaw" | "codex";
+}
+
+type StoredGatewayRuntimeGrant = GatewayRuntimeAuditGrant & { readonly tokenDigest: string };
+
+interface GatewayRuntimeReplayRegistration {
+  readonly endpoint: string;
+  readonly replayVerifier: string;
+}
+
+interface GatewayRuntimeReplayScope {
+  readonly revisionId: string;
+  readonly source: "openclaw" | "codex";
+  readonly endpoint: string;
+  readonly verifier: string;
+}
+
 export class PostgresPlatformState implements PlatformStateStore {
   readonly auditSink: PlatformAuditSink;
   private readonly pool: PostgresPool;
+  private readonly auditReceiptAuthorizations: boolean;
   private readonly queueOptions: PostgresWorkQueueOptions;
   private readonly preparedTokenProof: NonNullable<
     PostgresPlatformStateOptions["preparedTokenProof"]
@@ -1477,6 +1915,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.pool = pool;
     this.preparedTokenProof =
       options.preparedTokenProof ?? (() => ({ current: async () => false }));
+    this.auditReceiptAuthorizations = options.auditReceiptAuthorizations === true;
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
@@ -1487,12 +1926,12 @@ export class PostgresPlatformState implements PlatformStateStore {
           work: async (state, context) => {
             if (auditWriteTimeoutMs !== undefined) {
               // A local setting leaves other transactions on the pooled connection unaffected.
-              await context.client.query(
-                `SELECT pg_catalog.set_config(name,
-                 CASE WHEN setting::integer = 0 THEN $1::text
-                      ELSE LEAST(setting::integer, $1::integer)::text END, true)
-               FROM pg_catalog.pg_settings WHERE name IN ('statement_timeout', 'lock_timeout')`,
-                [String(auditWriteTimeoutMs)],
+              await capLocalTimeoutsMs(
+                (statement, parameters) => context.client.query(statement, parameters),
+                [
+                  ["statement_timeout", auditWriteTimeoutMs],
+                  ["lock_timeout", auditWriteTimeoutMs],
+                ],
               );
             }
             await state.audit.append(event);
@@ -1815,6 +2254,420 @@ export class PostgresPlatformState implements PlatformStateStore {
     await this.pool.end();
   }
 
+  async registerGatewayRuntimeGrant(
+    grant: StoredGatewayRuntimeGrant,
+    replay: GatewayRuntimeReplayRegistration,
+  ): Promise<void> {
+    const scope = [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource];
+    await this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      // Serialize enrollment for one Agent. A retry can reuse only its own credential.
+      const eligible = await this.queryInTransaction(
+        unit,
+        `SELECT revision.id FROM occ.agent_revisions AS revision
+         JOIN occ.agents AS agent ON (agent.namespace_id, agent.id) = (revision.namespace_id, revision.agent_id)
+         WHERE (revision.namespace_id, revision.agent_id, revision.id) = ($1, $2, $3)
+           AND agent.status = 'active' AND revision.admitted_spec #>> '{harness,id}' = $4
+         FOR NO KEY UPDATE OF agent`,
+        scope,
+      );
+      if (eligible.rows.length !== 1) {
+        throw new ScopeViolationError(
+          "The runtime audit credential requires a matching Agent revision.",
+        );
+      }
+      // The controller-owned Secret holds the current credential. A grant left by a lost
+      // Secret is stale for this exact revision and source. Another revision's grant is
+      // never replaced: the token digest stays unique.
+      // Preserve any live Sandbox binding across grant replacement so ON DELETE CASCADE
+      // cannot leave a running Sandbox unbound.
+      const replaced = await this.queryInTransaction(
+        unit,
+        `SELECT 1 FROM occ.gateway_runtime_audit_grants
+         WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)
+           AND token_digest <> $5
+         FOR UPDATE`,
+        [...scope, grant.tokenDigest],
+      );
+      let preservedSandboxId: string | undefined;
+      if (replaced.rows.length > 0) {
+        const binding = await this.queryInTransaction(
+          unit,
+          `SELECT sandbox_id FROM occ.sandbox_runtime_audit_bindings
+           WHERE (namespace_id, agent_id, revision_id) = ($1, $2, $3)
+           FOR UPDATE`,
+          [grant.namespaceId, grant.agentId, grant.agentRevisionId],
+        );
+        const existingBinding = decodeQueryRows(binding)[0];
+        if (existingBinding !== undefined) {
+          preservedSandboxId = text(existingBinding, "sandbox_id");
+        }
+        await this.queryInTransaction(
+          unit,
+          `DELETE FROM occ.gateway_runtime_audit_grants
+           WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)
+             AND token_digest <> $5`,
+          [...scope, grant.tokenDigest],
+        );
+      }
+      await this.queryInTransaction(
+        unit,
+        `INSERT INTO occ.gateway_runtime_audit_grants
+           (namespace_id, agent_id, revision_id, runtime_source, token_digest)
+         SELECT $1, $2, $3, $4, $5
+         WHERE NOT EXISTS (
+           SELECT FROM occ.gateway_runtime_audit_grants
+           WHERE (namespace_id, agent_id, revision_id, runtime_source, token_digest) = ($1, $2, $3, $4, $5)
+           FOR KEY SHARE
+         )`,
+        [...scope, grant.tokenDigest],
+      );
+      if (preservedSandboxId !== undefined) {
+        await this.queryInTransaction(
+          unit,
+          `INSERT INTO occ.sandbox_runtime_audit_bindings
+             (namespace_id, agent_id, revision_id, sandbox_id)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (namespace_id, agent_id, revision_id) DO NOTHING`,
+          [grant.namespaceId, grant.agentId, grant.agentRevisionId, preservedSandboxId],
+        );
+      }
+      await this.queryInTransaction(
+        unit,
+        `INSERT INTO occ.gateway_runtime_audit_replay_verifiers
+           (namespace_id, agent_id, revision_id, runtime_source, token_digest, endpoint, replay_verifier)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (token_digest) DO NOTHING`,
+        [...scope, grant.tokenDigest, replay.endpoint, replay.replayVerifier],
+      );
+      const registered = await this.queryInTransaction(
+        unit,
+        `SELECT 1 FROM occ.gateway_runtime_audit_replay_verifiers
+         WHERE (namespace_id, agent_id, revision_id, runtime_source, token_digest, endpoint, replay_verifier)
+           = ($1, $2, $3, $4, $5, $6, $7)
+         FOR KEY SHARE`,
+        [...scope, grant.tokenDigest, replay.endpoint, replay.replayVerifier],
+      );
+      if (registered.rows.length !== 1) {
+        throw new ResourceConflictError(
+          "The runtime audit replay verifier conflicts with its credential.",
+        );
+      }
+    });
+  }
+
+  /** Revoke the revision's grant whatever its token: the caller has stopped its Gateway. */
+  async removeGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<void> {
+    await this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      // Match register/append lock order so concurrent revocations and appends cannot deadlock.
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [grant.namespaceId, grant.agentId],
+      );
+      await this.queryInTransaction(
+        unit,
+        `DELETE FROM occ.gateway_runtime_audit_grants
+         WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
+        [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource],
+      );
+    });
+  }
+
+  private async lockGatewayRuntimeAuditAgent(
+    unit: PlatformUnitOfWork,
+    tokenDigest: string,
+  ): Promise<boolean> {
+    // Lock the Agent before its grant row so appends match register/remove lock order
+    // regardless of the join plan in the credential query below.
+    const locked = await this.queryInTransaction(
+      unit,
+      `SELECT id FROM occ.agents
+       WHERE (namespace_id, id) = (
+         SELECT namespace_id, agent_id FROM occ.gateway_runtime_audit_grants WHERE token_digest = $1
+       ) AND status = 'active'
+       FOR SHARE`,
+      [tokenDigest],
+    );
+    return locked.rows.length === 1;
+  }
+
+  async hasGatewayRuntimeGrant(grant: GatewayRuntimeAuditGrant): Promise<boolean> {
+    const grants = await this.readStatement(
+      `SELECT 1 FROM occ.gateway_runtime_audit_grants
+       WHERE (namespace_id, agent_id, revision_id, runtime_source) = ($1, $2, $3, $4)`,
+      [grant.namespaceId, grant.agentId, grant.agentRevisionId, grant.runtimeSource],
+    );
+    return grants.length > 0;
+  }
+
+  /** Returns false when no binding exists afterwards: the revision has no Gateway grant. */
+  async bindSandboxRuntimeAudit(
+    revision: { readonly namespaceId: string; readonly agentId: string; readonly id: string },
+    sandboxId: string,
+  ): Promise<boolean> {
+    assertSandboxUuid(sandboxId);
+    const binding = [revision.namespaceId, revision.agentId, revision.id, sandboxId];
+    // Execution-cluster Gateways have no grant for the control-cluster listener.
+    return this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      // Serialize concurrent binding updates for one Agent and match the global
+      // agents -> grants -> bindings lock hierarchy.
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [revision.namespaceId, revision.agentId],
+      );
+      await this.queryInTransaction(
+        unit,
+        `INSERT INTO occ.sandbox_runtime_audit_bindings (namespace_id, agent_id, revision_id, sandbox_id)
+         SELECT namespace_id, agent_id, revision_id, $4 FROM occ.gateway_runtime_audit_grants
+         WHERE (namespace_id, agent_id, revision_id) = ($1, $2, $3) FOR KEY SHARE
+         ON CONFLICT (namespace_id, agent_id, revision_id)
+         DO UPDATE SET sandbox_id = EXCLUDED.sandbox_id
+           WHERE sandbox_runtime_audit_bindings.sandbox_id <> EXCLUDED.sandbox_id`,
+        binding,
+      );
+      // An unchanged binding updates no row, so check what exists instead of the row count.
+      const bound = await this.queryInTransaction(
+        unit,
+        `SELECT FROM occ.sandbox_runtime_audit_bindings
+         WHERE (namespace_id, agent_id, revision_id, sandbox_id) = ($1, $2, $3, $4)`,
+        binding,
+      );
+      return bound.rows.length === 1;
+    });
+  }
+
+  async unbindSandboxRuntimeAudit(revision: {
+    readonly namespaceId: string;
+    readonly agentId: string;
+    readonly id: string;
+  }): Promise<void> {
+    await this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      await this.queryInTransaction(
+        unit,
+        `SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR NO KEY UPDATE`,
+        [revision.namespaceId, revision.agentId],
+      );
+      await this.queryInTransaction(
+        unit,
+        `DELETE FROM occ.sandbox_runtime_audit_bindings
+         WHERE (namespace_id, agent_id, revision_id) = ($1, $2, $3)`,
+        [revision.namespaceId, revision.agentId, revision.id],
+      );
+    });
+  }
+
+  private async appendAuditRowsInTransaction(
+    unit: PlatformUnitOfWork,
+    events: readonly AuditEvent[],
+  ): Promise<void> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    await context.lifetime.run(() => appendAuditRows(context.client, events));
+  }
+
+  async appendSandboxRuntimeAudit(
+    sandboxId: string,
+    build: (
+      installationId: string,
+      grant: Omit<GatewayRuntimeAuditGrant, "runtimeSource">,
+    ) => readonly AuditEvent[],
+  ): Promise<boolean> {
+    assertSandboxUuid(sandboxId);
+    // Returns false, writing nothing, when no active Agent revision owns the Sandbox.
+    return this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      // Grant replacement and revocation lock the Agent before cascading to
+      // the binding. Lock the active Agent first regardless of the query plan.
+      const locked = await this.queryInTransaction(
+        unit,
+        `SELECT namespace_id, id FROM occ.agents
+         WHERE (namespace_id, id) = (
+           SELECT namespace_id, agent_id FROM occ.sandbox_runtime_audit_bindings WHERE sandbox_id = $1
+         ) AND status = 'active'
+         FOR SHARE`,
+        [sandboxId],
+      );
+      const agent = decodeQueryRows(locked)[0];
+      if (agent === undefined) {
+        return false;
+      }
+      // Recheck the binding within the locked Agent's scope and hold it
+      // through COMMIT so a concurrent replacement cannot redirect the batch.
+      const result = await this.queryInTransaction(
+        unit,
+        `SELECT namespace_id, agent_id, revision_id
+         FROM occ.sandbox_runtime_audit_bindings
+         WHERE sandbox_id = $1 AND (namespace_id, agent_id) = ($2, $3)
+         FOR SHARE`,
+        [sandboxId, text(agent, "namespace_id"), text(agent, "id")],
+      );
+      const row = decodeQueryRows(result)[0];
+      if (row === undefined) {
+        return false;
+      }
+      const installation = await unit.installations.getInstallation();
+      if (installation === undefined) {
+        throw new ScopeViolationError("A runtime audit event requires an Installation.");
+      }
+      const events = build(installation.id, {
+        namespaceId: text(row, "namespace_id"),
+        agentId: text(row, "agent_id"),
+        agentRevisionId: text(row, "revision_id"),
+      });
+      if (events.length === 0) {
+        return true;
+      }
+      for (const event of events) {
+        if (event.installationId !== installation.id) {
+          throw new ScopeViolationError(
+            "The resource does not belong to the server-owned Installation.",
+          );
+        }
+        if (event.resource.namespaceId !== event.namespaceId) {
+          throw new ScopeViolationError("The audit event and resource scopes do not match.");
+        }
+      }
+      await this.appendAuditRowsInTransaction(unit, events);
+      return true;
+    });
+  }
+
+  private async appendRuntimeAuditRowInTransaction(
+    unit: PlatformUnitOfWork,
+    event: AuditEvent,
+  ): Promise<void> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    await this.requireInstallation(context, event.installationId);
+    if (event.resource.namespaceId !== event.namespaceId) {
+      throw new ScopeViolationError("The audit event and resource scopes do not match.");
+    }
+    await context.lifetime.run(() => appendAuditRow(context.client, event, false));
+  }
+
+  private async appendRuntimeAuditEvidence(
+    unit: PlatformUnitOfWork,
+    row: PostgresRow,
+    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<void> {
+    const installation = await unit.installations.getInstallation();
+    if (installation === undefined) {
+      throw new ScopeViolationError("A runtime audit event requires an Installation.");
+    }
+    await this.appendRuntimeAuditRowInTransaction(
+      unit,
+      build(installation.id, {
+        namespaceId: text(row, "namespace_id"),
+        agentId: text(row, "agent_id"),
+        agentRevisionId: text(row, "revision_id"),
+        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
+      }),
+    );
+  }
+
+  async appendGatewayRuntimeAudit(
+    tokenDigest: string,
+    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<boolean> {
+    return this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
+        return false;
+      }
+      // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
+      const result = await this.queryInTransaction(
+        unit,
+        `SELECT credential.namespace_id, credential.agent_id, credential.revision_id, credential.runtime_source
+         FROM occ.gateway_runtime_audit_grants AS credential
+         JOIN occ.agent_revisions AS revision
+           ON (revision.namespace_id, revision.agent_id, revision.id) =
+              (credential.namespace_id, credential.agent_id, credential.revision_id)
+         JOIN occ.agents AS agent ON (agent.namespace_id, agent.id) = (revision.namespace_id, revision.agent_id)
+         WHERE credential.token_digest = $1 AND agent.status = 'active'
+           AND revision.admitted_spec #>> '{harness,id}' = credential.runtime_source
+         FOR SHARE OF agent FOR KEY SHARE OF credential`,
+        [tokenDigest],
+      );
+      const row = decodeQueryRows(result)[0];
+      if (row === undefined) {
+        return false;
+      }
+      await this.appendRuntimeAuditEvidence(unit, row, build);
+      return true;
+    });
+  }
+
+  async appendGatewayRuntimeAuditReplay(
+    tokenDigest: string,
+    senderSource: string | undefined,
+    replay: GatewayRuntimeReplayScope,
+    verify: () => boolean,
+    build: (installationId: string, original: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<"saved" | "unauthenticated" | "forbidden"> {
+    return this.transactReadCommitted(async (unit) => {
+      await this.boundAgentAuditTransaction(unit);
+      if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
+        return "unauthenticated";
+      }
+      // Keep the current credential locked through COMMIT. Its holder can relay
+      // records only for the same Agent and the same registered destination.
+      const senderResult = await this.queryInTransaction(
+        unit,
+        `SELECT credential.namespace_id, credential.agent_id, credential.runtime_source, sender.endpoint
+         FROM occ.gateway_runtime_audit_grants AS credential
+         JOIN occ.gateway_runtime_audit_replay_verifiers AS sender ON sender.token_digest = credential.token_digest
+         JOIN occ.agent_revisions AS revision ON (revision.namespace_id, revision.agent_id, revision.id) =
+           (credential.namespace_id, credential.agent_id, credential.revision_id)
+         JOIN occ.agents AS agent ON (agent.namespace_id, agent.id) = (revision.namespace_id, revision.agent_id)
+         WHERE credential.token_digest = $1 AND agent.status = 'active'
+           AND revision.admitted_spec #>> '{harness,id}' = credential.runtime_source
+         FOR SHARE OF agent FOR KEY SHARE OF credential, sender`,
+        [tokenDigest],
+      );
+      const sender = decodeQueryRows(senderResult)[0];
+      if (sender === undefined) {
+        return "unauthenticated";
+      }
+      if (
+        senderSource !== text(sender, "runtime_source") ||
+        replay.endpoint !== text(sender, "endpoint")
+      ) {
+        return "forbidden";
+      }
+      const originalResult = await this.queryInTransaction(
+        unit,
+        `SELECT namespace_id, agent_id, revision_id, runtime_source
+         FROM occ.gateway_runtime_audit_replay_verifiers
+         WHERE (replay_verifier, namespace_id, agent_id, revision_id, runtime_source, endpoint)
+           = ($1, $2, $3, $4, $5, $6)
+         FOR KEY SHARE`,
+        [
+          replay.verifier,
+          text(sender, "namespace_id"),
+          text(sender, "agent_id"),
+          replay.revisionId,
+          replay.source,
+          replay.endpoint,
+        ],
+      );
+      const original = decodeQueryRows(originalResult)[0];
+      if (original === undefined || !verify()) {
+        return "forbidden";
+      }
+      await this.appendRuntimeAuditEvidence(unit, original, build);
+      return "saved";
+    });
+  }
+
   async read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
     return this.execute({ mode: "read", work });
   }
@@ -1904,17 +2757,26 @@ export class PostgresPlatformState implements PlatformStateStore {
           intent === "read"
             ? "SELECT pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended($1, 0))"
             : "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))";
-        // Respect a stricter caller limit and bound authority acquisition.
+        // Respect a stricter caller limit and bound authority acquisition without scanning
+        // pg_catalog.pg_settings. Materialize the prior value before calling set_config.
         const timeout = await context.client.query(
-          "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'lock_timeout'",
+          `WITH prev AS MATERIALIZED (
+             SELECT
+               raw,
+               round(EXTRACT(EPOCH FROM raw::interval) * 1000)::bigint AS current_ms
+             FROM (SELECT pg_catalog.current_setting('lock_timeout') AS raw) AS s
+           )
+           SELECT prev.raw AS setting,
+                  pg_catalog.set_config(
+                    'lock_timeout',
+                    CASE WHEN prev.current_ms = 0 THEN $1::text
+                         ELSE LEAST(prev.current_ms, $1::bigint)::text END,
+                    true
+                  )
+           FROM prev`,
+          [5000],
         );
         const previousLockTimeout = text(decodeQueryRows(timeout)[0] ?? {}, "setting");
-        await context.client.query(
-          `SELECT pg_catalog.set_config('lock_timeout',
-             CASE WHEN $1::integer = 0 THEN '5000'
-                  ELSE LEAST($1::integer, 5000)::text END, true)`,
-          [previousLockTimeout],
-        );
         await context.client.query(statement, [`native-account-security-v1:${installationId}`]);
         await context.client.query("SELECT pg_catalog.set_config('lock_timeout', $1, true)", [
           previousLockTimeout,
@@ -1937,16 +2799,27 @@ export class PostgresPlatformState implements PlatformStateStore {
     return context.lifetime.run(() => context.client.query(statement, parameters));
   }
 
+  /** Reuse the original client for auth persistence within this unit's lifetime. */
+  withAuthDatabase<T>(
+    unit: PlatformUnitOfWork,
+    work: (binding: SchemaAuthBoundaryV1) => Promise<T>,
+  ): Promise<T> {
+    const context = this.contexts.get(unit);
+    if (context === undefined) {
+      throw new DependencyUnavailableError("The platform transaction is unavailable.");
+    }
+    return context.lifetime.run(async () => work(await context.bindAuthDatabase()));
+  }
+
   async boundAgentAuditTransaction(unit: PlatformUnitOfWork): Promise<void> {
     // A caller can configure a lower timeout. Keep it for this transaction too.
-    await this.queryInTransaction(
-      unit,
-      `SELECT pg_catalog.set_config(name,
-          CASE WHEN setting::integer = 0 THEN maximum::text
-               ELSE LEAST(setting::integer, maximum)::text END, true)
-        FROM pg_catalog.pg_settings JOIN (VALUES
-          ('lock_timeout', 1000), ('statement_timeout', 3000), ('transaction_timeout', 5000)
-        ) AS limits(name, maximum) USING (name)`,
+    await capLocalTimeoutsMs(
+      (statement, parameters) => this.queryInTransaction(unit, statement, parameters),
+      [
+        ["lock_timeout", 1000],
+        ["statement_timeout", 3000],
+        ["transaction_timeout", 5000],
+      ],
     );
   }
 
@@ -1994,6 +2867,28 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.limit + 1,
     ]);
     return decodeQueryRows(result).map(projectAgentAuditRow);
+  }
+
+  async findAgentAuditMessageLink(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+  ) {
+    const result = await this.queryInTransaction(unit, SELECT_LINKED_AUDIT_MESSAGE, [
+      namespaceId,
+      agentId,
+      auditEventId,
+    ]);
+    const [row] = decodeQueryRows(result);
+    if (row === undefined) {
+      return undefined;
+    }
+    const event = projectAgentAuditRow(row);
+    if (!isAgentAuditMessageLink(event)) {
+      throw new PersistedStateInvalidError("The saved audit message reference is invalid.");
+    }
+    return event;
   }
 
   /**
@@ -2111,13 +3006,13 @@ export class PostgresPlatformState implements PlatformStateStore {
     const lifetime = new RepositoryTransactionLifetime();
     let started = false;
     let committing = false;
-    let acknowledged = false;
-    let failed = false;
     let discard = false;
+    let cleanupFailed = false;
     // A statement the client abandoned (query_timeout) may still run on this connection;
     // a ROLLBACK would only queue behind it, so the connection is discarded instead.
     let abandoned = false;
     let unit: PlatformUnitOfWork | undefined;
+    let result: T;
     try {
       try {
         client.on?.("error", onTransportError);
@@ -2140,30 +3035,35 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (transportError !== undefined) {
         throw transportError;
       }
+      const runStatement = async <T>(query: () => Promise<T>): Promise<T> => {
+        // Counted before anything can fail: a cached policy must not outlive a write
+        // that was issued, even one whose outcome is unknown.
+        context.statements += 1;
+        lifetime.assertActive();
+        if (transportError !== undefined) {
+          throw transportError;
+        }
+        let result: T;
+        try {
+          result = await query();
+        } catch (error) {
+          abandoned ||= queryAbandonedByClient(error);
+          throw error;
+        }
+        lifetime.assertActive();
+        if (transportError !== undefined) {
+          throw transportError;
+        }
+        return result;
+      };
       const context: TransactionContext = {
         lifetime,
+        bindAuthDatabase: () =>
+          createPostgresAuthTransactionBinding(client, (query) =>
+            lifetime.run(() => runStatement(query)),
+          ),
         client: {
-          query: async (statement, parameters) => {
-            // Counted before anything can fail: a cached policy must not outlive a write
-            // that was issued, even one whose outcome is unknown.
-            context.statements += 1;
-            lifetime.assertActive();
-            if (transportError !== undefined) {
-              throw transportError;
-            }
-            let result: Awaited<ReturnType<PostgresClient["query"]>>;
-            try {
-              result = await client.query(statement, parameters);
-            } catch (error) {
-              abandoned ||= queryAbandonedByClient(error);
-              throw error;
-            }
-            lifetime.assertActive();
-            if (transportError !== undefined) {
-              throw transportError;
-            }
-            return result;
-          },
+          query: (statement, parameters) => runStatement(() => client.query(statement, parameters)),
           release: () => {
             throw new ScopeViolationError("Only the transaction owner releases the client.");
           },
@@ -2187,7 +3087,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         this.contexts.set(activeUnit, context);
         run = () => transaction.work(activeUnit, context);
       }
-      const result = await this.currentTransaction.run(context, run);
+      const committedResult = await this.currentTransaction.run(context, run);
       await lifetime.finish();
       if (transportError) {
         throw transportError;
@@ -2217,12 +3117,10 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (command !== "COMMIT") {
         throw new PostgresCommitOutcomeUnknownError();
       }
-      acknowledged = true;
       committing = false;
       started = false;
-      return result;
+      result = committedResult;
     } catch (error) {
-      failed = true;
       discard ||= committing || transportError !== undefined || abandoned;
       await lifetime.finish();
       // An uncertain COMMIT, broken transport or abandoned statement must not be queried again.
@@ -2250,7 +3148,6 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (unit !== undefined) {
         this.contexts.delete(unit);
       }
-      let cleanupFailed = false;
       try {
         client.release(discard || transportError !== undefined);
       } catch {
@@ -2261,12 +3158,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       } catch {
         cleanupFailed = true;
       }
-      // Preserve the original failure. A failure after acknowledged COMMIT can
-      // never be reported as definite rollback or authorize an automatic replay.
-      if (!failed && (cleanupFailed || transportError !== undefined) && acknowledged) {
-        throw new PostgresCommitOutcomeUnknownError();
-      }
     }
+    // A failure after acknowledged COMMIT can never be reported as definite
+    // rollback or authorize an automatic replay.
+    if (cleanupFailed || transportError !== undefined) {
+      throw new PostgresCommitOutcomeUnknownError();
+    }
+    return result;
   }
 
   private async currentInstallation(
@@ -2423,6 +3321,12 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return session.rowCount === 1;
       },
+      holdCredentialProxyAdmission: async () => {
+        const installation = await this.requireInitialized(context);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          `occ:credential-proxy-admission:${installation.id}`,
+        ]);
+      },
       holdIAMConfiguration: async (mode) => {
         // A transaction-scoped advisory lock: no row stands for the whole configuration.
         await client.query(
@@ -2462,6 +3366,16 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         return Object.freeze(found.map((row) => namespaceFromRow(row)));
       },
+      findNamespaceRecord: async (namespaceId) => {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
+               FROM occ.namespaces WHERE id = $1 AND deleted_at IS NULL`,
+            [namespaceId],
+          ),
+        )[0];
+        return found === undefined ? undefined : namespaceFromRow(found);
+      },
       createNamespace: async (namespace) => {
         await this.requireInitialized(context);
         // A tombstone keeps its name UNIQUE; say so instead of reporting a live Namespace.
@@ -2490,7 +3404,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       lockNamespace: async (namespaceId, options = {}) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT id, name, existing_namespace, status, created_at, deleted_at
+            `SELECT id, name, existing_namespace, status, created_at, deleted_at, participants_ran
                FROM occ.namespaces
                WHERE id = $1${options.includeDeleted === true ? "" : " AND deleted_at IS NULL"}
                FOR UPDATE`,
@@ -2551,6 +3465,14 @@ export class PostgresPlatformState implements PlatformStateStore {
         )[0];
         return found === undefined ? undefined : namespaceFromRow(found);
       },
+      noteParticipantsRan: async (namespaceId) => {
+        await this.requireInitialized(context);
+        await client.query(
+          `UPDATE occ.namespaces SET participants_ran = true
+             WHERE id = $1 AND deleted_at IS NULL`,
+          [namespaceId],
+        );
+      },
       markNamespaceDeleted: async (namespaceId, deletedAt) => {
         await this.requireInitialized(context);
         const updated = decodeQueryRows(
@@ -2608,6 +3530,41 @@ export class PostgresPlatformState implements PlatformStateStore {
       )[0];
       return found === undefined ? undefined : presetFromRow(found);
     };
+    const pluginReleases: PluginReleaseRepository = {
+      find: async (namespaceId, digest) => {
+        const result = await client.query(
+          "SELECT document FROM occ.plugin_releases WHERE namespace_id = $1 AND digest = $2",
+          [namespaceId, digest],
+        );
+        return decodeQueryRows(result)[0]?.document as InspectedPluginPackage | undefined;
+      },
+      list: async (namespaceId) =>
+        decodeQueryRows(
+          await client.query(
+            `SELECT jsonb_strip_nulls(jsonb_build_object('name', document->'name', 'version', document->'version',
+          'description', document->'description', 'digest', digest, 'mcpServers',document->'mcpServers')) AS summary FROM occ.plugin_releases
+          WHERE namespace_id = $1 ORDER BY document->>'name', digest`,
+            [namespaceId],
+          ),
+        ).map(
+          (row) =>
+            row.summary as Pick<
+              InspectedPluginPackage,
+              "name" | "description" | "digest" | "version" | "mcpServers"
+            >,
+        ),
+      publish: async (namespaceId, actorId, release) => {
+        await client.query(
+          `INSERT INTO occ.plugin_releases (namespace_id, digest, actor_id, document) VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT (namespace_id, digest) DO NOTHING`,
+          [namespaceId, release.digest, actorId, JSON.stringify(release)],
+        );
+      },
+      purgeNamespace: async (namespaceId) => {
+        await client.query("SELECT occ.purge_namespace_plugin_releases($1)", [namespaceId]);
+      },
+    };
+
     const presets: PresetRepository = {
       findPreset,
       listPresetSummaries: async (namespaceId) =>
@@ -2733,21 +3690,25 @@ export class PostgresPlatformState implements PlatformStateStore {
     const validateSecretBindingsAvailable = async (
       namespaceId: string,
       bindings: SecretBindings | undefined,
+      gatewayTokenServiceInstanceId?: string,
     ): Promise<void> => {
-      const secretIds = referencedSecretIds(namespaceId, bindings);
-      if (secretIds.length === 0) {
-        return;
-      }
-      const found = decodeQueryRows(
-        await client.query(
-          `SELECT id FROM occ.secrets
-             WHERE namespace_id = $1 AND id = ANY($2::text[])
-             ORDER BY id`,
-          [namespaceId, secretIds],
-        ),
-      );
-      if (found.length !== secretIds.length) {
-        throw new ScopeViolationError("Secret bindings reference unavailable Secret metadata.");
+      const sourceIds = referencedBindingIds(namespaceId, bindings);
+      if (sourceIds.length > 0) {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT id FROM occ.credential_sources
+               WHERE namespace_id = $1 AND id = ANY($2::text[])
+                 AND type = 'static' AND state = 'ready' AND owner_capability = 'token_service'
+                 AND ($3::text IS NULL OR token_service_instance_id = $3)
+               ORDER BY id FOR SHARE`,
+            [namespaceId, sourceIds, gatewayTokenServiceInstanceId ?? null],
+          ),
+        );
+        if (found.length !== sourceIds.length) {
+          throw new ScopeViolationError(
+            "Secret bindings reference unavailable static CredentialSources.",
+          );
+        }
       }
     };
 
@@ -2910,79 +3871,30 @@ export class PostgresPlatformState implements PlatformStateStore {
                  FROM occ.credential_source_secrets
                  WHERE namespace_id = $1 AND secret_id = $2
                  UNION
-                 SELECT 'configuration', c.id
-                 FROM occ.configurations AS c,
-                      jsonb_each(COALESCE(c.secret_bindings, '{}'::jsonb)) AS binding(env, value)
-                 WHERE c.namespace_id = $1
-                   AND binding.value #>> '{source,kind}' = 'secret'
-                   AND binding.value #>> '{source,namespaceId}' = $1
-                   AND binding.value #>> '{source,id}' = $2
-                 UNION
-                 SELECT 'agent', a.id
-                 FROM occ.agents AS a
-                 JOIN occ.agent_revisions AS r
-                   ON r.namespace_id = a.namespace_id
-                  AND r.agent_id = a.id
-                  AND r.id = a.active_revision_id,
-                      jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb))
-                        AS binding(env, value)
-                 WHERE a.namespace_id = $1
-                   AND binding.value #>> '{source,kind}' = 'secret'
-                   AND binding.value #>> '{source,namespaceId}' = $1
-                   AND binding.value #>> '{source,id}' = $2
-                 UNION
-                 SELECT 'agent', w.agent_id
-                 FROM occ.controller_work AS w
-                 JOIN occ.agent_revisions AS r
-                   ON r.namespace_id = w.namespace_id
-                  AND r.agent_id = w.agent_id
-                  AND r.id = w.revision_id,
-                      jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb))
-                        AS binding(env, value)
-                 WHERE w.namespace_id = $1
-                   AND w.state IN ('queued', 'claimed')
-                   AND binding.value #>> '{source,kind}' = 'secret'
-                   AND binding.value #>> '{source,namespaceId}' = $1
-                   AND binding.value #>> '{source,id}' = $2
-                 UNION
                  SELECT 'agent', id FROM occ.agents
-                 WHERE namespace_id = $1 AND (harness_auth_secret_id = $2 OR network_proxy_secret_id = $2)
+                 WHERE namespace_id = $1 AND harness_auth_secret_id = $2
                  UNION
                  SELECT 'agent', a.id FROM occ.agents AS a
                  JOIN occ.agent_revisions AS r ON r.namespace_id = a.namespace_id
                    AND r.agent_id = a.id AND r.id = a.active_revision_id
                  WHERE a.namespace_id = $1
-                   AND ((r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
-                         AND r.admitted_spec #>> '{harness_auth,source,id}' = $2)
-                        OR r.network_proxy_secret_id = $2)
+                   AND r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
+                   AND r.admitted_spec #>> '{harness_auth,source,id}' = $2
                  UNION
                  SELECT 'agent', w.agent_id FROM occ.controller_work AS w
                  JOIN occ.agent_revisions AS r ON r.namespace_id = w.namespace_id
                    AND r.agent_id = w.agent_id AND r.id = w.revision_id
                  WHERE w.namespace_id = $1 AND w.state IN ('queued', 'claimed')
-                   AND ((r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
-                         AND r.admitted_spec #>> '{harness_auth,source,id}' = $2)
-                        OR r.network_proxy_secret_id = $2)
+                   AND r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
+                   AND r.admitted_spec #>> '{harness_auth,source,id}' = $2
                  UNION
                  -- A queued or running guided provisioning plan creates its Configuration and
                  -- Agent from these references later. A failed plan does not block: nothing
                  -- removes it, and reading or retrying it then names the deleted Secret.
                  SELECT 'provisioning_request', p.work_id FROM occ.agent_provisioning_work AS p
                  WHERE p.namespace_id = $1 AND p.status IN ('queued', 'running')
-                   AND (
-                     EXISTS (
-                       SELECT 1
-                       FROM jsonb_each(
-                         COALESCE(p.plan #> '{configuration,secretBindings}', '{}'::jsonb)
-                       ) AS binding(env, value)
-                       WHERE binding.value #>> '{source,kind}' = 'secret'
-                         AND binding.value #>> '{source,namespaceId}' = $1
-                         AND binding.value #>> '{source,id}' = $2
-                     ) OR (
-                       p.plan #>> '{harnessAuth,source,kind}' = 'secret'
-                       AND p.plan #>> '{harnessAuth,source,id}' = $2
-                     ) OR p.plan #>> '{networkProxy,credentialSecretId}' = $2
-                   )
+                   AND p.plan #>> '{harnessAuth,source,kind}' = 'secret'
+                   AND p.plan #>> '{harnessAuth,source,id}' = $2
                ) AS reference
                WHERE EXISTS (
                  SELECT 1 FROM occ.secrets AS s
@@ -3035,7 +3947,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     ): Promise<Readonly<ServiceAccount> | undefined> => {
       const found = decodeQueryRows(
         await client.query(
-          `SELECT s.id, s.namespace_id, s.name, s.credential
+          `SELECT s.id, s.namespace_id, s.name, s.credential_source_id
              FROM occ.service_accounts AS s
              JOIN occ.namespaces AS n ON n.id = s.namespace_id AND n.deleted_at IS NULL
              WHERE s.namespace_id = $1 AND s.id = $2${lock ? " FOR UPDATE OF s" : ""}`,
@@ -3078,6 +3990,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     };
 
     const credentialSources: CredentialSourceRepository = {
+      requestOAuthRevocation: async (namespaceId, sourceId, principalId) => {
+        await client.query(
+          "UPDATE occ.credential_sources SET oauth_revocation_requested_by=$3 WHERE namespace_id=$1 AND id=$2 AND oauth_revocation_requested_by IS NULL",
+          [namespaceId, sourceId, principalId],
+        );
+      },
+      confirmOAuthRevocation: async (namespaceId, sourceId, at) => {
+        await client.query(
+          "UPDATE occ.credential_sources SET oauth_revoked_at=$3 WHERE namespace_id=$1 AND id=$2 AND oauth_revocation_requested_by IS NOT NULL AND oauth_revoked_at IS NULL",
+          [namespaceId, sourceId, at],
+        );
+      },
       isEgressMaterialRejected: async (evidence) => {
         const found = await client.query(
           "SELECT 1 FROM occ.egress_rejected_material WHERE namespace_id = $1 AND secret_driver_id = $2 AND material_id = $3 AND material_version = $4",
@@ -3281,9 +4205,46 @@ export class PostgresPlatformState implements PlatformStateStore {
             ),
           ).map(credentialSourceFromRow),
         ),
+      scanReadyTokenServiceSourceIds: async (type, tokenServiceInstanceId, limit, afterId) =>
+        Object.freeze(
+          decodeQueryRows(
+            await client.query(
+              `SELECT cs.namespace_id, cs.id FROM occ.credential_sources cs
+               JOIN occ.namespaces n ON n.id=cs.namespace_id
+               WHERE cs.owner_capability='token_service' AND cs.type=$1
+                 AND cs.token_service_instance_id=$2 AND cs.state='ready'
+                 AND n.status='ready' AND n.deleted_at IS NULL AND cs.id>$3
+               ORDER BY cs.id LIMIT $4`,
+              [type, tokenServiceInstanceId, afterId ?? "", limit],
+            ),
+          ).map((row) => ({ namespaceId: text(row, "namespace_id"), id: text(row, "id") })),
+        ),
       lockCredentialSource: async (namespaceId, credentialSourceId) =>
         findCredentialSource(namespaceId, credentialSourceId, true),
-      createCredentialSource: async (source) => {
+      listDueGitSources: async (instanceId, now, limit) =>
+        decodeQueryRows(
+          await client.query(
+            `SELECT cs.namespace_id, cs.id FROM occ.credential_sources cs
+           JOIN occ.namespaces n ON n.id=cs.namespace_id
+           WHERE cs.token_service_instance_id=$1 AND cs.type='github-app-installation'
+             AND n.status='ready' AND n.deleted_at IS NULL
+             AND (cs.git_cleanup_after IS NOT NULL OR cs.state='registering')
+             AND coalesce(cs.git_cleanup_after, cs.created_at + $4::integer * interval '1 millisecond') <= $2
+           ORDER BY coalesce(cs.git_cleanup_after, cs.created_at + $4::integer * interval '1 millisecond'), cs.id LIMIT $3`,
+            [instanceId, now, limit, GIT_SOURCE_GRACE_MS],
+          ),
+        ).map((row) => ({ namespaceId: text(row, "namespace_id"), id: text(row, "id") })),
+      deferGitSourceCleanup: async (namespaceId, id, next, dueBy) =>
+        (
+          await client.query(
+            `UPDATE occ.credential_sources SET git_cleanup_after=$3
+           WHERE namespace_id=$1 AND id=$2 AND type='github-app-installation'
+             AND (git_cleanup_after IS NOT NULL OR state='registering')
+             AND ($4::timestamptz IS NULL OR coalesce(git_cleanup_after, created_at + $5::integer * interval '1 millisecond') <= $4)`,
+            [namespaceId, id, next, dueBy ?? null, GIT_SOURCE_GRACE_MS],
+          )
+        ).rowCount === 1,
+      createCredentialSource: async (source, deployment = false) => {
         await this.requireInitialized(context);
         const namespace = await namespaces.lockNamespace(source.namespaceId);
         if (
@@ -3294,7 +4255,8 @@ export class PostgresPlatformState implements PlatformStateStore {
             "The credential source belongs to an unavailable Namespace.",
           );
         }
-        const secretInputs = Object.entries(source.secrets);
+        const secretInputs =
+          source.ownerCapability === "token_service" ? [] : Object.entries(source.secrets);
         // Only the Secret ID is stored; the row's Namespace makes every input same-Namespace.
         if (
           secretInputs.some(
@@ -3309,25 +4271,57 @@ export class PostgresPlatformState implements PlatformStateStore {
         try {
           await client.query(
             `INSERT INTO occ.credential_sources
-             (id, namespace_id, name, type, config, driver_id, state, created_at, egress, owner_capability, token_service_instance_id, backend_ref)
-             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12::jsonb)`,
+             (id, namespace_id, name, type, config, driver_id, state, created_at, egress, owner_capability, token_service_instance_id, connection_template_id, oauth_provenance, oauth_account, oauth_consent_version, oauth_client_id, oauth_owner_principal_id, oauth_requested_scopes, oauth_granted_scopes, oauth_revocation_requested_by, oauth_revoked_at, github_app_client_id, github_app_scope, backend_ref, git_cleanup_after)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24::jsonb, CASE WHEN $25::boolean THEN clock_timestamp() + $26::integer * interval '1 millisecond' END)`,
             [
               source.id,
               source.namespaceId,
               source.name,
               source.type,
-              JSON.stringify(source.config),
-              source.driverId ?? null,
+              JSON.stringify(
+                source.ownerCapability === "token_service" && source.type !== "static"
+                  ? {}
+                  : source.config,
+              ),
+              source.ownerCapability === "token_service" ? null : source.driverId,
               source.state,
               source.createdAt,
-              source.egress === undefined ? null : JSON.stringify(source.egress),
+              source.ownerCapability === "token_service" || source.egress === undefined
+                ? null
+                : JSON.stringify(source.egress),
               source.ownerCapability,
               source.ownerCapability === "token_service"
                 ? (source.tokenServiceInstanceId ?? null)
                 : null,
-              "backendRef" in source && source.backendRef !== undefined
+              source.ownerCapability === "token_service" &&
+              source.type !== "github-app-installation"
+                ? (source.connectionTemplateId ?? null)
+                : null,
+              ...(source.ownerCapability === "token_service" &&
+              source.type === "oauth2-refresh-token"
+                ? [
+                    source.consent.kind,
+                    source.consent.kind === "builtin_codex"
+                      ? JSON.stringify(source.consent.account)
+                      : null,
+                    source.consent.kind === "connection_template" ? source.consent.version : null,
+                    source.credentialClientId ?? null,
+                    source.consent.ownerPrincipalId,
+                    source.consent.requestedScopes,
+                    source.consent.grantedScopes,
+                    source.consent.revocationRequestedBy ?? null,
+                    source.consent.revokedAt ?? null,
+                  ]
+                : [null, null, null, null, null, null, null, null, null]),
+              ...(source.ownerCapability === "token_service" &&
+              source.type === "github-app-installation"
+                ? [source.credentialClientId, JSON.stringify(source.scope)]
+                : [null, null]),
+              source.ownerCapability === "token_service" && source.backendRef !== undefined
                 ? JSON.stringify(source.backendRef)
                 : null,
+              deployment,
+              GIT_SOURCE_GRACE_MS,
             ],
           );
         } catch (error) {
@@ -3351,7 +4345,11 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
       replaceCredentialSourceSecrets: async (namespaceId, credentialSourceId, secrets) => {
         const current = await findCredentialSource(namespaceId, credentialSourceId);
-        if (current === undefined || current.state !== "ready") {
+        if (
+          current === undefined ||
+          current.ownerCapability === "token_service" ||
+          current.state !== "ready"
+        ) {
           return undefined;
         }
         assertSameCredentialSourceFields(current.secrets, secrets);
@@ -3387,7 +4385,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
       updateCredentialSourceConfig: async (namespaceId, credentialSourceId, config) => {
         const result = await client.query(
-          "UPDATE occ.credential_sources SET config=$3::jsonb WHERE namespace_id=$1 AND id=$2 AND state='ready' AND token_service_instance_id IS NOT NULL",
+          "UPDATE occ.credential_sources SET config=$3::jsonb WHERE namespace_id=$1 AND id=$2 AND state='ready' AND type='static' AND token_service_instance_id IS NOT NULL",
           [namespaceId, credentialSourceId, JSON.stringify(config)],
         );
         return result.rowCount === 1
@@ -3438,12 +4436,25 @@ export class PostgresPlatformState implements PlatformStateStore {
                  WHERE w.namespace_id = $1 AND w.state IN ('queued', 'claimed')
                    AND ((r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
                          AND r.admitted_spec #>> '{harness_auth,sourceId}' = $2)
+                     OR r.network_proxy_credential_source_id = $2
                      OR r.admitted_spec->'credential_sources' @> jsonb_build_array(
-                          jsonb_build_object('sourceId', $2::text)))
+                          jsonb_build_object('sourceId', $2::text))
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                )
                SELECT EXISTS (
+                 SELECT 1 FROM occ.configurations AS c,
+                   jsonb_each(COALESCE(c.secret_bindings, '{}'::jsonb)) AS binding(env, value)
+                 WHERE c.namespace_id = $1 AND binding.value #>> '{source,kind}' = 'credential_source'
+                   AND binding.value #>> '{source,namespaceId}' = $1
+                   AND binding.value #>> '{source,id}' = $2
+               ) OR EXISTS (
                  SELECT 1 FROM occ.agents
-                 WHERE namespace_id = $1 AND harness_auth_credential_source_id = $2
+                 WHERE namespace_id = $1 AND (harness_auth_credential_source_id = $2 OR network_proxy_credential_source_id = $2)
                ) OR EXISTS (
                  SELECT 1 FROM occ.agent_credential_sources
                  WHERE namespace_id = $1 AND credential_source_id = $2
@@ -3454,14 +4465,55 @@ export class PostgresPlatformState implements PlatformStateStore {
                  WHERE a.namespace_id = $1
                    AND ((r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
                          AND r.admitted_spec #>> '{harness_auth,sourceId}' = $2)
+                     OR r.network_proxy_credential_source_id = $2
                      OR r.admitted_spec->'credential_sources' @> jsonb_build_array(
-                          jsonb_build_object('sourceId', $2::text)))
+                          jsonb_build_object('sourceId', $2::text))
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                ) OR EXISTS (
-                 -- Before an Agent exists, its queued plan still holds the model source.
+                 -- A published replacement may still owe retirement of older revisions. Only
+                 -- successful activation proves retirement; superseded success does not.
+                 SELECT 1 FROM occ.agents AS a
+                 JOIN occ.agent_revisions AS active ON active.namespace_id = a.namespace_id
+                   AND active.agent_id = a.id AND active.id = a.active_revision_id
+                 JOIN occ.agent_revisions AS predecessor ON predecessor.namespace_id = a.namespace_id
+                   AND predecessor.agent_id = a.id AND predecessor.revision_number < active.revision_number
+                 WHERE a.namespace_id = $1
+                   AND (predecessor.network_proxy_credential_source_id = $2 OR EXISTS (
+                     SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                     WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                       AND binding.value #>> '{source,namespaceId}' = $1
+                       AND binding.value #>> '{source,id}' = $2
+                   ))
+                   AND NOT EXISTS (
+                     SELECT 1 FROM occ.agent_revisions AS retired_by
+                     JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
+                       AND completed.agent_id = retired_by.agent_id AND completed.revision_id = retired_by.id
+                       AND completed.idempotency_key = 'agent_revision:' || retired_by.id || ':reconcile'
+                       AND completed.state = 'succeeded'
+                       AND completed.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
+                     WHERE retired_by.namespace_id = predecessor.namespace_id
+                       AND retired_by.agent_id = predecessor.agent_id
+                       AND retired_by.revision_number > predecessor.revision_number
+                       AND retired_by.revision_number <= active.revision_number
+                   )
+               ) OR EXISTS (
+                 -- Before an Agent exists, its queued plan still holds selected Sources.
                  SELECT 1 FROM occ.agent_provisioning_work AS p
                  WHERE p.namespace_id = $1 AND p.status IN ('queued', 'running')
-                   AND p.plan #>> '{harnessAuth,method}' = 'credential_source'
-                   AND p.plan #>> '{harnessAuth,sourceId}' = $2
+                   AND ((p.plan #>> '{harnessAuth,method}' = 'credential_source'
+                         AND p.plan #>> '{harnessAuth,sourceId}' = $2)
+                     OR p.plan #>> '{networkProxy,credentialSourceId}' = $2
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(p.plan #> '{configuration,secretBindings}', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                ) OR EXISTS (SELECT 1 FROM held_work WHERE NOT withdrawal) AS referenced,
                EXISTS (SELECT 1 FROM held_work WHERE withdrawal) AS withdrawal_work`,
             [namespaceId, credentialSourceId, CREDENTIAL_WITHDRAWAL_TARGET],
@@ -3497,11 +4549,23 @@ export class PostgresPlatformState implements PlatformStateStore {
 
     const serviceAccounts: ServiceAccountRepository = {
       findServiceAccount,
+      findServiceAccountByCredentialSource: async (namespaceId, sourceId) => {
+        const found = decodeQueryRows(
+          await client.query(
+            `SELECT s.id, s.namespace_id, s.name, s.credential_source_id
+               FROM occ.service_accounts AS s
+               JOIN occ.namespaces AS n ON n.id = s.namespace_id AND n.deleted_at IS NULL
+              WHERE s.namespace_id = $1 AND s.credential_source_id = $2`,
+            [namespaceId, sourceId],
+          ),
+        )[0];
+        return found === undefined ? undefined : serviceAccountFromRow(found);
+      },
       listServiceAccounts: async (namespaceId) =>
         Object.freeze(
           decodeQueryRows(
             await client.query(
-              `SELECT s.id, s.namespace_id, s.name, s.credential
+              `SELECT s.id, s.namespace_id, s.name, s.credential_source_id
                  FROM occ.service_accounts AS s
                  JOIN occ.namespaces AS n ON n.id = s.namespace_id AND n.deleted_at IS NULL
                  WHERE s.namespace_id = $1
@@ -3543,27 +4607,22 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
         await client.query(
           `INSERT INTO occ.service_accounts
-           (id, namespace_id, name, credential)
-           VALUES ($1, $2, $3, $4::jsonb)`,
-          [
-            account.id,
-            account.namespaceId,
-            account.name,
-            account.credential === undefined ? null : JSON.stringify(account.credential),
-          ],
+           (id, namespace_id, name, credential_source_id)
+           VALUES ($1, $2, $3, $4)`,
+          [account.id, account.namespaceId, account.name, account.credentialSourceId ?? null],
         );
         return immutableCopy(account);
       },
-      updateCredential: async (namespaceId, serviceAccountId, credential) => {
+      setCredentialSource: async (namespaceId, serviceAccountId, credentialSourceId) => {
         const updated = decodeQueryRows(
           await client.query(
             `UPDATE occ.service_accounts AS s
-               SET credential = $3::jsonb
+               SET credential_source_id = $3
                FROM occ.namespaces AS n
                WHERE s.namespace_id = $1 AND s.id = $2
                  AND n.id = s.namespace_id AND n.deleted_at IS NULL
-               RETURNING s.id, s.namespace_id, s.name, s.credential`,
-            [namespaceId, serviceAccountId, JSON.stringify(credential)],
+               RETURNING s.id, s.namespace_id, s.name, s.credential_source_id`,
+            [namespaceId, serviceAccountId, credentialSourceId],
           ),
         )[0];
         return updated === undefined ? undefined : serviceAccountFromRow(updated);
@@ -3659,8 +4718,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                    a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                    a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id
+                    a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                    a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id
              FROM occ.agents AS a
              JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
              WHERE a.namespace_id = $1 AND a.id = $2${lock ? " FOR UPDATE OF a" : ""}`,
@@ -3729,8 +4788,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                      a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                      a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id
+                      a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                      a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id
                FROM occ.agents AS a
                JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
                WHERE a.namespace_id = $1 ORDER BY a.created_at, a.id`,
@@ -3884,17 +4943,11 @@ export class PostgresPlatformState implements PlatformStateStore {
         );
         const plugins = normalizedPlugins(agent.plugins);
         const pluginApprovers = normalizedPluginApprovers(agent.pluginApprovers);
-        const repositoryBindings =
-          agent.repositoryBindings?.length === 0 ? undefined : agent.repositoryBindings;
-        const repositoryAccess = normalizedRepositoryAccess(
-          agent.repositoryAccess,
-          repositoryBindings,
-        );
+        const repositoryAccess = normalizedRepositoryAccess(agent.repositoryAccess);
         const {
           repositoryAccess: _providedRepositoryAccess,
           plugins: _providedPlugins,
           pluginApprovers: _providedPluginApprovers,
-          repositoryBindings: _providedRepositoryBindings,
           credentialSources: providedCredentialSources,
           ...withoutPlugins
         } = agent;
@@ -3908,7 +4961,6 @@ export class PostgresPlatformState implements PlatformStateStore {
             : { credentialSources: agentCredentialSources }),
           ...(plugins === undefined ? {} : { plugins }),
           ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
-          ...(repositoryBindings === undefined ? {} : { repositoryBindings }),
           ...(repositoryAccess === undefined ? {} : { repositoryAccess }),
           sandboxPolicyEditing: false,
           desiredRuntimeState: "stopped" as const,
@@ -3918,10 +4970,10 @@ export class PostgresPlatformState implements PlatformStateStore {
           `INSERT INTO occ.agents
            (id, namespace_id, name, configuration_id, backend_id, execution_mode,
              service_principal_id, harness_auth, active_revision_id, created_at, plugins,
-             plugin_approvers, repository_bindings, repository_access, credential_sources, gateway_managed_mode, plugin_driver,
-             network_proxy_url, network_proxy_secret_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb,
-                    $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19)`,
+             plugin_approvers, repository_access, credential_sources, gateway_managed_mode, plugin_driver,
+             network_proxy_url, network_proxy_credential_source_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb,
+                    $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18)`,
           [
             saved.id,
             saved.namespaceId,
@@ -3935,13 +4987,12 @@ export class PostgresPlatformState implements PlatformStateStore {
             saved.createdAt,
             plugins === undefined ? null : JSON.stringify(plugins),
             pluginApprovers === undefined ? null : JSON.stringify(pluginApprovers),
-            repositoryBindings === undefined ? null : JSON.stringify(repositoryBindings),
             repositoryAccess === undefined ? null : JSON.stringify(repositoryAccess),
             agentCredentialSources === undefined ? null : JSON.stringify(agentCredentialSources),
             saved.gatewayManagedMode,
             saved.pluginDriver === undefined ? null : JSON.stringify(saved.pluginDriver),
             saved.networkProxy?.url ?? null,
-            saved.networkProxy?.credentialSecretId ?? null,
+            saved.networkProxy?.credentialSourceId ?? null,
           ],
         );
         await client.query(
@@ -3959,7 +5010,6 @@ export class PostgresPlatformState implements PlatformStateStore {
         harnessAuth,
         backendId,
         plugins,
-        repositoryBindings,
         pluginApprovers,
         repositoryAccess,
         nextCredentialSources,
@@ -3982,8 +5032,6 @@ export class PostgresPlatformState implements PlatformStateStore {
         const nextPlugins = plugins === undefined ? undefined : normalizedPlugins(plugins);
         const nextPluginApprovers =
           pluginApprovers == null ? undefined : normalizedPluginApprovers(pluginApprovers);
-        const nextRepositoryBindings =
-          repositoryBindings?.length === 0 ? undefined : repositoryBindings;
         const updated = decodeQueryRows(
           await client.query(
             `UPDATE occ.agents AS a
@@ -3992,19 +5040,18 @@ export class PostgresPlatformState implements PlatformStateStore {
                    backend_id = CASE WHEN $7::boolean THEN $8::text ELSE a.backend_id END,
                    plugins = CASE WHEN $9::boolean THEN $10::jsonb ELSE a.plugins END,
                    plugin_approvers = CASE WHEN $11::boolean THEN $12::jsonb ELSE a.plugin_approvers END,
-                   repository_bindings = CASE WHEN $13::boolean THEN $14::jsonb ELSE a.repository_bindings END,
-                   repository_access = CASE WHEN $15::boolean THEN $16::jsonb ELSE a.repository_access END,
-                   credential_sources = CASE WHEN $17::boolean THEN $18::jsonb ELSE a.credential_sources END,
-                   gateway_managed_mode = COALESCE($19::boolean, a.gateway_managed_mode),
-                   plugin_driver = CASE WHEN $20::boolean THEN $21::jsonb ELSE a.plugin_driver END,
-                   network_proxy_url = CASE WHEN $22::boolean THEN $23::text ELSE a.network_proxy_url END,
-                   network_proxy_secret_id = CASE WHEN $22::boolean THEN $24::text ELSE a.network_proxy_secret_id END
+                   repository_access = CASE WHEN $13::boolean THEN $14::jsonb ELSE a.repository_access END,
+                   credential_sources = CASE WHEN $15::boolean THEN $16::jsonb ELSE a.credential_sources END,
+                   gateway_managed_mode = COALESCE($17::boolean, a.gateway_managed_mode),
+                   plugin_driver = CASE WHEN $18::boolean THEN $19::jsonb ELSE a.plugin_driver END,
+                   network_proxy_url = CASE WHEN $20::boolean THEN $21::text ELSE a.network_proxy_url END,
+                   network_proxy_credential_source_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_credential_source_id END
                FROM occ.namespaces AS n
                WHERE a.namespace_id = $1 AND a.id = $2
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                  RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [
               namespaceId,
               agentId,
@@ -4018,14 +5065,10 @@ export class PostgresPlatformState implements PlatformStateStore {
               nextPlugins === undefined ? null : JSON.stringify(nextPlugins),
               pluginApprovers !== undefined,
               nextPluginApprovers === undefined ? null : JSON.stringify(nextPluginApprovers),
-              repositoryBindings !== undefined,
-              nextRepositoryBindings === undefined ? null : JSON.stringify(nextRepositoryBindings),
-              repositoryAccess !== undefined || repositoryBindings !== undefined,
+              repositoryAccess !== undefined,
               repositoryAccess == null
                 ? null
-                : JSON.stringify(
-                    normalizedRepositoryAccess(repositoryAccess, nextRepositoryBindings),
-                  ),
+                : JSON.stringify(normalizedRepositoryAccess(repositoryAccess)),
               nextCredentialSources !== undefined,
               nextCredentialSources === undefined || nextCredentialSources.length === 0
                 ? null
@@ -4035,7 +5078,7 @@ export class PostgresPlatformState implements PlatformStateStore {
               pluginDriver == null ? null : JSON.stringify(pluginDriver),
               networkProxy !== undefined,
               networkProxy?.url ?? null,
-              networkProxy?.credentialSecretId ?? null,
+              networkProxy?.credentialSourceId ?? null,
             ],
           ),
         )[0];
@@ -4055,8 +5098,8 @@ export class PostgresPlatformState implements PlatformStateStore {
                 AND a.active_revision_id IS NOT DISTINCT FROM $3::text
                   AND n.id = a.namespace_id AND n.deleted_at IS NULL
                   RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedRevisionId ?? null, candidateRevisionId],
           ),
         )[0];
@@ -4070,8 +5113,8 @@ export class PostgresPlatformState implements PlatformStateStore {
                WHERE a.namespace_id = $1 AND a.id = $2 AND a.active_revision_id = $3
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedRevisionId],
           ),
         )[0];
@@ -4087,8 +5130,8 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND a.desired_runtime_state = ANY($3::text[])
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedStates, next],
           ),
         )[0];
@@ -4107,8 +5150,8 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND a.status = ANY($3::text[])
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
-                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_bindings, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                         a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
+                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedStatuses, next],
           ),
         )[0];
@@ -4124,7 +5167,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_secret_id, r.network_proxy_admission,
+                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
                JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
@@ -4143,7 +5187,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_secret_id, r.network_proxy_admission,
+                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
                JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
@@ -4196,6 +5241,42 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           (await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow),
         ),
+      hasConflictingCredentialProxyRevision: async (selection, source) => {
+        const sourceBinding =
+          source === undefined
+            ? null
+            : JSON.stringify({
+                bindings: [
+                  {
+                    sourceRef: {
+                      kind: source.kind,
+                      id: source.id,
+                      namespaceId: source.namespaceId,
+                    },
+                  },
+                ],
+              });
+        const found = await client.query(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM occ.agent_revisions AS r
+             WHERE r.admitted_spec ? 'credential_deployment'
+               AND ($1::text IS NULL OR
+                 (r.admitted_spec #>> '{credential_deployment,driver,id}',
+                  r.admitted_spec #>> '{credential_deployment,driver,implementation}')
+                   IS DISTINCT FROM ($1::text, $2::text))
+               AND ($3::text IS NULL OR (r.namespace_id = $3 AND
+                 (r.admitted_spec->'credential_deployment') @> $4::jsonb))
+           ) AS present`,
+          [
+            selection?.id ?? null,
+            selection?.implementation ?? null,
+            source?.namespaceId ?? null,
+            sourceBinding,
+          ],
+        );
+        return decodeQueryRows(found)[0]?.present === true;
+      },
       listRevisionMetadata: async (namespaceId, agentId) =>
         Object.freeze(
           decodeQueryRows(
@@ -4217,10 +5298,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         const found = decodeQueryRows(
           await client.query(
             `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id,
-                      p.admitted_at, p.network_proxy_url, p.network_proxy_secret_id, s.configuration_id, s.configuration_generation, s.harness
+                      p.admitted_at, p.network_proxy_url, p.network_proxy_credential_source_id, s.configuration_id, s.configuration_generation, s.harness
                FROM (
                  SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_secret_id
+                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
                  JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL
@@ -4241,7 +5322,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           ...(found.length > limit ? { nextBefore: page.at(-1)!.revision } : {}),
         });
       },
-      createRevision: async (input, firstDeploymentDigest) => {
+      createRevision: async (input, firstDeploymentDigest, selectedPluginBindings) => {
         const revision = immutableCopy(input);
         await this.requireInitialized(context);
         try {
@@ -4276,14 +5357,14 @@ export class PostgresPlatformState implements PlatformStateStore {
             [revision.namespaceId, revision.agentId],
           );
         }
-        await assertRevisionAuthAvailable(
+        const modelTemplate = await assertRevisionAuthAvailable(
           { secrets, serviceAccounts, credentialSources },
           revision,
           async (ids) =>
             decodeQueryRows(
               await client.query(
                 `SELECT cs.id, cs.namespace_id, cs.type, cs.state, cs.owner_capability,
-                        cs.driver_id, cs.token_service_instance_id
+                        cs.driver_id, cs.token_service_instance_id, cs.connection_template_id
                    FROM occ.credential_sources AS cs
                    JOIN occ.namespaces AS n ON n.id = cs.namespace_id AND n.deleted_at IS NULL
                    WHERE cs.namespace_id = $1 AND cs.id = ANY($2::text[])
@@ -4296,12 +5377,58 @@ export class PostgresPlatformState implements PlatformStateStore {
               type: text(row, "type"),
               state: text(row, "state") as CredentialSource["state"],
               ownerCapability: text(row, "owner_capability") as CredentialSource["ownerCapability"],
+              ...(row.connection_template_id == null
+                ? {}
+                : { connectionTemplateId: text(row, "connection_template_id") }),
               ...(row.driver_id == null ? {} : { driverId: text(row, "driver_id") }),
               ...(row.token_service_instance_id == null
                 ? {}
                 : { tokenServiceInstanceId: text(row, "token_service_instance_id") }),
             })),
         );
+        if (modelTemplate) {
+          // Hold the selected version through COMMIT. Never wait here: a Template editor
+          // can hold this row while waiting for our session, or DELETE for our Source.
+          const pinned = await client.query(
+            `SELECT id FROM occ.connection_templates
+             WHERE id = $1 AND current_version = $2 FOR SHARE SKIP LOCKED`,
+            [modelTemplate.id, modelTemplate.version],
+          );
+          if (pinned.rowCount !== 1) {
+            throw new ResourceStateConflictError(
+              "The model Connection Template changed or is being edited. Review the current Template before deploying.",
+            );
+          }
+        }
+        // Hold the direct and Plugin Template versions the same way, in ID order, without waiting.
+        const frozenTemplates = new Map<string, number>();
+        for (const { connectionTemplate } of revision.credentialSources ?? []) {
+          if (connectionTemplate === undefined) {
+            continue;
+          }
+          const { id, version } = connectionTemplate;
+          if ((frozenTemplates.get(id) ?? version) !== version) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed during deployment. Review the Agent before deploying.",
+            );
+          }
+          frozenTemplates.set(id, version);
+        }
+        if (frozenTemplates.size > 0) {
+          const ids = [...frozenTemplates.keys()].sort();
+          const pinned = await client.query(
+            `SELECT t.id FROM occ.connection_templates AS t
+               JOIN unnest($1::text[], $2::int[]) AS frozen(id, version)
+                 ON frozen.id = t.id AND frozen.version = t.current_version
+              ORDER BY t.id COLLATE "C" FOR SHARE OF t SKIP LOCKED`,
+            [ids, ids.map((id) => frozenTemplates.get(id))],
+          );
+          if (pinned.rowCount !== ids.length) {
+            throw new ResourceStateConflictError(
+              "A Connection Template changed or is being edited. Retry, or review the Agent before deploying.",
+            );
+          }
+        }
         const owner = await agents.findAgent(revision.namespaceId, revision.agentId);
         if (
           owner === undefined ||
@@ -4310,7 +5437,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           revision.gatewayManagedMode !== owner.gatewayManagedMode ||
           !isDeepStrictEqual(revision.networkProxy, owner.networkProxy) ||
           !harnessAuthMatches(owner.harnessAuth, revision.harnessAuth) ||
-          !credentialSourcesMatch(owner.credentialSources, revision.credentialSources)
+          !credentialSourcesMatch(owner, revision, selectedPluginBindings)
         ) {
           throw new ScopeViolationError("The AgentRevision belongs to an unavailable Agent.");
         }
@@ -4318,7 +5445,11 @@ export class PostgresPlatformState implements PlatformStateStore {
           revision.secretBindings === undefined
             ? undefined
             : secretBindingsFromState(revision.secretBindings, revision.namespaceId);
-        await validateSecretBindingsAvailable(revision.namespaceId, secretBindings);
+        await validateSecretBindingsAvailable(
+          revision.namespaceId,
+          secretBindings,
+          revision.gatewayTokenServiceInstanceId,
+        );
         if (!validPluginRevisionState(revision.plugins)) {
           throw new ScopeViolationError("The AgentRevision plugin state is invalid.");
         }
@@ -4333,8 +5464,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         const admitted = await client.query(
           `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_secret_id, network_proxy_admission)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12)
            RETURNING admitted_at`,
           [
             revision.id,
@@ -4355,10 +5486,10 @@ export class PostgresPlatformState implements PlatformStateStore {
               ...(revision.sandboxDriverId === undefined
                 ? {}
                 : { sandbox_driver_id: revision.sandboxDriverId }),
-              ...(revision.secretDriverId === undefined
-                ? {}
-                : { secret_driver_id: revision.secretDriverId }),
               ...(secretBindings === undefined ? {} : { secret_bindings: secretBindings }),
+              ...(revision.gatewayTokenServiceInstanceId === undefined
+                ? {}
+                : { gateway_token_service_instance_id: revision.gatewayTokenServiceInstanceId }),
               ...(revision.plugins === undefined ? {} : { plugins: revision.plugins }),
               ...(revision.pluginApprovers === undefined
                 ? {}
@@ -4391,8 +5522,9 @@ export class PostgresPlatformState implements PlatformStateStore {
             revision.gatewayManagedMode,
             firstDeploymentDigest ?? null,
             revision.networkProxy?.url ?? null,
-            revision.networkProxy?.credentialSecretId ?? null,
+            revision.networkProxy?.credentialSourceId ?? null,
             networkProxyAdmission ?? null,
+            revision.networkProxyTokenServiceInstanceId ?? null,
           ],
         );
         const [stamped] = decodeQueryRows(admitted);
@@ -4509,8 +5641,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         ) {
           throw new ScopeViolationError("The IAM Role must belong to an available Namespace.");
         }
-        if (namespaceRoleGrantsBeyondRead(role)) {
-          throw new ScopeViolationError("Namespace IAM Roles support only Namespace read.");
+        if (namespaceRoleGrantsLifecycleAccess(role)) {
+          throw new ScopeViolationError(
+            "Namespace IAM Roles can read the Namespace or publish plugins in it.",
+          );
         }
         await client.query(
           "INSERT INTO occ.iam_roles (id, namespace_id, name, permissions) VALUES ($1, $2, $3, $4::jsonb)",
@@ -4630,10 +5764,10 @@ export class PostgresPlatformState implements PlatformStateStore {
             "The IAM AccessBinding Role does not exist in this Namespace.",
           );
         }
-        if (binding.resourceKind === "namespace" && namespaceRoleGrantsBeyondRead(role)) {
+        if (binding.resourceKind === "namespace" && namespaceRoleGrantsLifecycleAccess(role)) {
           throw new IAMPolicyValidationError(
             "/roleId",
-            "Namespace IAM Roles support only Namespace read.",
+            "Namespace IAM Roles can read the Namespace or publish plugins in it.",
           );
         }
         if (!(await lockTarget(namespace.id, binding.resourceKind, binding.resourceId))) {
@@ -4871,11 +6005,13 @@ export class PostgresPlatformState implements PlatformStateStore {
       installations,
       namespaces,
       configurations,
-      savedConnections: postgresSavedConnections(client, () => this.requireInitialized(context)),
+      oauthCredentials: postgresOAuthCredentials(client),
       connectionTemplates: postgresConnectionTemplates(client, () =>
         this.requireInitialized(context),
       ),
+      credentialClients: postgresCredentialClients(client, () => this.requireInitialized(context)),
       presets,
+      pluginReleases,
       authenticationStates: postgresAuthenticationStates(client, () =>
         this.requireInitialized(context),
       ),
@@ -4889,7 +6025,20 @@ export class PostgresPlatformState implements PlatformStateStore {
       iamPolicy,
       repositorySessions: postgresRepositorySessions(client),
       preparedTokenProof: this.preparedTokenProof(client),
-      egressSendReceipts: postgresEgressSendReceipts(client),
+      egressSendReceipts: postgresEgressSendReceipts(
+        client,
+        this.auditReceiptAuthorizations
+          ? (input, authorization) =>
+              appendReceiptAuthorization(client, authorization.association.execution, {
+                policy: "egress_send",
+                senderId: input.sender.id,
+                senderGeneration: input.sender.generation,
+                instanceId: input.instanceId,
+                useId: input.useId,
+                attemptId: input.attemptId,
+              })
+          : undefined,
+      ),
       provisioning: {
         findByWorkId: async (workId) => {
           const found = decodeQueryRows(
@@ -5566,54 +6715,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           if (event.resource.namespaceId !== event.namespaceId) {
             throw new ScopeViolationError("The audit event and resource scopes do not match.");
           }
-          const details = auditDetails(event);
-          const values = [
-            event.id,
-            event.occurredAt,
-            event.kind,
-            event.actorId,
-            event.action,
-            event.namespaceId ?? null,
-            event.resource.kind,
-            event.resource.id,
-            event.outcome,
-            details === undefined ? null : JSON.stringify(details),
-          ];
-          let inserted;
-          try {
-            // Skip known IDs before the insert trigger checks capacity. A concurrent
-            // delivery may still win the insert, so read the stored row on either conflict.
-            inserted = await client.query(
-              `INSERT INTO occ.audit_events
-               (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id,
-                outcome, details)
-               SELECT $1, $2::timestamptz, $3, $4, $5, $6, $7, $8, $9, $10::jsonb
-               WHERE NOT EXISTS (SELECT 1 FROM occ.audit_events WHERE id = $1)
-               ON CONFLICT (id) DO NOTHING`,
-              values,
-            );
-          } catch (error) {
-            const mapped = databaseError(error);
-            throw mapped instanceof AuditAppendUnavailableError ||
-              mapped instanceof ScopeViolationError
-              ? mapped
-              : new AuditAppendUnavailableError();
-          }
-          if (inserted.rowCount === 0) {
-            const sameEvent = await client.query(
-              `SELECT id FROM occ.audit_events
-               WHERE id = $1 AND occurred_at = $2::timestamptz AND kind = $3
-                 AND actor_id = $4 AND action = $5 AND namespace_id IS NOT DISTINCT FROM $6
-                 AND resource_kind = $7 AND resource_id = $8 AND outcome = $9
-                 AND details IS NOT DISTINCT FROM $10::jsonb`,
-              values,
-            );
-            if (sameEvent.rowCount !== 1) {
-              throw new ResourceConflictError(
-                "The audit event ID already identifies different evidence.",
-              );
-            }
-          }
+          await appendAuditRow(client, event);
         },
         list: async () => {
           const installation = await this.currentInstallation(context);
@@ -5641,12 +6743,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           let agentId: string | undefined;
           let revisionId: string | undefined;
           let namespaceTarget: "ready" | "deleted" | undefined;
-          let agentTarget:
-            | "stopped"
-            | "deleted"
-            | "sandbox_policy"
-            | typeof CREDENTIAL_WITHDRAWAL_TARGET
-            | undefined;
+          let agentTarget: AgentOperation["target"];
           if (operation.kind === "namespace") {
             if (namespaceId !== operation.resourceId) {
               throw new ScopeViolationError("Namespace work does not match its exact owner.");

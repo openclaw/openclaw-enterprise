@@ -30,8 +30,8 @@ automatically receive separate personal chat identity.
 
 If the Console rejects the Principal ID before submission, correct the ID.
 If a policy read or write fails during sharing or removal, **Access** shows
-an error. Earlier confirmed Roles or bindings remain. Select **Refresh
-sharing**, inspect the direct grants and submit again only if needed. Refresh
+an error. Earlier confirmed Roles or bindings remain. Select **Refresh sharing**,
+inspect the direct grants and submit again only if needed. Refresh
 cannot confirm what happened to an unanswered request.
 
 ## Remove a direct grant

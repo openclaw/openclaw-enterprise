@@ -28,6 +28,7 @@ import {
   createInjectedControllerFixture,
   createNamespace,
   createReadyNamespace,
+  enrollStaticSource,
   injectedRequest,
   readyNamespaceFixture as bootstrapReadyNamespace,
   type FixtureRequest,
@@ -159,22 +160,23 @@ test("credential withdrawal routes authorize the Agent, not the credential sourc
   );
 });
 
-test("credential source registration names the missing Credential Gateway", async () => {
+test("credential source registration checks Namespace readiness before TokenService availability", async () => {
   const controller = await configuredController();
   await bootstrap(controller);
-  const namespace = await createNamespace(controller, "no-credential-gateway");
-  // This Installation selects no Credential Gateway, like the Kubernetes production profile;
-  // the missing gateway is reported before Namespace readiness or the source catalog.
-  const rejected = await controller.request(
-    "POST",
-    `/namespaces/${namespace.id}/credential-sources`,
-    { body: { name: "openai-key", type: "openai" } },
-  );
-  assertApiError(rejected, 409, "CREDENTIAL_GATEWAY_NOT_CONFIGURED");
-  assert.match(
-    rejected.body.error.message,
-    /no Credential Gateway.*docs-enterprise\.openclaw\.org\/reference\/credential-sources\//,
-  );
+  const namespace = await createNamespace(controller, "source-readiness");
+  const material = randomUUID();
+  const path = `/namespaces/${namespace.id}/credential-sources`;
+  const body = { name: "openai-key", type: "static", secret: material };
+
+  // Source enrollment must check the Namespace before trying its unavailable credential owner.
+  const notReady = await controller.request("POST", path, { body });
+  assertApiError(notReady, 409, "NAMESPACE_NOT_READY");
+  await controller.fixture.markNamespaceReady(namespace.id);
+
+  const rejected = await controller.request("POST", path, { body });
+  assertApiError(rejected, 503, "DEPENDENCY_UNAVAILABLE");
+  assert.equal(rejected.body.error.message, "A required platform dependency is unavailable.");
+  assert.equal(JSON.stringify(rejected.body).includes(material), false);
 });
 
 test("a duplicate Secret name answers 409 naming the taken Secret name", async () => {
@@ -484,7 +486,13 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
   const values: OpenClawConfigurationDocument = {
     agents: { defaults: { model: "codex/gpt-6-astra" } },
   };
-  const bindingsTo = (name: string, source: SecretReference): SecretBindings => ({
+  const { source: token } = await enrollStaticSource(
+    controller,
+    namespaceId,
+    "Tool Source",
+    "test-value",
+  );
+  const bindingsTo = (name: string, source: typeof token.ref): SecretBindings => ({
     [name]: { source, delivery: { type: "env" } },
   });
 
@@ -492,7 +500,7 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
     fixture.app,
     "POST",
     `/namespaces/${namespaceId}/configurations`,
-    { body: { kind: "agent", values, secretBindings: bindingsTo("TOOL_API_KEY", own) } },
+    { body: { kind: "agent", values, secretBindings: bindingsTo("TOOL_API_KEY", token.ref) } },
   );
   const { data: createdConfiguration } = checkedInjectedBody(
     configuration,
@@ -508,7 +516,7 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
 
   const reserved =
     "A secret binding destination uses the reserved prefix OPENCLAW_*: OPENCLAW_TOKEN.";
-  const crossNamespace = "Secret references cannot cross Namespaces.";
+
   type MutationMethod = "POST" | "PATCH";
   type ConfigurationWriteBody = {
     kind?: "agent";
@@ -541,13 +549,26 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
       }),
     ],
   ];
-  // Each invalid case must fail on its own rule (the exact message); a Secret the Namespace
-  // does not hold stays a not-found.
+  // A Namespace Secret remains valid for direct Harness authentication only.
+  const retiredBinding = await injectedRequest(fixture.app, "PATCH", configurationPath, {
+    body: { values, secretBindings: { TOOL_API_KEY: { source: own } } },
+  });
+  assertApiError(retiredBinding, 400, "INVALID_REQUEST");
   for (const [path, method, url, body] of writes) {
     for (const [description, bindings, status, message] of [
-      ["reserved destination", bindingsTo("OPENCLAW_TOKEN", own), 400, reserved],
-      ["cross-Namespace Secret", bindingsTo("TOOL_API_KEY", foreign), 400, crossNamespace],
-      ["missing Secret", bindingsTo("TOOL_API_KEY", missing), 404, undefined],
+      ["reserved destination", bindingsTo("OPENCLAW_TOKEN", token.ref), 400, reserved],
+      [
+        "cross-Namespace Source",
+        bindingsTo("TOOL_API_KEY", { ...token.ref, namespaceId: foreign.namespaceId }),
+        400,
+        "Credential Source references cannot cross Namespaces.",
+      ],
+      [
+        "missing Source",
+        bindingsTo("TOOL_API_KEY", { ...token.ref, id: `cs_${randomUUID()}` }),
+        404,
+        undefined,
+      ],
     ] as const) {
       const result = await injectedRequest(fixture.app, method, url, { body: body(bindings) });
       const label = `${path}, ${description}: ${JSON.stringify(result.body)}`;
@@ -603,7 +624,7 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
   ];
   for (const [path, method, url, body] of agentWrites) {
     for (const [description, source, status, message] of [
-      ["cross-Namespace Secret", foreign, 400, crossNamespace],
+      ["cross-Namespace Secret", foreign, 400, "Secret references cannot cross Namespaces."],
       ["missing Secret", missing, 404, undefined],
     ] as const) {
       const result = await injectedRequest(fixture.app, method, url, {
@@ -669,7 +690,7 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
     [
       "Configuration update",
       `/namespaces/${namespaceId}/configurations/cfg_${randomUUID()}`,
-      { values, secretBindings: bindingsTo("OPENCLAW_TOKEN", own) },
+      { values, secretBindings: bindingsTo("OPENCLAW_TOKEN", token.ref) },
     ],
     [
       "Agent update",
@@ -688,7 +709,7 @@ test("Configuration and Agent writes reject invalid Secret bindings as invalid r
   const stored = await injectedRequest(fixture.app, "GET", configurationPath);
   const { data: storedConfiguration } = checkedInjectedBody(stored, 200, ConfigurationResponse);
   assert.equal(storedConfiguration.generation, 1);
-  assert.deepEqual(storedConfiguration.secretBindings, bindingsTo("TOOL_API_KEY", own));
+  assert.deepEqual(storedConfiguration.secretBindings, bindingsTo("TOOL_API_KEY", token.ref));
   const storedAgent = await injectedRequest(fixture.app, "GET", agentPath);
   assert.deepEqual(
     checkedInjectedBody(storedAgent, 200, AgentResponse).data.harnessAuth,

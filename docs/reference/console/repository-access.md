@@ -6,6 +6,21 @@ checks, and recovery after a failed or rejected save.
 
 ## Discover and select repositories
 
+With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
+an Installation administrator assigns the Client and GitHub account first.
+An Agent editor can then choose repositories within the Namespace assignments.
+Choose the same access for all selected repositories. For Write, they must
+also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
+If a name or permission changes, refresh and review the selection before deployment.
+When an Agent already has a versioned GitHub assignment, the Console checks it
+before a repository Save or Clear. If the preflight finds a change, the Console
+offers **Reload draft** without sending an update. Otherwise it sends the saved
+assignment version. If the assignment version changes before an authorized save
+completes, the server returns `409 RESOURCE_CONFLICT`. This includes another
+editor saving the same removal or an administrator reassigning the same account.
+Select **Reload draft**, review the current assignment and approved choices, then
+decide what to save or clear.
+
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access
 and their configured enforcement.
@@ -13,11 +28,13 @@ and their configured enforcement.
 When eligible **Per-repository access** choices are available and none is selected,
 **Create Agent** warns if it will request deployment without a repository policy.
 Select a repository to **Save Agent draft** with its access instead. Saving a
-draft does not deploy it. If the first deployment has no repository policy, adding
-**Per-repository access** later requires a new Agent. A saved policy that allows
-no repositories still counts as a policy. An eligible Dedicated Codex draft shows
-this conditional warning when **Deploy new version** is available and no saved
-repository policy has been confirmed.
+draft does not deploy it. For TokenService Git, you can add
+**Per-repository access** to an existing Dedicated Agent whose earlier
+deployments used only standalone model credentials. Save a GitHub App Client and
+access for each approved repository, complete **Stop**, then deploy. OCC uses or
+creates the Source during deployment. Older deployments
+with unscoped Git require a new Agent. A saved deny-all list counts as a
+repository policy.
 
 Repository discovery is independent of model authentication. Small catalogs offer
 **Add**; larger ones support search and paging.
@@ -27,7 +44,7 @@ then sort alphabetically.
 If there are no approved repositories or a search has no matches, ask your
 Namespace operator about missing repositories.
 
-**Default repository access** starts at **Contributor** for code pushes, PRs,
+For configured Git, **Default repository access** starts at **Contributor** for code pushes, PRs,
 and issue management. Choose **Read-only**, or customize Contributor to turn off
 issue management. Added repositories inherit the default; expand a repository card
 to choose a custom level or **Use Agent default** to restore inheritance. Custom choices stay
@@ -35,7 +52,7 @@ fixed when the default changes, even if they matched it. Invalid combinations st
 visible and must be repaired or removed before saving. Overrides never widen silently.
 
 The server resolves selections against current Namespace policy on save and
-deployment. Push and PR permissions remain bundled; see
+deployment. For configured Git, see
 [access levels](../repository-credentials/access-levels.md) for token permissions,
 merges, and the API contract. Edit saved drafts in **Open draft** >
 **Repositories**; saved versions stay unchanged. Save or cancel edits before
@@ -69,7 +86,7 @@ disable creation and show the Configuration ID. Expiry returns to sign-in.
 ## Use repositories and Slack on the same Agent
 
 Select **Codex**, **Dedicated**, the approved repositories and an explicit access level.
-Configure Slack and select its saved token Secrets in the creation form, then
+Configure Slack and select its saved token Credential Sources in the creation form, then
 choose a compatible model-authentication source. **Per-repository access** saves
 the Agent and its access as a draft for review before deployment. With **Access
 profiles**, supported provisioning, and successful discovery, **Create Agent**

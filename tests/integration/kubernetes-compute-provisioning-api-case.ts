@@ -10,12 +10,9 @@ import type {
   kubernetesNamespaceName as namespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import type { SecretReference } from "../../packages/contracts/src/index.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentDeploymentStatusResponse,
-  AgentPluginCatalogResponse,
-  AgentPluginDetailsResponse,
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
   AgentReadResponse,
@@ -24,6 +21,7 @@ import {
   AgentRevisionReadResponse,
   AgentRevisionResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   IAMRoleResponse,
   NamespaceResponse,
   SecretResponse,
@@ -114,7 +112,7 @@ function observePreparationFailures(
 function observeDriverCall(
   driver: KubernetesComputeDriver,
   method: "reconcile" | "deleteGatewayPrivateStateClaim",
-  observe: (args: readonly unknown[], error?: unknown) => void,
+  observe: (args: readonly unknown[], error?: unknown) => void | Promise<void>,
 ): () => void {
   const original: unknown = driver[method];
   assert.ok(typeof original === "function");
@@ -126,10 +124,10 @@ function observeDriverCall(
       try {
         result = await Reflect.apply(original, driver, args);
       } catch (error) {
-        observe(args, error);
+        await observe(args, error);
         throw error;
       }
-      observe(args);
+      await observe(args);
       return result;
     },
   });
@@ -140,152 +138,6 @@ function observeDriverCall(
       Object.defineProperty(driver, method, own);
     }
   };
-}
-
-async function verifyPluginDiscovery(
-  context: ProvisioningContext,
-  fixture: Awaited<ReturnType<typeof createProvisioningApiFixture>>,
-  namespaceId: string,
-  secretRef: SecretReference,
-  discoveryPat: string,
-  rotatedPat: string,
-) {
-  // The Driver reads Kubernetes-backed PATs. Only the upstream provider is controlled.
-  const whoami = "https://auth.openai.com/api/accounts/v1/user-auth-credential/whoami";
-  const catalogBase = "https://chatgpt.com/backend-api/ps/";
-  const catalogPath = new URL(catalogBase).pathname;
-  const originalFetch = globalThis.fetch;
-  let expectedPat = discoveryPat;
-  const observations: {
-    endpoint: string;
-    method: string;
-    account: string | null;
-    expectedToken: boolean;
-  }[] = [];
-  const plugin = {
-    id: "fixture-plugin",
-    name: "fixture",
-    scope: "GLOBAL",
-    status: "ENABLED",
-    installation_policy: "AVAILABLE",
-    release: {
-      display_name: "Fixture",
-      interface: {},
-      requires_local_executor: false,
-      app_ids: ["fixture-app"],
-      app_manifest: null,
-      skills: [],
-      mcp_servers: [],
-    },
-  };
-  const provider = context.mock.method(
-    globalThis,
-    "fetch",
-    async (...[input, init]: Parameters<typeof fetch>) => {
-      const request = new Request(input, init);
-      const address = new URL(request.url);
-      if (address.origin !== "https://auth.openai.com" && !request.url.startsWith(catalogBase)) {
-        return originalFetch(input, init);
-      }
-      // Assert after the call because the Driver can catch and translate fetch failures.
-      const endpoint =
-        request.url === whoami
-          ? "whoami"
-          : request.url.startsWith(catalogBase)
-            ? address.pathname.slice(catalogPath.length)
-            : "unexpected";
-      observations.push({
-        endpoint,
-        method: request.method,
-        account: request.headers.get("ChatGPT-Account-ID"),
-        expectedToken: request.headers.get("Authorization") === `Bearer ${expectedPat}`,
-      });
-      switch (endpoint) {
-        case "whoami":
-          return Response.json({
-            chatgpt_account_id: "fixture-account",
-            chatgpt_account_is_fedramp: false,
-          });
-        case "plugins/list":
-          return Response.json({ plugins: [plugin], pagination: { next_page_token: null } });
-        case "plugins/fixture-plugin":
-          return Response.json(plugin);
-        case "apps/batch":
-          return Response.json({
-            apps: [{ id: "fixture-app", status: "ENABLED", tools: [{ name: "search" }] }],
-          });
-        default:
-          return new Response(null, { status: 404 });
-      }
-    },
-  );
-  const discoveryPath = `/namespaces/${namespaceId}/agents/plugins`;
-  const discoveryBody = { harnessId: "codex", secretRef };
-  const expectedIdentity = {
-    endpoint: "whoami",
-    method: "GET",
-    account: null,
-    expectedToken: true,
-  };
-  const expectedList = {
-    endpoint: "plugins/list",
-    method: "GET",
-    account: "fixture-account",
-    expectedToken: true,
-  };
-  try {
-    const catalog = await fixture.requestChecked(
-      AgentPluginCatalogResponse,
-      200,
-      "POST",
-      discoveryPath,
-      discoveryBody,
-    );
-
-    assert.equal(catalog.data.plugins[0]?.remoteId, "fixture-plugin");
-    const detail = await fixture.requestChecked(
-      AgentPluginDetailsResponse,
-      200,
-      "POST",
-      `${discoveryPath}/details`,
-      {
-        ...discoveryBody,
-        pluginId: "fixture-plugin",
-      },
-    );
-
-    assert.equal(detail.data.tools?.[0]?.id, "fixture-app/search");
-    assert.deepEqual(observations, [
-      expectedIdentity,
-      expectedList,
-      expectedIdentity,
-      { ...expectedList, endpoint: "plugins/fixture-plugin" },
-      { ...expectedList, endpoint: "apps/batch", method: "POST" },
-    ]);
-    const rotated = await fixture.request(
-      "PATCH",
-      `/namespaces/${namespaceId}/secrets/${secretRef.id}`,
-      { value: rotatedPat },
-    );
-    assert.equal(rotated.status, 200);
-    expectedPat = rotatedPat;
-    observations.length = 0;
-    const refreshed = await fixture.requestChecked(
-      AgentPluginCatalogResponse,
-      200,
-      "POST",
-      discoveryPath,
-      discoveryBody,
-    );
-
-    assert.deepEqual(observations, [expectedIdentity, expectedList]);
-    assert.doesNotMatch(
-      JSON.stringify([catalog, detail, refreshed]),
-      /at-kubernetes-(fixture|rotated)-/,
-    );
-  } finally {
-    provider.mock.restore();
-  }
 }
 
 export async function runProvisioningApiCase(
@@ -303,10 +155,32 @@ export async function runProvisioningApiCase(
   },
 ) {
   let handoffWorkerStop: Promise<void> | undefined;
+  // OCC TokenService custody is installation-owned and stays outside tenant placement.
+  const installationSecretNamespace = `oce-provisioning-secrets-${hash(randomUUID())}`;
+  let sourceRetired = true;
+  context.after(async () => {
+    if (!sourceRetired) {
+      throw new Error(
+        `Provisioning Source cleanup did not settle; preserve private store Namespace ${installationSecretNamespace} and reset the disposable test database before reuse.`,
+      );
+    }
+    await deleteNamespaces(installationSecretNamespace);
+  });
+  await kubectl("create", "namespace", installationSecretNamespace);
+  await kubectl(
+    "create",
+    "rolebinding",
+    "openclaw-controller",
+    "--namespace",
+    installationSecretNamespace,
+    `--clusterrole=${controller.tenantRole}`,
+    `--serviceaccount=${platformNamespace}:${controller.account}`,
+  );
   const fixture = await createProvisioningApiFixture(
     context,
     driver,
     controller.authentication,
+    installationSecretNamespace,
     (event) => {
       if (event.code === "PROVISIONING_DEPLOYMENT_PENDING" && handoffWorkerStop === undefined) {
         handoffWorkerStop = fixture.stopWorker();
@@ -365,8 +239,7 @@ export async function runProvisioningApiCase(
   });
   await fixture.stopWorker();
 
-  const discoveryPat = `at-kubernetes-fixture-${randomUUID()}`;
-  const rotatedPat = `at-kubernetes-rotated-${randomUUID()}`;
+  const modelPat = `at-kubernetes-fixture-${randomUUID()}`;
   const modelSecret = await fixture.requestChecked(
     SecretResponse,
     201,
@@ -374,28 +247,21 @@ export async function runProvisioningApiCase(
     `${namespacePath}/secrets`,
     {
       name: `Provisioning model key ${randomUUID().slice(0, 8)}`,
-      value: discoveryPat,
+      value: modelPat,
     },
   );
 
-  const slackBotSecret = await fixture.requestChecked(
-    SecretResponse,
+  sourceRetired = false;
+  const slackBotSource = await fixture.requestChecked(
+    CredentialSourceResponse,
     201,
     "POST",
-    `${namespacePath}/secrets`,
+    `${namespacePath}/credential-sources`,
     {
       name: `Provisioning Slack bot token ${randomUUID().slice(0, 8)}`,
-      value: `xoxb-${randomUUID()}`,
+      type: "static",
+      secret: `xoxb-${randomUUID()}`,
     },
-  );
-
-  await verifyPluginDiscovery(
-    context,
-    fixture,
-    namespaceOwner.id,
-    modelSecret.data.ref,
-    discoveryPat,
-    rotatedPat,
   );
 
   // The regular provisioning API must admit separately identified proxy users
@@ -416,7 +282,7 @@ export async function runProvisioningApiCase(
   };
   const requestedBody = provisioningRequestBody({
     modelSecretRef: modelSecret.data.ref,
-    slackBotSecretRef: slackBotSecret.data.ref,
+    slackBotSourceRef: slackBotSource.data.ref,
     authMethod: "codex_pat",
     gatewayAuth,
   });
@@ -435,7 +301,7 @@ export async function runProvisioningApiCase(
     },
   };
   assert.equal(
-    JSON.stringify(body).includes(rotatedPat),
+    JSON.stringify(body).includes(modelPat),
     false,
     "provisioning must carry only saved Secret references, not Secret values",
   );
@@ -565,6 +431,10 @@ export async function runProvisioningApiCase(
   assert.equal(exactRevision.data.compute.id, driver.id);
   assert.equal(exactRevision.data.compute.implementation, driver.implementation);
   assert.deepEqual(
+    exactRevision.data.secretBindings?.SLACK_BOT_TOKEN?.source,
+    slackBotSource.data.ref,
+  );
+  assert.deepEqual(
     asRecord(asRecord(exactRevision.data.configuration)?.gateway)?.auth,
     gatewayAuth,
   );
@@ -591,8 +461,8 @@ export async function runProvisioningApiCase(
   );
   assert.equal(
     provisionedSecrets.length,
-    2,
-    "Console-saved Secrets must be stored through the real Kubernetes Secret Driver",
+    1,
+    "only the direct Harness Secret belongs to the tenant Namespace Secret inventory",
   );
   const transportName = `transport-${hash(provisioned.agentId)}`;
   const passwordName = `gateway-password-${hash(provisioned.agentId)}`;
@@ -730,6 +600,39 @@ export async function runProvisioningApiCase(
     `${legacyPath}/deploy`,
   );
 
+  // The fixture cannot reach runtime readiness. The Worker retires this Source-backed
+  // candidate before reporting failure, so read the real ConfigMap while it exists.
+  const gatewayConfigName = `${gatewayName(provisioned.agentId)}-rev-${hash(provisioned.revisionId)}`;
+  const provisionedClaimName = `gateway-state-${hash(provisioned.agentId)}`;
+  let renderedGatewayConfiguration: Static<typeof RenderedConfiguration> | undefined;
+  let claimReconciliations = 0;
+  const restoreReconciliation = observeDriverCall(
+    driver,
+    "reconcile",
+    async ([desired, ownership], error) => {
+      if (error !== undefined || asRecord(ownership)?.agentId !== provisioned.agentId) {
+        return;
+      }
+      const object = asRecord(desired);
+      const metadata = asRecord(object?.metadata);
+      if (metadata?.namespace !== placement) {
+        return;
+      }
+      if (object?.kind === "ConfigMap" && metadata.name === gatewayConfigName) {
+        renderedGatewayConfiguration ??= await readResource(
+          RenderedConfiguration,
+          "configmap",
+          gatewayConfigName,
+          placement,
+        );
+      }
+      if (object?.kind === "PersistentVolumeClaim" && metadata.name === provisionedClaimName) {
+        claimReconciliations += 1;
+      }
+    },
+  );
+  context.after(restoreReconciliation);
+
   await fixture.startWorker();
   const failedDeployment = await waitForFailedWork(
     "legacy RWX deployment to fail",
@@ -758,15 +661,8 @@ export async function runProvisioningApiCase(
   );
   assert.equal(initialFailure.agentId, provisioned.agentId);
   assert.equal(initialFailure.revisionId, provisioned.revisionId);
-  // Inspect the actual immutable document rendered by Compute through the API/worker
-  // path. OCC's saved input alone cannot catch a renderer that drops human grants.
-  // Fixture runtime qualification fails later; it does not undo this rendered snapshot.
-  const renderedGatewayConfiguration = await readResource(
-    RenderedConfiguration,
-    "configmap",
-    `${gatewayName(provisioned.agentId)}-rev-${hash(provisioned.revisionId)}`,
-    placement,
-  );
+  assert.ok(renderedGatewayConfiguration, "Compute must write the immutable Gateway ConfigMap");
+  assert.equal(await missing("configmap", gatewayConfigName, placement), true);
   assert.equal(renderedGatewayConfiguration.immutable, true);
   const renderedGateway: unknown = JSON.parse(renderedGatewayConfiguration.data["openclaw.json"]);
   assert.deepEqual(
@@ -778,7 +674,6 @@ export async function runProvisioningApiCase(
     "the provisioning worker must preserve human identities and grants in the rendered Gateway ConfigMap",
   );
   const provisionedPath = `${namespacePath}/agents/${provisioned.agentId}`;
-  const provisionedClaimName = `gateway-state-${hash(provisioned.agentId)}`;
   const originalClaim = await readResource(
     Claim,
     "persistentvolumeclaim",
@@ -794,24 +689,7 @@ export async function runProvisioningApiCase(
     "original fixture deployment work to finish",
     `agent_revision:${provisioned.revisionId}:reconcile`,
   );
-  // No other work for this unique Agent is queued during this observation.
-  const reconciledClaims: { name: unknown; namespace: unknown }[] = [];
-  const restoreReconciliation = observeDriverCall(
-    driver,
-    "reconcile",
-    ([desired, ownership], error) => {
-      const claim = asRecord(desired);
-      if (
-        error === undefined &&
-        claim?.kind === "PersistentVolumeClaim" &&
-        asRecord(ownership)?.agentId === provisioned.agentId
-      ) {
-        const metadata = asRecord(claim.metadata);
-        reconciledClaims.push({ name: metadata?.name, namespace: metadata?.namespace });
-      }
-    },
-  );
-  context.after(restoreReconciliation);
+  const previousReconciliations = claimReconciliations;
   const replacement = await fixture.requestChecked(
     AgentRevisionResponse,
     202,
@@ -828,9 +706,8 @@ export async function runProvisioningApiCase(
   // ConfigMap creation precedes PVC verification. Only a successful real
   // reconciliation proves this replacement accepted the retained claim.
   assert.ok(
-    reconciledClaims.some(
-      ({ name, namespace }) => name === provisionedClaimName && namespace === placement,
-    ),
+    claimReconciliations > previousReconciliations,
+    "the replacement must reuse the Gateway state claim",
   );
   const retainedClaim = await readResource(
     Claim,
@@ -1021,4 +898,16 @@ export async function runProvisioningApiCase(
   await waitFor("configured Gateway state claim cleanup", async () =>
     (await missing("persistentvolumeclaim", provisionedClaimName, placement)) ? true : undefined,
   );
+  // Release the Source before teardown removes this fixture's private TokenService store.
+  const configurationDeletion = await fixture.request(
+    "DELETE",
+    `${namespacePath}/configurations/${provisioned.configurationId}`,
+  );
+  assert.equal(configurationDeletion.status, 204, JSON.stringify(configurationDeletion.body));
+  const sourceDeletion = await fixture.request(
+    "DELETE",
+    `${namespacePath}/credential-sources/${slackBotSource.data.id}`,
+  );
+  assert.equal(sourceDeletion.status, 204, JSON.stringify(sourceDeletion.body));
+  sourceRetired = true;
 }

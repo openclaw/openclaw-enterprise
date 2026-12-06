@@ -125,18 +125,27 @@ func developmentCommand() *cobra.Command {
 		},
 	})
 	var bootstrapDirectory string
+	var prepareBrowserTLS bool
 	prepareBootstrap := &cobra.Command{
-		Use:    "prepare-bootstrap-mounts --directory PATH [-- COMPOSE_GLOBAL_OPTIONS...]",
+		Use:    "prepare-bootstrap-mounts --directory PATH [--browser-tls] [-- COMPOSE_GLOBAL_OPTIONS...]",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			repository, err := developmentRepository()
 			if err != nil {
 				return err
 			}
-			return occdev.PrepareBootstrapMounts(cmd.Context(), occdev.Options{Repository: repository, ComposeArgs: args, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}, bootstrapDirectory)
+			opts := occdev.Options{Repository: repository, ComposeArgs: args, Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr()}
+			if err := occdev.PrepareBootstrapMounts(cmd.Context(), opts, bootstrapDirectory); err != nil {
+				return err
+			}
+			if prepareBrowserTLS {
+				return occdev.PrepareBrowserTLSMounts(cmd.Context(), opts, bootstrapDirectory)
+			}
+			return nil
 		},
 	}
 	prepareBootstrap.Flags().StringVar(&bootstrapDirectory, "directory", "", "Private credential directory")
+	prepareBootstrap.Flags().BoolVar(&prepareBrowserTLS, "browser-tls", false, "Also prepare private browser-proxy TLS mount copies")
 	_ = prepareBootstrap.MarkFlagRequired("directory")
 	command.AddCommand(prepareBootstrap)
 	var profile string
@@ -159,6 +168,14 @@ func developmentCommand() *cobra.Command {
 	}
 	analyze.Flags().StringVar(&profile, "profile", "docker", "Development Compute Driver")
 	command.AddCommand(analyze)
+	command.AddCommand(&cobra.Command{
+		Use:    "yaml-to-json",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return occdev.YAMLToJSON(cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	})
 	return command
 }
 

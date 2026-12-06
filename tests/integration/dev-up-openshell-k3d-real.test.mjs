@@ -12,8 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { verifyPreloadedAgentSandbox } from "../../scripts/ci/agent-sandbox.ts";
 import { failureSecrets, redactLogLine } from "../../scripts/ci/failure-redaction.ts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   assertOpenShellOwnerModelSelection,
   preflightOpenShellOwnerBrowser,
@@ -356,8 +355,8 @@ test(
       ],
       { cwd: repository, env: environment, maxBuffer: 4 * 1024 * 1024 },
     );
-    const stockChartVersion = "0.1.9";
-    const chartMetadataError = `Unexpected chart package or metadata for openshell-gateway. Check for helm-chart-${stockChartVersion}.`;
+    const stockChartVersion = "0.1.11";
+    const chartMetadataError = `Unexpected chart package or metadata for openshell-gateway. Check for openshell-${stockChartVersion}.`;
     let releases;
     try {
       releases = JSON.parse(helmList);
@@ -378,7 +377,7 @@ test(
     // Only a bounded numeric stock version can enter the failure message.
     const version =
       typeof release.chart === "string"
-        ? /^helm-chart-((?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2})$/u.exec(release.chart)?.[1]
+        ? /^openshell-((?:0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3})){2})$/u.exec(release.chart)?.[1]
         : undefined;
     assert.ok(version, chartMetadataError);
     assert.ok(
@@ -881,9 +880,7 @@ test(
       "the regular OCC workflow must observe the bootstrap Namespace as ready",
     );
 
-    // The generated Installation selects the OpenShell Credential Gateway, so the CLI's
-    // credential-source commands must reach the live gateway through the API. The value is
-    // synthetic: registration stores it in OpenShell without contacting the model provider.
+    // Registration gives OCC TokenService custody. Delivery to OpenShell starts at deployment.
     const cli = async (...args) =>
       JSON.parse(
         (
@@ -895,40 +892,43 @@ test(
         ).stdout,
       );
     const syntheticKey = `sk-oce-dev-up-${randomUUID()}`;
-    const secretFile = join(root, "credential-source-secret.json");
-    await writeFile(secretFile, JSON.stringify({ name: `openai-${suffix}`, value: syntheticKey }), {
-      mode: 0o600,
-    });
-    const secret = await cli("secret", "create", "--file", secretFile);
-    await rm(secretFile);
     const sourceFile = join(root, "credential-source.json");
     await writeFile(
       sourceFile,
       JSON.stringify({
         name: `openai-${suffix}`,
-        type: "openai",
-        secrets: { api_key: secret.ref },
+        type: "static",
+        config: { provider_preset: "openai" },
+        secret: syntheticKey,
       }),
+      { mode: 0o600 },
     );
     const source = await cli("credential-source", "create", "--file", sourceFile);
+    await rm(sourceFile);
     assert.match(source.id, /^cs_/);
+    assert.equal(source.type, "static");
     assert.equal(source.state, "ready");
-    assert.deepEqual(source.status, { state: "ready" });
+    assert.equal(source.config.provider_preset, "openai");
     assert.equal(JSON.stringify(source).includes(syntheticKey), false);
     const observed = await cli("credential-source", "get", source.id);
-    assert.deepEqual(observed.status, { state: "ready" });
+    assert.equal(observed.state, "ready");
+    assert.equal(observed.id, source.id);
+    assert.equal(JSON.stringify(observed).includes(syntheticKey), false);
     assert.deepEqual(
       (await cli("credential-source", "list")).map(({ id }) => id),
       [source.id],
     );
-    // The gateway copy lives in the Namespace's own OpenShell Workspace under an OCC-owned name.
-    const providerName = openShellProviderName(source.id);
-    const provider = await gateway.getProvider(
+    // An unbound Source stays in TokenService. No Provider delivery copy should exist.
+    const providers = await gateway.listProviders(
       createdPhysicalNamespace,
-      providerName,
       AbortSignal.timeout(10_000),
     );
-    assert.equal(provider?.name, providerName);
+    assert.equal(
+      providers.some(
+        (provider) => provider.labels["openclaw.dev/credential-source-id"] === source.id,
+      ),
+      false,
+    );
 
     // Agents need exact operate on a source before deployment, so Namespace IAM must accept
     // credential_source Roles through the same CLI and API path an operator uses.
@@ -944,41 +944,9 @@ test(
     assert.deepEqual(role.permissions, [{ action: "operate", resourceKind: "credential_source" }]);
     await cli("iam", "role", "delete", role.id);
 
-    // A referenced Secret cannot be deleted while its source exists; deleting the source
-    // removes the gateway copy, after which the Secret is unreferenced again.
-    await assert.rejects(cli("secret", "delete", secret.id), /409|RESOURCE_CONFLICT/);
-    // Right after registration, DELETE removes the copy but keeps the record: a timed-out
-    // registration could still create a copy, so OCC finalizes only after its fence window.
-    await assert.rejects(
-      cli("credential-source", "delete", source.id),
-      /503|DEPENDENCY_UNAVAILABLE/,
-    );
-    assert.equal(
-      (await cli("credential-source", "get", source.id)).state,
-      "deleting",
-      "an early deletion must keep the cleanup record",
-    );
-    const fenceDeadline = Date.now() + 120_000;
-    for (;;) {
-      try {
-        await cli("credential-source", "delete", source.id);
-        break;
-      } catch (error) {
-        if (Date.now() > fenceDeadline || !/503|DEPENDENCY_UNAVAILABLE/.test(String(error))) {
-          throw error;
-        }
-        await delay(5_000);
-      }
-    }
-    assert.equal(
-      await gateway.getProvider(
-        createdPhysicalNamespace,
-        providerName,
-        AbortSignal.timeout(10_000),
-      ),
-      undefined,
-    );
-    await cli("secret", "delete", secret.id);
+    // The unbound Source can be retired immediately through its owner.
+    await cli("credential-source", "delete", source.id);
+    assert.deepEqual(await cli("credential-source", "list"), []);
     await verifyOpenShellOwnerSession({
       t,
       cluster,
@@ -1008,15 +976,21 @@ test(
     const stateDirectory = join(root, "state");
     const suffix = randomUUID().slice(0, 8);
     const cluster = `occ-dev-os-compose-${suffix}`;
-    const apiPort = await availablePort();
-    const kubernetesPort = await availablePort();
+    const ports = new Set();
+    while (ports.size < 4) {
+      ports.add(await availablePort());
+    }
+    const [apiPort, kubernetesPort, browserPort, postgresPort] = [...ports];
     const environment = {
       ...process.env,
       OPENCLAW_DEV_PORT: String(apiPort),
+      OCC_POSTGRES_PORT: String(postgresPort),
+      OCC_DEVELOPMENT_BROWSER_PORT: String(browserPort),
       OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
       OCC_DEVELOPMENT_SANDBOX_DRIVER: "openshell",
       OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
       OCC_DEVELOPMENT_CONTAINER_ENGINE: process.env.OCC_TEST_DEV_UP_CONTAINER_ENGINE ?? "docker",
+      OCC_DEVELOPMENT_COMPOSE_PROJECT: cluster,
       OCC_DEVELOPMENT_STATE_DIRECTORY: stateDirectory,
       OCC_DEVELOPMENT_KUBERNETES_CLUSTER: cluster,
       OCC_DEVELOPMENT_KUBERNETES_API_PORT: String(kubernetesPort),
@@ -1163,6 +1137,32 @@ test(
       "app.kubernetes.io/component=proxy,app.kubernetes.io/managed-by=envoy-gateway," +
       "gateway.envoyproxy.io/owning-gateway-namespace=oce-system," +
       "gateway.envoyproxy.io/owning-gateway-name=openclaw-enterprise-agent-gateways";
+    // The node shares host disk usage. Default kubelet GC can delete idle local
+    // images even after successful startup; their localhost digests cannot be
+    // pulled back. Verify effective node policy and CRI availability together.
+    const nodeConfiguration = JSON.parse(
+      (
+        await execute(
+          "kubectl",
+          [...kubectl, "get", "--raw", `/api/v1/nodes/k3d-${cluster}-server-0/proxy/configz`],
+          { cwd: repository, env: environment, timeout: 30_000 },
+        )
+      ).stdout,
+    ).kubeletconfig;
+    assert.equal(nodeConfiguration.imageGCHighThresholdPercent, 100);
+    assert.equal(nodeConfiguration.imageGCLowThresholdPercent, 99);
+    for (const image of new Set([compute.images.agent, compute.images.gateway])) {
+      const inspected = JSON.parse(
+        (
+          await execute(
+            state.containerEngine,
+            ["exec", `k3d-${cluster}-server-0`, "crictl", "inspecti", image],
+            { cwd: repository, env: environment, timeout: 30_000 },
+          )
+        ).stdout,
+      );
+      assert.ok(inspected.status.id, "the exact Agent image must resolve in the node's CRI");
+    }
     const envoyPods = JSON.parse(
       (
         await execute(

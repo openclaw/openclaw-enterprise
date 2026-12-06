@@ -47,26 +47,40 @@ unknown creates. Use the original, hash-matching checkout to run
 `--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
-`agent-continuity-after*.json`. Restore readiness of the recorded revision and
-workload roles, then resume with the same selection. Resume skips successful
-Helm work. A replacement revision requires separate recovery and verification.
+`agent-continuity-after*.json`. Restore readiness for the recorded revision
+and workload roles. Resume with the same selection. Recover and verify
+replacement revisions separately.
 
-Review `native-command-failures.tsv`. Settle outstanding operations. Before retrying,
-privately copy the journals, last prepared `quiescence-<component>-patch.json` and
-`current-<component>-deployment.json`. Compare them with both live Deployments.
-The files alone prove neither submission nor acceptance.
+Settle outstanding operations. Review `native-command-failures.tsv` and
+`quiescence-<component>-preview.err`. Before retrying, privately back up journals,
+`quiescence-<component>-patch.json`, `current-<component>-deployment.json`,
+`observed-api-deployment.json` and `quiescence-api-deployment.json` if present.
+Requests cannot prove acceptance.
 
-At zero Worker replicas, further quiescence requires a valid
-`worker-stop-confirmed.json`.
-Privately restore only an authentic copy from this attempt. Live state, the
-request and the handoff cannot reconstruct the receipt.
+Compare both Deployments with the evidence. Reconcile API UID changes first.
+`--resume` rereads both Deployments and can stop the Worker if the replacement
+requests zero replicas.
 
-After handoff or possible SQL or Helm submission, keep both writers fenced
-and reconcile with the release and database owners. Restarting either writer
-invalidates the handoff. Before handoff or submission, the release owner can
-restore compatible writers under exclusive maintenance after checking Helm,
-the mounted Installation Secret, database history and outstanding work.
-Resume rechecks inventory before a fresh stop.
+At zero Worker replicas, further shutdown requires this attempt's
+`worker-stop-confirmed.json`. Never reconstruct it. Restore only an authentic private copy.
+
+After handoff or possible SQL or Helm submission, keep both writers stopped.
+Restarting either invalidates the handoff. Consult the release and database owners.
+
+### Restore incumbent API access after partial quiescence
+
+Before handoff or submission, the release owner can restore compatible writers
+under exclusive maintenance. Check Helm, the mounted Installation Secret,
+database history and outstanding work.
+
+If only the API stopped, use one JSON Patch. Test the original UID, verified
+resource version and zero replicas before restoring the recorded count.
+Verify inventory access before resuming.
+
+Preserve `channel-agent-operations.json`. A Stop marked `sending` blocks resume.
+Reconcile Agent state, revisions and audit records. Resolve permission or admission denials.
+
+### Reconcile Helm and migration
 
 Helm failure or disconnection does not prove migration rollback. Inspect live
 Helm status/history, initialization Job/Pod outcomes and the database;
@@ -94,11 +108,14 @@ revision in separate mode, keep the original API and worker stopped and preserve
 `database-migration-handoff.json`. Prefer a reviewed forward fix. Helm rollback
 leaves committed SQL in place.
 
-Consider an image-only return when the earlier image can read retained state and
-meets the applicable rollback guidance.
-If the older controller rejects the committed migration history, a return requires
-a compatible recovery point verified as described in [Record the database](upgrade-baseline.md#record-the-database).
-Before reopening traffic, [preserve the migrated database and reconcile accepted and uncertain writes](upgrade-baseline.md#restore-the-retained-candidate-database).
+Before an image-only return, keep writers stopped, preserve the database and
+[reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).
+On an isolated copy, verify the return image reads retained state. For OpenShell,
+[check saved policies](upgrade-dispositions.md#check-a-saved-openshell-policy).
+For every runnable revision, verify enforcement and withdrawal of each binding.
+If uncertain, do not switch.
+If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
+Before reopening traffic, confirm all accepted writes survived.
 
 After an unknown Agent dispatch, requests in the same batch may still finish.
 Before resuming, inspect the Agent's revision history, status and audit records.
@@ -137,10 +154,8 @@ inspection. Resume uses the journal's current revision.
 
 If the candidate API and worker refuse to start because of
 [split-layout Gateway storage](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations),
-`--resume` cannot succeed. Keep both namespaces and their storage, and return to
-the previous controller image after the check below.
-
-Before selecting an older image, verify it can read candidate state.
+`--resume` cannot succeed. Keep both namespaces and their storage.
+Complete the image-only return checks above before switching controllers.
 [Restore the retained candidate database](upgrade-baseline.md#restore-the-retained-candidate-database) if needed.
 Preserve Agents, versions, PVCs and retained bootstrap credentials.
 After return, [check the original conversation](production-handoff.md#check-conversation-continuity).
@@ -272,7 +287,7 @@ keeping baseline files matched to live state.
 | Refused value                                                                                                                                                                     | Correction                                                                                                                                                                                                      |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `auth.google.allowedDomains` set while Google is disabled                                                                                                                         | Remove the list.                                                                                                                                                                                                |
-| `""` or `{}` for those allowlists, or `{}` for a provider's `egressCidrs`                                                                                                         | Write `[]` or remove the key.                                                                                                                                                                                   |
+| `""` or `{}` for a sign-in allowlist                                                                                                                                              | Write `[]` or remove the key.                                                                                                                                                                                   |
 | An IPv4-mapped `api.trustedProxy.cidrs` entry with a prefix from 97 to 128, such as `::ffff:a00:0/104`                                                                            | Write the IPv4 CIDR with the prefix minus 96: `10.0.0.0/8`. A Compose install's API refuses the same entry in `OCC_AUTH_TRUSTED_PROXY_CIDRS` at startup.                                                        |
 | An IPv6 `api.trustedProxy.cidrs` entry that contains `::ffff:0:0/96`, such as `::ffff:0:0/96`, `::ffff:a00:0/64` or `::/64`                                                       | Such an entry trusts forwarded headers from every IPv4 peer. List your proxies' own CIDRs instead.                                                                                                              |
 | A Unicode `auth.baseUrl` host, such as `https://bücher.example.com`, with a punycode Agent suffix                                                                                 | Write the host in punycode: `https://xn--bcher-kva.example.com`.                                                                                                                                                |

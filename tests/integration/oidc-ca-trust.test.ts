@@ -135,7 +135,7 @@ test(
             ...(hasGatewayCa && {
               "/etc/openclaw/gateway-ca/ca.crt":
                 gateway === externalGatewayCa
-                  ? 'gatewayRouting.caSecretName Secret "gateway-ca" key "gateway.pem"'
+                  ? 'gatewayRouting.private.caSecretName Secret "gateway-ca" key "gateway.pem"'
                   : `chart-managed Gateway root Secret "${
                       secretVolume(api, "gateway-ca").secretName
                     }" key "tls.crt"`,
@@ -248,7 +248,7 @@ test("OIDC CA reserves the assembled API CA mount from database.caMountPath", to
 });
 
 test("OIDC CA may share a public trust bundle Secret with the Gateway CA", tooling, async () => {
-  const shared = { ...externalGatewayCa, "gatewayRouting.caSecretName": "site-ca" };
+  const shared = { ...externalGatewayCa, "gatewayRouting.private.caSecretName": "site-ca" };
   const api = pod(
     await render({ ...oidcValues, ...shared, ...caValues, "auth.oidc.caSecretName": "site-ca" }),
     "api",
@@ -505,7 +505,7 @@ test(
     await writeFile(wiring.oidcInput, idp["ca.pem"]);
     await writeFile(wiring.gatewayInput, "broken gateway root");
     await refusedWith(
-      /^assemble-api-ca: gatewayRouting\.caSecretName Secret "gateway-ca" key "gateway\.pem": the value is not PEM/,
+      /^assemble-api-ca: gatewayRouting\.private\.caSecretName Secret "gateway-ca" key "gateway\.pem": the value is not PEM/,
     );
   },
 );

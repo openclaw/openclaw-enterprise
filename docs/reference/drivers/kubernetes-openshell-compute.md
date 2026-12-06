@@ -34,8 +34,9 @@ drivers:
           readOnly: false
 ```
 
-Keep the Sandbox and Credential Gateway members on the same Backend and set an
-OpenShell endpoint reachable from the OCE namespace. `legacy` is the default.
+List the Sandbox Driver on the OpenShell Backend and set an endpoint reachable
+from the OCE Namespace. Use TokenService and its paired native Credential Proxy
+for managed Sources. `legacy` is the default OpenShell integration mode.
 Both modes keep the configured Compute Driver ID and use `occ/kubernetes`.
 The Compute schema rejects the removed `managedOpenShell` block.
 
@@ -49,6 +50,15 @@ deployment. Configure the OpenShell gateway's workspace mode independently.
 The workspace node uses the [Envoy route](../gateway-routing.md#native-node-endpoint).
 The Gateway admits the Envoy Pods, and activation removes obsolete direct
 workspace-node policies. Separate-cluster connectivity remains unqualified.
+
+Set `server.workspaceStorageClass` in the OpenShell Helm values to select the
+StorageClass for Sandbox workspace volumes. When the workspace StorageClass is
+unset, Kubernetes uses the cluster default.
+
+In a fresh Dedicated OpenClaw Sandbox, run `stat -c '%a %n' /sandbox` after
+Kubernetes applies `fsGroup`. Mode `2777` fails the
+[worker's storage permissions check](#lifecycle-and-retained-files) because it lacks
+the sticky bit.
 
 For an OpenShell-managed namespace, allow its supervisor Pods to reach both
 the OpenShell gateway (TCP 8080) and the Envoy HTTPS listener (default target
@@ -68,11 +78,10 @@ podSelector:
     openshell.ai/boundary-role: supervisor
 ```
 
-Protected Git verifies execution ownership and readiness through OpenShell's API.
-The worker does not need Kubernetes Pod-read access in OpenShell-managed namespaces.
-OpenShell owns the workload identities and reports them through its authenticated
-supervisor and Provider status. See the
-[Git execution trust boundary](../repository-credentials/protected-openshell-git.md#execution-identity).
+The Worker does not need Kubernetes Pod-read access in OpenShell-managed
+namespaces. For Source-backed Git, Compute checks delivery readiness through
+the Sandbox and Credential Proxy. See the
+[Source delivery flow](../../flows/credential-source-lifecycle.md).
 
 Build a Harness image containing `/opt/oce/runtime/openshell-bootstrap.cjs` and
 select it by immutable reference. See the [OpenShell development and CI pin](openshell-sandbox.md).
@@ -111,6 +120,12 @@ resource version and verifies the result. OCE starts the Sandbox after readback
 matches and reports it ready after OpenShell loads the latest policy.
 Final Agent deletion removes the Sandbox and runtime Provider.
 
+After a Sandbox Driver or OpenShell Backend configuration change, Stop,
+retirement and credential withdrawal of earlier revisions use the current
+Gateway. Stop all Agents before a configuration change that moves the Gateway
+(`endpoint` or `serviceName`). Otherwise a Sandbox left on the old Gateway can
+read as absent, and its revision is recorded as stopped while it keeps running.
+
 A revision can replace Credential Source Providers and change network rules.
 OCE clears base rules before changing attachments, detaches obsolete Providers,
 attaches replacements, then installs the final policy. Detachment preserves
@@ -148,16 +163,11 @@ failure handling.
   workspace path; no mount using them is submitted to OpenShell.
 - Changing the Harness type, static policy, non-Git middleware bindings, or resource
   requests or limits through workload replacement is refused.
-- Agents can enable or disable Git and change repository selections and resolved
-  permissions between revisions. Cleanup closes the old authorization and removes
-  its Provider and middleware before preparing the successor. Enabling Git requires
-  a stopped predecessor with no remaining Git authority and a durable route store.
-  Disabling Git removes its launch environment and enrollment configuration; files
-  already fetched remain in the workspace. Profile changes that alter static
-  filesystem policy, restart policy or non-Git middleware remain unsupported.
-  Revoke any standing approval before changing its bound repository.
-  [Live Git replacement verification](../../testing/openshell-git-replacement.md)
-  requires configured GitHub access and records the tested scope.
+- For [Source-backed Git](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent),
+  use dedicated Codex. Stop an active Agent before deploying changes to managed
+  credential delivery. To remove Git from a running Agent, clear its saved
+  repository selection and verify withdrawal. Files already fetched remain in
+  the workspace. See [native Git proof](https://github.com/openclaw/openclaw-enterprise/pull/7224).
 - Replacement relies on one OCE worker and OpenShell's serialized lifecycle
   operations. See [stop and replacement ordering](../../flows/openshell-managed-workload.md#stop-and-replacement-ordering)
   for the cancellation argument. Provider credential mutations and exposure

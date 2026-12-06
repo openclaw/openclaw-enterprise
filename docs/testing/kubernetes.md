@@ -28,6 +28,8 @@ The tests cover installation, cleanup, workspace boundaries, NetworkPolicy,
 sandboxing, and Keycloak. Model responses are fixtures. Failed cleanup retains
 state for `occ dev down`. See [hosted execution](README.md#run-the-hosted-local-installation-lane).
 
+See [Podman verification](ci.md#native-podman-advisory).
+
 ## Kubernetes HTTP fixture
 
 Use Kubernetes 1.35+, Docker, k3d, `kubectl`, and a
@@ -176,14 +178,15 @@ OCC_TEST_HARNESS_K3D_REAL=1 OCC_TEST_SLACK_LIVE=0 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/harness-topology-k3d-real.test.mjs
 ```
 
-Seven non-Slack cases must pass: dedicated Codex, dedicated Skill source
-uploads, embedded OpenClaw, Secret lifecycle, Default user deploy, and
-startup-failure evidence with and without plugins. The Skill source case needs
-local `zip`. A
-selected suite fails on missing prerequisites; an unselected suite skips. The
-suite does not install OCC with Helm. Credentials belong only in the selected
-runtime Pods, not controllers, logs, or shell history. For private workspace
-routing, run the separate [gateway routing suite](#private-gateway-routing).
+Run all seven non-Slack cases. Embedded OpenClaw uses a static Credential
+Source. Dedicated Codex uses a Namespace Secret. Pod restarts retain the
+revision’s key. Each Agent gets the updated shared value on redeploy.
+
+The suite covers Default user deployment, startup failures with and without
+plugins, and Skill uploads (requires local `zip`). It skips unless selected,
+then fails on missing prerequisites. It runs without Helm. Keep credentials
+out of logs and shell history. Test private workspace access in the
+[gateway routing suite](#private-gateway-routing).
 
 For custom provider and image settings see the test's
 [source](../../tests/integration/harness-topology-k3d-real.test.mjs) and
@@ -219,8 +222,12 @@ A skipped or missing case fails the lane.
 
 ### Run the Keycloak lane
 
-You need Node.js 24, Docker, OpenSSL, [Chromium](local.md#console-browser-checks),
-and a free, bindable `127.0.0.1:443`. Run only one Keycloak lane per host.
+You need Node.js 24, Docker or Podman, OpenSSL, and
+[Chromium](local.md#console-browser-checks). Docker requires a free, bindable
+`127.0.0.1:443`. Set `OCC_DOCKER_BIN=podman` for Podman and keep
+`127.0.0.1:18443` free. The browser and host-side test requests use that socket
+while preserving the HTTPS issuer and certificate checks. Run one Keycloak
+lane per host.
 
 ```sh
 state="$PWD/.ci-state/keycloak-oidc.json"
@@ -230,9 +237,10 @@ node scripts/ci/cleanup.ts --state "$state"
 ```
 
 Preparation creates a private CA, fixture credentials and a Keycloak container.
-It may add a tagged line to `/etc/hosts` using `sudo -n`; cleanup removes its
-container, private files, and the line it added. If passwordless `sudo` is
-unavailable, add this line yourself before preparation and remove it afterward:
+With Docker, preparation may add a tagged line to `/etc/hosts` using `sudo -n`.
+Cleanup removes the container, private files, and any line preparation added.
+If passwordless `sudo` is unavailable on Docker, add this line before
+preparation and remove it afterward:
 
 ```sh
 echo '127.0.0.1 keycloak.oce.localhost keycloak.oce.test' | sudo tee -a /etc/hosts
@@ -252,8 +260,11 @@ recovery and rollback. It uses its own CA and does not edit `/etc/hosts`.
 
 This k3d suite checks private file access through Envoy Gateway, model reads
 after Gateway replacement, authentication denial, key rotation, certificate
-renewal, and dedicated node routing. It excludes full Helm installation and
-Harness node credential persistence.
+renewal and dedicated node routing. The
+[routing case](../../tests/integration/harness-topology-k3d-routing-real.test.mjs)
+checks two public preview origins over TLS, route policies, denied callbacks
+and continued access after an interrupted Stop. It excludes iframe rendering,
+full Helm installation and Harness node credential persistence.
 
 ### Run private gateway routing
 
@@ -447,11 +458,12 @@ executionCluster:
     <public DP certificate authority PEM, if privately issued>
 ```
 
-Existing `authentication`, `network`, and `gatewayRouting` settings select CP.
+Keep CP `authentication` and `network` in Compute. In Helm, set
+`gatewayRouting.private.hostname` to the explicit CP name.
 Supply public CA certificates only. Enable the CP chart's
 `executionCluster`, set `apiKubeconfigSecretName`,
 `workerKubeconfigSecretName`, `apiCidrs`, and `apiPort`, and set
-`gatewayRouting.remoteNodeCidrs` to the observed DP sources. Workloads do not
+`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads do not
 receive kubeconfigs. Canonical model, channel, and transport Secrets stay in CP;
 selected model and transport material is delivered to data-plane Secrets for each Agent revision.
 

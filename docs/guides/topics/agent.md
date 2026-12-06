@@ -8,20 +8,20 @@ calls the model and runs tools. If you are new to OpenClaw Enterprise,
 
 ## How an Agent runs
 
-1. **Create a draft.** Give the Agent a name, select an execution mode, and
-   choose a Configuration and model credential. Saving a draft alone does not
-   start the Agent. If the Console says it will provision and deploy the Agent,
-   **Create Agent** requests the first deployment. Continue to step 3.
-2. **Deploy only if creation saved a draft without requesting deployment.**
-   Deploy snapshots the saved draft as a new revision and queues work to start
-   it. If the outcome is uncertain, [reconcile the request](agent-revisions.md#update-and-deploy).
-   Later draft edits take effect on the next deployment.
-3. **Check the result.** A selected version means deployment progressed. The
-   console's **Logs** tab shows Pod status, restarts, Events and container
-   output. On Kubernetes, **Run diagnostics for this version** checks Slack
-   and can report startup failures and Harness Sandbox status. To test the model, use a
-   configured channel or, when available, **Open chat** or **Open Agent UI**.
-   Send a message and check that the model replies.
+1. **Create the Agent.** Give it a name and choose an execution mode,
+   Configuration and model credential. If the Console says it will provision
+   and deploy, **Create Agent** requests the first deployment. In that case,
+   skip to step 3.
+2. **Deploy a saved draft.** Deployment saves a new Agent revision and queues
+   work to start it. Later edits take effect on the next deployment. If the
+   outcome is uncertain, [check the request](agent-revisions.md#update-and-deploy)
+   before deploying again.
+3. **Check the result.** A selected version can still be starting. The **Logs** tab
+   shows Pod status, restarts, Events and container output. On Kubernetes,
+   diagnostics can report Slack checks, startup failures and Sandbox status.
+   For [browser chat](../deploy/native-admin.md), select **Open chat** or
+   **Open Agent UI** when available. Send a message there or through another
+   supported client. Check that the model replies.
 4. **Stop when needed.** Stopping ends execution and routing but preserves
    version history, credentials, and persistent state. Deploying again starts
    a new version. To remove the Agent and its versions,
@@ -35,6 +35,8 @@ calls the model and runs tools. If you are new to OpenClaw Enterprise,
   inspect what changed.
 - [Workspace files](workspace-files.md): edit the running Agent's instructions
   and identity files.
+- [Repository development](repository-development.md): check code changes in a
+  prepared Agent workspace.
 - [Plugins](plugins.md): add selected tools and decide which actions require
   approval.
 - [Troubleshoot](agent-troubleshoot.md): investigate deployment, model access,

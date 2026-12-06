@@ -19,6 +19,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
@@ -27,13 +28,14 @@ import {
   authenticatedHeaders,
   createAuthenticatedControllerRequest,
   signInWithEmailPassword,
-} from "../helpers/auth-session.mjs";
+} from "../helpers/auth-session.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
 import { attachPostgresToK3d, attachKeycloakToK3d } from "./k3d-postgres-network.ts";
 import { buildControllerTopologyManifests } from "./topology-controller-manifests.ts";
 import {
   createNativeTopologyConfiguration,
   createTopologyPresetTemplate,
+  topologyModelBindings,
 } from "./topology-launch-configuration.ts";
 import { parseGatewayObservation } from "./normal-agent-observation-receipts.ts";
 import { sessionEvidenceScript } from "./normal-agent-gateway-evidence.ts";
@@ -56,13 +58,13 @@ import {
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { assertKubernetesOtelLogs, reportFailedModelTurn } from "./harness-topology-otel.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.mjs";
-import { withSkillPolicyRestore } from "./skill-policy-restore.mjs";
+import { assertDedicatedSkillSourceLifecycle } from "./dedicated-skill-source-lifecycle.ts";
+import { withSkillPolicyRestore } from "./skill-policy-restore.ts";
 import { waitForWorkspaceReconnect } from "./gateway-workspace-readiness.ts";
 import { installedGatewayRpc } from "./installed-gateway-rpc.ts";
 import { installPublicGithubReadFixture } from "./public-github-read-k3d.mjs";
 import { defaultUsersIAM } from "./default-users-iam.ts";
-import { initializeNativeUpgradeInstallation } from "./native-profile-upgrade-installation.mjs";
+import { initializeNativeUpgradeInstallation } from "./native-profile-upgrade-installation.ts";
 import { installManagedChannelEgressFixture } from "./managed-channel-egress-k3d.ts";
 
 const kubeconfigPath = process.env.OCC_TEST_KUBERNETES_KUBECONFIG;
@@ -144,6 +146,22 @@ const {
   gatewayImage,
   codexImage,
   databaseUrl,
+});
+
+// Cases in one file share an Installation and its Source registrations. Keep the
+// private store until every case has stopped its controllers and retired its Pods.
+const installationSecretNamespaces = new Set();
+after(async () => {
+  for (const namespace of installationSecretNamespaces) {
+    await kubectl(
+      "delete",
+      "namespace",
+      namespace,
+      "--ignore-not-found=true",
+      "--wait=true",
+      "--timeout=120s",
+    );
+  }
 });
 
 /**
@@ -482,6 +500,7 @@ async function startInClusterControllers(
     authBaseURL,
     controller,
     controllerImage: selectedControllerImage = controllerImage,
+    controlPlaneAuditEnabled,
     databaseUrl: selectedDatabaseUrl = databaseUrl,
     controllerPort,
     databaseAddress,
@@ -490,6 +509,7 @@ async function startInClusterControllers(
     nativeAdminEnabled,
     oidc,
     platformNamespace,
+    installationSecretNamespace,
     workerOptions,
     workspaceGateway,
   },
@@ -517,6 +537,7 @@ async function startInClusterControllers(
       authSecret,
       controller,
       controllerImage: selectedControllerImage,
+      controlPlaneAuditEnabled,
       databaseAddress,
       databaseServiceName,
       inClusterDatabaseUrl,
@@ -532,6 +553,7 @@ async function startInClusterControllers(
       nativeAdminDomain,
       nativeAdminEnabled,
       platformNamespace,
+      installationSecretNamespace,
       workerOptions,
       workspaceGateway,
     });
@@ -824,32 +846,6 @@ function installationConfiguration(authentication, platformNamespace, slack, opt
   return configuration;
 }
 
-async function captureCommand(command, args, options = {}) {
-  return await new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => {
-      stdout = `${stdout}${chunk.toString()}`.slice(-4096);
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr = `${stderr}${chunk.toString()}`.slice(-4096);
-    });
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code === 0) {
-        resolve(stdout);
-      } else {
-        reject(new Error(`${command} failed (${code}): ${stderr}`));
-      }
-    });
-  });
-}
-
 function assertNoSecretMaterial(value, secrets, description) {
   const serialized = JSON.stringify(value);
   for (const secret of secrets) {
@@ -923,39 +919,54 @@ async function createApiSecret(request, namespaceId, name, value) {
     200,
     `Secret read failed with HTTP ${read.status} (${read.error?.code ?? "unknown"})`,
   );
-  // Detail reads include consumers; a newly created, unbound Secret has none. Only the exact
-  // read reports what its caller may do next: every caller here holds Secret update and delete.
-  assert.deepEqual(read.data, {
+  // The upgrade predecessor reports an additional consumer list. An unbound
+  // Secret must be unused in every category the running controller reports.
+  const { consumers, ...metadata } = read.data;
+  assert.deepEqual(metadata, {
     ...response.data,
     callerPermissions: { update: true, delete: true },
-    consumers: {
-      agents: [],
-      configurations: [],
-      credentialSources: [],
-      provisioningRequests: [],
-      unreadable: 0,
-      truncated: false,
-    },
+  });
+  const { unreadable, truncated, ...groups } = consumers;
+  assert.equal(unreadable, 0);
+  assert.equal(truncated, false);
+  for (const group of Object.values(groups)) {
+    assert.deepEqual(group, []);
+  }
+  return response.data;
+}
+
+async function createApiStaticSource(request, namespaceId, name, value) {
+  const response = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
+    name,
+    type: "static",
+    secret: value,
+  });
+  assertNoSecretMaterial(response, [value], "Credential Source create must not return its value");
+  assert.equal(response.status, 201, `Credential Source create failed (${response.error?.code})`);
+  assert.equal(response.data.state, "ready");
+  assert.deepEqual(response.data.ref, {
+    kind: "credential_source",
+    namespaceId,
+    id: response.data.id,
   });
   return response.data;
 }
 
-async function updateApiSecret(request, namespaceId, secret, value) {
-  const response = await request("PATCH", `/namespaces/${namespaceId}/secrets/${secret.id}`, {
-    value,
-  });
+function credentialPath(ref) {
+  const collection = ref.kind === "credential_source" ? "credential-sources" : "secrets";
+  return `/namespaces/${ref.namespaceId}/${collection}/${ref.id}`;
+}
+
+async function replaceStaticSource(request, source, value) {
+  const response = await request("PATCH", credentialPath(source.ref), { secret: value });
   assertNoSecretMaterial(
     response,
     [value, process.env.OPENAI_API_KEY],
-    "Secret update is metadata only",
+    "Source update is metadata only",
   );
-  assert.equal(
-    response.status,
-    200,
-    `Secret update failed with HTTP ${response.status} (${response.error?.code ?? "unknown"})`,
-  );
-  assert.deepEqual(response.data, secret, "Secret update keeps the stable public ref");
-  return response.data;
+  assert.equal(response.status, 200, `Source update failed (${response.error?.code})`);
+  assert.deepEqual(response.data.ref, source.ref);
+  assert.equal(response.data.state, "ready");
 }
 
 async function expectApiFailureWithoutSecret(request, method, path, body, secrets, description) {
@@ -965,23 +976,29 @@ async function expectApiFailureWithoutSecret(request, method, path, body, secret
   return response;
 }
 
-async function grantSecretOperate(pool, namespaceId, subjectId, secretId) {
-  const roleId = `role-secret-operate-${randomUUID()}`;
-  const bindingId = `binding-secret-operate-${randomUUID()}`;
+async function grantCredentialOperate(
+  pool,
+  namespaceId,
+  subjectId,
+  resourceId,
+  resourceKind = "secret",
+) {
+  const roleId = `role-${resourceKind}-operate-${randomUUID()}`;
+  const bindingId = `binding-${resourceKind}-operate-${randomUUID()}`;
   await pool.query(
     "INSERT INTO occ.iam_roles (id, namespace_id, name, permissions) VALUES ($1, $2, $3, $4::jsonb)",
     [
       roleId,
       namespaceId,
-      "Secret operate",
-      JSON.stringify([{ action: "operate", resourceKind: "secret" }]),
+      `${resourceKind} operate`,
+      JSON.stringify([{ action: "operate", resourceKind }]),
     ],
   );
   await pool.query(
     `INSERT INTO occ.iam_access_bindings
      (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
-     VALUES ($1, $2, $3, $4, 'secret', $5)`,
-    [bindingId, namespaceId, subjectId, roleId, secretId],
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [bindingId, namespaceId, subjectId, roleId, resourceKind, resourceId],
   );
 }
 
@@ -1003,41 +1020,43 @@ async function createDefaultUserRequest({ adminRequest, requestFactory }) {
 }
 
 /**
- * The caller's deploy gave the Agent's ServicePrincipal operate on exactly the Secret the caller
- * can operate, audited as the caller. A Default user can operate it because it created it and
- * owns it, so its Owner bindings on the Agent and Secret are checked too.
+ * The caller's deploy gave the Agent's ServicePrincipal operate on exactly the credential the
+ * caller can operate, audited as the caller. A Default user's Owner bindings are checked too.
  */
-async function assertDeployGrant(pool, { namespaceId, agent, secretId, callerId, owner }) {
+async function assertDeployGrant(
+  pool,
+  { namespaceId, agent, resourceId, callerId, owner, resourceKind = "secret" },
+) {
   if (owner) {
     const owned = await pool.query(
       `SELECT resource_kind, resource_id FROM occ.iam_access_bindings
         WHERE namespace_id = $1 AND identity_subject_id = $2 AND role_id = 'role_config_owner'
           AND resource_id = ANY($3::text[])
         ORDER BY resource_kind`,
-      [namespaceId, callerId, [agent.id, secretId]],
+      [namespaceId, callerId, [agent.id, resourceId]],
     );
     assert.deepEqual(owned.rows, [
       { resource_kind: "agent", resource_id: agent.id },
-      { resource_kind: "secret", resource_id: secretId },
+      { resource_kind: resourceKind, resource_id: resourceId },
     ]);
   }
   const grant = await pool.query(
     `SELECT identity_subject_id, resource_kind, resource_id FROM occ.iam_access_bindings
       WHERE id = $1`,
-    [`binding_${agent.id}_${secretId}_operate`],
+    [`binding_${agent.id}_${resourceId}_operate`],
   );
   assert.deepEqual(grant.rows, [
     {
       identity_subject_id: agent.servicePrincipalId,
-      resource_kind: "secret",
-      resource_id: secretId,
+      resource_kind: resourceKind,
+      resource_id: resourceId,
     },
   ]);
   const audit = await pool.query(
     `SELECT actor_id, details->>'agentId' AS agent_id FROM occ.audit_events
       WHERE action = 'openclaw.iam.access_bindings.create' AND resource_id = $1
         AND details->>'reason' = 'agent_deploy'`,
-    [secretId],
+    [resourceId],
   );
   assert.deepEqual(audit.rows, [{ actor_id: callerId, agent_id: agent.id }]);
 }
@@ -1049,6 +1068,7 @@ async function createSecretAssignmentCallerRequest({
   installation,
   namespaceId,
   baseURL,
+  sourceCredentials = false,
 }) {
   const identifier = randomUUID();
   const credentials = {
@@ -1082,6 +1102,9 @@ async function createSecretAssignmentCallerRequest({
       resourceKind: "agent",
     })),
     { action: "read", resourceKind: "agent_revision" },
+    ...(sourceCredentials
+      ? ["create", "read"].map((action) => ({ action, resourceKind: "credential_source" }))
+      : []),
   ];
 
   const client = await pool.connect();
@@ -1316,6 +1339,7 @@ function registerProductionTopologyCleanups(context, operations) {
  * @param {{appToken: string, botToken: string, [key: string]: unknown} | undefined} [slack]
  */
 async function arrangeProductionTopology(testContext, mode, slack, options = {}) {
+  assert.ok(slack === undefined || mode === "dedicated", "Slack requires a dedicated Gateway.");
   // node:test would run these cleanups oldest-first and stop at the first failure (finding 1711).
   const context = withBoundedTeardown(testContext, { label: "production topology teardown" });
   const controllerImage =
@@ -1325,6 +1349,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   const databaseUrl = options.databaseUrl ?? process.env.OCC_TEST_DATABASE_URL;
   const loggingObservationStartedAt = Date.now();
   const includeSecretProbes = options.secretLifecycle === true;
+  // The upgrade case creates its Agent on the previous release, before Embedded accepted Sources.
+  const embeddedSource = mode === "embedded" && options.upgrade === undefined;
+  const usesModelSource = embeddedSource || options.embeddedCutover === true;
   const harnessId = options.harnessId ?? (mode === "dedicated" ? "codex" : "openclaw");
   if (mode === "dedicated") {
     assert.match(
@@ -1405,7 +1432,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       resource,
       resources,
       waitFor,
-      startPortForwardTarget,
+      assertDeniedConnection,
     };
     await ensureEnvoyGatewayControllers(gatewayHelpers);
     workspaceGateway = await createEnvoyWorkspaceGatewayPlan(
@@ -1499,6 +1526,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           ...(managedChannelEgress === undefined ? {} : { channelEgress: managedChannelEgress }),
         },
   );
+  if (usesModelSource || slack !== undefined || managedChannelEgress !== undefined) {
+    workerConfiguration.drivers.token_service = { id: "occ", configuration: {} };
+  }
   // Cases share an Installation, so keep its policy after the Default user case
   // creates durable Owner bindings. Kubernetes cleanup does not remove those grants.
   workerConfiguration.iam = defaultUsersIAM();
@@ -1526,20 +1556,6 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   }
   await writeFile(startupPath, JSON.stringify(apiConfiguration), { mode: 0o600 });
   await writeFile(workerStartupPath, JSON.stringify(workerConfiguration), { mode: 0o600 });
-  const drivers =
-    workspaceGateway === undefined
-      ? await loadInstallationConfiguration({
-          mode: "production",
-          environment: { OCC_CONFIG_PATH: startupPath },
-        })
-      : undefined;
-  const workerDrivers =
-    workspaceGateway === undefined
-      ? await loadInstallationConfiguration({
-          mode: "production",
-          environment: { OCC_CONFIG_PATH: workerStartupPath },
-        })
-      : undefined;
   const observerPool = new pg.Pool({ connectionString: databaseUrl, max: 4 });
   const platformState = new PostgresPlatformState(observerPool);
   let detachPostgres;
@@ -1710,6 +1726,55 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     createdFreshInstallation = true;
   }
 
+  const installationSecretNamespace =
+    workerConfiguration.drivers.token_service !== undefined
+      ? `oce-installation-secrets-${hash(`${new URL(databaseUrl).pathname}/${activeInstallation.id}`)}`
+      : undefined;
+  const loadDrivers = (path) =>
+    loadInstallationConfiguration({
+      mode: "production",
+      environment: {
+        OCC_CONFIG_PATH: path,
+        OCC_INSTALLATION_SECRET_NAMESPACE: installationSecretNamespace,
+      },
+    });
+  const drivers = workspaceGateway === undefined ? await loadDrivers(startupPath) : undefined;
+  if (installationSecretNamespace !== undefined) {
+    const firstUse = !installationSecretNamespaces.has(installationSecretNamespace);
+    if (firstUse) {
+      await kubectl("create", "namespace", installationSecretNamespace);
+      installationSecretNamespaces.add(installationSecretNamespace);
+    }
+    // Match the production chart's private custody roles. Each case gets its
+    // own bindings because its controller ServiceAccounts live in a new Namespace.
+    for (const [component, account, verbs] of [
+      ["api", controller.apiAccount, "get,create,update,delete"],
+      ["worker", controller.account, "get,delete"],
+    ]) {
+      const role = `occ-${component}-installation-secrets`;
+      if (firstUse) {
+        await kubectl(
+          "create",
+          "role",
+          role,
+          "--namespace",
+          installationSecretNamespace,
+          `--verb=${verbs}`,
+          "--resource=secrets",
+        );
+      }
+      await kubectl(
+        "create",
+        "rolebinding",
+        `${role}-${hash(identifier)}`,
+        "--namespace",
+        installationSecretNamespace,
+        `--role=${role}`,
+        `--serviceaccount=${platformNamespace}:${account}`,
+      );
+    }
+  }
+
   if (oidc !== undefined) {
     // External sign-in activates the guarded profile with a real, existing recovery
     // account. Its account ID is distinct from the IAM principal used for grants.
@@ -1731,11 +1796,13 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       databaseUrl,
       databaseAddress,
       controllerPort: options.controllerPort,
+      controlPlaneAuditEnabled: options.controlPlaneAuditEnabled,
       events,
       nativeAdminDomain: nativeAdmin.domain,
       nativeAdminEnabled: nativeAdmin.enabled,
       oidc,
       platformNamespace,
+      installationSecretNamespace,
       workerOptions,
       workspaceGateway,
     });
@@ -1818,7 +1885,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     worker = createControllerWorker({
       mode: "production",
       pool: workerPool,
-      drivers: workerDrivers,
+      drivers: await loadDrivers(workerStartupPath),
       ...workerOptions,
       emit: (event) => events.push(event),
     });
@@ -1922,6 +1989,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   });
 
   let secretApi;
+  let slackSources;
   {
     const secretAssignmentCaller =
       options.defaultUser === true
@@ -1933,53 +2001,40 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
             installation: activeInstallation,
             namespaceId,
             baseURL: controllerAuthBaseURL,
+            sourceCredentials: usesModelSource || slack !== undefined,
           });
     request = secretAssignmentCaller.request;
     secretAssignmentPrincipalId = secretAssignmentCaller.principalId;
 
-    // Namespace-scoped Secrets are provisioned once the Namespace is ready, before any Agent exists.
-    const modelSecret = await createApiSecret(request, namespaceId, "model-key", modelCredential);
-    secretApi = { assignmentPrincipalId: secretAssignmentPrincipalId, model: modelSecret };
+    const enrollModel = embeddedSource ? createApiStaticSource : createApiSecret;
+    const model = await enrollModel(request, namespaceId, "model-key", modelCredential);
+    secretApi = { assignmentPrincipalId: secretAssignmentPrincipalId, model };
     if (slack !== undefined) {
       const slackAppValue = slack.appToken;
       const slackBotValue = slack.botToken;
-      const slackAppSecret = await createApiSecret(
-        request,
-        namespaceId,
-        "slack-app-token",
-        slackAppValue,
-      );
-      const slackBotSecret = await createApiSecret(
-        request,
-        namespaceId,
-        "slack-bot-token",
-        slackBotValue,
-      );
-      secretApi = {
-        ...secretApi,
-        slackApp: slackAppSecret,
-        slackBot: slackBotSecret,
-        slackAppValue,
-        slackBotValue,
+      slackSources = {
+        app: await createApiStaticSource(request, namespaceId, "slack-app-token", slackAppValue),
+        bot: await createApiStaticSource(request, namespaceId, "slack-bot-token", slackBotValue),
       };
+      Object.assign(secretApi, { slackAppValue, slackBotValue });
     }
     if (includeSecretProbes) {
       const initialProbeValue = `secret-rotation-initial-${randomUUID()}`;
-      const probeSecret = await createApiSecret(
+      const probe = await createApiStaticSource(
         request,
         namespaceId,
         "rotation-probe",
         initialProbeValue,
       );
       const initialPeerProbeValue = `secret-rotation-peer-${randomUUID()}`;
-      const peerProbeSecret = await createApiSecret(
+      const peerProbe = await createApiStaticSource(
         request,
         namespaceId,
         "rotation-peer-probe",
         initialPeerProbeValue,
       );
       const initialSharedProbeValue = `secret-rotation-shared-initial-${randomUUID()}`;
-      const sharedProbeSecret = await createApiSecret(
+      const sharedProbe = await createApiStaticSource(
         request,
         namespaceId,
         "rotation-shared-probe",
@@ -2000,12 +2055,10 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         unboundDeleteValue,
       );
       secretApi = {
-        assignmentPrincipalId: secretAssignmentPrincipalId,
         ...secretApi,
-        model: modelSecret,
-        probe: probeSecret,
-        peerProbe: peerProbeSecret,
-        sharedProbe: sharedProbeSecret,
+        probe,
+        peerProbe,
+        sharedProbe,
         missingBackend: missingBackendSecret,
         unboundDelete: unboundDeleteSecret,
         initialProbeValue,
@@ -2016,10 +2069,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       };
     }
     if (options.bindingNegativeControl !== false) {
-      // The caller owns every Secret it creates, so the refusal needs a Secret it did not create:
-      // one the administrator owns, on which the caller holds no operate grant.
+      // A creator owns its credential. Use an administrator's credential for the denial.
       const unownedValue = `unowned-model-${randomUUID()}`;
-      const unownedSecret = await createApiSecret(
+      const unowned = await enrollModel(
         adminRequest,
         namespaceId,
         `unowned-model-${randomUUID()}`,
@@ -2037,10 +2089,10 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         `/namespaces/${namespaceId}/agents/${ungranted.agent.id}`,
         {
           configurationId: ungranted.agent.configurationId,
-          harnessAuth: { method: modelAuthentication.method, source: unownedSecret.ref },
+          ...topologyModelBindings(unowned.ref, modelAuthentication.method),
         },
         [modelCredential, unownedValue],
-        "Harness auth assignment without exact actor Secret operate",
+        "Harness auth assignment without exact credential operate",
       );
       assert.equal(actorDenied.status, 403);
     }
@@ -2048,22 +2100,34 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       await Promise.all(
         [
           secretApi.model,
-          secretApi.slackApp,
-          secretApi.slackBot,
           secretApi.probe,
           secretApi.peerProbe,
           secretApi.sharedProbe,
           secretApi.missingBackend,
           secretApi.unboundDelete,
+          ...Object.values(slackSources ?? {}),
         ]
           .filter(Boolean)
           .map((secret) =>
-            grantSecretOperate(observerPool, namespaceId, secretAssignmentPrincipalId, secret.id),
+            grantCredentialOperate(
+              observerPool,
+              namespaceId,
+              secretAssignmentPrincipalId,
+              secret.id,
+              secret.ref.kind,
+            ),
           ),
       );
     }
   }
 
+  let slackBindings = {};
+  if (slack !== undefined) {
+    slackBindings = {
+      SLACK_APP_TOKEN: secretBinding(slackSources.app.ref),
+      SLACK_BOT_TOKEN: secretBinding(slackSources.bot.ref),
+    };
+  }
   const secretBindings = {
     ...(includeSecretProbes
       ? {
@@ -2071,12 +2135,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           [sharedSecretRotationProbe]: secretBinding(secretApi.sharedProbe.ref),
         }
       : {}),
-    ...(slack === undefined
-      ? {}
-      : {
-          SLACK_APP_TOKEN: secretBinding(secretApi.slackApp.ref),
-          SLACK_BOT_TOKEN: secretBinding(secretApi.slackBot.ref),
-        }),
+    ...slackBindings,
   };
   const selectedNativeOptions =
     workspaceGateway === undefined
@@ -2100,7 +2159,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
           },
         };
   // Exercise Preset selection through the same creation APIs as the console. The
-  // scoped caller still needs its own Secret grants; the template grants nothing.
+  // scoped caller still needs its own credential grants; the template grants nothing.
   const launchValues = createNativeTopologyConfiguration(
     harnessId,
     providerModel,
@@ -2139,10 +2198,13 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   const presetPath = `${presetsPath}/${preset.data.id}`;
   const selectedPreset = await adminRequest("GET", presetPath);
   assert.equal(selectedPreset.status, 200, JSON.stringify(selectedPreset.error));
-  assert.equal(selectedPreset.data.template.agent.harnessAuth.method, modelAuthentication.method);
+  assert.equal(
+    selectedPreset.data.template.agent.harnessAuth.method,
+    template.agent.harnessAuth.method,
+  );
   const launch = renderPresetTemplate(selectedPreset.data.template, {
     name: `production-${mode}-${randomUUID()}`,
-    secretId: secretApi.model.ref.id,
+    credentialId: secretApi.model.ref.id,
   });
   assert.deepEqual(launch.configuration.values, launchValues);
   async function assertPresetIndependent(configuration) {
@@ -2220,10 +2282,8 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       configurationId: configuration.data.id,
     });
     assert.equal(agent.status, 201, JSON.stringify(agent.error));
-    assert.deepEqual(agent.data.harnessAuth, {
-      method: modelAuthentication.method,
-      source: secretApi.model.ref,
-    });
+    assert.deepEqual(agent.data.harnessAuth, launch.agent.harnessAuth);
+    assert.deepEqual(agent.data.credentialSources, launch.agent.credentialSources);
     await assertPresetIndependent(configuration);
     const provisionedGatewayPassword = await provisionAgentTransportSecret(
       directory,
@@ -2240,7 +2300,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       options.legacyRuntimeCredentials === true
         ? await resource("secret", legacyTransportName, placement)
         : undefined;
-    // The caller can operate the Agent's Secrets, so its deploy writes the Agent
+    // The caller can operate the Agent's credentials, so its deploy writes the Agent
     // ServicePrincipal's operate grants. A deploy by a caller who cannot operate a source writes
     // none and is refused; tests/integration/postgres-default-users.test.ts covers that refusal.
 
@@ -2302,19 +2362,19 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   // Guided provisioning deploys as the administrator through the worker, which writes its own
   // grants; only the caller's own deploy writes these.
   if (!options.provisionNativeAdmin) {
-    for (const secret of [
+    for (const source of [
       secretApi.model,
-      secretApi.slackApp,
-      secretApi.slackBot,
       secretApi.probe,
       secretApi.sharedProbe,
+      ...Object.values(slackSources ?? {}),
     ].filter(Boolean)) {
       await assertDeployGrant(observerPool, {
         namespaceId,
         agent: persistedAgent,
-        secretId: secret.ref.id,
+        resourceId: source.id,
         callerId: secretAssignmentPrincipalId,
         owner: options.defaultUser === true,
+        resourceKind: source.ref.kind,
       });
     }
   }
@@ -2380,10 +2440,10 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   const gatewayPod = pods.find((pod) => workloadRole(pod) === "gateway");
   assert.ok(gatewayPod, "production execution must start the exact Agent-owned real gateway");
   const harnessPod = pods.find((pod) => workloadRole(pod) === "agent");
-  const modelStorage = await storedSecret(observerPool, namespaceId, secretApi.model.id);
   await assertModelRuntimeProjection(
     harnessPod ?? gatewayPod,
-    modelStorage,
+    secretApi.model.ref,
+    modelCredential,
     modelAuthentication.environmentName,
   );
   if (modelAuthentication.method === "codex_pat") {
@@ -2414,33 +2474,13 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     );
   }
   if (slack !== undefined) {
-    const slackAppStorage = await storedSecret(observerPool, namespaceId, secretApi.slackApp.id);
-    const slackBotStorage = await storedSecret(observerPool, namespaceId, secretApi.slackBot.id);
     const gatewayContainer = gatewayPod.spec.containers[0];
-    for (const [name, source] of [
-      ["SLACK_APP_TOKEN", slackAppStorage],
-      ["SLACK_BOT_TOKEN", slackBotStorage],
-    ]) {
+    for (const name of ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"]) {
       const ref = gatewayContainer.env.find((entry) => entry.name === name).valueFrom.secretKeyRef;
-      if (mode === "dedicated") {
-        assert.equal(source.backendRef.namespaceName, gatewayPlacement);
-        assertRequiredSecretKeyRef(ref, {
-          name: source.backendRef.name,
-          key: source.backendRef.key,
-        });
-      } else {
-        const projected = await resource("secret", ref.name, gatewayPlacement);
-        const original = await resource(
-          "secret",
-          source.backendRef.name,
-          source.backendRef.namespaceName,
-        );
-        assert.equal(
-          projected.data[ref.key] === original.data[source.backendRef.key],
-          true,
-          "only the admitted channel key must reach the embedded runtime",
-        );
-      }
+      assertRequiredSecretKeyRef(ref, {
+        name: `gateway-secrets-${hash(agent.data.id)}-${hash(deployed.data.id)}`,
+        key: name,
+      });
     }
     if (harnessPod !== undefined) {
       assert.equal(
@@ -2610,11 +2650,13 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
         databaseUrl,
         databaseAddress,
         controllerPort: port,
+        controlPlaneAuditEnabled: options.controlPlaneAuditEnabled,
         events,
         nativeAdminDomain: nativeAdmin.domain,
         nativeAdminEnabled: nativeAdmin.enabled,
         oidc,
         platformNamespace,
+        installationSecretNamespace,
         workerOptions,
         workspaceGateway,
       });
@@ -2662,6 +2704,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     },
     observerPool,
     secretApi,
+    slackSources,
   };
 }
 
@@ -2923,7 +2966,9 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   const validBinding = structuredClone(topology.agent.harnessAuth);
   const predecessor = structuredClone(topology.revision);
   const invalidKey = `sk-invalid-harness-auth-${randomUUID()}`;
-  const invalidSecret = await createApiSecret(
+  const enrollModel =
+    validBinding.method === "credential_source" ? createApiStaticSource : createApiSecret;
+  const invalidSecret = await enrollModel(
     topology.request,
     namespaceId,
     "invalid-model-key",
@@ -2932,12 +2977,18 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   await Promise.all(
     [topology.secretApi.assignmentPrincipalId, topology.persistedAgent.servicePrincipalId].map(
       (principalId) =>
-        grantSecretOperate(topology.observerPool, namespaceId, principalId, invalidSecret.id),
+        grantCredentialOperate(
+          topology.observerPool,
+          namespaceId,
+          principalId,
+          invalidSecret.id,
+          invalidSecret.ref.kind,
+        ),
     ),
   );
   const rebound = await topology.request("PATCH", agentPath, {
     configurationId: topology.agent.configurationId,
-    harnessAuth: { method: "api_key", source: invalidSecret.ref },
+    ...topologyModelBindings(invalidSecret.ref),
     ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
   });
   assertNoSecretMaterial(rebound, [invalidKey], "invalid-key binding response");
@@ -2948,7 +2999,6 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   assertNoSecretMaterial(candidate, [invalidKey], "invalid-key deployment response");
   assert.equal(candidate.status, 202, JSON.stringify(candidate.error));
   assert.deepEqual(candidate.data.harnessAuth, rebound.data.harnessAuth);
-  const storage = await storedSecret(topology.observerPool, namespaceId, invalidSecret.id);
   const rejectedPod = await waitFor(
     `native authentication rejection for ${candidate.data.id}`,
     async () => {
@@ -2993,7 +3043,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
         pod.status.conditions?.some(({ type, status }) => type === "Ready" && status === "True"),
         false,
       );
-      await assertModelRuntimeProjection(pod, storage);
+      await assertModelRuntimeProjection(pod, invalidSecret.ref, invalidKey);
       return pod;
     },
     120_000,
@@ -3100,10 +3150,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
       "failed embedded cutover leaves no ready gateway endpoint",
     );
   }
-  const retained = await topology.request(
-    "DELETE",
-    `/namespaces/${namespaceId}/secrets/${invalidSecret.id}`,
-  );
+  const retained = await topology.request("DELETE", credentialPath(invalidSecret.ref));
   assertNoSecretMaterial(retained, [invalidKey], "referenced invalid source deletion response");
   assert.equal(retained.status, 409, "draft and pending deployment retain their exact auth source");
   const historical = await topology.request("GET", `${agentPath}/revisions/${predecessor.id}`);
@@ -3115,6 +3162,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   const restored = await topology.request("PATCH", agentPath, {
     configurationId: topology.agent.configurationId,
     harnessAuth: validBinding,
+    credentialSources: topology.agent.credentialSources,
   });
   assert.equal(restored.status, 200, JSON.stringify(restored.error));
   const recovery = await topology.request("POST", `${agentPath}/deploy`);
@@ -4386,6 +4434,10 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     // There is deliberately no second chat.send: only native startup recovery can
     // admit the continuation whose final answer this observer waits for.
     const description = `automatic interrupted-turn completion after ${replacement}`;
+    const countMessages = (history, role, text) =>
+      history.messages.filter(
+        (message) => message.role === role && messageText(message).trim() === text,
+      ).length;
     let lastObservation = () => "history=unavailable";
     const recovered = await waitFor(
       () => `${description} (${lastObservation()})`,
@@ -4398,10 +4450,7 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
         const { session } = await gatewayCall(topology, "sessions.describe", {
           key: interrupted.sessionKey,
         });
-        const hasAnswer = (nonce) =>
-          history.messages.some(
-            (message) => message.role === "assistant" && messageText(message).trim() === nonce,
-          );
+        const hasAnswer = (nonce) => countMessages(history, "assistant", nonce) > 0;
         lastObservation = () => {
           const answered = hasAnswer(interrupted.nonce);
           const restarted = history.messages.some(
@@ -4410,57 +4459,80 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
           const queued = queuedNonce === undefined ? "none" : hasAnswer(queuedNonce);
           const active =
             typeof session.hasActiveRun === "boolean" ? session.hasActiveRun : "unknown";
-          return `active=${active} restart=${restarted} answer=${answered} queuedAnswer=${queued}`;
+          const sameSession = history.sessionId === interrupted.sessionId;
+          return `active=${active} sameSession=${sameSession} restart=${restarted} answer=${answered} queuedAnswer=${queued}`;
         };
         return !session.hasActiveRun && hasAnswer(interrupted.nonce) ? history : undefined;
       },
     );
-    assert.equal(
-      recovered.sessionId,
-      interrupted.sessionId,
-      "recovery must retain session identity",
-    );
-    assert.equal(
-      recovered.messages.filter(
-        (message) => message.role === "user" && messageText(message).trim() === interrupted.prompt,
-      ).length,
-      1,
-      "recovery must not resubmit the original user input",
-    );
-    assert.equal(
-      recovered.messages.filter((message) => message.__openclaw?.continuation?.source === "restart")
-        .length,
-      1,
-      "native startup must admit one restart continuation",
-    );
-    assert.equal(
-      recovered.messages.filter(
-        (message) =>
-          message.role === "assistant" && messageText(message).trim() === interrupted.nonce,
-      ).length,
-      1,
-      "the interrupted task must deliver one final result",
-    );
-    assert.equal(
-      await readFileInPod(
+    async function assertRecoveredTurn(history) {
+      assert.ok(
+        history.sessionId === interrupted.sessionId,
+        "recovery must retain session identity",
+      );
+      assert.equal(
+        countMessages(history, "user", interrupted.prompt),
+        1,
+        "recovery must not resubmit the original user input",
+      );
+      assert.equal(
+        history.messages.filter((message) => message.__openclaw?.continuation?.source === "restart")
+          .length,
+        1,
+        "native startup must admit one restart continuation",
+      );
+      assert.equal(
+        countMessages(history, "assistant", interrupted.nonce),
+        1,
+        "the interrupted task must deliver one final result",
+      );
+      const ledgerContents = await readFileInPod(
         topology.placement,
         topology.harnessPod.metadata.name,
         interrupted.ledger,
-      ),
-      "started\n",
-      "continuation must inspect the retained effect without repeating it",
-    );
+      );
+      assert.ok(
+        ledgerContents === "started\n",
+        "continuation must inspect the retained effect without repeating it",
+      );
+    }
+    await assertRecoveredTurn(recovered);
     if (queuedNonce !== undefined) {
       // Stop shuts down the workload; deployment admits eligible native continuation.
       // The follow-up was accepted before Stop and must not require another user send.
-      await assertConversation(topology, interrupted.sessionKey, queuedNonce);
-      finished.push([
+      await waitForGatewayHistory(
+        topology,
         interrupted.sessionKey,
-        await gatewayCall(topology, "chat.history", {
-          sessionKey: interrupted.sessionKey,
-          limit: 100,
-        }),
-      ]);
+        "the queued reply to finish after explicit stop",
+        async (history) => {
+          if (countMessages(history, "assistant", queuedNonce) === 0) {
+            return undefined;
+          }
+          const { session } = await gatewayCall(topology, "sessions.describe", {
+            key: interrupted.sessionKey,
+          });
+          return session.hasActiveRun === false ? history : undefined;
+        },
+      );
+      const finalHistory = await gatewayCall(topology, "chat.history", {
+        sessionKey: interrupted.sessionKey,
+        limit: 100,
+      });
+      // A replay during follow-up processing can invalidate the earlier recovery check.
+      await assertRecoveredTurn(finalHistory);
+      assert.equal(
+        finalHistory.messages.filter(
+          (message) => message.role === "user" && messageText(message).includes(queuedNonce),
+        ).length,
+        1,
+        "the recovered session must contain one queued user input",
+      );
+      assert.equal(
+        countMessages(finalHistory, "assistant", queuedNonce),
+        1,
+        "the queued turn must deliver one exact result",
+      );
+      finished.push([interrupted.sessionKey, finalHistory]);
     } else {
       finished.push([interrupted.sessionKey, recovered]);
     }
@@ -5070,11 +5142,13 @@ export async function readDedicatedNativeChildEvidence(
             const children = new Set([...starts.map((item) => item.agentThreadId), ...receivers]);
             observation.childCount = children.size;
             assert.ok(children.size <= 1, "expected one actual native child");
-            if (observation.parentTurnCompleted && (!spawn || spawnCompleted) && children.size === 1) {
+            if (children.size === 1) {
               const [candidate] = children;
               assert.ok(typeof candidate === "string" && candidate !== "" && candidate !== parent.id);
               if (childId !== undefined) assert.equal(candidate, childId, "native child identity must stay fixed");
               childId = candidate;
+            }
+            if (observation.parentTurnCompleted && (!spawn || spawnCompleted) && children.size === 1) {
               observation.stage = "child-read";
               const child = (await request("thread/read", { threadId: childId, includeTurns: true })).thread;
               assert.equal(child.id, childId, "read must return the selected native child");
@@ -5088,6 +5162,8 @@ export async function readDedicatedNativeChildEvidence(
               assert.ok(child.turns.length <= 1, "expected one turn for the fresh native child");
               const turn = child.turns[0];
               observation.childTaskCompleted = turn?.status === "completed" && turn.error == null;
+              assert.ok(turn?.status !== "failed" && turn?.status !== "interrupted",
+                "the linked native child turn must succeed");
               if (observation.childTaskCompleted) {
                 const messages = turn.items.filter((item) => item.type === "agentMessage");
                 const finals = messages.filter((item) => item.phase === "final_answer");
@@ -5369,7 +5445,7 @@ async function kubectlInReadyAgentPod(topology, ...args) {
 }
 
 async function waitForReadyGatewayPod(topology, revisionId, previousUid) {
-  return waitFor(`embedded OpenClaw gateway Pod for revision ${revisionId}`, async () =>
+  return waitFor(`OpenClaw gateway Pod for revision ${revisionId}`, async () =>
     (await resources("pods", topology.gatewayPlacement)).find(
       (pod) =>
         (previousUid === undefined || pod.metadata.uid !== previousUid) &&
@@ -5382,7 +5458,34 @@ async function waitForReadyGatewayPod(topology, revisionId, previousUid) {
   );
 }
 
-async function deployEmbeddedAgentAndWait(topology, agentId, description, options = {}) {
+// Deploy a second Dedicated Agent through OCC in the same tenant. It needs its
+// own transport credentials and route, but uses the same Helm-owned Envoy policy.
+export async function deployPreviewPeer(topology) {
+  const base = `/namespaces/${topology.agent.namespaceId}`;
+  const configuration = await topology.request("POST", `${base}/configurations`, {
+    kind: "agent",
+    values: topology.secretApi.configuration.values,
+  });
+  assert.equal(configuration.status, 201, JSON.stringify(configuration.error));
+  const agent = await topology.request("POST", `${base}/agents`, {
+    name: `preview-peer-${randomUUID()}`,
+    configurationId: configuration.data.id,
+    executionMode: "dedicated",
+    harnessAuth: topology.agent.harnessAuth,
+  });
+  assert.equal(agent.status, 201, JSON.stringify(agent.error));
+  await provisionAgentTransportSecret(topology.directory, topology.placement, agent.data.id);
+  const deployed = await deployAgentAndWait(topology, agent.data.id, "preview peer");
+  return topology.workspaceGateway.connect({
+    ...topology,
+    agent: agent.data,
+    gatewayServiceName: `gateway-${hash(agent.data.id)}`,
+    gatewayPod: deployed.gatewayPod,
+    revision: deployed.revision,
+  });
+}
+
+async function deployAgentAndWait(topology, agentId, description, options = {}) {
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${agentId}/deploy`,
@@ -5434,33 +5537,40 @@ function assertRequiredSecretKeyRef(actual, expected, message) {
   assert.equal(optional ?? false, false, message);
 }
 
-async function assertModelRuntimeProjection(pod, storage, environmentName = "OPENAI_API_KEY") {
+async function assertModelRuntimeProjection(
+  pod,
+  modelRef,
+  value,
+  environmentName = "OPENAI_API_KEY",
+) {
   const ref = pod.spec.containers[0].env.find(({ name }) => name === environmentName)?.valueFrom
     ?.secretKeyRef;
   const agentId = pod.metadata.labels["openclaw.dev/agent"];
   const revisionId = pod.metadata.labels["openclaw.dev/revision"];
+  const recipient = modelRef.kind === "credential_source" ? "gateway" : "harness";
   assertRequiredSecretKeyRef(ref, {
-    name: `harness-secrets-${hash(agentId)}-${hash(revisionId)}`,
+    name: `${recipient}-secrets-${hash(agentId)}-${hash(revisionId)}`,
     key: environmentName,
   });
-  const [runtime, source] = await Promise.all([
-    resource("secret", ref.name, pod.metadata.namespace),
-    resource("secret", storage.backendRef.name, storage.backendRef.namespaceName),
-  ]);
+  const runtime = await resource("secret", ref.name, pod.metadata.namespace);
   assert.equal(
-    runtime.data[ref.key] === source.data[storage.backendRef.key],
+    runtime.data[ref.key] === Buffer.from(value).toString("base64"),
     true,
-    "the admitted model source must reach only its selected runtime projection",
+    "the revision copy must contain the exact enrolled model credential",
   );
 }
 
-async function assertOpenAiKeyProjectedFromSecret(topology, pod) {
-  const storage = await storedSecret(
-    topology.observerPool,
-    topology.agent.namespaceId,
-    topology.secretApi.model.id,
-  );
-  await assertModelRuntimeProjection(pod, storage);
+async function assertProjectedModelKey(topology, pod) {
+  const model = topology.secretApi.model;
+  await assertModelRuntimeProjection(pod, model.ref, topology.protectedModelCredential());
+  if (model.ref.kind === "credential_source") {
+    const observed = await topology.request("GET", credentialPath(model.ref));
+    assert.equal(observed.status, 200);
+    assert.deepEqual(observed.data.ref, model.ref);
+    assert.equal(observed.data.state, "ready");
+    return;
+  }
+  const storage = await storedSecret(topology.observerPool, topology.agent.namespaceId, model.id);
   const backend = await resource(
     "secret",
     storage.backendRef.name,
@@ -5488,7 +5598,7 @@ async function assertNoLegacyModelSecret(topology) {
     assert.match(error.stderr ?? error.message, /NotFound|not found/i);
     missing = true;
   }
-  assert.equal(missing, true, "Secret API model binding must replace the operator model Secret");
+  assert.equal(missing, true, "model binding must replace the operator model Secret");
 }
 
 async function assertSecretApiNoLeakage(topology, secrets) {
@@ -5592,7 +5702,7 @@ async function assertCrossNamespaceSecretBindingDenied(context, topology) {
     "embedded",
     `secret-api-cross-agent-${randomUUID()}`,
   );
-  await grantSecretOperate(
+  await grantCredentialOperate(
     topology.observerPool,
     namespace.data.id,
     topology.secretApi.assignmentPrincipalId,
@@ -5632,7 +5742,6 @@ async function assertCrossNamespaceSecretBindingDenied(context, topology) {
 
 async function assertMissingBackendSecretBindingFailsBounded(context, topology) {
   const secret = topology.secretApi.missingBackend;
-  const missingValue = topology.secretApi.missingBackendValue;
   const missing = await createUndeployedAgent(
     topology.request,
     topology.agent.namespaceId,
@@ -5645,13 +5754,13 @@ async function assertMissingBackendSecretBindingFailsBounded(context, topology) 
     missing.agent.id,
   );
   await Promise.all([
-    grantSecretOperate(
+    grantCredentialOperate(
       topology.observerPool,
       topology.agent.namespaceId,
       topology.secretApi.assignmentPrincipalId,
       secret.id,
     ),
-    grantSecretOperate(
+    grantCredentialOperate(
       topology.observerPool,
       topology.agent.namespaceId,
       missingAgent.servicePrincipalId,
@@ -5732,7 +5841,7 @@ async function assertSecretApiNegativeRows(context, topology) {
   await assertMissingBackendSecretBindingFailsBounded(context, topology);
 }
 
-async function assertSameNamespaceSecretSharing(context, topology) {
+async function assertSameNamespaceSourceSharing(context, topology) {
   const peerBindings = {
     [peerSecretRotationProbe]: secretBinding(topology.secretApi.peerProbe.ref),
     [sharedSecretRotationProbe]: secretBinding(topology.secretApi.sharedProbe.ref),
@@ -5747,10 +5856,11 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   );
   assert.equal(configuration.status, 201, JSON.stringify(configuration.error));
   const agent = await topology.request("POST", `/namespaces/${topology.agent.namespaceId}/agents`, {
-    name: `secret-api-shared-consumer-${randomUUID()}`,
+    name: `shared-source-consumer-${randomUUID()}`,
     configurationId: configuration.data.id,
     executionMode: "embedded",
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
   });
   assert.equal(agent.status, 201, JSON.stringify(agent.error));
   const boundConfiguration = await topology.request(
@@ -5778,36 +5888,16 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     topology.agent.namespaceId,
     agent.data.id,
   );
-  await Promise.all([
-    grantSecretOperate(
-      topology.observerPool,
-      topology.agent.namespaceId,
-      persistedAgent.servicePrincipalId,
-      topology.secretApi.model.id,
-    ),
-    grantSecretOperate(
-      topology.observerPool,
-      topology.agent.namespaceId,
-      persistedAgent.servicePrincipalId,
-      topology.secretApi.peerProbe.id,
-    ),
-    grantSecretOperate(
-      topology.observerPool,
-      topology.agent.namespaceId,
-      persistedAgent.servicePrincipalId,
-      topology.secretApi.sharedProbe.id,
-    ),
-  ]);
   const gatewayPassword = await provisionAgentTransportSecret(
     topology.directory,
     topology.placement,
     agent.data.id,
     { executionMode: "embedded" },
   );
-  const deployed = await deployEmbeddedAgentAndWait(
+  const deployed = await deployAgentAndWait(
     { ...topology, agent: agent.data },
     agent.data.id,
-    "shared Secret consumer",
+    "shared Source consumer",
   );
   const peerTopology = {
     ...topology,
@@ -5861,30 +5951,29 @@ async function assertSameNamespaceSecretSharing(context, topology) {
       name: peerSecretRotationProbe,
       value: topology.secretApi.initialPeerProbeValue,
       expected: { present: false, matches: false },
-      message: "the primary gateway must not receive the peer Agent's private Secret binding",
+      message: "the primary gateway must not receive the peer Agent's private Source binding",
     },
     {
       pod: peerTopology.gatewayPod.metadata.name,
       name: secretRotationProbe,
       value: topology.secretApi.initialProbeValue,
       expected: { present: false, matches: false },
-      message: "the peer gateway must not receive the primary Agent's private Secret binding",
+      message: "the peer gateway must not receive the primary Agent's private Source binding",
     },
     {
       pod: peerTopology.gatewayPod.metadata.name,
       name: peerSecretRotationProbe,
       value: topology.secretApi.initialPeerProbeValue,
       expected: { present: true, matches: true },
-      message: "the peer gateway must receive its private Secret binding",
+      message: "the peer gateway must receive its private Source binding",
     },
   ]);
 
   const primaryPodUid = topology.gatewayPod.metadata.uid;
   const peerPodUid = peerTopology.gatewayPod.metadata.uid;
   const rotatedSharedProbeValue = `secret-rotation-shared-rotated-${randomUUID()}`;
-  await updateApiSecret(
+  await replaceStaticSource(
     topology.request,
-    topology.agent.namespaceId,
     topology.secretApi.sharedProbe,
     rotatedSharedProbeValue,
   );
@@ -5893,13 +5982,13 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     (await resource("pod", topology.gatewayPod.metadata.name, topology.gatewayPlacement)).metadata
       .uid,
     primaryPodUid,
-    "updating a shared Secret must not restart the primary consumer",
+    "updating a shared Source must not restart the primary consumer",
   );
   assert.equal(
     (await resource("pod", peerTopology.gatewayPod.metadata.name, topology.gatewayPlacement))
       .metadata.uid,
     peerPodUid,
-    "updating a shared Secret must not restart the peer consumer",
+    "updating a shared Source must not restart the peer consumer",
   );
   await assertEnvironmentValues(
     [
@@ -5923,10 +6012,10 @@ async function assertSameNamespaceSecretSharing(context, topology) {
     ]),
   );
 
-  const peerRedeployed = await deployEmbeddedAgentAndWait(
+  const peerRedeployed = await deployAgentAndWait(
     { ...topology, agent: agent.data },
     agent.data.id,
-    "shared Secret consumer redeploy",
+    "shared Source consumer redeploy",
     { previousUid: peerTopology.gatewayPod.metadata.uid },
   );
   peerTopology.gatewayPod = peerRedeployed.gatewayPod;
@@ -5950,10 +6039,10 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   ]);
   await assertActualModelTurn(peerTopology);
 
-  const primaryRedeployed = await deployEmbeddedAgentAndWait(
+  const primaryRedeployed = await deployAgentAndWait(
     topology,
     topology.agent.id,
-    "primary shared Secret consumer redeploy",
+    "primary shared Source consumer redeploy",
     { previousUid: topology.gatewayPod.metadata.uid },
   );
   topology.gatewayPod = primaryRedeployed.gatewayPod;
@@ -5970,18 +6059,14 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   ]);
 
   for (const [secret, value, description] of [
-    [topology.secretApi.model, process.env.OPENAI_API_KEY, "shared model Secret delete"],
-    [topology.secretApi.sharedProbe, rotatedSharedProbeValue, "shared sentinel Secret delete"],
-    [
-      topology.secretApi.peerProbe,
-      topology.secretApi.initialPeerProbeValue,
-      "peer probe Secret delete",
-    ],
+    [topology.secretApi.model, process.env.OPENAI_API_KEY, "shared model Source delete"],
+    [topology.secretApi.sharedProbe, rotatedSharedProbeValue, "shared Source delete"],
+    [topology.secretApi.peerProbe, topology.secretApi.initialPeerProbeValue, "peer Source delete"],
   ]) {
     const deleted = await expectApiFailureWithoutSecret(
       topology.request,
       "DELETE",
-      `/namespaces/${topology.agent.namespaceId}/secrets/${secret.id}`,
+      credentialPath(secret.ref),
       undefined,
       [value],
       description,
@@ -5990,7 +6075,7 @@ async function assertSameNamespaceSecretSharing(context, topology) {
   }
   await assertSecretApiNoLeakage(topology, secretApiProtectedValues(topology));
   context.diagnostic(
-    `secret-api sharing: shared model ${topology.secretApi.model.ref.id} powered selected Agents ${topology.agent.id} and ${agent.data.id}`,
+    `Source sharing: shared model ${topology.secretApi.model.ref.id} powered selected Agents ${topology.agent.id} and ${agent.data.id}`,
   );
 }
 
@@ -6028,17 +6113,9 @@ async function assertUnboundSecretDeletion(context, topology) {
   );
 }
 
-async function assertSecretApiRotationAndRedeploy(context, topology) {
+async function assertSourceRotationAndRedeploy(context, topology) {
   const { model, probe, initialProbeValue } = topology.secretApi;
-  const [modelStorage, probeStorage] = await Promise.all([
-    storedSecret(topology.observerPool, topology.agent.namespaceId, model.id),
-    storedSecret(topology.observerPool, topology.agent.namespaceId, probe.id),
-  ]);
-  assert.equal(Object.hasOwn(modelStorage, "agentId"), false);
-  assert.equal(Object.hasOwn(probeStorage, "agentId"), false);
-
-  await assertModelRuntimeProjection(topology.gatewayPod, modelStorage);
-  assert.notEqual(modelStorage.backendRef.name, `${modelPrefix}-${hash(topology.agent.id)}`);
+  await assertProjectedModelKey(topology, topology.gatewayPod);
   await assertNoLegacyModelSecret(topology);
 
   const initialProbe = await inspectEnvironmentValue(
@@ -6056,7 +6133,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/revisions`,
   );
   assert.equal(beforeRevisions.status, 200, JSON.stringify(beforeRevisions.error));
-  await updateApiSecret(topology.request, topology.agent.namespaceId, probe, rotatedProbeValue);
+  await replaceStaticSource(topology.request, probe, rotatedProbeValue);
   const afterAgent = await topology.request(
     "GET",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}`,
@@ -6077,7 +6154,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   assert.deepEqual(
     afterRevisions.data.map(({ id }) => id),
     beforeRevisions.data.map(({ id }) => id),
-    "Secret update must not admit a new revision or restart the running gateway",
+    "Source update must not admit a new revision or restart the running gateway",
   );
   assert.deepEqual(
     await inspectEnvironmentValue(
@@ -6118,13 +6195,15 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
       initialProbeValue,
     ),
     { present: true, matches: true },
-    "same-revision Pod replacement must retain the admitted Secret projection",
+    "same-revision Pod replacement must retain the staged value",
   );
 
-  // A different OCC Secret reference containing the same authorized key proves draft/revision
+  await assertProjectedModelKey(topology, topology.gatewayPod);
+
+  // A different Source reference containing the same authorized key proves draft/revision
   // isolation. This is binding replacement, not proof of upstream key rotation or revocation.
   const previousRevision = structuredClone(topology.revision);
-  const replacement = await createApiSecret(
+  const replacement = await createApiStaticSource(
     topology.request,
     topology.agent.namespaceId,
     "replacement-model-source",
@@ -6133,11 +6212,12 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   await Promise.all(
     [topology.secretApi.assignmentPrincipalId, topology.persistedAgent.servicePrincipalId].map(
       (principalId) =>
-        grantSecretOperate(
+        grantCredentialOperate(
           topology.observerPool,
           topology.agent.namespaceId,
           principalId,
           replacement.id,
+          "credential_source",
         ),
     ),
   );
@@ -6146,7 +6226,7 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}`,
     {
       configurationId: topology.agent.configurationId,
-      harnessAuth: { method: "api_key", source: replacement.ref },
+      ...topologyModelBindings(replacement.ref),
     },
   );
   assert.equal(rebound.status, 200, JSON.stringify(rebound.error));
@@ -6163,17 +6243,14 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   );
   assert.equal(unchanged.status, 200);
   assert.deepEqual(unchanged.data.harnessAuth, previousRevision.harnessAuth);
-  const retained = await topology.request(
-    "DELETE",
-    `/namespaces/${topology.agent.namespaceId}/secrets/${model.id}`,
-  );
+  const retained = await topology.request("DELETE", credentialPath(model.ref));
   assert.equal(retained.status, 409, "active and sibling consumers must retain the former source");
   topology.agent = rebound.data;
 
-  const secondRevision = await deployEmbeddedAgentAndWait(
+  const secondRevision = await deployAgentAndWait(
     topology,
     topology.agent.id,
-    "Secret-backed embedded redeploy",
+    "Source-backed embedded redeploy",
     {
       previousUid: topology.gatewayPod.metadata.uid,
       protectedValues: secretApiProtectedValues(topology, [rotatedProbeValue]),
@@ -6208,14 +6285,14 @@ async function assertSecretApiRotationAndRedeploy(context, topology) {
   const deleteBound = await expectApiFailureWithoutSecret(
     topology.request,
     "DELETE",
-    `/namespaces/${topology.agent.namespaceId}/secrets/${probe.id}`,
+    credentialPath(probe.ref),
     undefined,
     [process.env.OPENAI_API_KEY, rotatedProbeValue],
-    "bound Secret delete",
+    "bound Source delete",
   );
   assert.equal(deleteBound.status, 409);
   context.diagnostic(
-    `secret-api rotation: stable ref ${probe.ref.id}; same-revision restart retained its projection; explicit deploy consumed the latest value`,
+    `Source rotation: stable ref ${probe.ref.id}; same-revision restart retained its projection; explicit deploy consumed the latest value`,
   );
 }
 
@@ -6275,7 +6352,7 @@ async function assertNativeReferenceNegativeControl(context, topology) {
     topology.gatewayPlacement,
   );
   assert.equal(gateway.metadata.uid, topology.gatewayPod.metadata.uid);
-  await assertOpenAiKeyProjectedFromSecret(topology, gateway);
+  await assertProjectedModelKey(topology, gateway);
   const runtimeAfter = await gatewayCall(topology, "config.get", {});
   assertNoSecretMaterial(runtimeAfter, secretApiProtectedValues(topology), "runtime config read");
   assert.deepEqual(
@@ -6285,7 +6362,7 @@ async function assertNativeReferenceNegativeControl(context, topology) {
   );
   await assertActualModelTurn(topology);
   context.diagnostic(
-    "competing native credential selector rejected at Configuration admission; unchanged workload and canonical Secret served a real model turn",
+    "competing native credential selector rejected at Configuration admission; unchanged workload and model Source served a real model turn",
   );
 }
 
@@ -6313,11 +6390,18 @@ async function assertDedicatedToEmbeddedCutover(context, topology) {
     { kind: "agent", values },
   );
   assert.equal(configuration.status, 201, JSON.stringify(configuration.error));
+  const model = await createApiStaticSource(
+    topology.request,
+    topology.agent.namespaceId,
+    "embedded-model",
+    topology.protectedModelCredential(),
+  );
   const updated = await topology.request(
     "PATCH",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}`,
     {
       configurationId: configuration.data.id,
+      ...topologyModelBindings(model.ref),
       executionMode: "embedded",
     },
   );
@@ -6387,19 +6471,20 @@ async function assertDedicatedToEmbeddedCutover(context, topology) {
       throw error;
     }
   });
+  topology.secretApi.model = model;
   topology.mode = "embedded";
   topology.harnessId = "openclaw";
   topology.harnessPod = undefined;
   topology.agent = updated.data;
   topology.revision = deployed.data;
   topology.gatewayPod = await waitForReadyGatewayPod(topology, deployed.data.id);
-  await assertOpenAiKeyProjectedFromSecret(topology, topology.gatewayPod);
+  await assertProjectedModelKey(topology, topology.gatewayPod);
   context.diagnostic(
     `dedicated-to-embedded cutover retained ${predecessor.id} credentials until Harness termination, then retired them after the embedded Gateway became ready`,
   );
 }
 
-async function assertLegacyModelSecretBindingDenied(topology) {
+async function assertReservedModelBindingDenied(topology) {
   const configurationPath = `/namespaces/${topology.agent.namespaceId}/configurations/${topology.agent.configurationId}`;
   const configurationBefore = await topology.request("GET", configurationPath);
   assert.equal(configurationBefore.status, 200);
@@ -6408,42 +6493,29 @@ async function assertLegacyModelSecretBindingDenied(topology) {
     topology.agent.namespaceId,
     topology.agent.id,
   );
-  const value = `dedicated-denied-secret-${randomUUID()}`;
-  const secret = await createApiSecret(
+  const value = `dedicated-denied-source-${randomUUID()}`;
+  const source = await createApiStaticSource(
     topology.request,
     topology.agent.namespaceId,
     "dedicated-model-denied",
     value,
-  );
-  await grantSecretOperate(
-    topology.observerPool,
-    topology.agent.namespaceId,
-    topology.persistedAgent.servicePrincipalId,
-    secret.id,
-  );
-  await grantSecretOperate(
-    topology.observerPool,
-    topology.agent.namespaceId,
-    topology.secretApi.assignmentPrincipalId,
-    secret.id,
   );
   const revisionsBefore = await topology.request(
     "GET",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/revisions`,
   );
   assert.equal(revisionsBefore.status, 200, JSON.stringify(revisionsBefore.error));
-  // Both subjects have Secret operate; rejection must come from the reserved
-  // model destination, before any draft or runtime credential can change.
+  // The caller owns the Source. Only the reserved model destination makes this binding invalid.
   const bound = await expectApiFailureWithoutSecret(
     topology.request,
     "PATCH",
     configurationPath,
     {
       values: configurationBefore.data.values,
-      secretBindings: { OPENAI_API_KEY: secretBinding(secret.ref) },
+      secretBindings: { OPENAI_API_KEY: secretBinding(source.ref) },
     },
     secretApiProtectedValues(topology, [value]),
-    "legacy model binding denial",
+    "reserved model binding denial",
   );
   assert.equal(bound.status, 400, "Configuration cannot select model authentication");
   assert.equal(bound.error?.code, "INVALID_REQUEST");
@@ -6465,7 +6537,7 @@ async function assertLegacyModelSecretBindingDenied(topology) {
   assert.deepEqual(
     revisionsAfter.data,
     revisionsBefore.data,
-    "dedicated model Secret binding denial must happen before revision mutation",
+    "reserved model binding denial must happen before revision mutation",
   );
   assert.deepEqual(
     await storedAgent(topology.observerPool, topology.agent.namespaceId, topology.agent.id),
@@ -6480,7 +6552,7 @@ async function assertLegacyModelSecretBindingDenied(topology) {
   const harness = await resource("pod", topology.harnessPod.metadata.name, topology.placement);
   assert.equal(gateway.metadata.uid, topology.gatewayPod.metadata.uid);
   assert.equal(harness.metadata.uid, topology.harnessPod.metadata.uid);
-  await assertOpenAiKeyProjectedFromSecret(topology, harness);
+  await assertProjectedModelKey(topology, harness);
   assert.equal(
     (await inspectWorkloadEnvironment(topology.gatewayPlacement, gateway.metadata.name))
       .OPENAI_API_KEY,
@@ -7102,7 +7174,7 @@ export {
   assertActualPublicGithubRead,
   assertDedicatedAgentsInstructionsInFreshSession,
   assertDedicatedNativeChildRelay,
-  assertLegacyModelSecretBindingDenied,
+  assertReservedModelBindingDenied,
   assertDedicatedToEmbeddedCutover,
   assertDedicatedWorkspaceResources,
   assertDedicatedWorkspaceRuntime,
@@ -7120,9 +7192,9 @@ export {
   assertRoutedWorkspaceFileReads,
   assertRoutedWorkspaceFilesThroughOcc,
   assertRoutedWorkspaceModelTurn,
-  assertSameNamespaceSecretSharing,
+  assertSameNamespaceSourceSharing,
   assertSecretApiNegativeRows,
-  assertSecretApiRotationAndRedeploy,
+  assertSourceRotationAndRedeploy,
   assertStartupFailureDeploymentStatusDurable,
   assertUnauthorizedCodexSocket,
   assertUnboundSecretDeletion,

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-11-24
-last_updated_session: authoring-run/35799ac1-4172-470c-8e06-b9f9023a37ab
+updated: 2026-12-06
+last_updated_session: authoring-run/96355076-a31a-4616-bf03-4c1f44745e67
 ---
 
 # Console Agent sharing and removal
@@ -59,7 +59,7 @@ On panel load, a policy `403` hides **Access**. Agent detail opens
 and deletion is not underway. A current `401` expires the session.
 
 The panel is built once per page. Returning to a healthy panel reloads
-policy with the controls disabled. **Refresh sharing** checks Agent
+the policy with the controls disabled. **Refresh sharing** checks Agent
 permissions and rechecks a remembered denial of Installation administration
 through Namespace permissions. These permission checks are unaudited. If
 administration is restored, the panel can read policy without a page reload.
@@ -89,7 +89,7 @@ request's outcome or replaying a write.
 
 `apps/controller/src/console/agents/detail.mts:renderAgentDetail`
 
-Each request belongs to the page and stops when the page goes. So while a share or
+Leaving the page stops the client from waiting for its requests. While a share or
 removal runs, the panel's `onWriting` callback has Agent detail hold version and
 page changes, as it does for a draft's writes. The held changes are the Versions
 rail, Create new version, version links, ← Agents, the sidebar, the Namespace
@@ -98,9 +98,9 @@ page shows "This page stays open until sharing finishes." Tabs still switch. Aft
 Delete replaces the page with its deletion row, a write still in flight holds the
 page and its note shows above that row. The page's `setWriteInFlight` check, which
 also covers a draft's writes, makes `beforeunload` in `console.mts` ask before a
-reload or tab close. The hold ends when the operation settles. A share can
-make two policy reads and up to four writes. Each request has a 15-second
-timeout. Session expiry and sign-out still leave.
+reload or tab close. The hold ends when the operation settles. Each read or write
+has its own timeout.
+Session expiry and sign-out can still close the page.
 
 ### 4. Remove one explicit binding
 
@@ -134,6 +134,7 @@ The panel retains discovery grants and explains other possible access sources.
 
 ## Changelog
 
+- 2026-12-06 08:42: Distinguish policy loading from failures during sharing and removal. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-11-24 07:47: Correct sharing errors, recovery and request timing. (authoring-run/35799ac1-4172-470c-8e06-b9f9023a37ab - 2105bdcb059a49741f883566dc4e847b0161f489)
 
 - 2026-09-28 01:39: Move the sharing trace out of the parent and editing flows to keep them within the length limit. (authoring-run/462d5207-c3a1-4203-af4a-8db2551ccb9a - 4f32ebbca5d699296a142dfbd34c8ec46844fce7)

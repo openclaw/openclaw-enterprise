@@ -3,24 +3,12 @@ import { spawnSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
-import type { OpenShellSandboxExecRequest } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import type {
-  AgentRevision,
-  CredentialSourceControl,
-  RepositoryGitDeliveryProfile,
-  RevisionHarnessDescriptor,
-  SandboxNamespaceContext,
-} from "../../packages/contracts/src/index.ts";
+import type { OpenShellSandboxExecRequest } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { AgentRevision, SandboxNamespaceContext } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
-import { makeStructuralRefusal } from "./sandbox-driver-installation-fixture.ts";
-import {
-  buildSandboxInstallation,
-  rejectsAtStartup,
-} from "./sandbox-driver-startup-installation-fixture.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import type {
   kubernetesObjectClient as makeKubernetesObjectClient,
   KubernetesMutation,
@@ -30,35 +18,6 @@ import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
 type Installation = ReturnType<typeof buildSandboxInstallation>;
 type SandboxInput = Installation["drivers"]["sandbox"]["configuration"];
 type GatewayClient = ReturnType<typeof workspaceGatewayClient>;
-export async function verifySharedBackendComposition(t: TestContext) {
-  // An explicit hard_requirement composes like the omitted default above.
-  const configuration = buildSandboxInstallation();
-  Object.assign(configuration.drivers.sandbox.configuration.policy, {
-    landlockCompatibility: "hard_requirement",
-  });
-  const createdDriver = await loadInstallationFile(t, configuration);
-
-  assert.ok(createdDriver?.credentialGatewayDriver instanceof OpenShellCredentialGatewayDriver);
-  assert.equal(createdDriver.credentialGatewayDriver.id, "openshell-credentials");
-  assert.equal(createdDriver.installation.drivers.credential_gateway?.implementation, "openshell");
-  assert.deepEqual(createdDriver.installation.backend?.[0]?.drivers, {
-    sandbox: createdDriver.sandboxDriver?.id,
-    credential_gateway: createdDriver.credentialGatewayDriver.id,
-  });
-}
-
-export function verifyRejectedCredentialGatewayExecutable(t: TestContext): Promise<void> {
-  return rejectsAtStartup(
-    t,
-    (configuration) => {
-      Object.assign(configuration.drivers.credential_gateway.configuration, {
-        toolBinaries: ["bin/curl"],
-      });
-    },
-    makeStructuralRefusal("/toolBinaries/0", "pattern", "INVALID_FORMAT"),
-  );
-}
-
 export function verifyDedicatedHarnessSelection({
   configureAgent,
 }: {
@@ -203,31 +162,4 @@ export async function verifyManagedNamespaceRejectsMutation({
   );
   assert.deepEqual(events, []);
   assert.deepEqual(gatewayClient.calls, []);
-}
-
-export async function verifyProtectedGatewayAdmission({
-  signal,
-  setGatewayVersion,
-  sourceControl,
-  validateRepositoryCredentials,
-}: {
-  signal: AbortSignal;
-  setGatewayVersion: (version: string) => void;
-  sourceControl: Pick<CredentialSourceControl, "assertAvailable">;
-  validateRepositoryCredentials: (harness: Pick<RevisionHarnessDescriptor, "id" | "mode">) => void;
-}) {
-  setGatewayVersion("unknown");
-  const profiles: readonly RepositoryGitDeliveryProfile[] = ["repository_git", "github_repository"];
-  for (const profile of profiles) {
-    assert.deepEqual(await sourceControl.assertAvailable(signal, profile), {
-      profile,
-      authorization: "online-request",
-    });
-  }
-
-  setGatewayVersion("0.1.5");
-  validateRepositoryCredentials({ id: "codex", mode: "dedicated" });
-  assert.throws(() => validateRepositoryCredentials({ id: "openclaw", mode: "embedded" }), {
-    message: /[Rr]epository credentials require/,
-  });
 }
