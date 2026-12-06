@@ -15,6 +15,12 @@ function validString(value, maxLen = 4096) {
   return typeof value === "string" && value.length > 0 && value.length <= maxLen;
 }
 
+function validSecretValue(value) {
+  return (
+    typeof value === "string" && /^[!-~]{1,4096}$/u.test(value) && !value.startsWith("strands_box_")
+  );
+}
+
 function validExpiry(value) {
   return validString(value, 64) && Number.isFinite(Date.parse(value));
 }
@@ -49,7 +55,7 @@ function resolveCurrentToken(entry, refreshPath, nowMs, rotations) {
     typeof refreshed !== "object" ||
     Array.isArray(refreshed) ||
     !validString(refreshed.version, 256) ||
-    !validString(refreshed.value, 4096) ||
+    !validSecretValue(refreshed.value) ||
     !validExpiry(refreshed.expiresAt)
   ) {
     return !rotation && initialExpiry > nowMs ? initial : undefined;
@@ -127,7 +133,7 @@ export async function startStockCredsd({
       (entry.rotating !== undefined && typeof entry.rotating !== "boolean") ||
       !entry.initial ||
       !validString(entry.initial.version, 256) ||
-      !validString(entry.initial.value, 4096) ||
+      !validSecretValue(entry.initial.value) ||
       (rotating ? !validExpiry(entry.initial.expiresAt) : entry.initial.expiresAt !== undefined) ||
       byName.has(entry.credential)
     ) {
@@ -190,23 +196,23 @@ export async function startStockCredsd({
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    let buffer = "";
-    socket.setEncoding("utf8");
+    let buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       if (buffer.length + chunk.length > MAX_REQUEST_BYTES) {
         socket.destroy();
         return;
       }
-      buffer += chunk;
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
       let newline;
-      while ((newline = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, newline).trim();
-        buffer = buffer.slice(newline + 1);
+      while ((newline = buffer.indexOf(0x0a)) !== -1) {
+        const line = buffer.subarray(0, newline).toString("utf8").trim();
+        buffer = buffer.subarray(newline + 1);
         if (!line) {
           continue;
         }
         socket.write(handleLine(line));
       }
+      buffer = buffer.length === 0 ? Buffer.alloc(0) : Buffer.from(buffer);
     });
     socket.on("error", () => socket.destroy());
   });

@@ -36,6 +36,30 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 
+## Reload after a stale Clear
+
+In **Pages / Agent detail / Reload after a stale GitHub account Clear**
+(`pages-agent-detail--stale-git-hub-account-clear`), clear **Assign this account
+to the Agent**, then select **Save repository access**. On the first refusal,
+check that **Reload draft** appears and Save is disabled. Select **Reload draft**
+and check that the current account is shown. This preview simulates the refusal.
+The controller-backed browser test replaces the account after the Save reread.
+
+## Reload after a stale selection Save
+
+Open **Pages / Agent detail / Reload after a stale repository selection Save**
+(`pages-agent-detail--stale-repository-selection`). Leave the GitHub account
+assigned. Remove `acme/docs` and select **Save repository access**. The preview
+simulates another editor saving only `acme/docs` after the form rereads the
+draft. The Console shows “The GitHub account assignment changed. Reload this
+draft before saving.” **Save repository access** is disabled and **Reload
+draft** appears.
+
+Select **Reload draft** and confirm that only `acme/docs` is selected. Select
+**Website** (`acme/site`) again, choose **Read-only Git** if needed, then
+select **Save repository access**. Confirm **Repository access saved.** and both
+selections. The preview simulates the API and keeps its state in memory.
+
 ## Repository profiles
 
 Open these maintained stories under **Pages / Agent detail**:
