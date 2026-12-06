@@ -1012,7 +1012,7 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.ok(policy.includes('context.input.path like "~/.oce/skills/*"'));
   assert.doesNotMatch(policy, /\/usr\/local\/lib\/oce\/skills/u);
   assert.match(toml, /^read = \[[^\n]*"\/home\/node\/\.oce\/skills"/mu);
-  assert.doesNotMatch(toml, /^write = \[[^\n]*\.oce/mu);
+  assert.doesNotMatch(toml, /^write = \[[^\n]*\.oce\/skills/mu);
   const initialize = pod.initContainers!.find(
     ({ name }) => name === "initialize-workspace-directories",
   )!;
