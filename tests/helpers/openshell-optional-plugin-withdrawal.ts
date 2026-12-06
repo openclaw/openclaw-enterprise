@@ -37,8 +37,8 @@ import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {
   createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellKubernetesFixture,
-  waitForOpenShellRevisionActivation,
 } from "./openshell-kubernetes-real.mjs";
+import { observeOptionalActivation } from "./openshell-optional-activation.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -482,15 +482,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   );
   const service = new GrpcOpenShellGatewayClient({ endpoint: forward.url });
   t.after(() => service.close());
+  // Keep the existing five attempts and bind the observation to this Worker's budget.
+  const maxAttempts = 5;
+  const activation = observeOptionalActivation({
+    namespaceId: admitted.namespaceId,
+    agentId: admitted.agentId,
+    revisionId: admitted.id,
+    maxAttempts,
+  });
   const worker = createControllerWorker({
     pool: new pg.Pool({ connectionString: databaseUrl }),
     drivers: runtime,
     pollIntervalMs: 100,
-    emit() {},
+    maxAttempts,
+    emit: activation.emit,
   });
   resources.worker = worker;
   await worker.start();
-  await waitForOpenShellRevisionActivation(
+  await activation.wait(
     (description, read) => waitFor(description, read, { timeoutMs: 180_000, intervalMs: 500 }),
     {
       request: async (method, path) => {
