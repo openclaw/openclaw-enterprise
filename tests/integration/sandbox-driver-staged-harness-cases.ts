@@ -46,6 +46,7 @@ import {
   OpenShellSandboxDriver,
   sandboxCommand,
 } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
@@ -301,7 +302,7 @@ async function stagedModelFixture({
   };
 }
 
-export async function verifyManagedGoogleWithdrawal(): Promise<void> {
+async function managedGoogleWithdrawalFixture() {
   const { gateway, driver, revision, context, live, modelTarget, sandbox } =
     await stagedModelFixture({
       mode: "service",
@@ -317,11 +318,24 @@ export async function verifyManagedGoogleWithdrawal(): Promise<void> {
     spec: { ...sandbox.spec!, providers: [...(sandbox.spec!.providers as string[]), ...providers] },
   });
   const snapshot = revision.sandboxPolicy!;
+  const idle = live.policy;
   await driver.applyNetworkPolicy(context, {
     snapshot,
     expectedProviderVersion: sandbox.resourceVersion!,
     operationId: revision.id,
   });
+  gateway.getSandboxConfig = async (workspace) => ({
+    workspace,
+    policy: live.policy,
+    version: live.version,
+    configuration_admitted: true,
+  });
+  return { gateway, driver, context, live, modelTarget, sandbox, snapshot, bindings, idle };
+}
+
+export async function verifyManagedGoogleWithdrawal(): Promise<void> {
+  const { driver, context, live, modelTarget, snapshot, bindings } =
+    await managedGoogleWithdrawalFixture();
   const rules = live.policy.network_policies as Record<
     string,
     { endpoints: { path?: string; deny_rules?: unknown }[] }
@@ -330,12 +344,6 @@ export async function verifyManagedGoogleWithdrawal(): Promise<void> {
     .flatMap(({ endpoints }) => endpoints)
     .find(({ path }) => path === collection);
   assert.ok(list?.deny_rules);
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
   const withdraw = () =>
     driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, bindings[1]!.bindingRef);
   // Only the earlier list policy can omit the denial. A changed path still blocks withdrawal.
@@ -352,6 +360,88 @@ export async function verifyManagedGoogleWithdrawal(): Promise<void> {
   const paths = Object.values(next).flatMap(({ endpoints }) => endpoints.map(({ path }) => path));
   assert.ok(!paths.includes(collection));
   assert.ok(paths.includes("/v1/responses"));
+}
+
+export async function verifyRetainedModelDefaultWithdrawal(): Promise<void> {
+  const { gateway, driver, context, live, modelTarget, sandbox, snapshot, bindings, idle } =
+    await managedGoogleWithdrawalFixture();
+  // Earlier revisions could retain this inspected default alongside the model.
+  // Reconstruct the saved snapshot, creation digest and loaded rules without
+  // granting the default to the current Installation.
+  const retained = {
+    name: "retained",
+    binaries: [{ path: "/usr/bin/python3" }],
+    endpoints: [
+      {
+        host: "*.openai.com",
+        ports: [443],
+        protocol: "rest",
+        access: "NETWORK_ACCESS_PRESET_READ_ONLY",
+      },
+    ],
+  };
+  const withDefault = (policy: Record<string, unknown>) => ({
+    ...policy,
+    network_policies: { ...(policy.network_policies as Record<string, unknown>), retained },
+  });
+  const saved = { ...snapshot, defaults: { ...snapshot.defaults, retained } };
+  const revision = { ...context.revision, sandboxPolicy: saved };
+  const target = { ...context, revision };
+  const attached = gateway.sandboxes.get(sandbox.name)!;
+  gateway.sandboxes.set(sandbox.name, {
+    ...attached,
+    annotations: {
+      ...attached.annotations,
+      "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(withDefault(idle)),
+    },
+  });
+  live.policy = withDefault(live.policy);
+  const conflict = /default network rule covers the model credential host/;
+  await assert.rejects(driver.observeNetworkPolicy(target, saved), conflict);
+  await assert.rejects(
+    driver.applyNetworkPolicy(target, {
+      snapshot: saved,
+      expectedProviderVersion: sandbox.resourceVersion!,
+      operationId: revision.id,
+    }),
+    conflict,
+  );
+
+  const withdraw = (bindingRef: string) =>
+    driver.withdrawStagedCredentialRoute(target, modelTarget.sandboxId, bindingRef);
+  // The wildcard still covers the model. Only the unrelated Google route can go.
+  const before = structuredClone(live.policy);
+  await assert.rejects(
+    withdraw(bindings[0]!.bindingRef),
+    /still permits the selected credential path/,
+  );
+  assert.deepEqual(live.policy, before);
+  const networks = before.network_policies as Record<string, { endpoints: { path?: string }[] }>;
+  const selected = Object.keys(networks).filter((name) =>
+    networks[name]!.endpoints.some(({ path }) => path === collection),
+  );
+  assert.equal(selected.length, 1);
+  delete networks[selected[0]!];
+  // A policy update alone cannot confirm removal. Keep the loaded reduction and
+  // retry confirmation only after the effective view loses the selected route.
+  const readEffective = gateway.getSandboxConfig!;
+  const stale = structuredClone(live.policy);
+  gateway.getSandboxConfig = async (workspace) => ({
+    workspace,
+    policy: stale,
+    version: live.version,
+    configuration_admitted: true,
+  });
+  await assert.rejects(
+    withdraw(bindings[1]!.bindingRef),
+    /effective reduced Sandbox policy is unconfirmed/,
+  );
+  assert.deepEqual(live.policy, before);
+  const reducedVersion = live.version;
+  gateway.getSandboxConfig = readEffective;
+  await withdraw(bindings[1]!.bindingRef);
+  assert.equal(live.version, reducedVersion);
+  assert.deepEqual(live.policy, before);
 }
 
 export async function verifyManagedCodexModelPolicy(): Promise<void> {

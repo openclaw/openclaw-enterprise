@@ -52,8 +52,10 @@ The Agent saves `harnessAuth: { method: "credential_source", sourceId }`.
 Admission and the Worker authorize that Source and use the ordinary
 [native credential delivery flow](credential-source-lifecycle.md).
 Dedicated Codex uses the PAT login mode and a Credential Proxy placeholder.
-Only configured HTTPS requests from the admitted Codex executable qualify for
-substitution.
+Every process in the Sandbox can send the admitted requests, and only those
+requests qualify for substitution. The
+[Codex PAT reference](../reference/credential-sources/managed-static.md#codex-pat)
+states the transport limit.
 
 ## Revoke and retire
 
@@ -74,6 +76,7 @@ a model turn in an installed runtime.
 
 ## Changelog
 
+- 2026-12-04 22:34: Every process in the Sandbox can send the admitted requests, not only the Codex executable.
 - 2026-11-25 06:40: Record the issued Source directly on the ServiceAccount. (authoring-run/4d9407a1-7805-45fe-a064-3c6084ef4a36 - a6321ae62c96d1a56154d82755e21eeea83ffc5b)
 
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
