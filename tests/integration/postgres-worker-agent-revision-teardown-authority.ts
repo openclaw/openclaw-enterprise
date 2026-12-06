@@ -228,10 +228,19 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       assert.equal(next.rowCount, 1);
       const nextRow = required(next.rows[0], "next maintenance");
       assert.notEqual(nextRow.idempotency_key, deniedWork.idempotencyKey);
+      // A stopped worker can leave another claim for this Agent leased. The
+      // queue will not claim the next maintenance until that lease ends.
+      await fixture.observerPool.query(
+        `UPDATE occ.controller_work
+         SET lease_expires_at = clock_timestamp() - interval '1 second'
+         WHERE agent_id = $1 AND state = 'claimed'`,
+        [owner.id],
+      );
       await startWorker();
       await fixture.work(
         { id: candidate.id, idempotencyKey: nextRow.idempotency_key },
         "failed_permanent",
+        20_000,
       );
       await fixture.stop();
       const continued = required(
