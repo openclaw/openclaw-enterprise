@@ -937,7 +937,7 @@ test("installing occ works anywhere and the installed CLI checks startup", async
   }
   const dir = await temporaryDirectory(t, "install-script-checkout-");
   const binary = join(dir, "occ");
-  execFileSync("go", ["build", "-o", binary, "./cmd/occ"], { cwd: repoRoot });
+  execFileSync("go", ["build", "-trimpath", "-o", binary, "./cmd/occ"], { cwd: repoRoot });
   const artifacts = await createSyntheticArtifacts(dir, platform, {
     occBytes: await readFile(binary),
   });
