@@ -21,6 +21,7 @@ import {
 } from "./kubernetes-real.ts";
 import { readCodexPolicyThread } from "./codex-policy-thread-evidence.ts";
 import { runGatewayInstallation } from "./openshell-installation.ts";
+import { stockDestinationCa } from "./openshell-stock-destination-ca.ts";
 
 import { parseJson, record } from "./egress-observation-values.ts";
 import { appServerUrlShape, nativeFailureMarker } from "./egress-native-exec-observation.ts";
@@ -1259,7 +1260,7 @@ export function createOpenShellKubernetesFixture({
    */
   async function installOpenShellGateway(
     namespace,
-    { sandboxServiceAccountName, extraTrustPem, upstreamProxy } = {},
+    { sandboxServiceAccountName, extraTrustPem, upstreamProxy, workspaceCaPem } = {},
   ) {
     await kubectl(
       "label",
@@ -1315,9 +1316,14 @@ export function createOpenShellKubernetesFixture({
         values.push("--set=sandboxServiceAccount.create=false");
         values.push(`--set-string=sandboxServiceAccount.name=${sandboxServiceAccountName}`);
       }
+      if (workspaceCaPem !== undefined) {
+        // Repository policy makes the supervisor verify the Workspace Gateway's certificate.
+        const name = "oce-workspace-gateway-ca";
+        const { configMap } = stockDestinationCa(namespace, name, workspaceCaPem);
+        await base.applyManifest(JSON.stringify(configMap));
+        values.push("--set-string=supervisor.network.additionalCaConfigMapName=" + name);
+      }
       if (upstreamProxy) {
-        // Only this disposable release trusts the controlled MCP provider. The supervisor still
-        // verifies the upstream TLS certificate and applies its normal request policy.
         const configMap = "test-mcp-provider-ca";
         await applyTrustBundle(namespace, configMap, upstreamProxy.caPem);
         values.push(
