@@ -29,7 +29,7 @@ import {
  * Namespace's policy on the shared Driver, or infer a grant from discovery alone. */
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
-  supportsGitHubApi: () => boolean = () => false,
+  supportsGitHubApi: boolean,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -70,7 +70,7 @@ export function composeLiveRepositoryPolicy(
     );
     const readable = (level: string | undefined) => level === "read" || level === "write";
     const repositoryReads =
-      supportsGitHubApi() &&
+      supportsGitHubApi &&
       readable(installation.permissions.issues) &&
       readable(installation.permissions.pull_requests);
     const limits = [];
@@ -97,7 +97,7 @@ export function composeLiveRepositoryPolicy(
         ...apiLimits,
         ...(access === "write" &&
           installation.permissions.issues === "write" &&
-          supportsGitHubApi() && { issues: "write" }),
+          supportsGitHubApi && { issues: "write" }),
       };
       const review = createHash("sha256")
         .update(
