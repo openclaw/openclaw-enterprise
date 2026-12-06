@@ -124,6 +124,7 @@ function codexConfiguration(): OpenClawConfigurationDocument {
       },
     },
     gateway: { ...routedGatewayConfiguration(), controlUi: { enabled: false } },
+    logging: { level: "info" },
   };
 }
 
