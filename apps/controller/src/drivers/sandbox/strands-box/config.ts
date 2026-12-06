@@ -73,6 +73,7 @@ function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
   }
   // Box forwards the canonical URI path. Exclude escapes and segments an origin
   // could normalize again across the repository boundary. Keep .diff and .patch.
+  // These forms match the read families, so this guard is the only rule that refuses them.
   return `${family} && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`;
 }
 
