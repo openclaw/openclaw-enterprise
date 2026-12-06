@@ -3,7 +3,7 @@ export async function closeResources(
   ...resources: readonly ({ close(): void | Promise<void> } | undefined)[]
 ): Promise<void> {
   let firstFailure: unknown;
-  for (const resource of resources) {
+  for (const resource of new Set(resources)) {
     try {
       await resource?.close();
     } catch (error) {

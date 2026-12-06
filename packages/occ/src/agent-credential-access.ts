@@ -221,8 +221,8 @@ function agentOperateSources(
   } else if (agent.harnessAuth?.method === "credential_source") {
     add("credential_source", agent.harnessAuth.sourceId);
   }
-  if (agent.networkProxy?.credentialSecretId !== undefined) {
-    add("secret", agent.networkProxy.credentialSecretId);
+  if (agent.networkProxy?.credentialSourceId !== undefined) {
+    add("credential_source", agent.networkProxy.credentialSourceId);
   }
   for (const { sourceId } of agent.credentialSources ?? []) {
     add("credential_source", sourceId);
@@ -595,7 +595,13 @@ export function createAgentCredentialAccess({
     },
   ) {
     const explicit = agent.credentialSources ?? [];
-    if (sandbox === undefined && (explicit.length > 0 || selected.length > 0)) {
+    const auth = agent.harnessAuth;
+    const modelOnly =
+      harness.id === "openclaw" &&
+      harness.mode === "embedded" &&
+      auth?.method === "credential_source" &&
+      explicit.every(({ sourceId }) => sourceId === auth.sourceId);
+    if (sandbox === undefined && (selected.length > 0 || (!modelOnly && explicit.length > 0))) {
       throw new ResourceStateConflictError(
         "Agent credential sources require a selected Sandbox Driver.",
       );

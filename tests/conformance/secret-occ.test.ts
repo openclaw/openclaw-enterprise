@@ -9,8 +9,6 @@ import type {
   Driver,
   HarnessAuthBinding,
   OpenClawConfigurationDocument,
-  Secret,
-  SecretBindings,
   SecretMetadata,
   SecretReference,
 } from "../../packages/contracts/src/index.ts";
@@ -26,7 +24,6 @@ import {
   ScopeViolationError,
   HarnessAuthSecretDriverError,
   ProvisioningSecretDriverError,
-  SecretBindingDriverError,
   SecretDriverOwnershipError,
   SecretStorageDriverError,
   SecretValueError,
@@ -60,26 +57,11 @@ const installation = Object.freeze({
 const missingSecretId = "sec_00000000-0000-4000-8000-00000000ffff";
 const noConsumers = {
   agents: [],
-  configurations: [],
   credentialSources: [],
   provisioningRequests: [],
   unreadable: 0,
   truncated: false,
 };
-
-function configurationValues() {
-  return {
-    secrets: {
-      providers: { model: { source: "env", allowlist: ["GATEWAY_TOOL_TOKEN"] } },
-    },
-  };
-}
-
-/** The GATEWAY_TOOL_TOKEN binding of `ref`, as written and as stored. */
-const gatewayBinding = (ref: SecretReference) => ({ GATEWAY_TOOL_TOKEN: { source: ref } });
-const storedBinding = (ref: SecretReference) => ({
-  GATEWAY_TOOL_TOKEN: { source: ref, delivery: { type: "env" } },
-});
 
 /** A requested Secret the Namespace does not hold is a scope miss, never a driver 503. */
 const scopeMiss = (error: unknown) =>
@@ -116,11 +98,6 @@ function namesFix(
     return true;
   };
 }
-const configurationFix = namesFix(
-  SecretBindingDriverError,
-  /update the Configuration's secretBindings/,
-);
-
 type FixtureOptions = {
   computeOverrides?: Partial<ComputeDriver>;
   secretDriver?: ReturnType<typeof createTestSecretDriver>;
@@ -130,8 +107,6 @@ type FixtureOptions = {
 };
 type AgentUpdate = Partial<Parameters<OpenClawController["updateAgent"]>[1]>;
 type AgentCreate = Partial<Parameters<OpenClawController["createAgent"]>[1]>;
-type ConfigurationUpdate = Partial<Parameters<OpenClawController["updateConfiguration"]>[1]>;
-
 /** A ready Namespace (unless `ready: false`) with one Agent (unless `skipAgent`) and helpers. */
 async function buildFixture(options: FixtureOptions) {
   const principalIds = [
@@ -200,39 +175,15 @@ async function buildFixture(options: FixtureOptions) {
     controller.createSecret(administrator, { namespaceId, name, value });
   const updateSecret = (secretId: string, value: string, principalId = administrator) =>
     controller.updateSecret(principalId, { namespaceId, secretId, value });
-  const configure = (
-    secretBindings?: SecretBindings,
-    {
-      values = configurationValues(),
-      principalId = administrator,
-    }: { values?: OpenClawConfigurationDocument; principalId?: string } = {},
-  ) =>
-    controller.createConfiguration(principalId, {
-      namespaceId,
-      kind: "agent",
-      values,
-      ...(secretBindings === undefined ? {} : { secretBindings }),
-    });
-  const reconfigure = (
-    configurationId: string,
-    fields: ConfigurationUpdate = {},
-    principalId = administrator,
-  ) =>
-    controller.updateConfiguration(principalId, {
-      namespaceId,
-      configurationId,
-      values: configurationValues(),
-      ...fields,
-    });
+  const configure = (values: OpenClawConfigurationDocument = {}) =>
+    controller.createConfiguration(administrator, { namespaceId, kind: "agent", values });
   const createAgent = (
     name: string,
     configurationId: string,
     fields: AgentCreate = {},
     principalId = administrator,
   ) => controller.createAgent(principalId, { namespaceId, name, configurationId, ...fields });
-  const baseConfiguration = options.skipAgent
-    ? undefined
-    : await configure(undefined, { values: {} });
+  const baseConfiguration = options.skipAgent ? undefined : await configure();
   const agent =
     baseConfiguration && (await createAgent("Secret owner agent", baseConfiguration.id));
   /** Updates the fixture Agent (or `fields.agentId`), keeping its first Configuration by default. */
@@ -253,12 +204,6 @@ async function buildFixture(options: FixtureOptions) {
       resolveApprovedDevelopmentHarness,
     );
   };
-  /** Assigns the Agent a new Configuration that binds GATEWAY_TOOL_TOKEN to `secret`. */
-  async function assignBound(secret: Pick<SecretMetadata, "ref">, fields: AgentUpdate = {}) {
-    const configuration = await configure(gatewayBinding(secret.ref));
-    await updateAgent(administrator, { configurationId: configuration.id, ...fields });
-    return configuration;
-  }
   function select<T extends Driver>(driver: T) {
     controller.registerDriver(driver);
     controller.selectDriver(driver.capability, driver.id);
@@ -276,31 +221,19 @@ async function buildFixture(options: FixtureOptions) {
       effect: "deny",
     });
 
-  function grantAgentSecretOperate(targetAgent: Agent, secret: Pick<SecretMetadata, "id">) {
-    if (!iamState.identities.some(({ id }) => id === targetAgent.servicePrincipalId)) {
-      iamState.identities.push({
-        kind: "service_principal",
-        id: targetAgent.servicePrincipalId,
-        namespaceId: targetAgent.namespaceId,
-        agentId: targetAgent.id,
-      });
-    }
-    bindRole(iamState, targetAgent.servicePrincipalId, {
-      id: `secret-occ-agent-binding-${targetAgent.id}-${secret.id}`,
-      roleId: "secret-occ-agent-secret-role",
-      namespaceId: targetAgent.namespaceId,
-      resource: { kind: "secret", id: secret.id },
-    });
-  }
-
   async function makeReady() {
     await controller.transact((transaction) =>
       transaction.namespaces.transitionNamespaceStatus(namespaceId, "provisioning", "ready"),
     );
     if (agent) {
       const modelSecret = await createSecret("fixture-harness-key", "synthetic-harness-key");
-      grantAgentSecretOperate(agent, modelSecret);
-      bindRole(iamState, noSecretOperator, {
+      iamState.identities.push({
+        kind: "service_principal",
+        id: agent.servicePrincipalId,
+        namespaceId,
+        agentId: agent.id,
+      });
+      bindRole(iamState, agent.servicePrincipalId, {
         id: "fixture-harness-consumer",
         roleId: "secret-occ-agent-secret-role",
         namespaceId,
@@ -317,7 +250,6 @@ async function buildFixture(options: FixtureOptions) {
 
   return {
     agent,
-    assignBound,
     configurationDriver,
     configure,
     controller,
@@ -325,12 +257,10 @@ async function buildFixture(options: FixtureOptions) {
     createSecret,
     denyOperate,
     deploy,
-    grantAgentSecretOperate,
     iamState,
     makeReady,
     missingRef: { kind: "secret", namespaceId, id: missingSecretId } satisfies SecretReference,
     namespace,
-    reconfigure,
     replaceSecretDriver,
     secretDriver,
     select,
@@ -376,84 +306,14 @@ test("Secret storage requires a ready Namespace and no Agent owner before any ga
     consumers: noConsumers,
   });
   assert.equal(JSON.stringify(secret).includes("sk-test-original"), false);
-});
-
-test("Secret bindings freeze public refs in revisions while value-only updates keep bindings unchanged", async () => {
-  const { agent, configure, createSecret, deploy, reconfigure, secretDriver, ...f } =
-    await fixture();
-  const secret = await createSecret("model-key", "sk-test-v1");
-  f.grantAgentSecretOperate(agent, secret);
-  const secretBindings = gatewayBinding(secret.ref);
-  const configuration = await configure(secretBindings);
-  assert.deepEqual(configuration.secretBindings, storedBinding(secret.ref));
-  const preserved = await reconfigure(configuration.id, {
-    values: { ...configurationValues(), marker: "preserved" },
-  });
-  assert.deepEqual(preserved.secretBindings, configuration.secretBindings);
-  const cleared = await reconfigure(configuration.id, {
-    values: { ...configurationValues(), marker: "cleared" },
-    secretBindings: {},
-  });
-  assert.equal(cleared.secretBindings, undefined);
-  const restored = await reconfigure(configuration.id, { secretBindings });
-  assert.deepEqual(restored.secretBindings, configuration.secretBindings);
-  await f.updateAgent(administrator, { configurationId: configuration.id });
-  const first = await deploy();
-
-  const updated = await f.updateSecret(secret.id, "sk-test-v2");
-  const second = await deploy();
-
-  assert.deepEqual(updated, secret);
-  assert.equal(secretDriver.valueFor(secret), "sk-test-v2");
-  assert.equal(first.secretDriverId, secretDriver.id);
-  assert.equal(second.secretDriverId, secretDriver.id);
-  assert.deepEqual(first.secretBindings, storedBinding(secret.ref));
-  assert.deepEqual(second.secretBindings, first.secretBindings);
-  assert.equal(first.configurationGeneration, restored.generation);
-  assert.equal(second.configurationGeneration, restored.generation);
-  assert.equal(JSON.stringify([first, second]).includes("sk-test-v"), false);
-  assert.equal(secretDriver.calls.filter(({ operation }) => operation === "update").length, 1);
-});
-
-test("Secret bindings can be shared inside a Namespace and still deny cross-Namespace refs", async () => {
-  const { configure, createAgent, createSecret, reconfigure, updateAgent } = await fixture();
-  const sibling = await createAgent(
-    "Sibling agent",
-    (await configure(undefined, { values: {} })).id,
+  await assert.rejects(
+    controller.deleteNamespace(administrator, namespace.id),
+    NamespaceNotEmptyError,
   );
-  const ownerSecret = await createSecret("owner-model-key", "sk-test-owner");
-  const siblingSecret = await createSecret("sibling-model-key", "sk-test-sibling");
-
-  const sharedConfiguration = await configure(gatewayBinding(ownerSecret.ref));
-  await updateAgent(administrator, {
-    agentId: sibling.id,
-    configurationId: sharedConfiguration.id,
-  });
-
-  const mixedConfiguration = await configure({
-    GATEWAY_TOOL_TOKEN: { source: ownerSecret.ref },
-    MODEL_FALLBACK_KEY: { source: siblingSecret.ref },
-  });
-  assert.deepEqual(mixedConfiguration.secretBindings, {
-    ...storedBinding(ownerSecret.ref),
-    MODEL_FALLBACK_KEY: { source: siblingSecret.ref, delivery: { type: "env" } },
-  });
-
-  const foreign = await fixture({ namespaceName: "Foreign secret tenant" });
-  const foreignSecret = await foreign.createSecret("foreign-model-key", "sk-test-foreign");
-  await assert.rejects(configure(gatewayBinding(foreignSecret.ref)), ScopeViolationError);
-
-  const assignedConfiguration = await configure(undefined, { values: {} });
-  await createAgent("Configuration holder", assignedConfiguration.id);
-  const updatedAssigned = await reconfigure(assignedConfiguration.id, {
-    secretBindings: gatewayBinding(ownerSecret.ref),
-  });
-  assert.deepEqual(updatedAssigned.secretBindings, storedBinding(ownerSecret.ref));
 });
 
 test("Secret material, metadata, and binding permissions stay separate", async () => {
-  const { configure, controller, createAgent, namespace, reconfigure, updateAgent, ...f } =
-    await fixture();
+  const { controller, createAgent, namespace, ...f } = await fixture();
   const secret = await f.createSecret("permission-boundary-key", "sk-test-boundary");
 
   await assert.rejects(
@@ -469,40 +329,13 @@ test("Secret material, metadata, and binding permissions stay separate", async (
     consumers: noConsumers,
   });
 
-  const secretBindings = gatewayBinding(secret.ref);
-  const asReader = { principalId: metadataReader };
-  await assert.rejects(configure(secretBindings, asReader), AuthorizationDeniedError);
-
-  const retainedBindings = await configure(secretBindings);
   await assert.rejects(
-    reconfigure(
-      retainedBindings.id,
-      { values: { ...configurationValues(), marker: "retained-bindings" } },
+    createAgent(
+      "unauthorized-bound-agent",
+      f.agent.configurationId,
+      { harnessAuth: { method: "api_key", source: secret.ref } },
       metadataReader,
     ),
-    AuthorizationDeniedError,
-  );
-
-  const unboundConfiguration = await configure(undefined, { values: {} });
-  await assert.rejects(
-    reconfigure(unboundConfiguration.id, { secretBindings }, metadataReader),
-    AuthorizationDeniedError,
-  );
-  await assert.rejects(
-    createAgent("unauthorized-bound-agent", retainedBindings.id, {}, metadataReader),
-    AuthorizationDeniedError,
-  );
-  await assert.rejects(
-    updateAgent(metadataReader, { configurationId: retainedBindings.id }),
-    AuthorizationDeniedError,
-  );
-  // Without a Harness Secret to recheck first, the refusal comes from the bound Secret itself.
-  const withoutHarnessAuth = await createAgent("binding-check-agent", unboundConfiguration.id);
-  await assert.rejects(
-    updateAgent(metadataReader, {
-      agentId: withoutHarnessAuth.id,
-      configurationId: retainedBindings.id,
-    }),
     deniedFirst({ action: "operate", resource: secret.ref }),
   );
 });
@@ -543,7 +376,7 @@ test("deployment admission stamps immutable native logging after sandbox policy"
     agents: { defaults: { model: "codex/gpt-test" } },
     models: { providers: { codex: { agentRuntime: { id: "codex" } } } },
   };
-  const configuration = await configure(undefined, { values: originalValues });
+  const configuration = await configure(originalValues);
   await updateAgent(administrator, {
     configurationId: configuration.id,
     executionMode: "dedicated",
@@ -592,44 +425,20 @@ test("deployment admission stamps immutable native logging after sandbox policy"
   );
 });
 
-test("deploying a bound Secret requires both the caller and Agent service principal to operate it", async () => {
-  const { agent, assignBound, createSecret, deploy, grantAgentSecretOperate } = await fixture();
-  const secret = await createSecret("model-key", "sk-test-authorized");
-  await assignBound(secret);
-
-  await assert.rejects(deploy(), {
-    name: "AgentPrincipalAuthorizationError",
-    principalId: agent.servicePrincipalId,
-    authorization: { action: "operate", resource: secret.ref },
-  });
-  grantAgentSecretOperate(agent, secret);
-  await assert.rejects(deploy(noSecretOperator), {
-    name: "AuthorizationDeniedError",
-    authorization: { action: "operate", resource: secret.ref },
-  });
-  const revision = await deploy(deployer);
-  assert.equal(revision.agentId, agent.id);
-  assert.equal(revision.servicePrincipalId, agent.servicePrincipalId);
-  assert.deepEqual(revision.secretBindings, storedBinding(secret.ref));
+test("an Agent's Harness grant does not authorize the caller to deploy", async () => {
+  const { agent, controller, deploy, namespace } = await fixture();
+  const auth = (await controller.getAgent(administrator, namespace.id, agent.id)).harnessAuth;
+  assert.ok(auth?.method === "api_key");
+  await assert.rejects(
+    deploy(noSecretOperator),
+    deniedFirst({ action: "operate", resource: auth.source }),
+  );
+  assert.equal((await deploy(deployer)).agentId, agent.id);
 });
 
-test("Secret binding admission fails closed for missing selection and backend identity drift", async () => {
-  const { agent, controller, deploy, namespace, secretDriver, ...f } = await fixture();
-  const secret = await f.createSecret("model-key", "sk-test-backend");
-  f.grantAgentSecretOperate(agent, secret);
-  await f.assignBound(secret);
-
-  f.select(createTestSecretDriver({ id: "secret-unselected" }));
-  await assert.rejects(deploy(), DependencyUnavailableError);
-  controller.selectDriver("secret", secretDriver.id);
-  const foreignUid = (matches: (stored: Secret) => boolean) =>
-    secretDriver.setResolveOverride((stored) =>
-      matches(stored) ? { ...stored.backendRef, uid: "uid-foreign" } : stored.backendRef,
-    );
-  foreignUid((stored) => stored.id === secret.id);
-  await assert.rejects(deploy(), DependencyUnavailableError);
-  // The Harness authentication Secret is held to the same backend identity as a bound Secret.
-  foreignUid((stored) => stored.name === "fixture-harness-key");
+test("Harness admission rejects a changed Secret backend identity", async () => {
+  const { agent, controller, deploy, namespace, secretDriver } = await fixture();
+  secretDriver.setResolveOverride((stored) => ({ ...stored.backendRef, uid: "uid-foreign" }));
   await assert.rejects(
     deploy(),
     (error) =>
@@ -640,28 +449,6 @@ test("Secret binding admission fails closed for missing selection and backend id
     (await controller.listRevisions(administrator, namespace.id, agent.id)).revisions,
     [],
   );
-});
-
-test("bound Secrets block deletion across current Configuration and admitted deployment dependencies", async () => {
-  const { agent, controller, namespace, secretDriver, ...f } = await fixture();
-  const secret = await f.createSecret("model-key", "sk-test-delete");
-  f.grantAgentSecretOperate(agent, secret);
-  const configuration = await f.configure(gatewayBinding(secret.ref));
-  const remove = () => controller.deleteSecret(administrator, namespace.id, secret.id);
-
-  await assert.rejects(remove(), ResourceConflictError);
-  await f.updateAgent(administrator, { configurationId: configuration.id });
-  const revision = await f.deploy();
-  await f.reconfigure(configuration.id, { secretBindings: {} });
-  await controller.transact((transaction) =>
-    transaction.agents.compareAndSetActiveRevision(namespace.id, agent.id, undefined, revision.id),
-  );
-  await assert.rejects(remove(), ResourceConflictError);
-  await assert.rejects(
-    controller.deleteNamespace(administrator, namespace.id),
-    NamespaceNotEmptyError,
-  );
-  assert.equal(secretDriver.has(secret), true);
 });
 
 test("failed Secret updates do not roll back or leak the old value", async () => {
@@ -795,7 +582,9 @@ test("after a Secret Driver change a Secret still reads, but update and delete n
   });
   const secret = await createSecret("model-key", "sk-test-original");
   const bound = await createSecret("bound-key", "sk-test-bound");
-  await f.configure(gatewayBinding(bound.ref));
+  await f.createAgent("bound-key-agent", (await f.configure()).id, {
+    harnessAuth: { method: "api_key", source: bound.ref },
+  });
   // A reconfigured Installation selects a new driver; it must not write the old driver's Secret.
   const replacement = f.replaceSecretDriver();
   const update = (principalId: string, secretId = secret.id) =>
@@ -914,75 +703,7 @@ test("after a Secret Driver change an Agent update can replace the old Harness S
   assert.deepEqual((await updateAgent(administrator, { harnessAuth })).harnessAuth, harnessAuth);
 });
 
-test("after a Secret Driver change an Agent update and deploy wait for its Configuration's Secret bindings", async () => {
-  const { agent, createSecret, deploy, grantAgentSecretOperate, iamState, reconfigure, ...f } =
-    await fixture();
-  const old = await createSecret("gateway-tool-token");
-  grantAgentSecretOperate(agent, old);
-  // With runtime Harness authentication, only the Configuration binds an old-driver Secret.
-  const configuration = await f.assignBound(old, { harnessAuth: { method: "runtime" } });
-  const update = (principalId: string, fields: AgentUpdate = {}) =>
-    f.updateAgent(principalId, { configurationId: configuration.id, ...fields });
-  const replacement = f.replaceSecretDriver();
-
-  // Every update names the Configuration, so even an unchanged one is refused, as deploy is,
-  // with a message that names the fix. Keeping the binding in a Configuration write fails too.
-  await assert.rejects(update(administrator), configurationFix);
-  await assert.rejects(deploy(), configurationFix);
-  await assert.rejects(reconfigure(configuration.id), configurationFix);
-  // A Secret the Namespace does not hold stays a scope miss, not this 503.
-  await assert.rejects(
-    reconfigure(configuration.id, { secretBindings: gatewayBinding(f.missingRef) }),
-    scopeMiss,
-  );
-
-  // Grants still answer first: agent:update, then operate on the bound Secret.
-  await assert.rejects(
-    update(deployer),
-    deniedFirst({
-      action: "update",
-      resource: { kind: "agent", id: agent.id, namespaceId: f.namespace.id },
-    }),
-  );
-  f.denyOperate(old.id);
-  await assert.rejects(
-    update(administrator),
-    deniedFirst({ action: "operate", resource: old.ref }),
-  );
-  iamState.restrictions.length = 0;
-
-  // Naming another Configuration checks only that one.
-  const unbound = await f.configure();
-  assert.equal(
-    (await update(administrator, { configurationId: unbound.id })).configurationId,
-    unbound.id,
-  );
-
-  // The Agent's own bound Harness Secret answers before the Configuration's bindings: a caller
-  // denied operate on it gets that 403, not the Configuration's 503. The Agent keeps this
-  // Secret to the end, so the final deploy admits it through the selected driver too.
-  const harnessSecret = await createSecret("harness-key-current");
-  grantAgentSecretOperate(agent, harnessSecret);
-  await update(administrator, {
-    configurationId: unbound.id,
-    harnessAuth: { method: "api_key", source: harnessSecret.ref },
-  });
-  f.denyOperate(harnessSecret.id);
-  await assert.rejects(
-    update(administrator),
-    deniedFirst({ action: "operate", resource: harnessSecret.ref }),
-  );
-  iamState.restrictions.length = 0;
-
-  // Once the Configuration binds a Secret stored through the selected driver, both proceed.
-  const current = await createSecret("gateway-tool-token-current");
-  grantAgentSecretOperate(agent, current);
-  await reconfigure(configuration.id, { secretBindings: gatewayBinding(current.ref) });
-  assert.equal((await update(administrator)).configurationId, configuration.id);
-  assert.equal((await deploy()).secretDriverId, replacement.id);
-});
-
-test("after a Secret Driver change Agent provisioning names the fix for its old-driver Secrets", async () => {
+test("after a Secret Driver change Agent provisioning names the fix for its old-driver Harness Secret", async () => {
   const { configurationDriver, controller, createSecret, iamState, namespace, ...f } =
     await fixture({
       skipAgent: true,
@@ -1011,14 +732,12 @@ test("after a Secret Driver change Agent provisioning names the fix for its old-
       assert.fail("Provisioning admission must not inspect a Configuration.");
     },
   });
-  const oldToken = await createSecret("old-gateway-token");
   const oldKey = await createSecret("old-model-key");
   f.replaceSecretDriver();
-  const currentToken = await createSecret("current-gateway-token");
   const currentKey = await createSecret("current-model-key");
 
   let request = 0;
-  const provision = (token: Pick<SecretMetadata, "ref">, key: Pick<SecretMetadata, "ref">) =>
+  const provision = (key: Pick<SecretMetadata, "ref">) =>
     controller.provisionAgent(administrator, {
       namespaceId: namespace.id,
       requestId: `req_secret_occ_${(request += 1)}`,
@@ -1027,11 +746,9 @@ test("after a Secret Driver change Agent provisioning names the fix for its old-
       configuration: {
         kind: "agent",
         values: {
-          ...configurationValues(),
           agents: { defaults: { model: "codex/gpt-test" } },
           models: { providers: { codex: { agentRuntime: { id: "codex" } } } },
         },
-        secretBindings: gatewayBinding(token.ref),
       },
       harnessAuth: { method: "api_key", source: key.ref },
     });
@@ -1040,21 +757,16 @@ test("after a Secret Driver change Agent provisioning names the fix for its old-
     /submit a new provisioning request/,
   );
 
-  // A non-channel Configuration binding and the Harness key each retain their Secret owner.
-  await assert.rejects(provision(oldToken, currentKey), provisioningFix);
-  await assert.rejects(provision(currentToken, oldKey), provisioningFix);
+  await assert.rejects(provision(oldKey), provisioningFix);
 
   // Grants and the lookup still answer first.
-  f.denyOperate(oldToken.id);
-  await assert.rejects(
-    provision(oldToken, currentKey),
-    deniedFirst({ action: "operate", resource: oldToken.ref }),
-  );
+  f.denyOperate(oldKey.id);
+  await assert.rejects(provision(oldKey), deniedFirst({ action: "operate", resource: oldKey.ref }));
   iamState.restrictions.length = 0;
-  await assert.rejects(provision({ ref: f.missingRef }, currentKey), scopeMiss);
+  await assert.rejects(provision({ ref: f.missingRef }), scopeMiss);
 
   // Secrets stored through the selected driver pass, reaching the PostgreSQL-only work store.
-  await assert.rejects(provision(currentToken, currentKey), (error) => {
+  await assert.rejects(provision(currentKey), (error) => {
     assert.ok(error instanceof DependencyUnavailableError);
     assert.ok(!(error instanceof SecretDriverOwnershipError), error.message);
     assert.match(error.message, /requires durable PostgreSQL state/);

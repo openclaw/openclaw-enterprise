@@ -458,34 +458,27 @@ async function configureApiTrust(stack: SmokeStack, ca: string, smokeStep: Smoke
   );
 }
 
-async function grantCredential(
+async function grantSource(
   stack: SmokeStack,
   admission: CodexAdmission,
-  kind: "secret" | "credential_source",
   value: string,
   label: string,
 ) {
   const base = `/namespaces/${stack.namespaceId}`;
   const name = `smoke-${label}-${randomUUID()}`;
   const [credential, agent, role] = await Promise.all([
-    kind === "secret"
-      ? stack.api("POST", `${base}/secrets`, { name, value })
-      : stack.api("POST", `${base}/credential-sources`, {
-          name,
-          type: "static",
-          secret: value,
-        }),
+    stack.api("POST", `${base}/credential-sources`, { name, type: "static", secret: value }),
     stack.api("GET", `${base}/agents/${admission.agent.id}`),
     stack.api("POST", `${base}/iam/roles`, {
       name: `Smoke ${label} ${randomUUID()}`,
-      permissions: [{ action: "operate", resourceKind: kind }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     }),
   ]);
   await stack.api("POST", `${base}/iam/access-bindings`, {
     subjectKind: "identity",
     subjectId: wireField(agent, "servicePrincipalId"),
     roleId: wireField(role, "id"),
-    resourceKind: kind,
+    resourceKind: "credential_source",
     resourceId: wireField(credential, "id"),
   });
   return { id: wireField(credential, "id") as string, ref: wireField(credential, "ref") };
@@ -510,21 +503,9 @@ async function enableSlack(
       values: unknown;
       secretBindings?: Record<string, unknown>;
     }>,
-    grantCredential(
-      stack,
-      admission,
-      "credential_source",
-      `xapp-1-smoke-${suffix}`,
-      `${suffix}-slack_app_token`,
-    ),
-    grantCredential(
-      stack,
-      admission,
-      "credential_source",
-      `xoxb-smoke-${suffix}`,
-      `${suffix}-slack_bot_token`,
-    ),
-    grantCredential(stack, admission, "secret", proxy.authorization, `${suffix}-proxy`),
+    grantSource(stack, admission, `xapp-1-smoke-${suffix}`, `${suffix}-slack_app_token`),
+    grantSource(stack, admission, `xoxb-smoke-${suffix}`, `${suffix}-slack_bot_token`),
+    grantSource(stack, admission, proxy.authorization, `${suffix}-proxy`),
   ]);
   const harnessPolicy = structuredClone(codexNetworkPolicy(configuration.values));
   const bindings = {
@@ -560,7 +541,7 @@ async function enableSlack(
       secretBindings: bindings,
     }),
     stack.api("PATCH", `${base}/agents/${admission.agent.id}`, {
-      networkProxy: { url: proxy.url, credentialSecretId: credential.id },
+      networkProxy: { url: proxy.url, credentialSourceId: credential.id },
     }),
   ]);
   return { credential, botSourceId: botSource.id, harnessPolicy };
@@ -590,6 +571,21 @@ async function rawConnect(
     { timeout: 20_000 },
   );
   return Number(stdout.trim());
+}
+
+async function assertForwardedConnect(
+  stack: SmokeStack,
+  gateway: GatewayPod,
+  proxy: ControlledProxy,
+) {
+  const before = proxy.observations.length;
+  assert.equal(await rawConnect(stack, gateway, "slack.com:443"), 200);
+  assert.ok(
+    proxy.observations
+      .slice(before)
+      .some((item) => item.authority === "slack.com:443" && item.authenticated && item.forwarded),
+    "the selected proxy saw no new authenticated Gateway tunnel",
+  );
 }
 
 function proxyCounts(proxies: ControlledProxy[]): number[] {
@@ -996,12 +992,19 @@ export async function proveControlledChannelProxy(
     await waitSocket("B", bSockets);
 
     const base = `/namespaces/${stack.namespaceId}/agents/${a.agent.id}`;
-    const [moved, runningRevision] = await Promise.all([
-      grantCredential(stack, a, "secret", https.authorization, "a-moved-proxy"),
-      stack.api("GET", `${base}/revisions/${aRevision}`),
-    ]);
+    const runningRevision = await stack.api("GET", `${base}/revisions/${aRevision}`);
+    // Each proxy accepts a different credential. A fresh CONNECT must still use
+    // the serving slot's old value until redeploy picks up the same Source's replacement.
+    const credentialSourceId = aSetup.credential.id;
+    await stack.api(
+      "PATCH",
+      `/namespaces/${stack.namespaceId}/credential-sources/${credentialSourceId}`,
+      {
+        secret: https.authorization,
+      },
+    );
     await stack.api("PATCH", base, {
-      networkProxy: { url: https.url, credentialSecretId: moved.id },
+      networkProxy: { url: https.url, credentialSourceId },
     });
     const [edited, unchangedRevision, unchangedGateway] = await Promise.all([
       stack.api("GET", base),
@@ -1019,6 +1022,7 @@ export async function proveControlledChannelProxy(
       aGateway,
       "editing the Agent replaced its running Gateway before redeploy",
     );
+    await assertForwardedConnect(stack, unchangedGateway, http);
     const movedDeployment = await smokeStep("channel-proxy-move-deploy", () =>
       deploy(a, "channel-proxy-move-deploy-a"),
     );
@@ -1033,7 +1037,7 @@ export async function proveControlledChannelProxy(
       minute,
     );
     const movedGateway = await movedDeployment.readGateway();
-    assert.equal(await rawConnect(stack, movedGateway, "slack.com:443"), 200);
+    await assertForwardedConnect(stack, movedGateway, https);
 
     await stack.api("PATCH", base, { networkProxy: null });
     const aSocketsBeforeClear = await socketCount("A");
@@ -1059,15 +1063,9 @@ export async function proveControlledChannelProxy(
       "cleared selection contacted an upstream proxy during the direct CONNECT check",
     );
 
-    const badCredential = await grantCredential(
-      stack,
-      a,
-      "secret",
-      bad.authorization,
-      "a-bad-cert",
-    );
+    const badCredential = await grantSource(stack, a, bad.authorization, "a-bad-cert");
     await stack.api("PATCH", base, {
-      networkProxy: { url: bad.url, credentialSecretId: badCredential.id },
+      networkProxy: { url: bad.url, credentialSourceId: badCredential.id },
     });
     const badDeployment = await smokeStep("channel-proxy-tls-control-deploy", () =>
       deploy(a, "channel-proxy-tls-control-deploy-a"),
@@ -1097,19 +1095,9 @@ export async function proveControlledChannelProxy(
 
     // Restore trust on the same endpoint and verify the existing revision can use it.
     bad.replaceCertificate(material);
-    assert.equal(
-      await rawConnect(stack, badGateway, "slack.com:443"),
-      200,
-      "trusted certificate did not restore CONNECT on the same proxy endpoint",
-    );
-    assert.ok(
-      bad.observations.some(
-        (item) => item.authority === "slack.com:443" && item.authenticated && item.forwarded,
-      ),
-      "trusted proxy saw no authenticated forwarded tunnel after certificate replacement",
-    );
+    await assertForwardedConnect(stack, badGateway, bad);
     log(
-      "controlled channel proxy: two dedicated Agents, HTTP/HTTPS private CA, policy denials, OCC isolation, 407 recovery, revision edit/clear, wrong-host/untrusted TLS refusal and trusted recovery, credential containment passed",
+      "controlled channel proxy: two dedicated Agents, HTTP/HTTPS private CA, policy denials, OCC isolation, 407 recovery, same-Source rotation on redeploy, revision edit/clear, wrong-host/untrusted TLS refusal and trusted recovery, credential containment passed",
     );
   } catch (error) {
     scenarioError = error;

@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 23:24"
-last_updated_session: "authoring-run/7627110d-ebed-4602-b216-a762e1f03e56"
+updated: "2026-12-06 01:31"
+last_updated_session: "authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da"
 ---
 
 # Compose development startup
@@ -199,15 +199,18 @@ Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/host_ports_k3d.go:checkDevelopmentHostPorts` matches TCP
 bindings overlapping exact `127.0.0.1` (and wildcards), falls back to
 `io.podman.compose.project`, and restricts the Docker stack hint to
-`dockerDevelopmentComposeProject`. Both profiles honor explicit IPv4 node resolvers without changing host DNS.
-`k3d` skips discovery. Without an override,
-`internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver` selects Linux Docker's
-upstream or Docker Desktop's bridge resolver on macOS. Failed discovery keeps k3d's
-default. Both Docker Desktop probes bound pipe waits. If the container probe fails
-or is cancelled, the launcher gets two seconds to find its labelled container and
-remove it by ID. If cleanup is uncertain, it prints the lookup command.
-`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops either profile
-on refusal before runtime import.
+`dockerDevelopmentComposeProject`.
+
+Both profiles honor `OCC_DEVELOPMENT_K3D_DNS_RESOLVER` without changing host DNS.
+Set it to a non-loopback IPv4 address or use `k3d` to skip discovery and keep the default.
+With no override, `internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver`
+tries the host upstream on Linux Docker or the Docker Desktop bridge on macOS.
+Failed discovery keeps the default. Cancellation aborts startup. If the Docker Desktop
+container probe fails or is canceled, cleanup has two seconds to find the labeled
+container and remove it by ID. If cleanup is uncertain, the launcher prints the lookup command.
+`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops startup on refusal
+before runtime import. An inconclusive lookup only warns.
+
 For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
@@ -343,10 +346,11 @@ Configuration, and Secret Drivers, native IAM, OpenClaw and curated Codex
 catalogs, default Presets (without OpenShell), transport Secret prefix, Gateway
 storage class, and 4 GiB Gateway / 6 GiB Harness memory limits.
 
-With OpenShell, `Up` creates `oce-installation-secrets` for the OCC TokenService
-custody marker after kubeconfig and before API startup (failure aborts; cluster
-deletion removes it), installing operator workspace mode
-([OpenShell provisioning](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane)).
+`internal/occdev/up.go:Up` writes the kubeconfig, then creates
+`oce-installation-secrets` for the OCC TokenService custody marker before API
+startup. Creation failure aborts startup. Deleting the owned cluster removes the
+Namespace. With OpenShell, `Up` also installs the Gateway in
+[operator workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected
 services before `--no-build` startup, assigning `0600` browser TLS files to the
@@ -434,8 +438,11 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-06 01:31: Clarify the resolver override and cancellation during Docker Desktop discovery. (authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da - 1a1103dfe3e1c72d3c060d211e669145f4a5394e)
+
 - 2026-12-04 23:24: Keep Docker Desktop resolver discovery and bounded cleanup alongside the current startup checks. (authoring-run/7627110d-ebed-4602-b216-a762e1f03e56 - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
 
+- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

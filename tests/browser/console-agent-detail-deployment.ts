@@ -34,6 +34,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   AGENT_READ,
+  createSlackSourceConsoleFixture,
   deploymentStatusResponse,
   authorizationDenials,
   apiRequests,
@@ -1184,21 +1185,20 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   assert.equal(await panel.getByText("Binding removed.", { exact: false }).count(), 0);
 });
 
-test("Gateway password access saves the generated reference without changing admitted versions or Secret bindings", async (t) => {
-  const fixture = await createConsoleAppFixture(t, {
-    filesystemConfiguration: true,
-  });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Gateway password", { ready: true });
+test("Gateway password access saves the generated reference without changing admitted versions or Source bindings", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Gateway password",
+  );
   const values = adminConfiguration(
     nativeAdminValues("gateway-password", "http://127.0.0.1:18789"),
   );
   values.gateway.auth.rateLimit = { maxAttempts: 5 };
   const agent = await fixture.createAgent(namespace.id, "Gateway password Agent", values);
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const secret = await fixture.createSecret(namespace.id, "External API token", "fixture-token");
+  const { source } = await enroll("External API token", "synthetic");
   const secretBindings = {
-    EXTERNAL_API_TOKEN: { source: secret.ref, delivery: { type: "env" } },
+    EXTERNAL_API_TOKEN: { source: source.ref, delivery: { type: "env" } },
   };
   await fixture.updateConfiguration(namespace.id, agent.configurationId, values, {
     secretBindings,
@@ -2087,13 +2087,15 @@ for (const viewport of [
 }
 
 test("Agent detail preserves admitted revision history while draft edits change current configuration", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Revision history", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "External API token", "hidden-token");
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Revision history",
+    { filesystemConfiguration: false },
+  );
+  const { source } = await enroll("External API token", "synthetic");
   const secretBindings = {
     EXTERNAL_API_TOKEN: {
-      source: secret.ref,
+      source: source.ref,
       delivery: { type: "env" },
     },
   };
@@ -2117,9 +2119,12 @@ test("Agent detail preserves admitted revision history while draft edits change 
     ),
   );
   assert.equal(draft.generation, 3);
-  // The draft is deployable: deployment checks the Agent's grant on every bound Secret, and an
-  // administrator's console reads it, Slack or not (finding 3018).
-  await fixture.grantAgentSecretOperate(agent, secret.ref);
+  grantRole(fixture.policy, agent.servicePrincipalId, {
+    id: `gateway-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: source.id },
+  });
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
@@ -2420,7 +2425,7 @@ async function createNativeModelConsoleFixture(
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
