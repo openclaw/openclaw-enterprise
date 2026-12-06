@@ -1904,8 +1904,8 @@ export async function renderAgentDetail(
     const bounds = tabs.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < window.innerHeight ? bounds.top : null;
   }
-  function fullyVisibleTabTop(tab: Element) {
-    const { top, bottom } = tab.getBoundingClientRect();
+  function fullyVisibleTop(node: Element) {
+    const { top, bottom } = node.getBoundingClientRect();
     return top >= 0 && bottom <= window.innerHeight ? top : null;
   }
   function inUseSnapshotAction() {
@@ -3265,20 +3265,22 @@ export async function renderAgentDetail(
 
   function renderLatestDeployment() {
     const active = document.activeElement;
+    const keyboardFocus = active?.matches(":focus-visible") ? active : null;
+    const focusOutsideTabs = keyboardFocus !== null && !tabs.contains(keyboardFocus);
     const pending = deploymentPending(latestDeploymentStatus);
     let stripTop: number | null = null;
     let focusedTop: number | null = null;
     if (!pending && latestDeploymentStatus !== null) {
       // Recovery can move an in-use tab as the outcome, permissions or revision details arrive.
       stripTop = inUseTabStripTop();
-    } else if (pending && deploymentAttention.hidden && detailShown) {
+      if (stripTop !== null && focusOutsideTabs) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    } else if (pending && deploymentAttention.hidden && detailShown && !focusOutsideTabs) {
       // Keep a parked pointer on its tab unless keyboard focus is elsewhere on the page.
-      const keyboardFocus = active?.matches(":focus-visible") ? active : null;
-      if (!keyboardFocus || tabs.contains(keyboardFocus)) {
-        stripTop = inUseTabStripTop("button:enabled:hover");
-        if (stripTop === null && keyboardFocus) {
-          focusedTop = fullyVisibleTabTop(keyboardFocus);
-        }
+      stripTop = inUseTabStripTop("button:enabled:hover");
+      if (stripTop === null && keyboardFocus) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
       }
     }
     const shortcut =
@@ -3288,8 +3290,13 @@ export async function renderAgentDetail(
     updateLatestDeployment();
     if (!pending || !deploymentAttention.hidden) {
       restoreVerticalPosition(stripTop);
-      // Follow keyboard focus only when the new notice clips a previously visible tab.
-      if (active && focusedTop !== null && fullyVisibleTabTop(active) === null) {
+      // Follow the same control only if the update or the tab scroll pushed it out of view.
+      if (
+        focusedTop !== null &&
+        active &&
+        document.activeElement === active &&
+        fullyVisibleTop(active) === null
+      ) {
         restoreVerticalPosition(focusedTop, active);
       }
     }
