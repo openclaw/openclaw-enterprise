@@ -1629,6 +1629,8 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   const identities: [string | undefined, string | undefined][] = [];
   let statusChange: { code?: number; details?: { causes: readonly { message: string }[] } } = {};
   let requests = 0;
+  const auditId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  let fault: { request: number; header?: string | string[]; trailer?: string } | undefined;
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/version") {
@@ -1649,6 +1651,16 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     }
     requests++;
     assert.equal(req.method, "POST");
+    const header = fault?.request === requests ? fault.header : auditId(requests);
+    if (header !== undefined) {
+      res.setHeader("Audit-ID", header);
+    }
+    if (fault?.request === requests && fault.trailer) {
+      res.setHeader("Transfer-Encoding", "chunked");
+      // Put the duplicate beyond Node's default field count but within its byte limit.
+      res.setHeader("Trailer", "X, Audit-ID");
+      res.addTrailers({ X: Array<string>(2100).fill("a"), "Audit-ID": fault.trailer });
+    }
     const namespace = requests === 3 ? "other-check-tenant" : admissionTenant.namespaceName;
     assert.equal(req.url, `/api/v1/namespaces/${namespace}/pods?dryRun=All&fieldValidation=Strict`);
     const user = req.headers["impersonate-user"];
@@ -1718,6 +1730,15 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     assert.match(result.stderr, /distinct creator and operator UIDs/u);
     assert.equal(requests, 0);
   }
+
+  fault = { request: 1 };
+  const missing = await runProbe();
+  assert.equal(requests, 1, "a missing Audit-ID must stop the next request");
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /expected a unique Audit-ID/u);
+  assert.equal(missing.stdout, "");
+  fault = undefined;
+
   const { staged, stagedOptions } = await stagedStockFixture();
   const held = render(staged, stagedOptions).deployment;
   held.metadata!.namespace = admissionTenant.namespaceName;
@@ -1742,6 +1763,13 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
       deployment,
       (p) => {
         p.spec!.containers[1]!.env![0]!.valueFrom!.secretKeyRef!.name = "other-private-name";
+      },
+    ],
+    [
+      deployment,
+      (p) => {
+        // An invalid API response must not expose the raw mount in an exception.
+        Object.assign(p.spec!.containers[0]!, { volumeMounts: ["other-private-name"] });
       },
     ],
     [
@@ -1985,6 +2013,17 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
   const result = await runProbe();
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /wrong creator UID denied/u);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, denials.length + 1);
+  for (const [i, line] of lines.entries()) {
+    assert.ok(line.endsWith(` Audit-ID=${auditId(i + 1)}`), line);
+  }
+  assert.equal(lines[0], `rendered Agent approved (HTTP 201) Audit-ID=${auditId(1)}`);
+  assert.equal(
+    lines[1],
+    `wrong creator denied (HTTP 422, Invalid, ${expected}) Audit-ID=${auditId(2)}`,
+  );
+  assert.match(result.stdout, /^host volume denied \(HTTP 403, Forbidden, .*\) Audit-ID=/mu);
   assert.deepEqual(identities[1], [undefined, undefined]);
   // The second ordinary positive runs as the unimpersonated operator.
   assert.deepEqual(identities[denials.indexOf(null) + 2], [undefined, undefined]);
@@ -1993,6 +2032,23 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     [admissionCreator, admissionPins.creatorUid],
     [admissionCreator, admissionPins.creatorUid],
   ]);
+
+  // Even a correct admission decision needs its own unambiguous audit event.
+  for (const invalid of [
+    { request: 2, header: "private-header" },
+    { request: 2, header: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" },
+    { request: 2, header: [auditId(2), auditId(2)] },
+    { request: 2, header: auditId(2), trailer: auditId(2) },
+    { request: 3, header: auditId(1) },
+  ]) {
+    fault = invalid;
+    const refused = await runProbe();
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /expected a unique Audit-ID/u);
+    assert.doesNotMatch(refused.stderr, /private-header/u);
+    assert.equal(requests, invalid.request);
+    assert.deepEqual(refused.stdout.split("\n"), [...lines.slice(0, invalid.request - 1), ""]);
+  }
 });
 
 test("admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload", () => {

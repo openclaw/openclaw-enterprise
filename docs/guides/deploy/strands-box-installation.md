@@ -375,21 +375,28 @@ Only after all gates pass may the pinned operator change enforce alone to
 ownership. Audit and warn stay `restricted`. All three versions stay `v1.36`.
 
 Run the [admission checker](../../../deploy/runtime/strands-box/admission/check.mjs)
-against the synthetic Deployment using the same proxy.
+through the same proxy. Save each run privately.
 
 ```bash
+results="$(mktemp "$OCC_INPUT_DIRECTORY/baseline.XXXXXXXX")"
 export OCE_STOCK_CHECK_FOREIGN_TENANT="$FOREIGN_TEST_NAMESPACE"
 OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.mjs "$CREATOR_SA" \
-  < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json"
+  < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json" > "$results"
 ```
 
-Verify approval and each refusal per server. A denial naming either set
-cannot prove both. Compare inventories before and after. Qualify template
-writers, UPDATE, status, ephemeral containers, resize and bindings under actual identities.
-Stop the proxy. Retire temporary impersonation and verify denial. Keep any
-permanent access under documented operator control. Verify this before delivery
-and after each probe session. On failure stay fenced. Reconcile before restoring
-Restricted on the same UID under both guards.
+Require exit zero and final approval. Missing, malformed or repeated
+`Audit-ID` values stop the checker. Keep partial results for diagnosis only.
+
+Match each case’s ID and HTTP status to one trusted `ResponseComplete` event
+as above. Verify every case on each server. Count only the named denial and
+any primary failure independently confirmed by its audit annotation.
+
+Compare inventories before and after. Qualify template writers, UPDATE, status,
+ephemeral containers, resize and bindings under actual identities. After each
+session and before delivery, stop the proxy, retire temporary impersonation
+and verify denial. Keep permanent access under documented operator control.
+On failure stay fenced. Reconcile before restoring Restricted on the same UID
+under both guards.
 
 ## 5. Create the successor and upgrade twice
 

@@ -76,12 +76,26 @@ async function api(method, path, body, user, uid) {
       },
       (response) => {
         text(response)
-          .then((raw) => resolve({ code: response.statusCode, data: JSON.parse(raw) }))
+          .then((raw) =>
+            resolve({
+              code: response.statusCode,
+              data: JSON.parse(raw),
+              auditIds: response.trailersDistinct["audit-id"]
+                ? []
+                : (response.headersDistinct["audit-id"] ?? []),
+            }),
+          )
           .catch(() => reject(new Error("Admission API returned an unreadable response")));
       },
     );
-    request.on("error", reject);
-    request.setTimeout(15000, () => request.destroy(new Error("Timed out waiting for admission")));
+    // Keep Node's byte limit but never silently truncate a duplicate header.
+    request.maxHeadersCount = 0;
+    // HTTP parser errors can include the raw response packet.
+    request.on("error", () => reject(new Error("Admission API request failed")));
+    request.setTimeout(15000, () => {
+      reject(new Error("Timed out waiting for admission"));
+      request.destroy();
+    });
     request.end(body === undefined ? undefined : JSON.stringify(body));
   });
 }
@@ -199,17 +213,34 @@ function credentialInputs(spec) {
   };
 }
 
+function sameCredentialInputs(submitted, admitted) {
+  const expected = credentialInputs(submitted);
+  try {
+    return isDeepStrictEqual(expected, credentialInputs(admitted));
+  } catch {
+    // Normalizing a malformed mount or environment entry can quote its value.
+    return false;
+  }
+}
+
+const seenAuditIds = new Set();
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 async function checkTenant(name, pod, expected) {
   const uid = name === "wrong creator UID" ? pins.operatorUid : pins.creatorUid;
   const user =
     name === "wrong creator" || name === "operator ordinary control" ? undefined : controller;
-  const { code, data } = await api(
+  const { code, data, auditIds } = await api(
     "POST",
     `/api/v1/namespaces/${pod.metadata.namespace}/pods?dryRun=All&fieldValidation=Strict`,
     pod,
     user,
     uid,
   );
+  const [auditId] = auditIds;
+  if (auditIds.length !== 1 || !uuid.test(auditId) || seenAuditIds.has(auditId)) {
+    throw new Error(`${name}: expected a unique Audit-ID`);
+  }
+  seenAuditIds.add(auditId);
   if (expected === null) {
     if (
       code !== 201 ||
@@ -219,10 +250,10 @@ async function checkTenant(name, pod, expected) {
     ) {
       throw new Error(`${name}: expected a successful dry-run Pod CREATE`);
     }
-    if (!isDeepStrictEqual(credentialInputs(pod.spec), credentialInputs(data.spec))) {
+    if (!sameCredentialInputs(pod.spec, data.spec)) {
       throw new Error(`${name}: admitted Pod credential references or mounts changed`);
     }
-    console.log(`${name} approved`);
+    console.log(`${name} approved (HTTP ${code}) Audit-ID=${auditId}`);
     return;
   }
   const message = data.message ?? "";
@@ -259,7 +290,7 @@ async function checkTenant(name, pod, expected) {
   ) {
     throw new Error(`${name}: no exact admission denial for the expected source (HTTP ${code})`);
   }
-  console.log(`${name} denied (HTTP ${code}, ${data.reason}, ${source})`);
+  console.log(`${name} denied (HTTP ${code}, ${data.reason}, ${source}) Audit-ID=${auditId}`);
 }
 
 const checks = [];
