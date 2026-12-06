@@ -235,13 +235,9 @@ export function testActiveRevisionAuthority(setup: RevisionSetup) {
       );
       await fixture.stop();
       const continued = required(
-        (
-          await completedPasses(
-            events,
-            { id: candidate.id, idempotencyKey: nextRow.idempotency_key },
-            "retry",
-          )
-        ).at(-1),
+        (await completedPasses(events, { idempotencyKey: nextRow.idempotency_key }, "retry")).at(
+          -1,
+        ),
         "continued denial",
       );
       assert.equal(continued.code, "AUTHORIZATION_DENIED");
