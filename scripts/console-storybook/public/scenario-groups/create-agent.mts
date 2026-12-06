@@ -3037,6 +3037,12 @@ export const createAgentProvisioningScenarios = {
     ],
     description:
       "Service Accounts authentication is available with the Codex harness and uses the same fixed OpenAI model list. Switching to OpenClaw selects API-key authentication and clears the credential and model selection.",
+    steps: [
+      "Select Start over and confirm if asked. Name the Agent. Choose Service Accounts, select Add new credential… and enter a dummy token.",
+      "In the Preset list, choose default-codex. Select Save service account token without selecting Use Preset.",
+      "Check that focus returns to Preset. The message offers Use Preset and No Preset. The request log should show no Credential Source save.",
+      "Choose No Preset. Check that the message clears and the name and masked token remain. Select Save service account token. Check for one simulated Credential Source save and a locked Preset list.",
+    ],
   },
   createOAuth: {
     group: "Pages/Create Agent",

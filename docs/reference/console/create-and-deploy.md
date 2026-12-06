@@ -33,11 +33,12 @@ as the reason Dedicated OpenClaw is disabled.
 
 1. Sign in, select the Namespace, then choose **Agents** → **Create Agent**.
 2. On **Basics**, choose **Start with default Preset** (`default-codex`) or select a [Preset](../presets.md).
-   Fill in any variables. If the form offers **Use Preset**, select it before creating the Agent.
-   Each tab names the applied Preset. Review the defaults and choose the model credential.
+   If **Use Preset** appears, fill any variables and select it. Each tab names the applied Preset.
+   To keep your edits, reselect it or choose **No Preset** if none is in use.
+   Decide before creating the Agent or saving a service account token, which locks **Preset**.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI defaults to Dedicated **Codex** and also offers **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw starts Embedded. If the Installation supports direct model Source delivery, Embedded can create or reuse a ready static Credential Source.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
-   Use **Model credential** to select a Source, **Add new credential…** for an API key or PAT, or **Sign in with OAuth** for Codex login. Dedicated Sources match the preset or built-in Codex consent. Embedded accepts static Sources, including static Template Sources, not renewable Sources. Sources must be ready and in this Namespace. Discovery requires Source `read`; saving requires exact Source `operate`. Enrollment saves a draft for later deployment. Changing provider or method clears the selection. Other configurations use the Namespace Secret picker.
+   Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). Dedicated Sources match the preset or built-in Codex consent. Embedded accepts only static Sources, including Template Sources. Discovery requires Source `read`. Binding requires exact `operate`. After enrollment, creation saves a draft. Changing provider or method clears the selection. Other configurations use the Namespace Secret picker.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 4. Check Installation, credential, and runtime model support. Primary and
    fallback models must share a supported provider and Harness. Model changes keep

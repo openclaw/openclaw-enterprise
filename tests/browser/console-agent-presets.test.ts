@@ -5528,7 +5528,7 @@ test("Create Agent asks the reader to use or leave a chosen Preset before it cre
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   await create.click();
   const refusal = page.getByText(
-    "This Preset is not used yet. Select Use Preset to fill the form from it, or choose No Preset to keep this draft.",
+    "Select Use Preset to replace this draft, or choose No Preset to keep it.",
     { exact: true },
   );
   await refusal.waitFor();
@@ -5544,4 +5544,105 @@ test("Create Agent asks the reader to use or leave a chosen Preset before it cre
   await page.locator("#create-agent-form .field-error:visible").first().waitFor();
   assert.equal(await refusal.isVisible(), false);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("Saving a service account token waits for an unused Preset choice", async (t) => {
+  const fixture = await createTokenServiceConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Preset before enrollment", { ready: true });
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const { page } = await newPage(t, fixture);
+  const root = `/namespaces/${namespace.id}`;
+  // Saving can start plugin discovery. Keep the synthetic credential in the local fixture.
+  await page.route(fixture.origin + root + "/agents/plugins", (route) => route.abort());
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await waitForCreateFormReads(page);
+  const requests = apiRequests(page, fixture.origin);
+  const chooser = page.getByLabel("Preset", { exact: true });
+  const name = page.getByLabel("Agent name", { exact: true });
+  const credential = page.getByLabel("Service account token", { exact: true });
+  const save = page.getByRole("button", { name: "Save service account token", exact: true });
+  const refusal = page.locator("#agent-preset-error");
+  const token = `at-${randomUUID()}`;
+  const fillToken = () =>
+    credential.fill(token).catch(() => {
+      throw new Error("Could not fill the synthetic credential");
+    });
+  const expectRefusedSave = async () => {
+    await waitForEnabled(save);
+    await save.press("Enter");
+    await settlePageRequests(page);
+    assert.equal(nonAuthWriteRequests(requests).length, 0);
+    assert.ok(await hasFocus(chooser));
+    assert.equal(await chooser.inputValue(), starter.id);
+    assert.equal(await name.inputValue(), "Keep this draft");
+    assert.ok((await credential.inputValue()) === token);
+  };
+  await name.fill("Keep this draft");
+  await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await fillToken();
+
+  // As soon as Use Preset appears, the same refusal should offer it without another save.
+  const held = await holdPresetRead(t, page, `**${root}/presets/${starter.id}`);
+  try {
+    await chooser.selectOption(starter.id);
+    await held.requested();
+    await expectRefusedSave();
+    assert.equal(
+      await refusal.innerText(),
+      "This Preset is not applied. Choose No Preset to keep this draft.",
+    );
+  } finally {
+    held.release();
+  }
+  await page.getByRole("button", { name: "Use Preset", exact: true }).waitFor();
+  assert.equal(
+    await refusal.innerText(),
+    "Select Use Preset to replace this draft, or choose No Preset to keep it.",
+  );
+  assert.equal(
+    await page.locator("#agent-preset-status").innerText(),
+    "You can edit the settings after applying this Preset.",
+  );
+  await expectRefusedSave();
+
+  // This return restores the choice but drops the password. Even before
+  // the list arrives, saving a new token must wait for a decision.
+  await page.getByRole("link", { name: "← Agents" }).click();
+  const list = await holdPresetRead(t, page, `**${root}/presets`);
+  try {
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await list.requested();
+    await waitForCreateFormReads(page);
+    assert.ok((await credential.inputValue()) === "");
+    await fillToken();
+    await expectRefusedSave();
+    assert.equal(
+      await chooser.locator("option:checked").textContent(),
+      "Previously selected Preset",
+    );
+    assert.match(await accessibleDescription(chooser), /Choose No Preset/);
+    // Leave the choice by keyboard. Focus stays visible even while the list is pending.
+    await page.keyboard.press("Home");
+    await refusal.waitFor({ state: "hidden" });
+    assert.equal(await chooser.inputValue(), "");
+    assert.ok(await chooser.evaluate((node) => node.matches(":focus-visible")));
+    assert.doesNotMatch(await accessibleDescription(chooser), /keep this draft/);
+    await page.keyboard.press("Tab");
+    assert.ok(await hasFocus(name));
+    assert.ok((await credential.inputValue()) === token);
+    await waitForEnabled(save);
+    const [source] = await Promise.all([
+      waitForCodexPatSource(page, fixture, namespace.id),
+      save.press("Enter"),
+    ]);
+    await page.getByText(`Credential Source saved: ${source.id}.`).waitFor();
+  } finally {
+    list.release();
+  }
+  // The late list must not bring the discarded choice back into the locked form.
+  await chooser.getByText("default-codex", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await chooser.inputValue(), "");
+  assert.ok(await chooser.isDisabled());
+  assert.equal(pathRequests(requests, "POST", `${root}/credential-sources`).length, 1);
 });
