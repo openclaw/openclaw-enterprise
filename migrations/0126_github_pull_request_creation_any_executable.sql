@@ -163,8 +163,8 @@ BEGIN
                   AND requested #>> '{requestPolicy,path}' = '/' || (value->>'repository') || '.git/git-receive-pack')))
             WHEN 'api.github.com' THEN
               ((requested #>> '{requestPolicy,method}' = 'GET'
-                AND policy #>> '{driver,implementation}' = 'openshell'
-                AND requested->>'binary' = '/**'
+                AND ((policy #>> '{driver,implementation}' = 'openshell' AND requested->>'binary' = '/**')
+                  OR (policy #>> '{driver,implementation}' = 'strands-box' AND requested->>'subject' = 'agent'))
                 AND (
                   requested #>> '{requestPolicy,path}' IN (
                     '/repos/' || (value->>'repository') || '/issues/**',

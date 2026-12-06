@@ -37,6 +37,7 @@ import { assertOAuthTemplateUpgrade } from "../helpers/oauth-template-upgrade.ts
 import {
   adminEmail,
   adminPassword,
+  createConfiguration,
   request,
   startController,
 } from "../helpers/postgres-platform-state.ts";
@@ -1884,7 +1885,9 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
-      [121, "prePullRequestCreationAnyExecutable"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3647,7 +3650,9 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
-      [121, "prePullRequestCreationAnyExecutable"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3741,6 +3746,236 @@ test(
             { resourceKind: "namespace", action: "publish_plugins" },
           ]);
           assert.deepEqual(roles.get(customId), custom);
+        },
+      ),
+    );
+    subtests.push(
+      context.test(
+        "GitHub assignment version migration backfills a registered account for conditional Clear",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "assignment_version_backfill", {
+            prefix: 121,
+          });
+          await ensureDevelopmentBootstrap(child, {
+            databaseUrl: db.applicationUrl,
+            email: adminEmail,
+            password: adminPassword,
+            authSecret: "postgres-assignment-version-fixture-auth-secret",
+            installationName: "Migration fixture",
+            inProcess: true,
+          });
+          const namespace = `ns_${randomUUID()}`;
+          const { agent } = await seedCanonicalAgent(db, namespace, {
+            computeAdmission: true,
+            executionAdmission: true,
+            harnessSettings: true,
+          });
+          const { configuration_id: configurationId } = (
+            await db.app.query("SELECT configuration_id FROM occ.agents WHERE id = $1", [agent])
+          ).rows[0];
+          const clientId = `ccr_${randomUUID()}`;
+          const approval = {
+            installationId: "67890",
+            accountId: "20001",
+            accountLogin: "acme",
+            accountType: "Organization",
+            permissions: { metadata: "read", contents: "read" },
+            suspended: false,
+            tokenUrl: "https://api.github.com/app/installations/67890/access_tokens",
+          };
+          const grant = {
+            repositoryId: "30001",
+            repository: "acme/site",
+            namespaces: [{ namespaceId: namespace, access: "read" }],
+          };
+          const legacyAssignment = {
+            defaultProfile: "github-repository",
+            githubAppClientId: clientId,
+            githubInstallationId: approval.installationId,
+            repositories: [],
+          };
+          // Even an empty selection needs an approved account and an eligible Namespace grant.
+          const { PostgresPlatformState } =
+            await import("../../packages/occ/src/state/postgres-state.ts");
+          await withPool(db.applicationUrl, async (pool) => {
+            const state = new PostgresPlatformState(pool);
+            await state.transact(async (unit) => {
+              const instance = await unit.installations.selectTokenServiceInstance({
+                id: randomUUID(),
+                driverId: "occ",
+                storeIdentity: randomUUID(),
+              });
+              await unit.credentialClients.create({
+                id: clientId,
+                kind: "github-app",
+                namespaceId: namespace,
+                displayName: "Migration fixture",
+                createdAt: new Date().toISOString(),
+                appId: "12345",
+                tokenServiceInstanceId: instance.id,
+                registrationId: randomUUID(),
+                githubOrigin: "https://api.github.com",
+                installations: [approval],
+                allowedTokenUrls: [approval.tokenUrl],
+              });
+              await unit.credentialClients.setGitHubAssignments(
+                clientId,
+                approval.installationId,
+                grant,
+              );
+              await unit.credentialClients.advanceGitHubPolicy();
+            });
+            await db.app.query(
+              "UPDATE occ.agents SET repository_access = $1::jsonb WHERE namespace_id = $2 AND id = $3",
+              [JSON.stringify(legacyAssignment), namespace, agent],
+            );
+            await state.read(async (view) => {
+              const saved = (await view.agents.findAgent(namespace, agent))?.repositoryAccess;
+              assert.deepEqual(saved, legacyAssignment);
+              const client = await view.credentialClients.find(saved.githubAppClientId);
+              assert.deepEqual(client?.installations, [approval]);
+              const policy = await view.credentialClients.githubPolicy(
+                saved.githubAppClientId,
+                saved.githubInstallationId,
+              );
+              assert.deepEqual(policy.repositories, [grant]);
+            });
+          });
+          // A configured-Git row without githubInstallationId must not receive assignmentVersion.
+          const nonDiscoveredAgent = `agt_${randomUUID()}`;
+          const configuredGit = {
+            defaultProfile: "git-read",
+            repositories: [{ repositoryRef: "service", profile: "git-read" }],
+          };
+          await db.app.query("BEGIN");
+          try {
+            await db.app.query(
+              "INSERT INTO occ.iam_identities(id,namespace_id,agent_id,kind) VALUES($1,$2,$3,'service_principal')",
+              [`service-agent-${nonDiscoveredAgent}`, namespace, nonDiscoveredAgent],
+            );
+            await db.app.query(
+              `INSERT INTO occ.agents
+                 (id,namespace_id,name,configuration_id,execution_mode,service_principal_id,
+                  desired_runtime_state,status,repository_access,created_at)
+               VALUES($1,$2,'Configured Git Agent',$3,'dedicated',$4,'stopped','active',$5::jsonb,now())`,
+              [
+                nonDiscoveredAgent,
+                namespace,
+                configurationId,
+                `service-agent-${nonDiscoveredAgent}`,
+                JSON.stringify(configuredGit),
+              ],
+            );
+            await db.app.query("COMMIT");
+          } catch (error) {
+            await db.app.query("ROLLBACK");
+            throw error;
+          }
+
+          const readAccess = async (id) =>
+            (
+              await db.app.query(
+                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+                [namespace, id],
+              )
+            ).rows[0].repository_access;
+          // Install the row trigger only after the validator is replaced, inside the migration
+          // transaction. The predecessor catalog must remain admissible before migration.
+          const before = await migrationCatalog(db.migrator);
+          const receipts = await historyReceipts(db.migrator);
+          await historyAdmin(
+            db,
+            db.name,
+            `CREATE FUNCTION public.reject_assignment_backfill() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
+             CREATE FUNCTION public.guard_assignment_backfill() RETURNS event_trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
+                 WHERE objid='occ.repository_access_is_valid(jsonb)'::regprocedure) THEN
+                 CREATE TRIGGER reject_assignment_backfill AFTER UPDATE OF repository_access ON occ.agents
+                   FOR EACH ROW WHEN (NEW.repository_access ? 'assignmentVersion')
+                   EXECUTE FUNCTION public.reject_assignment_backfill();
+               END IF;
+             END $$;
+             CREATE EVENT TRIGGER guard_assignment_backfill ON ddl_command_end WHEN TAG IN ('CREATE FUNCTION')
+             EXECUTE FUNCTION public.guard_assignment_backfill()`,
+          );
+          assert.deepEqual(
+            await runHistoryMigration(
+              db,
+              "production",
+              undefined,
+              undefined,
+              assertInjectedMigrationRollback,
+            ),
+            { ok: false, code: "MIGRATION_FAILED" },
+          );
+          assert.deepEqual(await migrationCatalog(db.migrator), before);
+          assert.deepEqual(await historyReceipts(db.migrator), receipts);
+          assert.deepEqual(await readAccess(agent), legacyAssignment);
+          await historyAdmin(
+            db,
+            db.name,
+            "DROP EVENT TRIGGER guard_assignment_backfill; DROP FUNCTION public.guard_assignment_backfill(); DROP FUNCTION public.reject_assignment_backfill()",
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "preGitHubAssignmentVersion",
+          });
+          const upgraded = await readAccess(agent);
+          assert.match(upgraded.assignmentVersion, /^[a-f0-9]{32}$/);
+          const { assignmentVersion: backfilledVersion, ...rest } = upgraded;
+          assert.deepEqual(rest, legacyAssignment);
+          assert.deepEqual(await readAccess(nonDiscoveredAgent), configuredGit);
+
+          // Reapplying migrations must preserve the backfilled version.
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "completed",
+          });
+          assert.equal((await readAccess(agent)).assignmentVersion, backfilledVersion);
+
+          await child.test("Controller clears the upgraded Agent cleanly", async (httpContext) => {
+            const controller = await startController(httpContext, {
+              databaseUrl: db.applicationUrl,
+            });
+            const config = await createConfiguration(controller, namespace);
+            const agentPath = `/namespaces/${namespace}/agents/${agent}`;
+            const read = await request(controller, "GET", agentPath);
+            assert.equal(read.status, 200, JSON.stringify(read));
+            assert.deepEqual(read.data.repositoryAccess, legacyAssignment);
+            assert.equal(read.data.repositoryAssignmentVersion, backfilledVersion);
+
+            const editing = await request(
+              controller,
+              "PATCH",
+              `${agentPath}/sandbox-policy/networking/editing`,
+              { enabled: false },
+            );
+            assert.equal(editing.status, 200, JSON.stringify(editing));
+            assert.equal(editing.data.repositoryAssignmentVersion, backfilledVersion);
+            assert.deepEqual(editing.data.repositoryAccess, legacyAssignment);
+
+            const clearBody = {
+              configurationId: config.id,
+              repositoryAccess: { defaultProfile: "github-repository", repositories: [] },
+            };
+            const missingVersion = await request(controller, "PATCH", agentPath, clearBody);
+            assert.equal(missingVersion.status, 409, JSON.stringify(missingVersion));
+            assert.equal(missingVersion.error?.code, "RESOURCE_CONFLICT");
+            assert.deepEqual(missingVersion.error.details, [
+              { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+            ]);
+
+            const cleared = await request(controller, "PATCH", agentPath, {
+              ...clearBody,
+              expectedRepositoryAssignmentVersion: editing.data.repositoryAssignmentVersion,
+            });
+            assert.equal(cleared.status, 200, JSON.stringify(cleared));
+            assert.equal(cleared.data.repositoryAssignmentVersion, undefined);
+            assert.deepEqual(cleared.data.repositoryAccess, clearBody.repositoryAccess);
+            assert.deepEqual(await readAccess(agent), clearBody.repositoryAccess);
+          });
         },
       ),
     );
@@ -6309,7 +6544,9 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
-      [121, "prePullRequestCreationAnyExecutable"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6476,7 +6713,9 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
-      [121, "prePullRequestCreationAnyExecutable"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7145,7 +7384,9 @@ test(
       [118, "preServiceAccountSource"],
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
-      [121, "prePullRequestCreationAnyExecutable"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "prePullRequestCreationAnyExecutable"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7178,6 +7419,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
@@ -7238,8 +7480,12 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
-        } else if (history === "prePullRequestCreationAnyExecutable") {
-          // Abort after 0125 replaced the request validator, so the old one must come back.
+        } else if (
+          history === "preStrandsBoxGitHubRepositoryReads" ||
+          history === "prePullRequestCreationAnyExecutable"
+        ) {
+          // Both migrations replace the same validator. Abort after the replacement
+          // so rollback must restore the previous definition.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_event_trigger_ddl_commands() cmd

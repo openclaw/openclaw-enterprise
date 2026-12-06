@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+last_updated_session: "authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b"
 ---
 
 # Run the Strands Box companion
@@ -222,12 +222,11 @@ On existing Deployments, it checks metadata, refreshes network policy and verifi
 
 ## Inspect standalone Git routes
 
-Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode
-refuses Git grants. Admission adds eligible pull request creation only when the
-Agent endpoint `api.github.com:443` is configured. See [GitHub repository
-access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
-To inspect standalone Box files, run
-[`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
+Stock Git requires `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode refuses Git.
+With `api.github.com:443`, [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
+applies [issue and pull request permissions](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources) to the whole Agent.
+
+Run the [standalone renderer](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh
 node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
@@ -268,6 +267,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-04 15:18: Trace Box admission for GitHub reads. (authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b - 01cea51b914cc79c5040b55ab726bc60474f6978)
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

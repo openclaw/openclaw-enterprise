@@ -603,6 +603,19 @@ export function githubRepositoryReadRequests(
   );
 }
 
+/** Only whole-workload reads can be projected onto an Agent subject. */
+export function githubRepositoryReadForAgent({
+  binary,
+  host,
+  ports,
+  requestPolicy,
+}: DeploymentRequestMatch): DeploymentRequestMatch {
+  if (binary !== "/**" || requestPolicy?.type !== "http" || requestPolicy.method !== "GET") {
+    throw new Error("An Agent repository read requires a whole-workload GET.");
+  }
+  return { subject: "agent", host, ports, requestPolicy };
+}
+
 export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): boolean {
   const match =
     request.requestPolicy?.type === "http"
@@ -623,7 +636,10 @@ export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): 
     return false;
   }
   return githubRepositoryReadRequests(kind, target).some((expected) =>
-    isDeepStrictEqual(request, expected),
+    isDeepStrictEqual(
+      request,
+      request.subject === "agent" ? githubRepositoryReadForAgent(expected) : expected,
+    ),
   );
 }
 
