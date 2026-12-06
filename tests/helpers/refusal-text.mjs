@@ -147,7 +147,7 @@ export const deployAcceptedVersionUnreadable = (version) =>
 // The summary card for that version, after a first deployment or a redeploy alike (finding D755).
 export const DEPLOYED_VERSION_UNREADABLE = "You cannot read the version you deployed.";
 export const VERSION_READ_DENIED =
-  "Your access does not include this version, so its configuration and deployment outcome are hidden. Ask an Installation administrator for AgentRevision read on it.";
+  "Ask an Installation administrator to check AgentRevision read on this version. If your access changes, choose Refresh at the top of the page.";
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
   "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
