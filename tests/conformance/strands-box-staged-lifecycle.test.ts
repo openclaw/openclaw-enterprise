@@ -99,7 +99,6 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const store = new InMemoryPlatformState();
   await store.transact((unit) => unit.installations.createInstallation(installation));
   const secretDriver = createTestSecretDriver();
-  const { privateSecrets } = secretDriver;
   const base = createInstallationDriverConfiguration();
   const drivers = await loadInstallationFile(t, {
     ...base,
@@ -111,7 +110,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await installTokenServiceDriver(bootstrap, runtime, store);
   const owner = bootstrap.selectedDriver("token_service");
   const instanceId = bootstrap.currentTokenServiceInstanceId();
-  const creation = t.mock.method(privateSecrets, "create");
+  const creation = t.mock.method(secretDriver, "create");
   const observerBinding = t.mock.method(StrandsBoxSandboxDriver.prototype, "bindMaterialObserver");
   const {
     staged,
@@ -162,7 +161,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       assert.notEqual((await owner.resolveCredential(sourceInstance, t.signal)).version, version);
       await check();
     } finally {
-      await privateSecrets.update(sourceStorage, initialMaterial);
+      await secretDriver.update(sourceStorage, initialMaterial);
     }
   }
   const podUid = randomUUID();
@@ -314,9 +313,17 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       })),
     });
     controller.installDriver(registration, ["sandbox", "credential_proxy"]);
+    const grant = driver.agentResponsesGrant;
+    assert.ok(grant);
     await installTokenServiceDriver(
       controller,
-      { ...runtime, credentialDeliveryRegistration: registration },
+      {
+        ...runtime,
+        nativeCredentialDelivery: { kind: "strands-box", sandbox: driver, proxy, grant },
+        sandboxDriver: driver,
+        sandboxRegistration: registration,
+        credentialDeliveryRegistration: registration,
+      },
       store,
     );
     assert.equal(controller.currentTokenServiceInstanceId(), instanceId);
@@ -421,7 +428,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const replacement = new OCCTokenServiceDriver(
     "other-owner",
     installationId,
-    privateSecrets,
+    secretDriver,
     randomUUID(),
     store,
   );
@@ -658,7 +665,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     const replacement = new OCCTokenServiceDriver(
       "replacement",
       installationId,
-      privateSecrets,
+      secretDriver,
       randomUUID(),
       store,
     );
@@ -666,13 +673,13 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     t.after(() => {
       controller.selectDriver("token_service", owner.id);
     });
-    const read = privateSecrets.withValue.bind(privateSecrets);
+    const read = secretDriver.withValue.bind(secretDriver);
     const changeSelection: typeof read = async (ref, use) => {
       const result = await read(ref, use);
       controller.selectDriver("token_service", replacement.id);
       return result;
     };
-    const reads = t.mock.method(privateSecrets, "withValue", changeSelection);
+    const reads = t.mock.method(secretDriver, "withValue", changeSelection);
     await assert.rejects(driver.activateStagedHarness(context), DependencyUnavailableError);
     assert.equal(controller.selectedDriver("token_service"), replacement);
     assert.equal(resources.has(releaseKey), false);
@@ -680,19 +687,19 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     assert.equal(reads.mock.callCount(), 1);
   });
   await t.test("rebinding the same Source during verification blocks release", async (t) => {
-    const read = privateSecrets.withValue.bind(privateSecrets);
+    const read = secretDriver.withValue.bind(secretDriver);
     const rebind: typeof read = async (ref, use) => {
       const value = await read(ref, use);
       await startController();
       return value;
     };
-    t.mock.method(privateSecrets, "withValue", rebind, { times: 1 });
+    t.mock.method(secretDriver, "withValue", rebind, { times: 1 });
     await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
     assert.equal(resources.has(releaseKey), false);
   });
   await t.test("invalid Source bytes stay private", async (t) => {
-    t.after(() => privateSecrets.update(sourceStorage, initialMaterial));
-    await privateSecrets.update(sourceStorage, "{" + randomUUID());
+    t.after(() => secretDriver.update(sourceStorage, initialMaterial));
+    await secretDriver.update(sourceStorage, "{" + randomUUID());
     const conflict = {
       name: "ResourceStateConflictError",
       message: "The stored TokenService credential is invalid.",
@@ -2480,7 +2487,7 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     const box = await stagedDirectBox(t, oauthCount);
     const oauthRefs = box.oauth.map(({ binding }) => binding.sourceRef);
     const oauthRef = oauthRefs[0]!;
-    const store = new OAuthGrantStore(createTestSecretDriver().privateSecrets);
+    const store = new OAuthGrantStore(createTestSecretDriver());
     const custodyBySource = new Map<
       string,
       Awaited<ReturnType<OAuthGrantStore["create"]>>["custody"]
@@ -3275,9 +3282,22 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     ["iam"],
   );
   controller.installDriver(registration, ["sandbox", "credential_proxy"]);
+  const grant = grantDriver.agentResponsesGrant;
+  assert.ok(grant);
   await installTokenServiceDriver(
     controller,
-    { ...runtime, credentialDeliveryRegistration: registration },
+    {
+      ...runtime,
+      nativeCredentialDelivery: {
+        kind: "strands-box",
+        sandbox: grantDriver,
+        proxy: grantProxy,
+        grant,
+      },
+      sandboxDriver: grantDriver,
+      sandboxRegistration: registration,
+      credentialDeliveryRegistration: registration,
+    },
     store,
   );
   const [authorize] = renewalBinding.mock.calls[0]!.arguments;

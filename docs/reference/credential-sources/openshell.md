@@ -24,16 +24,16 @@ and Plugin limits.
 
 ## Configure the Installation
 
-Start with Kubernetes Compute and the bundled OpenShell Sandbox. OCC registers
-the paired Credential Proxy automatically. Startup rejects the retired
-`drivers.credential_proxy` setting. Give the API and Worker the same Installation
-configuration.
+Use Kubernetes Compute and the bundled OpenShell Sandbox. Give the API and
+Worker the same Installation configuration.
 
 If you already have credentials, plan the switch first. Changing the selection
 does not move them. Existing registrations can prevent activation of another
 TokenService or store. Keep access to the original store for retirement.
 
 1. Set Installation `drivers.token_service` to `{ id: openshell, configuration: {} }`.
+   Select the [OpenShell Credential Proxy](../drivers/selection.md#select-a-credential-proxy)
+   for the configured OpenShell Sandbox.
 2. In the [OpenShell Backend](../backends.md#openshell-gateway), keep
    `drivers.sandbox` set to the selected Sandbox ID and add `drivers.token_service: openshell`.
    Use a fixed HTTPS `endpoint` with management mTLS or a bearer token file.
@@ -133,13 +133,15 @@ For Sandbox delivery, each approved request must use the Provider's
 Source only once because the Provider supplies one placeholder. The Sandbox
 maps it to the binding's environment at launch.
 
-For [dedicated Gateway delivery](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access),
-bind a ready static Source in the same Namespace. The API uses operator mTLS for
-Slack validation and directory lookup. The Worker uses it to read the credential
-for Compute. Both read the Provider without Secret reveal. Redeploy after rotation.
+For [Gateway startup](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
+or an [upstream channel proxy](../agents/network-proxy.md), select a ready static
+Source in the Agent's Namespace. The API and Worker read Providers over operator
+mTLS without Secret reveal. The API checks Slack credentials and searches the
+directory. Compute delivers startup values to the Gateway and proxy credentials
+to Envoy. Redeploy after rotation.
 
-If a Source still uses an earlier preview profile, withdraw it, delete it and
-enroll a replacement. OCC can remove those profiles but cannot use or update them.
+Withdraw, delete and replace earlier preview profiles. OCC can remove them
+but cannot use or update them.
 
 ## Direct bindings
 

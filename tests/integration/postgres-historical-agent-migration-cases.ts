@@ -762,7 +762,7 @@ export async function assertDrizzleJournalPreserved(
 
 // Today's IAM driver reads grant suspensions, even on test histories that predate SCIM.
 export async function createGrantSuspensionTable(db: Client | Pool, migrationsDirectory: string) {
-  const sql = await readFile(join(migrationsDirectory, "0120_scim_directory.sql"), "utf8");
+  const sql = await readFile(join(migrationsDirectory, "0125_scim_directory.sql"), "utf8");
   const create = sql
     .split("--> statement-breakpoint")
     .find((ddl) => ddl.trimStart().startsWith("CREATE TABLE occ.scim_suspended_bindings ("));

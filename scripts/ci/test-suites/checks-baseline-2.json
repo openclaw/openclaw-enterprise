@@ -120,7 +120,6 @@
     "tests/integration/google-id-token.test.ts",
     "tests/integration/first-agent-startup.test.ts",
     "tests/conformance/repository-sessions-memory.test.ts",
-    "tests/conformance/repository-credentials-github-token.test.ts",
     "tests/conformance/repository-credentials-registry.test.ts",
     "tests/integration/ci-openshell-preparation.test.ts",
     "tests/integration/ci-openshell.test.ts",
@@ -161,7 +160,8 @@
     "tests/integration/first-agent-sandbox-policy.test.ts",
     "tests/integration/staged-signin-proof.test.ts",
     "tests/integration/shared-session-cookie.test.ts",
-    "tests/integration/workspace-gateway-host-route.test.ts"
+    "tests/integration/workspace-gateway-host-route.test.ts",
+    "tests/integration/install-script.test.ts"
   ],
   "serialFiles": {
     "tests/conformance/postgres-auth-binding.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read",
@@ -277,6 +277,7 @@
         "first-Agent requires dedicated Codex for OpenShell before external calls",
         "first-Agent admits dedicated Codex Control UI with OpenShell development state",
         "first-Agent validates launcher-owned HTTPS endpoints before external calls",
+        "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
         "first-Agent runs psql through the k3d PostgreSQL StatefulSet",
         "first-Agent refuses missing or mismatched confirmed Installation state"
       ]
@@ -647,9 +648,6 @@
       "path": "tests/conformance/repository-credentials-github.test.ts"
     },
     {
-      "path": "tests/conformance/repository-credentials-github-token.test.ts"
-    },
-    {
       "path": "tests/conformance/repository-credentials-receive-pack.test.ts"
     },
     {
@@ -937,6 +935,9 @@
         "Gateway Service mapping failure retains forwarder cleanup and reports shutdown failure",
         "Gateway relay rejects a malformed HTTPS Service target before starting a forwarder"
       ]
+    },
+    {
+      "path": "tests/integration/install-script.test.ts"
     }
   ]
 }

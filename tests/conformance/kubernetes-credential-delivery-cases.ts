@@ -117,71 +117,37 @@ function concreteComputeDriver(driver: Pick<KubernetesComputeDriver, "prepareRev
   return driver;
 }
 
-export async function checkCanonicalGatewayChannelSecret() {
-  const fixture = workspaceSetupFixture(false);
-  const { revision, namespace, objects, records } = fixture;
-  const driver = concreteComputeDriver(fixture.driver);
-  const target = kubernetesNamespaceName(tenant.id);
+export async function checkGatewayCredentialBindings() {
+  const { driver, revision, context } = workspaceSetupFixture(false);
   const source = {
-    ...driver["manifest"](
-      "v1",
-      "Secret",
-      "channel-source",
-      { namespaceId: tenant.id },
-      { name: target, plane: "execution" },
-    ),
-    data: {
-      token: Buffer.from("channel-token").toString("base64"),
-      unrelated: Buffer.from("not-admitted").toString("base64"),
-    },
-  };
-  source.metadata.uid = "channel-source-uid";
-  objects.set(`Secret:${target}:channel-source`, source);
-  const projection = {
-    name: "SLACK_BOT_TOKEN",
+    kind: "credential_source" as const,
     namespaceId: revision.namespaceId,
-    agentId: revision.agentId,
-    secretId: "channel-secret",
-    backendRef: {
-      name: "channel-source",
-      namespaceName: target,
-      key: "token",
-      uid: source.metadata.uid,
-    },
+    id: `cs_${randomUUID()}`,
   };
-  assert.deepEqual(
-    await driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [projection],
-    ),
-    [projection],
-  );
-  assert.equal(records.length, 0, "direct references must not create copies");
-  source.metadata.uid = "replaced-secret";
+  const bound = {
+    ...revision,
+    gatewayTokenServiceInstanceId: randomUUID(),
+    secretBindings: { SLACK_BOT_TOKEN: { source } },
+  };
   await assert.rejects(
-    driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [projection],
-    ),
-    /Gateway credential source is unavailable/,
+    driver.prepareRevision(bound, context),
+    /does not match AgentRevision bindings/,
   );
   await assert.rejects(
-    driver["deliverGatewaySecrets"](
-      revision,
-      { name: namespace, plane: "execution" },
-      { name: target, plane: "execution" },
-      [
-        {
-          ...projection,
-          backendRef: { ...projection.backendRef, namespaceName: "another-tenant" },
+    driver.prepareRevision(
+      {
+        ...bound,
+        secretBindings: {
+          SLACK_BOT_TOKEN: { source: { ...source, namespaceId: `ns_${randomUUID()}` } },
         },
-      ],
+      },
+      context,
     ),
-    /outside the admitted scope/,
+    /credential binding ownership is invalid/,
+  );
+  await assert.rejects(
+    driver.prepareRevision({ ...bound, secretBindings: { OPENAI_API_KEY: { source } } }, context),
+    /Secret bindings are invalid/,
   );
 }
 
@@ -205,7 +171,6 @@ export async function checkGatewayCredentialAggregateLimit() {
   await assert.rejects(
     driver.prepareRevision(revision, {
       ...authContext(revision),
-      secretEnvironment: [],
       gatewayStartupCredentials: {
         async authorize() {},
         async resolve() {
@@ -240,7 +205,7 @@ export async function checkGatewayCredentialAggregateLimit() {
 
 export async function checkPodModelCredentialPlacement(embedded: boolean) {
   const { driver, revision, objects } = workspaceSetupFixture(embedded, false);
-  await driver.prepareRevision(revision, { ...authContext(revision), secretEnvironment: [] });
+  await driver.prepareRevision(revision, authContext(revision));
   const workloads = [...objects.values()].filter(({ kind }) => kind === "Deployment");
   assert.equal(workloads.length, embedded ? 1 : 2);
   let modelConsumers = 0;
@@ -324,45 +289,25 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
 
   const modelEnvironment = method === "api_key" ? "OPENAI_API_KEY" : "CODEX_ACCESS_TOKEN";
   const controlNamespace = kubernetesNamespaceName(tenant.id);
-  const channelUid = "channel-source-uid";
-  objects.set(`Secret:${controlNamespace}:channel-source`, {
-    apiVersion: "v1",
-    kind: "Secret",
-    metadata: {
-      name: "channel-source",
-      namespace: controlNamespace,
-      uid: channelUid,
-      labels: {
-        "app.kubernetes.io/managed-by": "openclaw-enterprise",
-        "openclaw.dev/namespace": tenant.id,
-      },
-      annotations: { "openclaw.dev/namespace-id": tenant.id },
-    },
-    data: { value: Buffer.from("fixture-channel-token").toString("base64") },
-  });
-  const source = { kind: "secret", namespaceId: tenant.id, id: "sec_channel" } as const;
+  const source = {
+    kind: "credential_source",
+    namespaceId: tenant.id,
+    id: `cs_${randomUUID()}`,
+  } as const;
   const preparedRevision: AgentRevision = {
     ...revision,
-    secretDriverId: "kubernetes-secret",
+    gatewayTokenServiceInstanceId: randomUUID(),
     secretBindings: { SLACK_BOT_TOKEN: { source } },
   };
   const preparedContext: ComputeRevisionContext = {
     ...fixture.context,
     harnessAuth: resolvedHarnessAuth,
-    secretEnvironment: [
-      {
-        name: "SLACK_BOT_TOKEN",
-        namespaceId: tenant.id,
-        agentId: revision.agentId,
-        secretId: source.id,
-        backendRef: {
-          name: "channel-source",
-          namespaceName: controlNamespace,
-          key: "value",
-          uid: channelUid,
-        },
+    gatewayStartupCredentials: {
+      async authorize() {},
+      async resolve() {
+        return { SLACK_BOT_TOKEN: { value: "fixture-channel-token", sourceVersion: "v1" } };
       },
-    ],
+    },
   };
   await driver.prepareRevision(preparedRevision, preparedContext);
   const gatewayNamespace = kubernetesNamespaceName(tenant.id);
@@ -441,9 +386,21 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
     asRecord(asRecord(env.APP_SERVER_TOKEN?.valueFrom)?.secretKeyRef)?.name,
     copied.metadata.name,
   );
+  const channel = observedResource(
+    values.find(
+      ({ kind, metadata }) =>
+        kind === "Secret" &&
+        metadata.namespace === gatewayNamespace &&
+        metadata.name.startsWith("gateway-secrets-"),
+    ),
+    "Secret",
+  );
+  assert.deepEqual(channel.data, {
+    SLACK_BOT_TOKEN: Buffer.from("fixture-channel-token").toString("base64"),
+  });
   assert.deepEqual(asRecord(env.SLACK_BOT_TOKEN?.valueFrom)?.secretKeyRef, {
-    name: "channel-source",
-    key: "value",
+    name: channel.metadata.name,
+    key: "SLACK_BOT_TOKEN",
     optional: false,
   });
   const material = observedResource(
@@ -457,7 +414,7 @@ export async function checkDedicatedModelCredentialPreparation(method: ModelCred
   );
   assert.ok(material.data);
   assert.deepEqual(Object.keys(material.data).sort(), [modelEnvironment, "app-server-token"]);
-  assert.equal(JSON.stringify(harness).includes("channel-source"), false);
+  assert.equal(JSON.stringify(harness).includes(channel.metadata.name), false);
   assert.equal(JSON.stringify(harness).includes("gateway-password"), false);
   const model = observedResource(objects.get(`Secret:${controlNamespace}:occ-model-key`), "Secret");
   assert.ok(model.data);
@@ -545,7 +502,6 @@ export async function checkStoppedRevisionCredentialCleanup(embedded: boolean) {
   const context: ComputeRevisionContext = {
     ...fixture.context,
     harnessAuth: resolvedHarnessAuth,
-    secretEnvironment: [],
   };
   await driver.prepareRevision(revision, context);
   const agentDigest = digest(revision.agentId);

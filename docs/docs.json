@@ -632,8 +632,6 @@
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
-              "guides/repository-credentials/development-token",
-              "reference/repository-credentials/development-token",
               "reference/repository-credentials/openshell-git",
               "reference/repository-credentials/openshell-git-refusals",
               "reference/repository-credentials/openshell-git-restarts",

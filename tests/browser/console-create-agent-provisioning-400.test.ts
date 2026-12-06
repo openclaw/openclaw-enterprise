@@ -1,5 +1,6 @@
 import {
   assertAgentNameTaken,
+  createAgentThroughForm,
   createModelCredentialSecret,
   enterManualModel,
   openAdvancedSettings,
@@ -52,7 +53,10 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import {
+  gatewayStartupSourceDelivery,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
@@ -67,6 +71,7 @@ import {
   loadSelectedOpenShellAgentInstallation,
 } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
+  AGENT_READ,
   apiRequests,
   asksBeforeUnload,
   fileBrowser,
@@ -79,9 +84,11 @@ import {
   operateDeniedSecretOption,
   pathRequests,
   revokeAdministratorGrant,
+  revokeMemberGrant,
   selectSecret,
   setSlackSelection,
   waitForEnabled,
+  waitForInputValue,
 } from "./console-agents-browser-helpers.ts";
 import {
   agentPostRequests,
@@ -90,6 +97,8 @@ import {
   nativeSandboxDriver,
   routeInstallationWithoutProvisioning,
 } from "./console-agents-test-support.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { createRuntimeAuthFixture as rawRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { createReadyConsoleNamespace as rawReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
@@ -222,11 +231,13 @@ async function modelSourceFixture(
   {
     compute,
     withDelivery = true,
+    gatewaySources = false,
     gatewayClient,
     ...options
   }: ConsoleOptions & {
     compute?: ComputeOptions;
     withDelivery?: boolean;
+    gatewaySources?: boolean;
     gatewayClient?: Parameters<typeof loadSelectedOpenShellAgentInstallation>[1]["gatewayClient"];
   } = {},
 ) {
@@ -241,7 +252,7 @@ async function modelSourceFixture(
       gatewayClient: gatewayClient ?? completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
     });
   }
-  const composition = runtime ? installationControllerOptions(runtime.installation) : undefined;
+  const composition = runtime ? installationControllerOptions(runtime) : undefined;
   const sandboxDriver: SandboxDriver = runtime
     ? present(runtime.sandboxDriver)
     : nativeSandboxDriver();
@@ -278,6 +289,12 @@ async function modelSourceFixture(
       modelCredentialPreset: composition.modelCredentialPreset,
       driverConfigurations: composition.driverConfigurations,
     }),
+    ...(gatewaySources && {
+      gatewayStartupSourceDelivery: gatewayStartupSourceDelivery({
+        ...present(runtime),
+        computeDriver: drivers.computeDriver,
+      }),
+    }),
     ...options,
     namespaceLifecycleBindings,
     wrapState(current: PlatformStateStore) {
@@ -288,16 +305,15 @@ async function modelSourceFixture(
   await fixture.bootstrap();
   const controller = controllerOf(fixture);
   const { core, driver } = useInstallationSecretDriver(controller);
-  assert.ok(driver.privateSecrets);
   assert.ok(state);
-  const instanceId = await controller.activateTokenServiceInstance(
-    "console-token-service",
-    randomUUID(),
-  );
+  const tokenServiceId = gatewaySources
+    ? present(present(runtime).installation.drivers.token_service).id
+    : "console-token-service";
+  const instanceId = await controller.activateTokenServiceInstance(tokenServiceId, randomUUID());
   const owner = new OCCTokenServiceDriver(
-    "console-token-service",
+    tokenServiceId,
     controller.installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     state,
   );
@@ -804,6 +820,231 @@ test("Create Agent saves a managed static Source and binds its exact ID to a dra
       }
     });
   }
+});
+
+// The selected production Sandbox, Proxy, Compute, TokenService and Gateway qualification are
+// real; Kubernetes and OpenShell clients are controlled. This covers Console/Fastify admission
+// and persistence, not a Worker rollout, Source material delivery, or Gateway execution.
+test("dedicated Codex Configuration binds and replaces a Gateway Credential Source", async (t) => {
+  const { fixture } = await modelSourceFixture(t, {
+    compute: { gatewayRuntime: true },
+    gatewaySources: true,
+  });
+  const namespace = await readyNamespace(fixture, "Gateway Configuration credentials");
+  const root = `/namespaces/${namespace.id}`;
+  const sourcePath = `${root}/credential-sources`;
+  const model = await enrollModelSource(fixture, namespace.id, "OpenAI model");
+  const enroll = async (name: string) => {
+    const response = await fixture.request("POST", sourcePath, {
+      body: { name, type: "static", secret: randomUUID() },
+    });
+    return fixture.fixtureResponse(response, 201, CredentialSourceResponse, "create fixture Source")
+      .data;
+  };
+  const other = await enroll("Weather credential");
+  const replacement = await enroll("Replacement webhook credential");
+  const denied = await enroll("Denied webhook credential");
+  const label = "gateway-configuration-editor";
+  const member = await fixture.createNamespaceMember(label, namespace.id, [
+    ...AGENT_READ,
+    ["create", "agent"],
+    ["create", "configuration"],
+    ["update", "configuration"],
+    ["read", "preset"],
+    ["create", "credential_source"],
+    ["read", "credential_source"],
+    ["operate", "credential_source"],
+  ]);
+  const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
+  await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+  await page.getByLabel("Agent name", { exact: true }).fill("Gateway webhook Agent");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(model);
+  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
+  await page.getByLabel("Model ID", { exact: true }).press("Tab");
+  await openCreateTab(page, "configuration");
+  const json = page.getByLabel("Configuration JSON", { exact: true });
+  const createValues = object(JSON.parse(await json.inputValue()));
+  createValues.cron = { webhookToken: "${GW_HOOK_TOKEN}" };
+  createValues.skills = { entries: { weather: { apiKey: "${WEATHER_KEY}" } } };
+  await json.fill(JSON.stringify(createValues, null, 2));
+  const add = async (name: string) => {
+    await page.getByLabel("Environment variable", { exact: true }).fill(name);
+    await page.getByRole("button", { name: "Add binding", exact: true }).click();
+    return page.getByLabel(`Credential Source for ${name}`, { exact: true });
+  };
+  // The API reserves model destinations and rejects prototype keys anywhere in a request.
+  for (const blocked of ["OPENAI_API_KEY", "__proto__"]) {
+    await add(blocked);
+    assert.equal(await page.getByRole("button", { name: `Remove ${blocked} binding` }).count(), 0);
+  }
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
+
+  // "name" must label its own picker, separate from the environment-name input.
+  await (await add("name")).selectOption(other.id);
+  // Editing one binding must preserve an unrelated supported Configuration credential binding.
+  await (await add("WEATHER_KEY")).selectOption(other.id);
+  const hookPicker = await add("GW_HOOK_TOKEN");
+  await hookPicker.selectOption("new");
+  await page
+    .getByLabel("Credential Source for GW_HOOK_TOKEN Source name", {
+      exact: true,
+    })
+    .fill("Gateway webhook credential");
+  const material = randomUUID();
+  await page
+    .getByLabel("Credential Source for GW_HOOK_TOKEN value", { exact: true })
+    .fill(material);
+  const enrolled = responseTo(page, "POST", `${fixture.origin}${sourcePath}`);
+  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  const sourceResponse = await enrolled;
+  assert.equal(sourceResponse.status(), 201);
+  const hook = checked(CredentialSourceResponse, await sourceResponse.json()).data;
+  assert.equal(JSON.stringify(hook).includes(material), false);
+  await waitForInputValue(hookPicker, hook.id);
+  const asBinding = (source: typeof hook) => ({
+    source: source.ref,
+    delivery: { type: "env" },
+  });
+  const bindings = (source: typeof hook) => ({
+    name: asBinding(other),
+    WEATHER_KEY: asBinding(other),
+    GW_HOOK_TOKEN: asBinding(source),
+  });
+  const createdConfiguration = responseTo(page, "POST", `${fixture.origin}${root}/configurations`);
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  const created = await createdConfiguration;
+  assert.equal(created.status(), 201);
+  const submittedConfiguration = created.request().postDataJSON();
+  assert.deepEqual(submittedConfiguration.secretBindings, bindings(hook));
+  assert.equal(JSON.stringify(submittedConfiguration).includes(material), false);
+  const path = `${root}/configurations/${agent.configurationId}`;
+  const persisted = object((await fixture.request("GET", path)).data);
+  assert.deepEqual(persisted.secretBindings, bindings(hook));
+  assert.equal(JSON.stringify(persisted).includes(material), false);
+
+  // Existing Agent editing needs Configuration update and Source operate, not create or Agent update.
+  revokeMemberGrant(fixture, label, ["create", "agent"]);
+  revokeMemberGrant(fixture, label, ["create", "configuration"]);
+
+  // Losing access to a saved Source must still let the editor replace it.
+  const oldDenied = restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: hook.id,
+  });
+  await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
+  await page.reload();
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const detailPicker = page.getByLabel("Credential Source for GW_HOOK_TOKEN", {
+    exact: true,
+  });
+  await waitForInputValue(detailPicker, hook.id);
+  await waitForInputValue(page.getByLabel("Credential Source for name", { exact: true }), other.id);
+  const values = object(JSON.parse(await json.inputValue()));
+  object(values.cron).enabled = false;
+  await json.fill(JSON.stringify(values, null, 2));
+  assert.equal(
+    await page.getByRole("button", { name: "Save Configuration", exact: true }).isDisabled(),
+    true,
+  );
+  await detailPicker.focus();
+  await detailPicker.selectOption(replacement.id);
+  // Removing an unbound row must unblock Save even when its name is inherited from Object.
+  await add("toString");
+  await page.getByRole("button", { name: "Remove toString binding" }).click();
+  const replaced = responseTo(page, "PATCH", `${fixture.origin}${path}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await replaced).status(), 200);
+  assert.deepEqual(
+    object((await fixture.request("GET", path)).data).secretBindings,
+    bindings(replacement),
+  );
+
+  liftRestriction(fixture.policy, oldDenied);
+
+  // Cancel discards an unsubmitted enrollment and its transient row, including the raw value.
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const transient = await add("TRANSIENT_TOKEN");
+  await transient.selectOption("new");
+  const transientValue = page.getByLabel("Credential Source for TRANSIENT_TOKEN value", {
+    exact: true,
+  });
+  await transientValue.fill(randomUUID());
+  const actions = page
+    .getByRole("button", { name: "Save Configuration", exact: true })
+    .locator("..");
+  await actions.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  assert.equal(
+    await page.getByLabel("Credential Source for TRANSIENT_TOKEN", { exact: true }).count(),
+    0,
+  );
+  assert.equal(await transientValue.count(), 0);
+  await page
+    .getByRole("button", { name: "Save Configuration", exact: true })
+    .locator("..")
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+
+  // The following known-ID save also requires no Source creation or discovery grant.
+  revokeMemberGrant(fixture, label, ["create", "credential_source"]);
+  // Source read controls discovery only; a known binding with exact operate remains saveable.
+  const restoreRead = revokeMemberGrant(fixture, label, ["read", "credential_source"]);
+  await page.reload();
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const known = page.getByLabel("Credential Source for GW_HOOK_TOKEN", {
+    exact: true,
+  });
+  await waitForInputValue(known, replacement.id);
+  const listed = responseTo(page, "GET", `${fixture.origin}${sourcePath}`);
+  await known.focus();
+  const hidden = await listed;
+  assert.equal(hidden.status(), 200);
+  assert.deepEqual(object(await hidden.json()).data, []);
+  const edited = object(JSON.parse(await json.inputValue()));
+  object(edited.cron).enabled = true;
+  await json.fill(JSON.stringify(edited, null, 2));
+  const retained = responseTo(page, "PATCH", `${fixture.origin}${path}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await retained).status(), 200);
+  const beforeDenial = object((await fixture.request("GET", path)).data);
+  assert.deepEqual(beforeDenial.secretBindings, bindings(replacement));
+  restoreRead();
+
+  // The exact replacement Source operate denial must leave the persisted Configuration unchanged.
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const deniedPicker = page.getByLabel("Credential Source for GW_HOOK_TOKEN", {
+    exact: true,
+  });
+  await deniedPicker.focus();
+  await deniedPicker.selectOption(denied.id);
+  const restriction = restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: denied.id,
+  });
+  const refusal = responseTo(page, "PATCH", `${fixture.origin}${path}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  const refused = await refusal;
+  assert.equal(refused.status(), 403);
+  const message = checked(ErrorResponse, await refused.json()).error.message;
+  assert.match(message, /CredentialSource operate/);
+  assert.ok(message.includes(denied.id));
+  await page
+    .getByText(/CredentialSource operate/)
+    .first()
+    .waitFor();
+  const unchanged = object((await fixture.request("GET", path)).data);
+  assert.equal(unchanged.generation, beforeDenial.generation);
+  assert.deepEqual(unchanged.values, beforeDenial.values);
+  assert.deepEqual(unchanged.secretBindings, beforeDenial.secretBindings);
+  liftRestriction(fixture.policy, restriction);
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
+  assert.equal(pathRequests(requests, "POST", `${root}/secrets`).length, 0);
+  assert.equal(pathRequests(requests, "POST", `${root}/iam/access-bindings`).length, 0);
 });
 
 test("an uncertain Create Agent Source write clears busy state without allowing a duplicate or keeping an unsafe draft", async (t) => {
@@ -1961,7 +2202,7 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -2476,10 +2717,6 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
   const mode = page.getByLabel("Execution mode");
   assert.equal(await mode.locator('option[value="dedicated"]').isDisabled(), true);
   assert.equal(await mode.inputValue(), "embedded");
-  const sourceModeHint = page.getByText("Credential Sources require Dedicated execution.", {
-    exact: false,
-  });
-  assert.equal(await sourceModeHint.isVisible(), true);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
   assert.equal(
     await page.locator("#execution-mode-hint").textContent(),
@@ -2500,7 +2737,6 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   // Codex does not need the Sandbox Driver and keeps Dedicated.
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  assert.equal(await sourceModeHint.isVisible(), false);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isVisible(), true);
   // The select is unavailable with Codex (aria-disabled, finding 2945); its option is not refused.

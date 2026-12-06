@@ -1,3 +1,8 @@
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import { callbackGatewayFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
@@ -1779,7 +1784,6 @@ revisionTest(
         ...fixture.compute,
         async prepareRevision(revision, dispatch) {
           assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
-          assert.deepEqual(dispatch.secretEnvironment, []);
           prepared.push(revision.id);
           return fixture.compute.prepareRevision(revision, dispatch);
         },
@@ -1823,5 +1827,76 @@ revisionTest(
         (error) => error.code === "23514",
       );
     }
+  },
+);
+
+revisionTest(
+  "Agent deployment publishes a declared callback and Stop withdraws it",
+  async (fixture, t) => {
+    const {
+      controller,
+      actor,
+      namespace: { id: namespaceId },
+    } = fixture;
+    // Point the worker at the model Secret seeded by the Kubernetes transport.
+    const model = {
+      namespaceName: kubernetesNamespaceName(namespaceId),
+      name: "occ-model-key",
+      key: "value",
+      uid: randomUUID(),
+    };
+    fixture.secretDriver.create = async () => model;
+    fixture.secretDriver.setResolveOverride(() => model);
+    const agent = await fixture.agent("callback", { executionMode: "dedicated" });
+    const transport = callbackGatewayFixture(t, { namespaceId, agentId: agent.id });
+    const { driver, objects, namespace, channelDrivers } = transport;
+    objects.get("Secret:" + namespace + ":occ-model-key").metadata.uid = model.uid;
+    transport.clients.version = { getCode: async () => ({ gitVersion: "v1.35.0" }) };
+    transport.clients.apps.listNamespacedDeployment = async () => ({
+      items: [...objects.values()].filter((o) => o.kind === "Deployment"),
+    });
+    controller.registerDriver(driver);
+    controller.selectDriver("compute", driver.id);
+    controller.installChannelDrivers(channelDrivers);
+    const saved = await controller.createConfiguration(actor.id, {
+      namespaceId,
+      kind: "agent",
+      values: {
+        ...transport.revision.configuration,
+        ...createHarnessConfiguration("codex", "gpt-5"),
+        channels: { example: { enabled: true } },
+      },
+    });
+    const target = { namespaceId, agentId: agent.id };
+    await controller.updateAgent(
+      actor.id,
+      { ...target, configurationId: saved.id, gatewayManagedMode: true },
+      resolveApprovedHarness,
+    );
+    const revision = await controller.deployAgent(actor.id, target, resolveApprovedHarness);
+    await fixture.start(driver, {
+      transformDrivers: (drivers) => ({ ...drivers, channelDrivers }),
+    });
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await fixture.currentAgent(agent)).activeRevisionId, revision.id);
+    const name = "gateway-" + digest(agent.id);
+    const snapshot = objects.get(`ConfigMap:${namespace}:${name}-rev-${digest(revision.id)}`);
+    assert.deepEqual(JSON.parse(snapshot.data["openclaw.json"]).channels.example, {
+      enabled: true,
+    });
+    const route = () => objects.get("HTTPRoute:" + namespace + ":" + name + "-channels");
+    const policy = () => objects.get("SecurityPolicy:" + namespace + ":" + name + "-channels");
+    assert.equal(
+      route().spec.rules[0].matches[0].path.value,
+      `/namespaces/${namespaceId}/agents/${agent.id}/channels/example`,
+    );
+    assert.equal(policy().metadata.ownerReferences[0].uid, route().metadata.uid);
+    const stop = await fixture.requestStop(agent);
+    await fixture.work(stop, "succeeded");
+    assert.equal(route(), undefined);
+    assert.equal(policy(), undefined);
   },
 );

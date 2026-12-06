@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-04"
-last_updated_session: "authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9"
+last_updated_session: "authoring-run/a078fc36-c196-4fa5-898a-090572529bbd"
 ---
 
 # Agent repository credential flow
@@ -91,7 +91,7 @@ graph TD
   Repair -->|Missing| Refuse
   Refuse --> Close
   Compute --> Pod["<b>Consumer</b><br/>Matching Agent revision ID and material generation"]
-  Pod --> Command["<b>Git or gh command</b><br/>Pin target and session"]
+  Pod --> Command["<b>Git or oce-github</b><br/>Select the repository session"]
   Command -->|Other requests| Gateway["<b>HTTPS gateway</b><br/>Exact repository/profile"]
   Command -->|Managed push with policy| PushRefs["<b>Pre-push</b><br/>Check destination refs"]
   PushRefs -->|Allowed| Gateway
@@ -118,16 +118,22 @@ graph TD
 
 ### 1. Project choices and resolve Namespace policy during Agent admission
 
-For Console policy, [OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
+[OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
 The [GitHub integration](../../apps/controller/src/connections/github-app-discovery.ts)
-verifies the supplied key. TokenService signs with the saved key.
-[Discovery](../../packages/occ/src/github-discovery.ts) verifies the selected account,
-lists repositories and revokes the temporary token. Reopen to refresh.
+verifies the App key. TokenService signs with the saved key.
+[Discovery](../../packages/occ/src/github-discovery.ts) checks the account,
+lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. After discovery,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority through save.
+The picker and OCC require matching token permissions. Before discovery,
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the Agent's
+assignment version. At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
+holds session and IAM authority through the Agent update. Under the Agent lock,
+`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks assignment
+authority and the version before checking whether the edit only removes repositories.
+A mismatch returns `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** on the first refusal, even if another editor just saved the same removal.
 Deployment rechecks IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -135,18 +141,16 @@ On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHub
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
 
-For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or exact Agent `update`
-and reads the catalog if Compute supports it. Installation admins see limits.
-`meta.notConfigured` signals no selection. Discovery failure returns
-`503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
+exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
+`meta.notConfigured` signals no selection. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-The editor allows 16 selections.
-`repositorySettings` resolves explicit and inherited grants. PostgreSQL checks
-bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save, read the Agent
-and Configuration.
+The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
+PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,
+reread the Agent and Configuration.
 
-Requests carry Repository references and optional profiles. TokenService Git saves
-a Client and access per Repository. Legacy GitHub defaults to `git-write`.
+Requests carry refs and optional profiles. TokenService Git saves the Client and
+per-repository access. Legacy GitHub defaults to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
 requires an exact Namespace/ref/profile. Each binding’s grant fingerprint covers provider, App, installation, repository, duration, full
@@ -266,8 +270,8 @@ For [prepared native Git](../reference/repository-credentials/prepared-native-gi
 requires the peer’s hostname, TLS port and worker selector to match Helm’s
 broker Service. System Git includes `/run/oce/repository-credentials/gitconfig`
 and preserves global settings.
-Embedded `repositoryNativeConfiguration` puts the `gh` router first in
-`tools.exec.pathPrepend`. `AGENT_RUNTIME_ENTRYPOINT` sets Codex's
+Compute puts the directory with `oce-github` on the command path.
+`AGENT_RUNTIME_ENTRYPOINT` sets Codex's
 `allow_login_shell=false` and `shell_environment_policy.set.PATH` and retains
 the Pod's `NODE_EXTRA_CA_CERTS` for sandboxed commands. Model authentication
 persists. Consumer material excludes App keys, JWTs, installation tokens and
@@ -277,9 +281,10 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-With PR authority, Compute loads `github-repository-rest` from
-`/usr/local/lib/oce/skills` and remaps `github` selections. Both Harnesses use the
-catalog. Codex calls `skills_read`. The binding supplies the placeholder.
+Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
+the Source grant permits issue or pull request creation or private reads.
+It remaps `github` selections. Both Harnesses use the catalog. Codex calls
+`skills_read`. The binding supplies the placeholder.
 A retained revision with the skill keeps its ConfigMap.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
@@ -291,9 +296,11 @@ builds launchers that resolve dispatcher URLs through symlinks and relocations.
 rejects disallowed refs before updates and forwards arguments and input to
 common-directory hooks. See [hook limits](../reference/repository-credentials/push-ref-guardrail.md).
 
-`apps/controller/src/drivers/repo/github/access/client/router.ts:routeRepositoryClient`
-routes `gh` by target or effective remote, pins generation, ref and session,
-selects private configuration and preserves HOME and shared selection.
+For a prepared grant that permits a draft, the Agent uses
+[`oce-github pr-create --draft`](../../apps/controller/src/drivers/repo/github/access/client/draft-pr.ts).
+The broker checks the grant's head, base and draft allowance. The runtime
+leaves `gh` at `/usr/local/bin/gh` for Source-backed requests. A prepared
+session does not configure that command.
 
 See the [service exchange flow](repository-credentials.md#4-reserve-acquire-and-dispatch).
 
@@ -383,9 +390,14 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
+- 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
+- 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 - 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
+
+- 2026-12-03 17:00: Any Sandbox process may send Git requests.
 
 - 2026-12-03 00:06: Trace Box Git rotation, conflict retries and observed-version limits. (authoring-run/5e09a76a-77b7-434a-8ac2-8c4afe72e102 - df96cd9cae0f7573f404cbcadf24945373156e33)
 
