@@ -376,18 +376,19 @@ the cluster. For a persistent Helm-installed k3d environment, complete the
 
 ## Resolve node DNS failures
 
-On Linux Docker, the launcher gives its k3d node the host's first non-loopback
-IPv4 upstream resolver, because k3d's default refuses queries on iptables-nft
-hosts. If the node still cannot resolve image registries, set a DNS server
-reachable from the node network for a fresh startup:
+By default, Linux Docker uses the host's first usable non-loopback IPv4 resolver.
+On macOS, the launcher probes Docker Desktop's bridge resolver in a temporary
+container. It may pull the selected image or, for channels, a pinned K3s image.
+Failure or timeout (45 seconds) warns and keeps k3d's default. If cleanup is
+unconfirmed, run the printed `docker ps` command on that engine to find the probe.
+Other macOS engines keep k3d's default.
+
+To override [node DNS](../../reference/settings/development.md#required-development-controller-environment)
+without changing host DNS:
 
 ```bash
 OCC_DEVELOPMENT_K3D_DNS_RESOLVER='<reachable-dns-ip>' ./scripts/dev-up
 ```
-
-The host resolver is unchanged; the
-[setting reference](../../reference/settings/development.md#required-development-controller-environment)
-covers its node effect and the `k3d` value.
 
 ## Stop and clean up
 

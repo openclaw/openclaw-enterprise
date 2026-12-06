@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: "2026-12-06 01:31"
+last_updated_session: "authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da"
 ---
 
 # Compose development startup
@@ -199,9 +199,18 @@ Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/host_ports_k3d.go:checkDevelopmentHostPorts` matches TCP
 bindings overlapping exact `127.0.0.1` (and wildcards), falls back to
 `io.podman.compose.project`, and restricts the Docker stack hint to
-`dockerDevelopmentComposeProject`. Both profiles honor an IPv4 node resolver
-(Linux Docker selects the first glibc nameserver) without changing host DNS;
-`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` fails on refused DNS.
+`dockerDevelopmentComposeProject`.
+
+Both profiles honor `OCC_DEVELOPMENT_K3D_DNS_RESOLVER` without changing host DNS.
+Set it to a non-loopback IPv4 address or use `k3d` to skip discovery and keep the default.
+With no override, `internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver`
+tries the host upstream on Linux Docker or the Docker Desktop bridge on macOS.
+Failed discovery keeps the default. Cancellation aborts startup. If the Docker Desktop
+container probe fails or is canceled, cleanup has two seconds to find the labeled
+container and remove it by ID. If cleanup is uncertain, the launcher prints the lookup command.
+`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops startup on refusal
+before runtime import. An inconclusive lookup only warns.
+
 For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
@@ -428,6 +437,10 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 01:31: Clarify the resolver override and cancellation during Docker Desktop discovery. (authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da - 1a1103dfe3e1c72d3c060d211e669145f4a5394e)
+
+- 2026-12-04 23:24: Keep Docker Desktop resolver discovery and bounded cleanup alongside the current startup checks. (authoring-run/7627110d-ebed-4602-b216-a762e1f03e56 - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
 
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.

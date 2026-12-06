@@ -34,9 +34,8 @@ type runner struct {
 	env              map[string]string
 	engine           string
 	composeUnsettled *atomic.Bool
-	// automaticNodeResolver is the host upstream resolver that startup chose for
-	// the k3d node because OCC_DEVELOPMENT_K3D_DNS_RESOLVER was unset.
-	automaticNodeResolver string
+	// Keep the automatically selected resolver and its source for DNS diagnostics.
+	automaticResolver automaticNodeResolver
 	// legacyNATUnconfirmed records that the preflight could not confirm the
 	// host's legacy iptables nat table, so a k3d failure names it.
 	legacyNATUnconfirmed bool
@@ -68,7 +67,11 @@ func (r *runner) command(ctx context.Context, name string, args ...string) *exec
 	return cmd
 }
 func (r *runner) output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return r.outputWithWaitDelay(ctx, 0, name, args...)
+}
+func (r *runner) outputWithWaitDelay(ctx context.Context, waitDelay time.Duration, name string, args ...string) ([]byte, error) {
 	cmd := r.command(ctx, name, args...)
+	cmd.WaitDelay = waitDelay
 	cmd.Stderr = io.Discard
 	started := time.Now()
 	data, err := cmd.Output()
