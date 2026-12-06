@@ -441,7 +441,7 @@ exec "$real_python" "$@"
 
   test("an aliased separate database deployment pauses before Helm and preserves the handoff on resume", async (t) => {
     let databaseId = "ins_test";
-    let pendingBox = false;
+    let pendingBox: boolean | "unreadable" = false;
     const f = await fixture(t, {
       controllerOnly: true,
       candidates: true,
@@ -450,7 +450,10 @@ exec "$real_python" "$@"
         values: (values) => ({ migrationMode: "separate", ...values }),
         installation: (installation) => installation,
       },
-      databaseAnswer: () => ({ rows: [{ id: databaseId, pending_box: String(pendingBox) }] }),
+      databaseAnswer: (sql) =>
+        pendingBox === "unreadable" && sql.includes("pending_box")
+          ? { error: "private database diagnostic" }
+          : { rows: [{ id: databaseId, pending_box: String(pendingBox) }] },
       migrationSecrets: true,
     });
     // This handoff changes migration ownership, not the example's Plugin Drivers.
@@ -689,10 +692,33 @@ exec "$real_python" "$@"
     // A restored database can match the Installation but still need the old
     // Worker. Neither writer is available to refresh the inventory here.
     databaseId = "ins_test";
+    pendingBox = "unreadable";
+    const unreadable = await expectUpgradeFailure(
+      f.run(...resume),
+      "a failed read must block resume",
+    );
     pendingBox = true;
-    await assert.rejects(f.run(...resume), /Cannot confirm managed Box retirement/u);
+    const pending = await expectUpgradeFailure(
+      f.run(...resume),
+      "pending retirement must block resume",
+    );
     const held = await f.state();
     assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+    assert.deepEqual(await readFile(handoff), originalHandoff);
+    assert.match(
+      unreadable.stderr,
+      /Cannot read managed Box retirement state.*schema and read permissions/u,
+    );
+    assert.doesNotMatch(
+      unreadable.stderr,
+      /private database diagnostic|reconcile the application connection/u,
+    );
+    assert.match(pending.stderr, /Cannot confirm managed Box retirement.*migration.*compatib/iu);
+    for (const { stderr } of [unreadable, pending]) {
+      assert.match(stderr, /original evidence and writer freeze/u);
+      assert.match(stderr, /stopped writers offline/u);
+      assert.doesNotMatch(stderr, /new evidence directory|old release keeps serving/u);
+    }
     pendingBox = false;
     // A rejected submission leaves both writers fenced at the original Helm revision.
     await f.failNext("reject-helm-submission");
@@ -1938,6 +1964,32 @@ exec "$real_python" "$@"
     assert.ok(existsSync(join(f.evidence, "startup-preflight-passed")));
     assert.ok(existsSync(join(f.evidence, "preflight-blocked-original-worker")));
     assert.equal(existsSync(join(f.evidence, "prepared")), false);
+  });
+
+  test("a failed API rehearsal also reports the Worker retirement blocker", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+      databaseAnswer: (sql) =>
+        sql.includes("pending_box")
+          ? { rows: [{ id: "ins_test", pending_box: "true" }] }
+          : { rows: [{ id: "ins_other" }] },
+    });
+    const { stderr } = await expectUpgradeFailure(
+      f.run("--preflight-only"),
+      "API mismatch must fail rehearsal",
+    );
+    assert.match(stderr, /does not identify the incumbent Installation/u);
+    assert.match(stderr, /Cannot confirm managed Box retirement/u);
+    assert.doesNotMatch(stderr, /startup and migration checks passed/u);
+    await assertStoppedBeforeWriters(f);
+    for (const marker of [
+      "startup-preflight-passed",
+      "preflight-blocked-original-worker",
+      "prepared",
+    ]) {
+      assert.equal(existsSync(join(f.evidence, marker)), false);
+    }
   });
 
   test("an unreadable retirement check directs operators to database access", async (t) => {

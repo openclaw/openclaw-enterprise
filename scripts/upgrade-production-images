@@ -1535,6 +1535,7 @@ run_preflight_jobs() {
   local components=("$@") job_uids=() builder=()
   local component preflight_input job_prefix job job_uid pod pod_uid child phase waiting warning deadline remaining_seconds message failures refusal name_refusal delete_options identity_valid log_container logs logs_status draft_refusals last_report
   local index=0 history writer_qualifier=''
+  local resume_hold="Preserve the original evidence and writer freeze. Keep stopped writers offline."
   ((resume == 0)) || writer_qualifier='additional '
   # Leave room for the suffix; a trailing dot would create an invalid DNS label.
   job_prefix=${release:0:26}
@@ -1680,7 +1681,13 @@ run_preflight_jobs() {
             local result
             result=$(grep -Ex 'installation-startup-(ready|box-retirement-required)' "$evidence_dir/preflight-$component.log") || result=
             if [[ "$component" == worker && "$result" == installation-startup-box-retirement-required ]]; then
-              local blocker="Cannot confirm managed Box retirement. Preserve the evidence and any writer freeze. Check failed deployments, Stop and deletion with the original release. Verify removal of Pods and credential copies before switching controllers. See docs/guides/deploy/production-upgrade.md#prepare-the-release."
+              local blocker="Cannot confirm managed Box retirement."
+              if ((resume)); then
+                blocker+=" $resume_hold Check migration history and controller compatibility before any restart or rollback."
+              else
+                blocker+=" Preserve the evidence and any writer freeze. Check failed deployments, Stop and deletion with the original release."
+              fi
+              blocker+=" Verify removal of Pods and credential copies before switching controllers. See docs/guides/deploy/production-upgrade.md#prepare-the-release."
               if ((preflight_only)); then
                 retained_revision_blockers+="${retained_revision_blockers:+$'\n'}$blocker"
               else
@@ -1790,11 +1797,16 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
           else
             message=$(tail -n 3 "$evidence_dir/preflight-$component.log" | tr '\n' ' ' | cut -c 1-600)
             [[ -n "${message// /}" ]] || message="no output (see preflight-$component-status.json). "
-            if ((resume)); then
-              message="the $component application identity preflight failed: ${message}No additional OCC writer was stopped. Preserve the original evidence and writer freeze; reconcile the application connection before --resume."
-            elif [[ "$component" == worker ]] &&
+            if [[ "$component" == worker ]] &&
               grep -q '^Cannot read managed Box retirement state[.]' "$evidence_dir/preflight-worker.log"; then
-              message="Cannot read managed Box retirement state. No OCC writer was stopped. Check the application database, schema and read permissions. See preflight-worker.log in $evidence_dir, then start again with a new evidence directory."
+              message="Cannot read managed Box retirement state. No ${writer_qualifier}OCC writer was stopped. Check the application database, schema and read permissions. See preflight-worker.log in $evidence_dir."
+              if ((resume)); then
+                message+=" $resume_hold Verify the database target before --resume."
+              else
+                message+=" Start again with a new evidence directory."
+              fi
+            elif ((resume)); then
+              message="the $component application identity preflight failed: ${message}No additional OCC writer was stopped. Preserve the original evidence and writer freeze; reconcile the application connection before --resume."
             elif grep -q '^Candidate application database Installation identity could not be verified: this Pod could not open a connection to the database\.' \
               "$evidence_dir/preflight-$component.log"; then
               # Not an Installation refusal: the database, its sign-in or the egress that reaches it.
@@ -1809,6 +1821,10 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
     [[ -z "$message" ]] || failures+=("$message")
   done
   if [[ -n "${failures[*]+set}" ]]; then
+    # A failed component prevents rehearsal from reaching its final blocker report.
+    if ((preflight_only)) && [[ -n "${retained_revision_blockers:-}" ]]; then
+      warn "$retained_revision_blockers"
+    fi
     for message in "${failures[@]:0:${#failures[@]}-1}"; do
       warn "$message"
     done
