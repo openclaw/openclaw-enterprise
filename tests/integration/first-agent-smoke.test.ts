@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn } from "node:timers/promises";
+import { connect as connectTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 
 import { GATEWAY_STOP_TIMEOUT_MS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
@@ -24,15 +28,17 @@ import {
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
+import { startChannelProxies } from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
   type ChannelProxyDeployment,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
-import { within } from "../helpers/wait-for.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
@@ -205,6 +211,50 @@ test("smoke timing records overlapping proxy readiness on one elapsed timeline",
       { phase: "controlled-channel-proxy", parent: null, startMs: 0, endMs: 60, status: "ok" },
     ],
   });
+});
+
+test("channel proxies bind only the advertised IPv4 address and refuse a wildcard", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "channel-proxies-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const tls = await selfSigned(directory);
+  const start = async (address: string) => {
+    const proxies = await startChannelProxies(address, tls, tls);
+    for (const proxy of proxies) {
+      t.after(proxy.close);
+    }
+    return proxies;
+  };
+
+  const host = "127.0.0.1";
+  const proxies = await start(host);
+  for (const proxy of proxies) {
+    assert.equal(proxy.address, host);
+    const secure = proxy !== proxies[0];
+    assert.equal(proxy.url, `${secure ? "https" : "http"}://${host}:${proxy.port}`);
+    const socket = secure
+      ? connectTls({ host, port: proxy.port, ca: tls.cert })
+      : connect(proxy.port, host);
+    try {
+      socket.write("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n");
+      assert.match(await within(text(socket), "receive proxy refusal", 3_000), /^HTTP\/1\.1 407 /);
+    } finally {
+      socket.destroy();
+    }
+  }
+  await assert.rejects(start("0.0.0.0"), /local IPv4 gateway/);
+
+  const https = proxies[1];
+  await waitUntil("previous CONNECT to close", () => https.active() === 0);
+  const pending = connect(https.port, host);
+  try {
+    await once(pending, "connect");
+    await waitUntil("pending TLS handshake", () => https.active() === 1);
+    const closed = once(pending, "close");
+    https.reject();
+    await within(closed, "disconnect before TLS handshake");
+  } finally {
+    pending.destroy();
+  }
 });
 
 test("channel proxy readiness waits for both branches before handoff or failure", async () => {
