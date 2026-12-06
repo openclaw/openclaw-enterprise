@@ -32,6 +32,7 @@ const (
 	codexCommandMaxBuffer       = 16 * 1024 * 1024
 	codexStderrTailLimit        = 400
 	codexCommandTimeoutOverhead = 15 * time.Second
+	codexCommandWaitDelay       = 2 * time.Second
 	codexProbePollInterval      = 750 * time.Millisecond
 	codexProbeReceiptMaxBytes   = 4096
 	codexSandboxProbePrefix     = "OCE_SANDBOX_PROBE_V1:"
@@ -207,6 +208,7 @@ func (r *runner) runCodexSeccompCommand(ctx context.Context, command string, arg
 	cmd := r.command(cmdCtx, command, args...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	cmd.WaitDelay = codexCommandWaitDelay
 	started := time.Now()
 	err := cmd.Run()
 	r.commandTiming(command, args, started, err)
@@ -320,15 +322,15 @@ func validateImmutableImageReference(image string) error {
 }
 
 type observedDevelopmentState struct {
-	Version         int     `json:"version"`
-	ComputeDriver   string  `json:"computeDriver"`
-	DeploymentMode  *string `json:"deploymentMode"`
-	ComposeProject  string  `json:"composeProject"`
-	SandboxDriver   string  `json:"sandboxDriver"`
-	Cluster         string  `json:"cluster"`
-	ContainerEngine string  `json:"containerEngine"`
-	DockerHost      string  `json:"dockerHost"`
-	Repository      string  `json:"repository"`
+	Version         int            `json:"version"`
+	ComputeDriver   string         `json:"computeDriver"`
+	DeploymentMode  jsontext.Value `json:"deploymentMode"`
+	ComposeProject  string         `json:"composeProject"`
+	SandboxDriver   string         `json:"sandboxDriver"`
+	Cluster         string         `json:"cluster"`
+	ContainerEngine string         `json:"containerEngine"`
+	DockerHost      string         `json:"dockerHost"`
+	Repository      jsontext.Value `json:"repository"`
 }
 
 func selectDevelopmentCodexCluster(directory, expectedRepository, expectedDockerHost string) (selectedCodexCluster, error) {
@@ -362,8 +364,24 @@ func selectDevelopmentCodexCluster(directory, expectedRepository, expectedDocker
 	if err := json.Unmarshal(rawState, &state); err != nil {
 		return selectedCodexCluster{}, err
 	}
-	isK3d := state.DeploymentMode != nil && *state.DeploymentMode == "k3d"
-	isCompose := state.DeploymentMode == nil && projectName.MatchString(state.ComposeProject)
+	var isK3d, isCompose bool
+	if len(state.DeploymentMode) == 0 {
+		isCompose = projectName.MatchString(state.ComposeProject)
+	} else if state.DeploymentMode.Kind() == '"' {
+		var mode string
+		if err := json.Unmarshal(state.DeploymentMode, &mode); err == nil && mode == "k3d" {
+			isK3d = true
+		}
+	}
+	var stateRepo string
+	repoValid := true
+	if len(state.Repository) > 0 {
+		if state.Repository.Kind() != '"' {
+			repoValid = false
+		} else if err := json.Unmarshal(state.Repository, &stateRepo); err != nil {
+			repoValid = false
+		}
+	}
 	if state.Version != 3 ||
 		state.ComputeDriver != "kubernetes" ||
 		(!isK3d && !isCompose) ||
@@ -374,7 +392,8 @@ func selectDevelopmentCodexCluster(directory, expectedRepository, expectedDocker
 		(state.ContainerEngine != "docker" && state.ContainerEngine != "podman") ||
 		!strings.HasPrefix(state.DockerHost, "unix:///") ||
 		state.DockerHost != expectedDockerHost ||
-		!developmentRepositoryMatches(state.Repository, expectedRepository, isK3d) {
+		!repoValid ||
+		!developmentRepositoryMatches(stateRepo, expectedRepository, isK3d) {
 		return selectedCodexCluster{}, fmt.Errorf("Invalid or mismatched Kubernetes development ownership state.")
 	}
 	if _, err := os.Lstat(filepath.Join(directory, "installation.yaml")); err == nil {
@@ -402,7 +421,11 @@ func developmentRepositoryMatches(stateRepo, expectedRepo string, isK3d bool) bo
 	if err != nil {
 		return false
 	}
-	resolvedExpected, err := filepath.EvalSymlinks(expectedRepo)
+	absExpected, err := filepath.Abs(expectedRepo)
+	if err != nil {
+		return false
+	}
+	resolvedExpected, err := filepath.EvalSymlinks(absExpected)
 	if err != nil {
 		return false
 	}
@@ -1034,9 +1057,9 @@ func writeCodexDiagnosticLine(w io.Writer, prefix string, payload any) {
 	line = append(line, ' ')
 	line = append(line, data...)
 	line = append(line, '\n')
-	// Diagnostic collection is best effort: ignore EPIPE and other write failures
-	// so teardown and the primary error remain authoritative.
-	_, _ = w.Write(line)
+	// Diagnostic collection is best effort: ignore EPIPE and avoid SIGPIPE on
+	// fd 1/2 so teardown and the primary error remain authoritative.
+	writeBestEffortNoSigpipe(w, line)
 }
 
 func withCodexProbeFailureReport[T any](

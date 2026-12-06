@@ -437,6 +437,27 @@ func TestJSONDeepEqual(t *testing.T) {
 	}
 }
 
+func TestFormatStableJSONNumericNormalization(t *testing.T) {
+	input := `{"negZero":-0,"negZeroFloat":-0.0,"negZeroExp":-0e0,"negUnderflow":-1e-400,"bigInt53Plus1":9007199254740993.0,"maxUint64Float":18446744073709551615.0,"minInt64Float":-9223372036854775808.0,"frac":1.5}`
+	got, err := formatStableJSON(jsontext.Value(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n" +
+		"  \"negZero\": 0,\n" +
+		"  \"negZeroFloat\": 0,\n" +
+		"  \"negZeroExp\": 0,\n" +
+		"  \"negUnderflow\": 0,\n" +
+		"  \"bigInt53Plus1\": 9007199254740993,\n" +
+		"  \"maxUint64Float\": 18446744073709551615,\n" +
+		"  \"minInt64Float\": -9223372036854775808,\n" +
+		"  \"frac\": 1.5\n" +
+		"}\n"
+	if string(got) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestCodexSandboxProbeScriptParity(t *testing.T) {
 	sourcePath := filepath.Join("..", "..", "scripts", "lib", "codex-sandbox-probe.sh")
 	diskBytes, err := os.ReadFile(sourcePath)

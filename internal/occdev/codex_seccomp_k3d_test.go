@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -1190,6 +1191,39 @@ func TestSelectDevelopmentCodexClusterOwnershipAndStandalone(t *testing.T) {
 		}
 	})
 
+	t.Run("compose mode with explicit null deploymentMode rejected", func(t *testing.T) {
+		stateDir, repoDir := setupCodexSeccompState(t, nil)
+		raw := fmt.Sprintf(`{"version":3,"repository":%q,"computeDriver":"kubernetes","deploymentMode":null,"composeProject":"owned-k8s","sandboxDriver":"none","containerEngine":"docker","cluster":%q,"dockerHost":%q}`, repoDir, testCodexCluster, testCodexDockerHost)
+		if err := os.WriteFile(filepath.Join(stateDir, "state.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := selectDevelopmentCodexCluster(stateDir, repoDir, testCodexDockerHost); err == nil {
+			t.Fatal("expected explicit null deploymentMode to be rejected")
+		}
+	})
+
+	t.Run("explicit null repository rejected", func(t *testing.T) {
+		stateDir, repoDir := setupCodexSeccompState(t, nil)
+		raw := fmt.Sprintf(`{"version":3,"repository":null,"computeDriver":"kubernetes","deploymentMode":"k3d","sandboxDriver":"none","containerEngine":"docker","cluster":%q,"dockerHost":%q}`, testCodexCluster, testCodexDockerHost)
+		if err := os.WriteFile(filepath.Join(stateDir, "state.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := selectDevelopmentCodexCluster(stateDir, "", testCodexDockerHost); err == nil {
+			t.Fatal("expected explicit null repository to be rejected in standalone mode")
+		}
+		if _, err := selectDevelopmentCodexCluster(stateDir, repoDir, testCodexDockerHost); err == nil {
+			t.Fatal("expected explicit null repository to be rejected with expected repository")
+		}
+	})
+
+	t.Run("relative expected repository resolves before symlink comparison", func(t *testing.T) {
+		stateDir, repoDir := setupCodexSeccompState(t, nil)
+		t.Chdir(filepath.Dir(repoDir))
+		if _, err := selectDevelopmentCodexCluster(stateDir, filepath.Base(repoDir), testCodexDockerHost); err != nil {
+			t.Fatalf("expected relative expectedRepository to match canonical state repository, got %v", err)
+		}
+	})
+
 	t.Run("mismatched repository rejected", func(t *testing.T) {
 		stateDir, _ := setupCodexSeccompState(t, nil)
 		otherRepo := t.TempDir()
@@ -1289,6 +1323,86 @@ func TestSelectDevelopmentCodexClusterOwnershipAndStandalone(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+}
+
+func TestCodexSeccompClosedStderrFD2DoesNotSigpipe(t *testing.T) {
+	if os.Getenv("OCC_TEST_CLOSED_STDERR_FD2") == "1" {
+		stateDir := os.Getenv("OCC_TEST_STATE_DIR")
+		repoDir := os.Getenv("OCC_TEST_REPO_DIR")
+		r := newRunner(Options{Repository: repoDir, Out: io.Discard, Err: os.Stderr})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		err := r.concurrently(ctx, func(ctx context.Context, step *runner) error {
+			profile, err := step.prepareDevelopmentCodexSandbox(ctx, &developmentState{directory: stateDir}, testCodexImage, 1)
+			if profile != "" {
+				t.Errorf("expected empty profile on readiness timeout, got %q", profile)
+			}
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "dedicated Codex sandbox preparation failed: Timed out waiting for Pod ") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// Also verify probe failure diagnostics survive closed fd 2 directly.
+		writeCodexDiagnosticLine(os.Stderr, "OCE_CODEX_SECCOMP_PROBE_FAILURE", map[string]string{"mode": "Localhost"})
+		if _, statErr := os.Stat(filepath.Join(stateDir, "deleted")); statErr != nil {
+			t.Fatalf("namespace deletion did not run: %v", statErr)
+		}
+		assertNoScratchDirs(t, stateDir)
+		if writeErr := os.WriteFile(filepath.Join(stateDir, "survived"), []byte("ok\n"), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		return
+	}
+
+	stateDir, repoDir := setupCodexSeccompState(t, nil)
+	tools := t.TempDir()
+	fixture := `#!/bin/sh
+case "$7 $8" in
+"get nodes") echo '{"items":[{"metadata":{"name":"` + testCodexNode + `"}}]}' ;;
+"get pod") echo '{"status":{"containerStatuses":[{"name":"probe","state":{"waiting":{"reason":"ErrImageNeverPull","message":"waiting-message-sentinel"}}}]}}' ;;
+"create namespace"|"apply -f") ;;
+"delete namespace") printf 'deleted\n' > "${2%/*}/deleted" ;;
+*) exit 90 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(tools, "kubectl"), []byte(fixture), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close the read end before starting the child so fd 2 in the child is a broken pipe from entry.
+	if err := reader.Close(); err != nil {
+		writer.Close()
+		t.Fatal(err)
+	}
+	defer writer.Close()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCodexSeccompClosedStderrFD2DoesNotSigpipe$")
+	cmd.Env = append(os.Environ(),
+		"OCC_TEST_CLOSED_STDERR_FD2=1",
+		"OCC_TEST_STATE_DIR="+stateDir,
+		"OCC_TEST_REPO_DIR="+repoDir,
+		"DOCKER_HOST="+testCodexDockerHost,
+		"PATH="+tools,
+	)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = writer
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("child failed or died from SIGPIPE on closed fd 2: %v\nstdout: %s", err, stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "deleted")); err != nil {
+		t.Fatalf("namespace deletion marker missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "survived")); err != nil {
+		t.Fatalf("child did not reach completion after broken fd 2 writes: %v", err)
+	}
 }
 
 func assertNoScratchDirs(t *testing.T, stateDir string) {

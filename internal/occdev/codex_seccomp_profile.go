@@ -180,7 +180,6 @@ type seccompRule struct {
 type validatedRuntimeDefaultSeccomp struct {
 	defaultAction   string
 	defaultErrnoRet *uint64
-	architectures   []string
 	syscalls        []seccompRule
 }
 
@@ -639,7 +638,6 @@ func validateRuntimeDefaultSeccompProfile(raw jsontext.Value, description string
 	return validatedRuntimeDefaultSeccomp{
 		defaultAction:   defaultAction,
 		defaultErrnoRet: defaultErrnoRet,
-		architectures:   architectures,
 		syscalls:        rules,
 	}, members, syscallItems, nil
 }
@@ -744,11 +742,12 @@ func formatStableJSON(raw jsontext.Value) ([]byte, error) {
 		switch tok.Kind() {
 		case '0':
 			numStr := tok.String()
-			if u, err := strconv.ParseUint(numStr, 10, 64); err == nil {
-				err = enc.WriteToken(jsontext.Uint(u))
-			} else if i, err := strconv.ParseInt(numStr, 10, 64); err == nil {
-				err = enc.WriteToken(jsontext.Int(i))
-			} else if f, err := strconv.ParseFloat(numStr, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			if exact, ok := parseExactJSONIntToken(numStr); ok {
+				err = enc.WriteToken(exact)
+			} else if f, parseErr := strconv.ParseFloat(numStr, 64); parseErr == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+				if f == 0 {
+					f = 0
+				}
 				err = enc.WriteToken(jsontext.Float(f))
 			} else {
 				err = enc.WriteToken(tok)
@@ -767,6 +766,33 @@ func formatStableJSON(raw jsontext.Value) ([]byte, error) {
 		out = append(out, '\n')
 	}
 	return out, nil
+}
+
+func parseExactJSONIntToken(numStr string) (jsontext.Token, bool) {
+	if u, err := strconv.ParseUint(numStr, 10, 64); err == nil {
+		return jsontext.Uint(u), true
+	}
+	if i, err := strconv.ParseInt(numStr, 10, 64); err == nil {
+		return jsontext.Int(i), true
+	}
+	if f, err := strconv.ParseFloat(numStr, 64); err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < math.MinInt64-1 || f > math.MaxUint64*2 {
+		return jsontext.Token{}, false
+	}
+	rat, ok := new(big.Rat).SetString(numStr)
+	if !ok || !rat.IsInt() {
+		return jsontext.Token{}, false
+	}
+	num := rat.Num()
+	if num.Sign() == 0 {
+		return jsontext.Uint(0), true
+	}
+	if num.IsUint64() {
+		return jsontext.Uint(num.Uint64()), true
+	}
+	if num.IsInt64() {
+		return jsontext.Int(num.Int64()), true
+	}
+	return jsontext.Token{}, false
 }
 
 func marshalStableJSON(value any) ([]byte, error) {

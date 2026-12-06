@@ -631,7 +631,7 @@ func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *deve
 	result, err := r.prepareDevelopmentCodexSeccomp(ctx, state.directory, runtimeImage, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
 		// Do not print CRI output: even a probe inspection can include mount details.
-		_, _ = fmt.Fprintf(r.opts.Err, "Development Codex sandbox preparation failed: %s\n", err.Error())
+		writeBestEffortNoSigpipe(r.opts.Err, fmt.Appendf(nil, "Development Codex sandbox preparation failed: %s\n", err.Error()))
 		return "", fmt.Errorf("dedicated Codex sandbox preparation failed: %w", err)
 	}
 	if !validDevelopmentCodexSeccompResult(result.Mode, result.ProfileName) {

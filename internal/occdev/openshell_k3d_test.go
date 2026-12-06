@@ -1008,7 +1008,7 @@ esac
 	}
 }
 
-func TestK3dPreflightRequiresGitAndConditionalNodeWithoutPython3OrYQ(t *testing.T) {
+func TestK3dPreflightRequiresGitWithoutPython3YQOrNode(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		mode           string
@@ -1017,9 +1017,8 @@ func TestK3dPreflightRequiresGitAndConditionalNodeWithoutPython3OrYQ(t *testing.
 		wantDockerCall bool
 	}{
 		{name: "missing git", mode: "workspace-write", omit: "git", want: "git is required on PATH"},
-		{name: "missing node in workspace-write", mode: "workspace-write", omit: "node", want: "node is required on PATH"},
-		{name: "missing node by default", mode: "", omit: "node", want: "node is required on PATH"},
-		{name: "passes without python3 or yq in workspace-write", mode: "workspace-write", want: "a running docker container engine is required", wantDockerCall: true},
+		{name: "passes without python3 yq or node in workspace-write", mode: "workspace-write", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
+		{name: "passes without python3 yq or node by default", mode: "", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
 		{name: "passes without python3 yq or node in danger-full-access", mode: "danger-full-access", omit: "node", want: "a running docker container engine is required", wantDockerCall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1060,7 +1059,7 @@ func TestK3dPreflightRequiresGitAndConditionalNodeWithoutPython3OrYQ(t *testing.
 			calls := commands()
 			if tc.wantDockerCall {
 				if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
-					t.Fatalf("expected preflight to advance to engine check without python3/yq, got %v", calls)
+					t.Fatalf("expected preflight to advance to engine check without python3/yq/node, got %v", calls)
 				}
 			} else if len(calls) != 0 {
 				t.Fatalf("ran unexpected tool before preflight finished: %v", calls)
