@@ -1,7 +1,6 @@
 # Runtime image recipe
 
-Build the OpenClaw Enterprise runtime image for local quickstart and integration
-tests. The image provides these entrypoints.
+The runtime image provides three entrypoints.
 
 - OpenClaw gateway: `node /app/openclaw.mjs`.
 - Dedicated OpenClaw node: `node /app/openclaw.mjs connect --target-file <private-file> --ephemeral --pair-or-reconnect`.
@@ -10,6 +9,8 @@ tests. The image provides these entrypoints.
 `NPM_CONFIG_UPDATE_NOTIFIER=false` disables npm's background version check.
 Package installation and explicit network requests still use the configured
 network policy.
+
+Managed Gateways load the [OCE plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
 
 The Dockerfile uses a verified public OpenClaw archive, its pinned package
 manager, frozen lockfile, and upstream Docker assembly. A registry mirror
@@ -57,6 +58,12 @@ and pairing recovery. Remove this bridge once the source provides that contract.
 OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
+
+The last three patches backport
+[#210419](https://github.com/openclaw/openclaw/pull/210419),
+[#210400](https://github.com/openclaw/openclaw/pull/210400) and
+[#210409](https://github.com/openclaw/openclaw/pull/210409); remove each once pinned.
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
@@ -229,11 +236,9 @@ configuration.
 
 ## Review the managed Google plugin pin
 
-The [managed Google release](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json)
-links Peter Steinberger's [gog skill on ClawHub](https://clawhub.ai/steipete/skills/gog)
-to its reviewed `SKILL.md` bytes at an immutable OpenClaw commit.
-When updating the pin, check the publisher, read the selected version, and compare
-its file digest with the manifest from the repository root.
+Before you update the [Google release](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json),
+verify the publisher and review the [gog skill](https://clawhub.ai/steipete/skills/gog).
+Compare its digest with the pin from the repository root.
 
 ```bash
 manifest=apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json
@@ -243,21 +248,19 @@ clawhub inspect "$(jq -r .clawhub.skill "$manifest")" \
     'any(.version.files[]; .path == "SKILL.md" and .sha256 == $sha)'
 ```
 
-The build verifies the upstream skill pin, the packaged `oce-google` instructions, the
-[gog CLI archive](https://github.com/openclaw/gogcli/releases/tag/v0.46.0) for the
-image architecture, and the executable’s checksum and reported version. The binary
-lives under `/usr/local/lib/oce/plugins/google/bin`, outside the image’s default PATH.
+The build checks both skills, the platform [archive](https://github.com/openclaw/gogcli/releases/tag/v0.46.0),
+and the binary digest and version.
 
-A selected dedicated OpenClaw worker verifies the bundled release and binary before
-enrollment, then adds that directory to its PATH. The Gateway verifies the bundled
-skill and adds it to native skill discovery. OpenClaw’s usual precedence applies if
-the workspace contains another skill with the same name. Run `gog --version` in the
-worker to check the installation.
+After [Plugin selection](../../docs/guides/topics/plugins-configure.md#use-the-console),
+run `gog --version` on the Dedicated OpenClaw worker. The worker verifies the
+release and binary. With a bound account, it checks the Provider key, passes
+the placeholder through worker tool data and adds the [launcher](managed-cli.cjs)
+to PATH. The launcher sets `GOG_ACCESS_TOKEN` for the binary. Without a binding,
+PATH selects the binary directly. An explicit direct grant can still supply its
+own placeholder.
 
-For account selection and deployment, see [Configure Agent plugins](../../docs/guides/topics/plugins-configure.md#use-the-console).
-
-OCE grants its workspace node read access to the selected skill. If you supply a
-custom file-transfer policy for that node, allow reads of
+The Gateway verifies the bundled skill. Workspace skills retain normal precedence.
+Custom file-transfer policies must let the workspace node read
 `/usr/local/lib/oce/plugins/google/skills`, its `oce-google` directory and
 `oce-google/SKILL.md`.
 

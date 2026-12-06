@@ -48,9 +48,19 @@ Kubernetes Compute verifies Namespace ownership through a read-only Kubernetes
 request before calling its Sandbox owner or reporting `not-applicable`. The
 assessment makes no repository or Sandbox provider calls. Missing methods or a
 mismatched Driver selection produce `unknown`. Kubernetes reports `not-applicable`
-only when repository credentials and the egress plan's `repositoryGit` and
-`repositoryGitAuthorization` are absent. Unsupported delivery modes, including
-broker delivery, remain `unknown`.
+when repository credentials and the egress plan's `repositoryGit` and
+`repositoryGitAuthorization` are absent. It also reports `not-applicable` for a
+Source-backed repository revision on the selected OpenShell Sandbox and its
+Credential Proxy: TokenService custody, the Gateway Provider and policy, and
+withdrawal state outlive the worker, and the worker never renews the token.
+With OCC custody, the replacement API resumes periodic renewal when it starts.
+If the token expires while both writers are stopped, Git fails until a renewal
+succeeds and the Gateway accepts the new token, which can take more than one
+pass. Other delivery modes, including broker delivery and Strands Box, remain
+`unknown`. The helper reads this assessment from the running API, so the
+installed controller must already report `not-applicable`: the first upgrade
+from a controller that reports `unknown` for these revisions still needs a Stop
+or revision replacement.
 
 Supported OpenShell standing routes also need matching durable installation and
 route evidence. The saved execution fingerprint must match the route's observed

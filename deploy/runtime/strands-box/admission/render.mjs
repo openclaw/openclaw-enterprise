@@ -159,7 +159,7 @@ requireRule(
     : (variables.box.env[0].name == 'OCE_STRANDS_OPENAI_KEY' &&
        variables.box.env[0].valueFrom.secretKeyRef.key == 'OPENAI_API_KEY' &&
        !variables.box.env[0].valueFrom.secretKeyRef.?optional.orValue(false) &&
-       variables.pod.volumes.all(v, !(v.name in ['stock-material','stock-release']))))
+       variables.pod.volumes.all(v, !(v.name in ['stock-material','stock-release','stock-refresh']))))
 `,
 );
 
@@ -174,6 +174,7 @@ requireRule(
      (m.name == 'box-state' && m.mountPath == '/run/strands-box') ||
      (m.name == 'stock-control' && m.mountPath == '/run/strands-stock' && m.readOnly) ||
      (m.name == 'stock-material' && m.mountPath == '/run/strands-material' && m.readOnly && !has(m.subPath)) ||
+     (m.name == 'stock-refresh' && m.mountPath == '/run/strands-refresh' && m.readOnly && !has(m.subPath)) ||
      (m.name == 'stock-release' && m.mountPath == '/run/strands-release' && m.readOnly && !has(m.subPath)) ||
      (m.name == 'inputs' && m.readOnly &&
        (m.mountPath in ['/etc/strands-box/box.toml', '/etc/strands-box/policy.dw', '/etc/strands-box/workload.json'] ||
@@ -195,16 +196,22 @@ requireRule(
       v.configMap.name == variables.inputs + '-release' && v.configMap.optional &&
       size(v.configMap.items) == 1 && v.configMap.items[0].key == 'release' &&
       v.configMap.items[0].path == 'release') &&
+    variables.pod.volumes.all(v, v.name != 'stock-refresh' || (
+      v.secret.secretName == variables.inputs + '-refresh' && v.secret.optional &&
+      v.secret.defaultMode == 288 &&
+      size(v.secret.items) == 1 && v.secret.items[0].key == 'tokens.json' &&
+      v.secret.items[0].path == 'tokens.json' && !has(v.secret.items[0].mode))) &&
     variables.box.volumeMounts.exists(m, m.name == 'stock-material') &&
     variables.box.volumeMounts.exists(m, m.name == 'stock-release') &&
     variables.pod.volumes.all(v,
       !has(v.projected) &&
       (v.name == 'stock-material' || !has(v.secret) || v.secret.secretName != variables.inputs + '-material') &&
+      (v.name == 'stock-refresh' || !has(v.secret) || v.secret.secretName != variables.inputs + '-refresh') &&
       (v.name == 'stock-release' || !has(v.configMap) || v.configMap.name != variables.inputs + '-release')) &&
     variables.allContainers.all(c, c.name == 'box-workload' ||
       (!has(c.envFrom) &&
        c.?env.orValue([]).all(e, !has(e.valueFrom) || has(e.valueFrom.fieldRef)) &&
-       c.?volumeMounts.orValue([]).all(m, !(m.name in ['stock-material','stock-release','box-state'])))))
+       c.?volumeMounts.orValue([]).all(m, !(m.name in ['stock-material','stock-refresh','stock-release','box-state'])))))
 `,
 );
 const binding = {

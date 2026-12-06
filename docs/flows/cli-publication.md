@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-11-24"
-last_updated_session: "authoring-run/90c31b49-3d89-43f7-922e-ba48b6f34371"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/4336d758-f7a7-4598-aab9-5f33888c1350"
 ---
 
 # OCC CLI publication flow
@@ -48,10 +48,20 @@ suite for that source before publication.
 `scripts/ci/cli-release.ts:packageCli` resolves its output directory to an absolute
 path, including when the caller supplies `.`. Native verification executes that
 file without searching `PATH`. It builds with `CGO_ENABLED=0` for Darwin
-and Linux on amd64 and arm64 using pinned Go 1.27.3. The build embeds
-`v<version>` in the CLI, checks the source commit and Go platform metadata,
-runs `--version` and `--help` on the runner-native
-binary, and writes `SHA256SUMS`. The prepare job has read-only repository
+and Linux on amd64 and arm64 using pinned Go 1.27.3. Packaging supplies the
+CLI and chart versions to the linker. For Release OCE,
+`scripts/ci/prepare-release-chart.ts:prepareReleaseChart` checks the controller
+and runtime image references in the packaged chart. The chart job passes both
+references, including their configured GHCR repositories and index digests, to
+CLI packaging through `container-check.yml` and `release-oce.yml`. Packaging
+validates the pair before passing it to the linker.
+
+`packageCli` checks the source commit and Go platform metadata and runs
+`--version` and `--help` on the runner-native binary. For a coordinated build
+it also runs `occ version -o json` and compares the embedded CLI version, chart
+reference and image references with the selected release. An older source that
+cannot report those values fails this check. Only then does packaging write
+`SHA256SUMS`. The prepare job has read-only repository
 permission and retains its output as one workflow artifact. The publication
 job consumes that artifact without rebuilding it.
 The prepare job records the artifact name and the SHA-256 of `SHA256SUMS`.
@@ -82,7 +92,8 @@ the asset checks and draft publication could invalidate their binding. Users dow
 - Run `node --test tests/integration/cli-release.test.ts` with a writable Go
   cache to build all four binaries, run the native command, and reject a changed
   binary. The retry uses current-directory output in a disposable source fixture.
-  This does not publish to GitHub.
+  With Helm installed, the test compares the native CLI's image references with
+  the packaged chart receipt and the chart job's outputs. It does not publish to GitHub.
 - Check the selected workflow run's source SHA, prepare artifact, tag target,
   release assets, and `SHA256SUMS`. A draft means publication stopped before the
   user-facing release became available.
@@ -102,6 +113,9 @@ the asset checks and draft publication could invalidate their binding. Users dow
 
 ## Changelog
 
+- 2026-12-04 23:27: Trace both image references from the prepared chart to the CLI. (authoring-run/4336d758-f7a7-4598-aab9-5f33888c1350 - 6f26b4aea5faaeec5e33c64f4c81f39cab5d9b5e)
+
+- 2026-12-04 20:28: Record native verification of the embedded release metadata. (authoring-run/ed91457c-83d0-47c2-a45e-6c91aaa32733 - b98f7c198dfef52e765064fc8fbccf36b5de753a)
 - 2026-11-24 13:12: Distinguish CLI source qualification for standalone and combined releases. (authoring-run/90c31b49-3d89-43f7-922e-ba48b6f34371 - 165ced7e4797491e18768dafac4a76b369a025cb)
 
 - 2026-11-24 11:32: Trace shared CLI jobs and public asset verification. (authoring-run/90c31b49-3d89-43f7-922e-ba48b6f34371 - 6908216b29038bd850b44f084b07ba7f886614d5)

@@ -1,12 +1,36 @@
 import type { Namespace, NamespaceStatus } from "@openclaw-enterprise/contracts";
+import { immutableCopy } from "@openclaw-enterprise/utils";
 
 export interface NamespaceReadRepository {
   findNamespace(namespaceId: string): Promise<Readonly<Namespace> | undefined>;
   listNamespaces(): Promise<readonly Readonly<Namespace>[]>;
+  /**
+   * The full live row, including persistence-only facts the public projection omits.
+   * Only the lifecycle decision reads it; public reads never return this shape.
+   */
+  findNamespaceRecord(namespaceId: string): Promise<Readonly<PersistedNamespace> | undefined>;
 }
 
+/**
+ * The full stored row. Persistence-only fields stay internal: project the record with
+ * {@link publicNamespaceShape} before exposing the Namespace to a Driver or a public read.
+ */
 export interface PersistedNamespace extends Namespace {
   readonly deletedAt?: string;
+  /**
+   * Whether Compute completed this Namespace's ensure at least once, so participants may have
+   * run and hold effects outside the backing namespace.
+   */
+  readonly participantsRan?: boolean;
+}
+
+/**
+ * The public Namespace projection: persistence-only fields never reach a Driver or a public read.
+ * Owns the strip list so every `PersistedNamespace` consumer projects the same shape.
+ */
+export function publicNamespaceShape(record: Readonly<PersistedNamespace>): Readonly<Namespace> {
+  const { participantsRan: _participantsRan, deletedAt: _deletedAt, ...namespace } = record;
+  return immutableCopy(namespace);
 }
 
 export interface NamespaceRepository extends NamespaceReadRepository {
@@ -28,6 +52,11 @@ export interface NamespaceRepository extends NamespaceReadRepository {
     expected: NamespaceStatus | readonly NamespaceStatus[],
     next: NamespaceStatus,
   ): Promise<Readonly<PersistedNamespace> | undefined>;
+  /**
+   * Record durably that participants may hold effects for this Namespace. Idempotent: it only
+   * ever sets the fact, never clears it.
+   */
+  noteParticipantsRan(namespaceId: string): Promise<void>;
   markNamespaceDeleted(
     namespaceId: string,
     deletedAt: string,

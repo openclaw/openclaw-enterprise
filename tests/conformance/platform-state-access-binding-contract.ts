@@ -72,15 +72,14 @@ export async function verifyDeletedResourceAccessBindingContract(
     status: "active",
     createdAt,
   } satisfies Parameters<PlatformUnitOfWork["agents"]["createAgent"]>[0];
-  const secret = secretFor("Bound secret");
-  const configuration: ConfigurationInput = {
-    ...configurationFor(),
-    secretBindings: {
-      SLACK_BOT_TOKEN: { source: { kind: "secret", namespaceId: namespace.id, id: secret.id } },
-    },
+  const secondAgent = {
+    ...agent,
+    id: identifier("agt"),
+    name: "Second subject " + randomUUID(),
+    servicePrincipalId: identifier("service-agent"),
   };
-  const secondConfiguration = { ...configuration, ...configurationFor() };
-  const configurationIds = [configuration.id, secondConfiguration.id].sort();
+  const secret = secretFor("Unused key");
+  const configuration = configurationFor();
   const preset: Preset = {
     id: identifier("pre"),
     namespaceId: namespace.id,
@@ -138,8 +137,8 @@ export async function verifyDeletedResourceAccessBindingContract(
     await transaction.secrets.createSecret(agentSecret);
     await transaction.secrets.createSecret(secret);
     await transaction.configurations.createConfiguration(configuration);
-    await transaction.configurations.createConfiguration(secondConfiguration);
     await transaction.agents.createAgent(agent);
+    await transaction.agents.createAgent(secondAgent);
     await transaction.revisions.createRevision({
       ...revision,
       id: identifier("rev"),
@@ -165,40 +164,28 @@ export async function verifyDeletedResourceAccessBindingContract(
     }
   });
 
-  // Each reference comes back once, ordered by kind then ID; a full page says more exist.
-  const references = configurationIds.map((id) => ({ kind: "configuration", id }));
+  // A revision and its Agent count as one consumer. Only truncate if another Agent exists.
+  const references = [agent.id, secondAgent.id].sort().map((id) => ({ kind: "agent", id }));
   await store.read(async (state) => {
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, secret.id, 50), {
+    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 2), {
       references,
       truncated: false,
     });
-    // A page that holds exactly every reference is not truncated.
-    assert.deepEqual(
-      await state.secrets.listReferences(namespace.id, secret.id, references.length),
-      {
-        references,
-        truncated: false,
-      },
-    );
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, secret.id, 1), {
+    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 1), {
       references: [references[0]],
       truncated: true,
     });
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 50), {
-      references: [{ kind: "agent", id: agent.id }],
-      truncated: false,
-    });
   });
 
-  // The Configurations reference the Secret, so delete them first.
   await store.transact(async (transaction) => {
     assert.equal(
       await transaction.credentialSources.deleteCredentialSource(namespace.id, source.id),
       true,
     );
-    for (const id of configurationIds) {
-      assert.equal(await transaction.configurations.deleteConfiguration(namespace.id, id), true);
-    }
+    assert.equal(
+      await transaction.configurations.deleteConfiguration(namespace.id, configuration.id),
+      true,
+    );
     assert.equal(await transaction.secrets.deleteSecret(namespace.id, secret.id), true);
     assert.equal(await transaction.presets.deletePreset(namespace.id, preset.id), true);
     assert.equal(

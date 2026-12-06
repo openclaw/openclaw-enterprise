@@ -19,13 +19,16 @@ Deleting an empty Namespace saves `deleting` and queues a distinct teardown
 operation. The worker rechecks the original actor's permission, asks the same
 Compute Driver to delete the Namespace and its owned Agent gateways, and records
 a tombstone after Namespace deletion. Tombstoned Namespaces disappear from public reads.
+A failed delete pass reports its bounded `reason` on `worker.completed` and in
+the lifecycle audit, beside any participant-cleanup skip source. A Namespace
+recorded as never having run participants skips participant cleanup;
+participants that ran, or unknown history, keep it
+([deletion semantics](../namespaces.md#deletion-and-tombstones)).
 
 Selected non-Compute Drivers may run hooks after Namespace infrastructure
 readiness, before workload start, before workload retirement, and before
 Namespace removal. Compute owns every transition; revocation failures block
-teardown, launch values are restricted to `opaque-` placeholders, and production
-workers process Namespace operations plus embedded OpenClaw and dedicated Codex
-Agent revisions. See
+teardown, and launch values are restricted to `opaque-` placeholders. See
 [ComputeDriver lifecycle hooks](../drivers/compute.md#optional-selected-driver-hooks).
 
 Backing infrastructure behavior is defined by the selected

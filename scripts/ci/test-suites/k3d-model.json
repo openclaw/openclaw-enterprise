@@ -36,8 +36,8 @@
         "production Default user deploys embedded OpenClaw in the default Namespace with owner grants",
         "production dedicated Skill source uploads honor default and denied node-write policy",
         "production dedicated Codex preserves gateway conversations and retained images across Pod replacement",
-        "production Secret binding powers embedded OpenClaw and preserves conversations across Pod replacement",
-        "production Secret API powers embedded OpenClaw through exact Namespace-owned native bindings",
+        "production static Source powers embedded OpenClaw and preserves conversations across Pod replacement",
+        "production embedded OpenClaw uses a model Source alongside exact Namespace credential bindings",
         "production dedicated Codex startup failure status survives Pod deletion and controller restart with plugins disabled",
         "production dedicated Codex startup failure status survives Pod deletion and controller restart with plugins enabled"
       ]
