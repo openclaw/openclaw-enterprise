@@ -66,6 +66,7 @@ interface NativeApiOptions {
   origin?: string;
   exchange?: boolean;
   nativeAdminEnabled?: boolean;
+  poolOptions?: Pick<pg.PoolConfig, "max" | "connectionTimeoutMillis">;
   auditSink?: (sink: PostgresPlatformState["auditSink"]) => PostgresPlatformState["auditSink"];
 }
 type NativeApi = Awaited<ReturnType<typeof createApi>>;
@@ -222,7 +223,11 @@ export async function createApi(
   upstreamPort: number,
   options: NativeApiOptions = {},
 ) {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 6 });
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: 6,
+    ...options.poolOptions,
+  });
   let closed = false;
   t.after(async () => {
     if (!closed) {
