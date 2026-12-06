@@ -7,6 +7,39 @@ last_verified: "2026-10-27"
 
 # SandboxDriver contract
 
+**Interface contents**
+
+- [Properties](#properties)
+  - [`id`](#property-id)
+  - [`implementation`](#property-implementation)
+  - [`capability`](#property-capability)
+  - [`supportsHarnessExecutionMode`](#property-supports-harness-execution-mode)
+  - [`facets`](#property-facets)
+  - [`harnessHome`](#property-harness-home)
+  - [`repositoryAccess`](#property-repository-access)
+  - [`networkPolicy`](#property-network-policy)
+  - [`computeLifecycleHooks`](#property-compute-lifecycle-hooks)
+  - [`namespaceLifecycleHooks`](#property-namespace-lifecycle-hooks)
+- [Methods](#methods)
+  - [`cleanup`](#method-cleanup)
+  - [`configureAgent`](#method-configure-agent)
+  - [`validateWorkspaceSetup`](#method-validate-workspace-setup)
+  - [`ensureNamespace`](#method-ensure-namespace)
+  - [`provisionHarness`](#method-provision-harness)
+  - [`provisionStagedHarness`](#method-provision-staged-harness)
+  - [`harnessEndpoint`](#method-harness-endpoint)
+  - [`harnessStatus`](#method-harness-status)
+  - [`withdrawHarnessExposure`](#method-withdraw-harness-exposure)
+  - [`harnessResource`](#method-harness-resource)
+  - [`workspaceNodePeerLabels`](#method-workspace-node-peer-labels)
+  - [`readSandboxLogs`](#method-read-sandbox-logs)
+  - [`observeHarness`](#method-observe-harness)
+  - [`admitNetworkPolicy`](#method-admit-network-policy)
+  - [`admitRepositoryNetworkPolicy`](#method-admit-repository-network-policy)
+  - [`observeNetworkPolicy`](#method-observe-network-policy)
+  - [`applyNetworkPolicy`](#method-apply-network-policy)
+  - [`readPolicyRecommendations`](#method-read-policy-recommendations)
+
 ## Overview
 
 `SandboxDriver` confines an Agent Harness's network, filesystem, or processes.
@@ -22,17 +55,17 @@ The [exported interface](../../../packages/contracts/src/drivers/sandbox/index.t
 
 ### Properties
 
-| Property                       | Requirement | Value and meaning                                                                                                                                            |
-| ------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`, `implementation`         | Required    | Identify the selected Driver and its implementation.                                                                                                         |
-| `capability`                   | Required    | Must be `"sandbox"`.                                                                                                                                         |
-| `supportsHarnessExecutionMode` | Required    | OpenClaw mode support set during Driver construction. See [mode support](#harness-mode-support).                                                             |
-| `facets`                       | Required    | Declare at least one distinct [containment facet](#containment-facets). Startup rejects unknown, duplicate, or empty declarations.                           |
-| `harnessHome`                  | Optional    | Normalized absolute Harness user home. Compute uses it for Harness-local paths. Default: `/home/node`.                                                       |
-| `repositoryAccess`             | Optional    | Verify repository execution and route readiness, retire access, and optionally assess [worker replacement](../repository-credentials/worker-replacement.md). |
-| `networkPolicy`                | Optional    | Declare support for [network policy operations](#optional-network-policy-operations).                                                                        |
-| `computeLifecycleHooks`        | Optional    | Workload hooks, supplied on the registration for installed packages.                                                                                         |
-| `namespaceLifecycleHooks`      | Optional    | [Registration-level Namespace setup and cleanup](namespace-lifecycle.md).                                                                                    |
+| Property                                                                            | Requirement | Value and meaning                                                                                                                                            |
+| ----------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`  | Required    | Identify the selected Driver and its implementation.                                                                                                         |
+| <a id="property-capability"></a>`capability`                                        | Required    | Must be `"sandbox"`.                                                                                                                                         |
+| <a id="property-supports-harness-execution-mode"></a>`supportsHarnessExecutionMode` | Required    | OpenClaw mode support set during Driver construction. See [mode support](#harness-mode-support).                                                             |
+| <a id="property-facets"></a>`facets`                                                | Required    | Declare at least one distinct [containment facet](#containment-facets). Startup rejects unknown, duplicate, or empty declarations.                           |
+| <a id="property-harness-home"></a>`harnessHome`                                     | Optional    | Normalized absolute Harness user home. Compute uses it for Harness-local paths. Default: `/home/node`.                                                       |
+| <a id="property-repository-access"></a>`repositoryAccess`                           | Optional    | Verify repository execution and route readiness, retire access, and optionally assess [worker replacement](../repository-credentials/worker-replacement.md). |
+| <a id="property-network-policy"></a>`networkPolicy`                                 | Optional    | Declare support for [network policy operations](#optional-network-policy-operations).                                                                        |
+| <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`                | Optional    | Workload hooks, supplied on the registration for installed packages.                                                                                         |
+| <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks`            | Optional    | [Registration-level Namespace setup and cleanup](namespace-lifecycle.md).                                                                                    |
 
 ### Harness mode support
 
@@ -57,36 +90,24 @@ Construct a new Driver after changing Installation settings.
 
 ### Methods
 
-| Method                                       | Requirement           | Caller and behavior                                                                                                                                                                                                                                       |
-| -------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cleanup`                                    | Required              | Stop or retire an Agent revision, or clean a Namespace when the revision is omitted.                                                                                                                                                                      |
-| `configureAgent`                             | Optional              | Synchronously transform the resolved Harness's Configuration values. OCC validates and stores the result in the Agent revision. Original values apply by default.                                                                                         |
-| `validateWorkspaceSetup`                     | Optional              | Synchronously checks the projected configuration. Without it, Compute rejects initial workspace files in a Sandbox. Compute still checks storage and workload identity.                                                                                   |
-| `ensureNamespace`                            | Optional              | Prepare the backend after baseline Namespace isolation through the OCC Namespace lifecycle.                                                                                                                                                               |
-| `provisionHarness`                           | Optional              | Create a dedicated Harness and return its [resource identity](#sandbox-resource-identity). Required for a non-staged provider-owned Harness.                                                                                                              |
-| `provisionStagedHarness`                     | Optional              | Provision an idle target. `prepareStagedHarness` prepares launch inputs after policy readiness; `activateStagedHarness` starts the Harness. All three are required for staged deployment.                                                                 |
-| `harnessEndpoint`, `harnessStatus`           | Optional              | Compute calls `harnessEndpoint` for the transport and `harnessStatus` to check startup. See [Sandbox-provided Harness transport](#harness-transport).                                                                                                     |
-| `withdrawHarnessExposure`                    | Optional              | Remove the temporary Harness status endpoint after the dedicated worker's workspace node enrolls.                                                                                                                                                         |
-| `enrollHarness`                              | Optional              | Binds the verified installation to the Harness before Compute releases startup. Protected egress needs this method plus `provisionHarness`, `harnessEndpoint`, and `harnessStatus`.                                                                       |
-| `observeHeldRepositoryGitPreview`            | Optional              | Reports the held or installed stage for request-hook-observed Git startup. Without a stage, startup stays pending.                                                                                                                                        |
-| `harnessResource`                            | Optional              | Derives the Sandbox reference without side effects. Compute uses it to [withdraw protected egress](../credential-sources/withdrawal.md) from a running revision.                                                                                          |
-| `workspaceNodePeerLabels`                    | Optional              | Return exact Pod labels for this revision's workspace-node connection, or `undefined` before its Sandbox exists. Compute admits only those Pods and the serving revision's Pods during replacement.                                                       |
-| `readSandboxLogs`                            | Optional              | Derive the Sandbox from the revision. Return at most `lines` raw lines at or after `sinceTime` and the number examined, using read-only access. OCC classifies and redacts each line. See [Agent logs](../../guides/topics/agent-logs.md#sandbox-source). |
-| `observeHarness`                             | Optional              | Read provider lifecycle state for [Harness Sandbox status](#harness-sandbox-status).                                                                                                                                                                      |
-| `admitNetworkPolicy`                         | Optional              | Admit additions; required for `networkPolicy` at startup.                                                                                                                                                                                                 |
-| `admitRepositoryNetworkPolicy`               | Optional              | Synchronous, side-effect-free [admission](../sandbox-policies.md#repository-network-policy). Returns opaque defaults: inspected HTTPS, additive ENFORCE, default deny; omission refuses `[]`.                                                             |
-| `admitProtectedCodexArtifactPolicy`          | Composition-dependent | Qualifies declared credential-free artifact rules for protected, dedicated Codex repository execution. It acknowledges the purpose and exact rule-name subset; omission refuses this composition.                                                         |
-| `observeNetworkPolicy`, `applyNetworkPolicy` | Optional              | Read provider state or apply the snapshot against the expected version. Declaring live policy support without both methods fails startup.                                                                                                                 |
-| `readPolicyRecommendations`                  | Optional              | Return provider suggestions for review.                                                                                                                                                                                                                   |
-
-Protected artifact admission returns `purpose: protected-codex-artifacts`,
-`declaredRuleNames` and a `SandboxPolicySnapshot`. OCC verifies Driver identity,
-version, exact map keys and empty additions before runtime credential provisioning.
-Only the snapshot is stored on the immutable revision. Both paired compilers
-validate that frozen authority during preparation and replay. Ordinary policy
-admission cannot substitute for this acknowledgment. Protected snapshots never
-permit live Agent policy apply. See
-[OpenShell artifact rules](openshell-sandbox.md#protected-codex-artifact-rules).
+| Method                                                                                                                         | Requirement | Caller and behavior                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="method-cleanup"></a>`cleanup`                                                                                           | Required    | Stop or retire an Agent revision, or clean a Namespace when the revision is omitted.                                                                                                                                                                      |
+| <a id="method-configure-agent"></a>`configureAgent`                                                                            | Optional    | Synchronously transform the resolved Harness's Configuration values. OCC validates and stores the result in the Agent revision. Original values apply by default.                                                                                         |
+| <a id="method-validate-workspace-setup"></a>`validateWorkspaceSetup`                                                           | Optional    | Synchronously checks the projected configuration. Without it, Compute rejects initial workspace files in a Sandbox. Compute still checks storage and workload identity.                                                                                   |
+| <a id="method-ensure-namespace"></a>`ensureNamespace`                                                                          | Optional    | Prepare the backend after baseline Namespace isolation through the OCC Namespace lifecycle.                                                                                                                                                               |
+| <a id="method-provision-harness"></a>`provisionHarness`                                                                        | Optional    | Create a dedicated Harness and return its [resource identity](#sandbox-resource-identity). Required for a non-staged provider-owned Harness.                                                                                                              |
+| <a id="method-provision-staged-harness"></a>`provisionStagedHarness`                                                           | Optional    | Provision an idle target. `prepareStagedHarness` prepares launch inputs after policy readiness; `activateStagedHarness` starts the Harness. All three are required for staged deployment.                                                                 |
+| <a id="method-harness-endpoint"></a>`harnessEndpoint`, <a id="method-harness-status"></a>`harnessStatus`                       | Optional    | Compute calls `harnessEndpoint` for the transport and `harnessStatus` to check startup. See [Sandbox-provided Harness transport](#harness-transport).                                                                                                     |
+| <a id="method-withdraw-harness-exposure"></a>`withdrawHarnessExposure`                                                         | Optional    | Remove the temporary Harness status endpoint after the dedicated worker's workspace node enrolls.                                                                                                                                                         |
+| <a id="method-harness-resource"></a>`harnessResource`                                                                          | Optional    | Derives the Sandbox reference without side effects.                                                                                                                                                                                                       |
+| <a id="method-workspace-node-peer-labels"></a>`workspaceNodePeerLabels`                                                        | Optional    | Return exact Pod labels for this revision's workspace-node connection, or `undefined` before its Sandbox exists. Compute admits only those Pods and the serving revision's Pods during replacement.                                                       |
+| <a id="method-read-sandbox-logs"></a>`readSandboxLogs`                                                                         | Optional    | Derive the Sandbox from the revision. Return at most `lines` raw lines at or after `sinceTime` and the number examined, using read-only access. OCC classifies and redacts each line. See [Agent logs](../../guides/topics/agent-logs.md#sandbox-source). |
+| <a id="method-observe-harness"></a>`observeHarness`                                                                            | Optional    | Read provider lifecycle state for [Harness Sandbox status](#harness-sandbox-status).                                                                                                                                                                      |
+| <a id="method-admit-network-policy"></a>`admitNetworkPolicy`                                                                   | Optional    | Admit additions; required for `networkPolicy` at startup.                                                                                                                                                                                                 |
+| <a id="method-admit-repository-network-policy"></a>`admitRepositoryNetworkPolicy`                                              | Optional    | Synchronous, side-effect-free [admission](../sandbox-policies.md#repository-network-policy). Returns opaque defaults: inspected HTTPS, additive ENFORCE, default deny; omission refuses `[]`.                                                             |
+| <a id="method-observe-network-policy"></a>`observeNetworkPolicy`, <a id="method-apply-network-policy"></a>`applyNetworkPolicy` | Optional    | Read provider state or apply the snapshot against the expected version. Declaring live policy support without both methods fails startup.                                                                                                                 |
+| <a id="method-read-policy-recommendations"></a>`readPolicyRecommendations`                                                     | Optional    | Return provider suggestions for review.                                                                                                                                                                                                                   |
 
 <a id="harness-transport"></a>
 
@@ -123,13 +144,6 @@ verification remain enabled. Compute creates the revision's ConfigMap with
 `immutable: true` before Gateway rollout and removes it after the revision
 workloads terminate.
 Changing its certificates requires a new revision.
-
-`enrollHarness(context, installation, release)` receives a callback from Compute.
-Compute commits and rechecks the verified installation before it signs the startup
-release. The Driver authenticates the Harness transport and binds a fresh startup
-challenge to that execution and plan before it releases the first model probe. A
-starting transport can remain pending. Enrollment conveys no credential material
-or send permission. See [protected static inference](../credential-sources/protected-inference.md).
 
 ### Harness Sandbox status
 
@@ -205,9 +219,9 @@ constraints and returns a detached snapshot of Driver identity, version, default
 and additions. Provisioning uses this snapshot after startup defaults change.
 With `scope.repositoryCredentials`, reject grants that bypass the Driver's
 repository route with a `SandboxNetworkPolicyConflictError` naming the rule.
-For a staged Codex PAT, `scope.pluginArtifactConsumer` names the executable
-eligible for declared package downloads. OCC passes null to remove those rules
-from every standalone dedicated Codex Agent without an enabled plugin.
+`scope.pluginArtifactConsumer: null` removes the declared Codex package-download
+rules. OCC passes it for a standalone dedicated Codex Agent without an enabled
+plugin, or with a Codex PAT and no hosted plugin requests.
 Repository admission checks the same scope.
 
 `observeNetworkPolicy(context, snapshot)` returns provider resource version,
@@ -338,12 +352,12 @@ inputs as Sandbox startup fields.
 
 ## Troubleshooting
 
-| Symptom                                                 | Check and next action                                                                                                                                                                                              |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Startup rejects the Sandbox                             | Confirm that the Installation selects bundled Kubernetes Compute. Check that `facets` contains at least one supported value and no duplicates.                                                                     |
-| Dedicated native OpenClaw deployment is refused         | Check for `provisionHarness` and all three containment facets. The Driver must also support the supplied workload identity, mounts, and credential references.                                                     |
-| Cleanup retries after the Pod disappears                | Look up the provider resource using the revision's [Sandbox resource identity](#sandbox-resource-identity). Confirm removal with a read authorized for that resource. Pod absence alone does not complete cleanup. |
-| The temporary Harness status endpoint cannot be removed | Check whether the controller can still read the resource. Restore access before retrying. See [OpenShell gateway recovery](openshell-sandbox.md#gateway-identity-and-removal).                                     |
+| Symptom                                                 | Check                                                                                                       | Recovery and expected result                                                                                           |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Startup rejects the Sandbox                             | Check the Compute Driver. Authors must declare a nonempty `facets` list of distinct, supported values.      | For a Compute mismatch, select bundled Kubernetes Compute. For invalid facets, use a compatible or corrected package.  |
+| Dedicated native OpenClaw deployment is refused         | Check for `provisionHarness` and all three containment facets.                                              | Select a Driver that meets both checks and supports the supplied workload identity, mounts, and credential references. |
+| Cleanup retries after the Pod disappears                | Look up the provider resource using the revision's [Sandbox resource identity](#sandbox-resource-identity). | Confirm removal with a read authorized for that resource. Pod absence alone does not complete cleanup.                 |
+| The temporary Harness status endpoint cannot be removed | Check whether the controller can still read the resource.                                                   | Restore access before retrying. See [OpenShell gateway recovery](openshell-sandbox.md#gateway-identity-and-removal).   |
 
 ## Implementations
 

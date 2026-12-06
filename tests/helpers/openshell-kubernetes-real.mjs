@@ -1,4 +1,4 @@
-import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
@@ -746,6 +746,10 @@ function createOpenShellSandboxConfiguration({
 
 export function createOpenShellTokenServiceInstallationConfiguration(options) {
   const installation = createOpenShellSandboxConfiguration(options);
+  installation.drivers.credential_proxy = {
+    id: installation.drivers.sandbox.id,
+    implementation: "openshell",
+  };
   installation.drivers.token_service = { id: "occ", configuration: {} };
   return installation;
 }

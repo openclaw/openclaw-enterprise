@@ -40,13 +40,8 @@ also answers 503, so a session can get it with fewer requests. Run parallel clon
 fetches in groups no larger than the configured
 [service limits](../repository-credentials.md#client-routing-and-limits).
 
-A separately selected protected Credential Proxy can authorize a bounded
-`metadata-read` operation. Its [response policy](../../../apps/controller/src/drivers/repo/github/access/metadata-response.ts)
-requires HTTP 200 and the exact repository ID and full name. After stream end, the
-[transport](../../../apps/controller/src/drivers/repo/access/transport/upstream.ts)
-rejects actual trailers (a declaration alone is not one), enforces byte limits before and
-after rewriting, then releases the configured `{ id, full_name }` as fixed JSON with
-no-store headers. Streamed responses cannot make that guarantee.
+The [protected metadata exchange](../credential-sources/protected-repository-metadata.md)
+is retired. A prepared session does not grant repository metadata API access.
 
 ## Let the Agent open a draft pull request
 
@@ -67,7 +62,8 @@ or transport makes a new grant: after a new version deploys, it allows one more 
 `draftPullLimit: none` opt-out applies only to [OpenShell Git](protected-openshell-git.md#use-the-admitted-repository).
 
 The Agent uses `oce-github pr-create --draft` with the head, base, title, optional
-explicit `--body` text and a fresh operation ID. The helper refuses `--body-file`;
+explicit `--body` text and a fresh operation ID. Compute does not load the
+`github-repository-rest` skill for this Agent. The helper refuses `--body-file`;
 the JSON request body must fit within 64 KiB. A broker refusal, such as a spent allowance or
 another head or base (`unsupported-request`), prints `Draft not created:` with the reason and
 states that GitHub did not receive the request. The helper prints `Draft not confirmed` only
@@ -105,7 +101,7 @@ Every fresh native OPEN carries `preparedOnly: true`. The receiver requires a
 prepared backend, and the durable attempt records protocol 3. Readiness alone
 cannot authorize OPEN; an older receiver rejects the new request field. Existing
 v1 records support original-ID lookup and close, never fresh creation or native
-release. The independent direct development-token tool cannot answer this request.
+release.
 If OCE cannot verify prepared authority, do not fall back to an ambient token or
 grant broader broker access.
 The broker Service must record the same hostname selected for the session and route
@@ -121,7 +117,22 @@ To withdraw access, remove the repository binding on the Agent. Finite removal
 remains effective while Stop is pending; re-adding the binding cannot restore the
 original revision’s grant, even if a later deployment supersedes Stop. A denied Stop
 does not prevent Git detachment or authorize shutting down the Agent, including through a due maintenance pass. An earlier unacknowledged policy reduction is observed before Git detachment; it is never reapplied. For an Agent
-that remains running, confirm a new authenticated fetch is denied and chat still works. Withdrawal cannot erase
+that remains running, confirm a new authenticated fetch is denied and chat still works.
+
+A chat reply does not tell you whether a replacement Harness Pod can start.
+If the replacement receives the same repository session material after it
+expires, `prepare-repository-material` fails before Codex starts. Check the
+init container’s last exit in the version’s [Logs tab](../../guides/topics/agent-logs.md#open-the-logs-tab).
+The error alone does not identify expiry.
+
+To deploy without Git, confirm that the [saved Agent draft](../console/repository-access.md#discover-and-select-repositories)
+has no repositories selected. When authorized to interrupt service,
+[complete Stop](../agents/deployment.md#stop-and-resume), then open the draft
+and select **Deploy new version**. Check that the [new version is active](../../guides/topics/agent-revisions.md#update-and-deploy).
+Send a fresh chat message and confirm that a new fetch from the withdrawn
+private repository still fails.
+
+Withdrawal cannot erase
 an existing clone or recall a push already sent. If the outcome of a push is
 unknown, inspect the remote ref before deciding what to do; do not replay it.
 

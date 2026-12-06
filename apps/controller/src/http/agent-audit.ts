@@ -93,7 +93,13 @@ export async function getAgentAuditEventMessage(
 
   // Read the immutable event by ID. The client cannot choose a session or message.
   const { revision, event } = await select();
-  const { sessionId, turnId, messageId } = event.details;
+  const { sessionId, turnId } = event.details;
+  const toolLink =
+    event.action === "openclaw.runtime.tool_content.linked" ? event.details : undefined;
+  const messageId =
+    "transcriptMessageId" in event.details
+      ? event.details.transcriptMessageId
+      : event.details.messageId;
   const message = await readAgentAuditMessage({
     computeDriver: controller.selectedDriver("compute"),
     revision,
@@ -101,10 +107,11 @@ export async function getAgentAuditEventMessage(
     sessionId,
     turnId,
     messageId,
+    toolLink,
     signal: request.signal,
   });
   if (message === undefined) {
-    const error = failure(404, "NOT_FOUND", "The linked user message is unavailable.");
+    const error = failure(404, "NOT_FOUND", "The linked message is unavailable.");
     error.reason = "message_unavailable";
     throw error;
   }

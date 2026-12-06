@@ -108,6 +108,7 @@ function productionInstallation() {
         },
       },
       token_service: { id: "occ", configuration: {} },
+      credential_proxy: { id: "sandbox-openshell", implementation: "openshell" },
       sandbox: {
         id: "sandbox-openshell",
         configuration: {
@@ -249,7 +250,7 @@ test("production image includes the OpenShell gRPC proto asset", imageTestOption
   assert.ok(image !== undefined);
   const probe = String.raw`
     import assert from "node:assert/strict";
-    import { GrpcOpenShellGatewayClient } from "./apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+    import { GrpcOpenShellGatewayClient } from "./apps/controller/src/backends/openshell/gateway-client.ts";
 
     const client = new GrpcOpenShellGatewayClient({
       endpoint: "127.0.0.1:9",

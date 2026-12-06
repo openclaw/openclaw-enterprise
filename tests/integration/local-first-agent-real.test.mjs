@@ -19,8 +19,8 @@ import {
   apiProcess,
   createApi,
   expectPersistedRuntimeAudit,
-  setLocalSetupAudit,
 } from "../../scripts/ci/first-agent-smoke/setup.ts";
+import { enableOpenShellAudit, expectOpenShellDecision } from "../helpers/local-openshell-audit.ts";
 import { waitFor } from "../../scripts/ci/first-agent-smoke/process.ts";
 import {
   RUNTIME_AUDIT_ACTIONS,
@@ -40,7 +40,7 @@ import {
   assertNativeWorkerProofInController,
   nativeFirstAgentProofTimeout,
 } from "../helpers/local-first-agent-native.mjs";
-import { localOpenShellGatewayIdentity } from "../helpers/local-openshell-gateway.mjs";
+import { localOpenShellGatewayIdentity } from "../helpers/local-openshell-gateway.ts";
 import {
   localFirstAgentStack,
   ownFirstAgentWork,
@@ -52,7 +52,7 @@ import {
   sampleFirstAgentCapacity,
 } from "../helpers/local-first-agent-profile.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { verifyFirstAgentSandboxPolicy } from "../helpers/first-agent-sandbox-policy.ts";
 import { registerNativeTerminalFailureCases } from "./local-first-agent-native-failure-cases.ts";
 
@@ -78,12 +78,6 @@ const refusalTimeout = 2 * 60_000;
 const stackLifecycleTimeout = 25 * 60_000;
 const nativeSetupExpiryTimeout = 11 * 60_000;
 const credentialVariable = "OPENAI_API_KEY";
-const nativeModelGrant = {
-  id: "native-model",
-  binary: "/usr/local/bin/node",
-  host: "api.openai.com",
-  ports: [{ from: 443, to: 443 }],
-};
 const sensitiveValues = new Set(
   [process.env.OPENAI_API_KEY, process.env.CODEX_ACCESS_TOKEN].filter(Boolean),
 );
@@ -766,7 +760,6 @@ test(
     const stack = await localFirstAgentStack(context, {
       modelCredential: "openai",
       administratorPassword: auditAdministratorPassword,
-      ...(selectedSandboxDriver === "openshell" ? { nativeModelGrant } : {}),
     });
     const stateDirectory = stack.directory;
     assert.ok(
@@ -801,7 +794,7 @@ test(
     if (auditAdministratorPassword !== undefined) {
       assert.equal(recorded.deploymentMode, "k3d");
       sensitiveValues.add(auditAdministratorPassword);
-      await setLocalSetupAudit(chartStack, true, chartOptions);
+      await enableOpenShellAudit(chartStack, chartOptions);
       servingApi = await apiProcess(chartStack, chartOptions);
     }
     const keyFile = await stat(recorded.keyPath);
@@ -1171,6 +1164,18 @@ test(
         "native-initial",
         nativeRequestedAt,
       );
+      if (readAudit !== undefined) {
+        // A provider connection during enrollment already crosses the supervisor.
+        // Check its policy decision independently of the model result.
+        await nativeContext.test(
+          "OpenShell records a network decision for the enrolled Sandbox",
+          async () => {
+            const sandboxId = initialProvider.pod.metadata.labels["openshell.ai/boundary-pair"];
+            assert.ok(sandboxId);
+            await expectOpenShellDecision(readAudit, initialRevisionId, sandboxId);
+          },
+        );
+      }
       const setupSecrets = await readKubernetesJson(
         kube,
         [
@@ -1776,7 +1781,7 @@ test(
     );
     const custodyKube = { stateDirectory, cluster: recorded.cluster, env: stack.environment };
     let readCustodyVersion;
-    if (selectedSandboxDriver === "openshell") {
+    if (selectedHarness === "openclaw" || selectedSandboxDriver === "openshell") {
       assert.match(agent.harnessAuth?.sourceId ?? "", /^cs_[A-Za-z0-9_-]+$/);
       assert.equal(agent.harnessAuth?.method, "credential_source");
       const source = await requestLocalApi(
@@ -1837,7 +1842,7 @@ test(
             binding.subjectId === agent.servicePrincipalId && binding.resourceKind === "secret",
         ),
         false,
-        "The OpenShell Agent must not receive Secret access.",
+        "The Source-backed Agent must not receive public Secret access.",
       );
     } else {
       const secretId = agent.harnessAuth?.source?.id;

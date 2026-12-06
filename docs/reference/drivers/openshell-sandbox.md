@@ -40,8 +40,8 @@ and per-tool sandboxes are deferred.
 
 Select `drivers.sandbox` with Kubernetes Compute. The [`openshell` Backend](../backends.md#openshell-gateway)
 must list the Sandbox ID. Configure the Gateway service connection and WSS CA
-(`rootCertificatePath`) on that Backend. The Sandbox registration supplies
-`credential_proxy_delivery` for managed Sources.
+(`rootCertificatePath`) on that Backend. For managed Sources, select the
+[OpenShell Credential Proxy](selection.md#select-a-credential-proxy).
 
 ```yaml
 drivers:
@@ -100,38 +100,25 @@ Sandbox processes as the workload identity, normally `10001:10001`.
 The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
-Use unique network policy names and nonempty executable paths. `workspace-node-enrollment` is reserved. Options include `enforcement: enforce|audit`
-and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection;
-`tls: skip` bypasses inspection. The pinned gateway rejects explicit `terminate`
-and `passthrough`. An endpoint `protocol` is `tcp`, `rest`, `websocket`, `graphql` or
-`sql` in any case (OCE sends it lowercase), or omitted. `tcp` takes neither
-`access` nor `enforcement`; the other protocols need `access`, and `sql` allows
-only `enforcement: audit`. `json-rpc` and `mcp` need rules this setting cannot
-express, so startup refuses them. `gatewayConfigured` is the only ServiceAccount mode; the
-gateway's configured sandbox ServiceAccount applies to every Sandbox and does
-not satisfy the per-Agent production requirement below.
+Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
 
-### Protected Codex artifact rules
+### Codex Plugin artifact rules
 
 List [approved artifact rules](../../snippets/openshell-quickstart/plugin-network-policy.yaml)
 in `policy.codexArtifactRuleNames`, for example
 `codexArtifactRuleNames: [codex-plugin-artifacts]`. Each name must identify
 exactly one `policy.networkPolicies` rule.
 
-Require bundled Codex executable paths, exact DNS hosts, port 443,
-`protocol: rest`, `enforcement: enforce` and `access: read_only`.
+Use bundled Codex executable paths, exact DNS hosts, port 443,
+`protocol: rest`, `enforcement: enforce`, and `access: read_only`.
 Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
 modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
-credential fields and Provider fields.
+credential fields, and Provider fields.
 
-Protected dedicated Codex repository execution freezes only the declared rules
-with empty Agent additions. Without a declaration it grants no artifact access.
-Preparation and replay use the saved rules. Live apply is unavailable. Changing
-them requires a new revision.
-
-For standalone dedicated Codex Agents, OpenShell removes the declared rules when
-no plugin is enabled. With a hosted plugin and a staged PAT, package downloads
-use the admitted executable and carry no PAT. Other defaults keep their scope.
+For a Dedicated Codex Agent without an enabled Plugin, OpenShell removes the
+declared artifact rules. When a hosted Plugin uses a staged PAT, package
+downloads use the admitted executable without a PAT. Other network defaults
+retain their scope.
 
 ### Gateway readiness and workspace
 
@@ -369,11 +356,12 @@ permanent. The worker records the setup refusal code. Restore gateway identity
 and Workspace access before retrying. Diagnostics include the method, gRPC
 status and validation category, and omit provider text and request values.
 
-### CreateSandbox admission failures
+### CreateSandbox and UpdateConfig admission failures
 
-For `CreateSandbox`, `worker.completed` reports `grpcStatus` and
+For `CreateSandbox` and `UpdateConfig`, `worker.completed` reports `grpcStatus` and
 `validationCategory` without resource names or supplier text.
 
+- **3, `POLICY_SAFETY` / `POLICY_MIDDLEWARE_VALIDATION`**: Permanent policy refusal (`SANDBOX_POLICY_REJECTED` on create, `SANDBOX_POLICY_PROVIDER_FAILED` on live apply), not retried. Correct the rejected Sandbox policy before deploying or applying again.
 - **9, `CALLER_DRIVER_CONFIG_DISABLED`** — Legacy mounts require `allow_driver_config`.
 - **9, `PVC_ADMISSION_LABELS`**: Check admission labels on the namespaced PersistentVolumeClaim.
 - **9, `CLASS_ADMISSION_LABELS`**: Check RuntimeClass or PriorityClass admission labels. For either refusal, use an approved resource or obtain owner approval before relabeling.

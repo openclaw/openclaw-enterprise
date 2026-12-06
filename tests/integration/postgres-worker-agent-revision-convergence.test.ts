@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test, { after, type TestContext } from "node:test";
 import pg, { type QueryResult } from "pg";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
-import { OpenShellAdmissionLimitError } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellAdmissionLimitError } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   Agent,
   ComputeDriver,

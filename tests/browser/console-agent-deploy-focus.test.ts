@@ -70,38 +70,28 @@ test("A reader who leaves the held heading during an admitted deployment is not 
   });
   admitted.release();
   await agentRead.requested;
-  await page.waitForFunction(
-    () =>
-      "focusFrames" in globalThis &&
-      typeof globalThis.focusFrames === "object" &&
-      globalThis.focusFrames !== null &&
-      "loadingShown" in globalThis.focusFrames &&
-      globalThis.focusFrames.loadingShown,
-  );
+  await page.waitForFunction(() => {
+    const state = globalThis.focusFrames;
+    return typeof state === "object" && state !== null && state.loadingShown;
+  });
   // The loading page stands with nothing taking focus: 18 sampled frames while the read is
   // held (the page itself stays at least loadingMinimumMs).
   const shown = await page.evaluate(() => {
-    if (
-      !("focusFrames" in globalThis) ||
-      typeof globalThis.focusFrames !== "object" ||
-      globalThis.focusFrames === null ||
-      !("frames" in globalThis.focusFrames) ||
-      typeof globalThis.focusFrames.frames !== "number"
-    ) {
+    const state = globalThis.focusFrames;
+    if (typeof state !== "object" || state === null || typeof state.frames !== "number") {
       throw new Error("Focus trail must record frame counts");
     }
-    return globalThis.focusFrames.frames;
+    return state.frames;
   });
-  await page.waitForFunction(
-    (frames) =>
-      "focusFrames" in globalThis &&
-      typeof globalThis.focusFrames === "object" &&
-      globalThis.focusFrames !== null &&
-      "frames" in globalThis.focusFrames &&
-      typeof globalThis.focusFrames.frames === "number" &&
-      globalThis.focusFrames.frames >= frames + 18,
-    shown,
-  );
+  await page.waitForFunction((frames) => {
+    const state = globalThis.focusFrames;
+    return (
+      typeof state === "object" &&
+      state !== null &&
+      typeof state.frames === "number" &&
+      state.frames >= frames + 18
+    );
+  }, shown);
   agentRead.release();
   await page.waitForURL(/revision=rev_/);
   await page.waitForFunction(

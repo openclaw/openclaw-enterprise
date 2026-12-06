@@ -57,9 +57,6 @@ export const COMPUTE_REPOSITORY_UNSUPPORTED =
 // approves: deploy, the approval scope read and the provisioning worker answer 409, not 400.
 export const SAVED_REPOSITORY_SELECTION_NOT_APPROVED =
   "The saved repository selections are no longer approved for this Namespace: repository policy changed after they were saved. Choose approved ones from the repository options, or ask an Installation administrator to approve them again.";
-// Protected deploy admission (packages/occ/src/errors.ts CredentialProxyAdmissionError).
-export const CREDENTIAL_PROXY_INSTALLATION_ACCESS =
-  "Installation-wide repository access (profile github-installation) needs a Credential Proxy, and this Installation selects none. Choose another repository profile, or ask an Installation administrator to select drivers.credential_proxy.";
 // Deploy of several protected sources on a Credential Proxy without policy reduction (409).
 export const CREDENTIAL_PROXY_ONE_SOURCE =
   "The selected Credential Proxy cannot verify a reduced policy, so a protected revision can use only one credential source. Remove the others, or ask an Installation administrator to select a Proxy release with policy reduction.";
@@ -150,7 +147,7 @@ export const deployAcceptedVersionUnreadable = (version) =>
 // The summary card for that version, after a first deployment or a redeploy alike (finding D755).
 export const DEPLOYED_VERSION_UNREADABLE = "You cannot read the version you deployed.";
 export const VERSION_READ_DENIED =
-  "Your access does not include this version, so its configuration and deployment outcome are hidden. Ask an Installation administrator for AgentRevision read on it.";
+  "Ask an Installation administrator to check AgentRevision read on this version. If your access changes, choose Refresh at the top of the page.";
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
   "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
@@ -188,10 +185,10 @@ export const CODEX_PLACEMENT_REFUSAL = `${DEDICATED_PLACEMENT_REQUIREMENT} Codex
 // worker records it as the permanent failure reason.
 export const DEDICATED_STORAGE_ROUTING_REQUIRED =
   "Dedicated Harness storage requires gateway routing and node enrollment.";
-// Kubernetes Compute's harness rules: embedded OpenClaw takes only API key authentication, and
+// Kubernetes Compute's harness rules: embedded OpenClaw takes a Secret or static Source, and
 // Dedicated Codex takes its model credential only from the Harness authentication binding.
 export const EMBEDDED_API_KEY_REQUIRED =
-  "Agent setting harnessAuth.method must be api_key for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
+  "Agent setting harnessAuth.method must be api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
 export const codexApiKeyRefusal = (setting) =>
   `Configuration setting ${setting} must be unset: Dedicated Codex receives model credentials from the Agent's Harness authentication binding.`;
 // Kubernetes Agent save and deploy admission refuse a plugin setting that turns off file-transfer

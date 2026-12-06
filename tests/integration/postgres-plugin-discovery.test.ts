@@ -6,7 +6,7 @@ import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/
 import type { ControllerAppOptions } from "../../apps/controller/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { discoverMcpAuthorization } from "../../apps/controller/src/connections/mcp-discovery.ts";
 import {
@@ -24,11 +24,12 @@ import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
+import { compileOpenShellCredentialPolicy } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
 import {
   managedCliInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -249,22 +250,17 @@ test(
       installationId: controller.installation.id,
     });
     const { core, driver } = useInstallationSecretDriver(controller);
-    assert.ok(driver.privateSecrets);
     const ownerId = "occ";
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
     const owner = new OCCTokenServiceDriver(
       ownerId,
       controller.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
-        state,
-        driver.privateSecrets,
-        controller.resolveConnectionClient.bind(controller),
-      ),
+      new OAuthAccountTokens(state, driver, controller.resolveConnectionClient.bind(controller)),
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", ownerId);
@@ -315,11 +311,11 @@ test(
           namespaceId,
           name,
           connectionTemplateId,
+          credentialClientId: slackClientId,
           consent: {
             kind: "connection_template",
             ownerPrincipalId: principal.id,
             version: pinned.version,
-            oauthClientId: slackClientId,
           },
           grant: {
             accessToken: randomUUID(),
@@ -404,11 +400,11 @@ test(
         namespaceId,
         name: "Google Workspace account",
         connectionTemplateId: starter.id,
+        credentialClientId: googleClientId,
         consent: {
           kind: "connection_template",
           ownerPrincipalId: principal.id,
           version: gmailConsent.version,
-          oauthClientId: googleClientId,
         },
         grant: {
           accessToken: randomUUID(),
@@ -460,7 +456,10 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Object.assign(installation.drivers, { token_service: { id: owner.id, configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: owner.id, configuration: {} },
+    });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, {
@@ -514,7 +513,7 @@ test(
     assert.ok(delivery);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: delivery,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,
@@ -575,7 +574,7 @@ test(
     const unavailableOwner = new OCCTokenServiceDriver(
       "unavailable-owner",
       native.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
     );
@@ -1156,6 +1155,24 @@ test(
       undefined,
     );
 
+    // The earlier exact Template admitted only list. A GET subtree also admits
+    // message and attachment reads, without adding HEAD or the separate send POST.
+    const getOnly = await inject("PATCH", starterPath, {
+      ...googleSettings,
+      destinations: [{ ...gmail, path: gmail.path + "/**", methods: ["GET"] }],
+    });
+    assert.equal(getOnly.statusCode, 200, getOnly.body);
+    const allowed = await inject("POST", `${url}/deploy`, {}, app);
+    assert.equal(allowed.statusCode, 202, allowed.body);
+    const readOnly = await readRevision(allowed.json().data.id);
+    const gmailRequests = readOnly?.credentialDeployment?.injectionPolicies
+      .flatMap(({ allowedRequests }) => allowedRequests)
+      .filter(({ host }) => host === gmail.host);
+    assert.deepEqual(
+      gmailRequests?.map(({ requestPolicy }) => requestPolicy),
+      [{ type: "http", method: "GET", path: gmail.path + "/**" }],
+    );
+
     // Restore the starter destinations and also approve Google's public discovery endpoint.
     // The admin changes only destinations. The existing account keeps its original grant.
     const discovery = { host: "www.googleapis.com", port: 443, path: "/discovery/v1/apis" };
@@ -1165,7 +1182,7 @@ test(
     });
     assert.equal(broadened.statusCode, 200, broadened.body);
     const nextVersion = broadened.json().data.current.version;
-    assert.equal(nextVersion, gmailConsent.version + 1);
+    assert.equal(nextVersion, getOnly.json().data.current.version + 1);
     const redeployed = await inject("POST", `${url}/deploy`, {}, app);
     assert.equal(redeployed.statusCode, 202, redeployed.body);
     const next = await readRevision(redeployed.json().data.id);
@@ -1213,7 +1230,7 @@ test(
       googleInjection.allowedRequests.every(
         ({ host, requestPolicy }) =>
           requestPolicy?.type === "http" &&
-          !requestPolicy.path.includes("*") &&
+          (requestPolicy.path === gmail.path + "/**" || !requestPolicy.path.includes("*")) &&
           !(host === discovery.host && requestPolicy.path === discovery.path),
       ),
     );
@@ -1539,6 +1556,129 @@ test(
         view.oauthCredentials.findTokenCustody(namespaceId, googleSource.id),
       ),
       googleCustody,
+    );
+
+    // A second Agent binds a direct credential for the same executable and host as
+    // Google's public discovery. Admission must keep the public route credential-free.
+    const directTemplate = await inject(
+      "POST",
+      "/connection-templates",
+      {
+        namespaceId,
+        displayName: "Direct Google API",
+        mode: "static",
+        destinations: [{ ...discovery, method: "GET" }],
+      },
+      app,
+    );
+    assert.equal(directTemplate.statusCode, 201, directTemplate.body);
+    const directTemplateId = directTemplate.json().data.id;
+    const directSource = await inject(
+      "POST",
+      `${path}/credential-sources`,
+      {
+        name: "Direct Google account",
+        type: "static",
+        connectionTemplateId: directTemplateId,
+        secret: randomUUID(),
+      },
+      app,
+    );
+    assert.equal(directSource.statusCode, 201, directSource.body);
+    const directId = directSource.json().data.id;
+    const directAgent = await inject(
+      "POST",
+      `${path}/agents`,
+      {
+        name: "Public discovery and direct API",
+        executionMode: "dedicated",
+        configurationId,
+        harnessAuth: { method: "credential_source", sourceId: modelId },
+        credentialSources: [...explicit, { sourceId: directId, environment: "DIRECT_API_TOKEN" }],
+        plugins: { [google.id]: plugins[google.id] },
+      },
+      app,
+    );
+    assert.equal(directAgent.statusCode, 201, directAgent.body);
+    const directAgentId = directAgent.json().data.id;
+    const directUrl = `${path}/agents/${directAgentId}`;
+    const directNetwork = `${directUrl}/sandbox-policy/networking`;
+    const enableDirect = await inject("PATCH", `${directNetwork}/editing`, { enabled: true }, app);
+    assert.equal(enableDirect.statusCode, 200, enableDirect.body);
+    const grants = await inject(
+      "PUT",
+      directNetwork,
+      {
+        expectedVersion: 1,
+        additions: [
+          modelGrant,
+          {
+            id: "direct-google",
+            binary: google.binaryPath,
+            host: discovery.host,
+            ports: modelGrant.ports,
+          },
+        ],
+      },
+      app,
+    );
+    assert.equal(grants.statusCode, 200, grants.body);
+    const collision = await inject("POST", `${directUrl}/deploy`, {}, app);
+    assert.equal(collision.statusCode, 409, collision.body);
+    assert.equal(collision.json().error.code, "RESOURCE_CONFLICT");
+    assert.match(collision.json().error.message, /public Plugin request/u);
+    const written = await pool.query(
+      `SELECT
+         (SELECT count(*)::int FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revisions,
+         (SELECT count(*)::int FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND revision_id IS NOT NULL) AS work`,
+      [namespaceId, directAgentId],
+    );
+    assert.deepEqual(written.rows, [{ revisions: 0, work: 0 }]);
+
+    // Changing only the direct path must admit both routes with distinct credential behavior.
+    const directPath = "/independent";
+    const disjoint = await inject(
+      "PATCH",
+      `/connection-templates/${directTemplateId}`,
+      {
+        mode: "static",
+        destinations: [{ ...discovery, method: "GET", path: directPath }],
+      },
+      app,
+    );
+    assert.equal(disjoint.statusCode, 200, disjoint.body);
+    const admitted = await inject("POST", `${directUrl}/deploy`, {}, app);
+    assert.equal(admitted.statusCode, 202, admitted.body);
+    const directRevision = await state.read((view) =>
+      view.revisions.findRevision(namespaceId, directAgentId, admitted.json().data.id),
+    );
+    assert.ok(directRevision?.credentialDeployment);
+    const { publicRoutes, credentialRoutes } = compileOpenShellCredentialPolicy(
+      directRevision.credentialDeployment,
+    );
+    assert.ok(
+      publicRoutes.some(
+        (route) =>
+          route.binary === google.binaryPath &&
+          route.host === discovery.host &&
+          route.port === discovery.port &&
+          route.path === discovery.path &&
+          route.rules.some(({ allow }) => allow.method === "GET"),
+      ),
+    );
+    assert.ok(
+      !credentialRoutes.some(
+        (route) => route.host === discovery.host && route.path === discovery.path,
+      ),
+    );
+    assert.ok(
+      credentialRoutes.some(
+        (route) =>
+          route.binding.sourceRef.id === directId &&
+          route.host === discovery.host &&
+          route.path === directPath &&
+          route.rules.some(({ allow }) => allow.method === "GET"),
+      ),
     );
   },
 );

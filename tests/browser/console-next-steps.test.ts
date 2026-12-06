@@ -5,6 +5,7 @@ import type { Page } from "playwright";
 
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
   DEPLOYED_VERSION_UNREADABLE,
   deployAcceptedVersionUnreadable,
@@ -24,18 +25,25 @@ import {
 import {
   routeFailedDeployment,
   AGENT_READ,
+  accessibleDescription,
   apiRequests,
   authorizationDenials,
   denyRevisionRead,
+  deploymentStatusResponse,
   detailUrl,
   login,
   nativeValues,
   newPage,
+  revokeMemberGrant,
   routeOneVersionPerPage,
   shortId,
+  versionChooser,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 
+import { responseTo } from "./console-action-helpers.ts";
+import { deploymentRecordUrl } from "./console-deployment-activity-helpers.ts";
+import { refocusHeld } from "./console-refocus-helpers.ts";
 import { trackSettledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 
@@ -129,30 +137,61 @@ test("a listed version the reader can no longer read is not called possibly miss
   const reader = await fixture.createNamespaceMember("revoked-reader", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
   const listPath = `/namespaces/${namespace.id}/agents/${agent.id}/revisions`;
+  const snapshot = `${fixture.origin}${listPath}/${next.id}`;
   const listed = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === listPath && response.request().method() === "GET",
   );
+  let restriction: ReturnType<typeof restrict> | undefined;
   await page.route(
-    (url) => url.origin === fixture.origin && url.pathname === `${listPath}/${next.id}`,
+    snapshot,
     async (route) => {
-      // The list has shown v2; the grant is revoked before v2's own read.
+      // The list still includes v2 when its own read is refused.
       await listed;
-      if (!fixture.policy.restrictions.some((item) => item.id === `deny-read-${next.id}`)) {
-        denyRevisionRead(fixture, namespace, next);
-      }
+      restriction = restrict(fixture.policy, "read", "agent_revision", {
+        namespaceId: namespace.id,
+        resourceId: next.id,
+      });
       await route.continue();
     },
+    { times: 1 },
   );
 
+  // At a split-window width the date fits beside the chooser, but another
+  // full line would move the tabs when the read settles.
+  await page.setViewportSize({ width: 865, height: 900 });
+  const refused = responseTo(page, "GET", snapshot);
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, next.id, "configuration"),
     reader.credentials,
   );
+  assert.equal((await refused).status(), 403);
   await page.getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true }).waitFor();
   assert.equal(await page.getByText("Version not found or not shared").count(), 0);
+  const chooser = versionChooser(page);
+  const toolbar = page.locator(".agent-version-toolbar");
+  const notice = toolbar.getByText("Read denied", { exact: true });
+  assert.equal(await chooser.inputValue(), next.id);
+  assert.equal(await notice.isVisible(), true);
+  assert.equal(await accessibleDescription(chooser), "Read denied");
+  const date = await toolbar.locator(".agent-version-date").innerText();
+  assert.ok(date);
+  const height = await toolbar.evaluate((node) => node.getBoundingClientRect().height);
+
+  // Page Refresh checks the same version again after the restriction is lifted.
+  assert.ok(restriction);
+  liftRestriction(fixture.policy, restriction);
+  const restored = responseTo(page, "GET", snapshot);
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  assert.equal((await restored).status(), 200);
+  await page.getByRole("heading", { name: "Configuration snapshot", exact: true }).waitFor();
+  assert.equal(await chooser.inputValue(), next.id);
+  assert.equal(await toolbar.locator(".agent-version-date").innerText(), date);
+  assert.equal(await toolbar.evaluate((node) => node.getBoundingClientRect().height), height);
+  assert.equal(await notice.isVisible(), false);
+  assert.equal(await accessibleDescription(chooser), "");
 });
 
 test("a rejected model credential tells a member without Agent update which grants fix it", async (t) => {
@@ -209,6 +248,39 @@ test("a rejected model credential tells a member without Agent update which gran
   const row = page.getByRole("row").filter({ hasText: "Rejected Agent" });
   await row.getByText(modelCredentialRejectedAsk(access), { exact: true }).waitFor();
   assert.doesNotMatch(await row.innerText(), /update or replace/);
+
+  // A newer version succeeds. The fixture has no worker, so supply its completed record.
+  const { revision: next } = await fixture.seedActiveAgentRevision(
+    namespace.id,
+    agent.id,
+    revision.id,
+  );
+  await page.route(deploymentRecordUrl(fixture, namespace.id, agent.id, next.id), (route) =>
+    route.fulfill(deploymentStatusResponse(next, { status: "succeeded" })),
+  );
+  await trackSettledFetches(page);
+  await page.goto(detailUrl(fixture, namespace.id, agent.id, revision.id, "deployment").href);
+  await activity
+    .getByText("Recorded status: Completed", { exact: true })
+    .waitFor({ state: "attached" });
+  const historical = page
+    .locator(".version-deployment-record")
+    .filter({ hasText: `v${revision.revision} deployment record` });
+  const advice = (deploy: boolean) => {
+    const text = modelCredentialRejectedAsk({ ...access, deploy });
+    return historical.getByRole("alert").getByText(`RUNTIME_AUTHENTICATION_FAILED: ${text}`, {
+      exact: true,
+    });
+  };
+  await advice(true).waitFor();
+  // Let the success-triggered overview refresh settle before changing the grant.
+  await waitForIdleFetches(page);
+  const restoreDeploy = revokeMemberGrant(fixture, "rejected-operator", ["deploy", "agent"]);
+  await refocusHeld(t, page);
+  await advice(false).waitFor();
+  restoreDeploy();
+  await refocusHeld(t, page);
+  await advice(true).waitFor();
 });
 
 // The answer allows Agent update but not the Secret grant each Agent update checks, or denies
@@ -492,6 +564,8 @@ test("a member's own deploy of a version she cannot read is accepted, not possib
   const panel = page.locator(".state-panel");
   await panel.getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true }).waitFor();
   await panel.getByText(VERSION_READ_DENIED, { exact: true }).waitFor();
+  assert.equal(await page.getByText("Read denied", { exact: true }).isVisible(), false);
+  assert.equal(await accessibleDescription(versionChooser(page)), "");
   assert.equal(await panel.getByRole("button", { name: "Retry" }).count(), 0);
   assert.equal(await panel.getByText(/^Request ID/).count(), 0);
   assert.equal(await page.getByText(/does not exist/).count(), 0);

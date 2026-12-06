@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { OAuthAccountTokens } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import type { PrivateSecretRef } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { OpenClawController, PostgresPlatformState } from "../../packages/occ/src/index.ts";
@@ -111,7 +111,7 @@ export async function assertRetiredOAuthGrantRequiresConsent({
 
     // Keep a still-valid pre-upgrade credential in the private store. Neither its
     // remaining lifetime nor another renewal attempt can authorize new delivery.
-    const store = createTestSecretDriver().privateSecrets;
+    const store = createTestSecretDriver();
     const saved = privateGrant(template, new Date(Date.now() + 3_000_000));
     await store.create(secretRef, saved);
     await store.create(device.secret_ref, privateGrant(device, new Date(0)));

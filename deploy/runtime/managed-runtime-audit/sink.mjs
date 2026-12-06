@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
-import { request } from "node:https";
+import { Agent, request } from "node:https";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -18,16 +18,25 @@ const defaultPaths = {
 const scopeCapacity = 256;
 // Keep room for a new revision when its predecessor has a full backlog.
 const totalCapacity = 2 * scopeCapacity;
-const maxHeld = 64;
+// Held events wait for an operator. They have their own limit so that refused
+// events cannot use the capacity of new events. The oldest held event goes first.
+const heldCapacity = 64;
 const retryMs = 15_000;
+const minRetryAfterMs = 1_000;
 const closeFlushMs = 1500;
+const maxEventBytes = 4096;
+
+function encodeReference(value) {
+  return typeof value === "string" ? runtimeAuditReference(value) : value;
+}
 
 function encode(event) {
-  const sessionId = event.sessionId && runtimeAuditReference(event.sessionId);
+  const sessionId = encodeReference(event.sessionId);
   // Message lookup needs both the original physical session ID and the original message ID.
   const canLink =
+    typeof event.sessionId === "string" &&
     sessionId === event.sessionId &&
-    event.messageId &&
+    typeof event.messageId === "string" &&
     runtimeAuditReference(event.messageId) === event.messageId;
   const isTurn =
     event.action === "openclaw.runtime.turn.started" ||
@@ -35,8 +44,15 @@ function encode(event) {
   return JSON.stringify({
     ...event,
     sessionId,
-    turnId: event.turnId && runtimeAuditReference(event.turnId),
-    modelCallId: event.modelCallId && runtimeAuditReference(event.modelCallId),
+    nativeSessionId: encodeReference(event.nativeSessionId),
+    turnId: encodeReference(event.turnId),
+    modelCallId: encodeReference(event.modelCallId),
+    toolCallId: encodeReference(event.toolCallId),
+    attemptId: encodeReference(event.attemptId),
+    approvalId: encodeReference(event.approvalId),
+    reviewerId: encodeReference(event.reviewerId),
+    nativeApprovalId: encodeReference(event.nativeApprovalId),
+    transcriptMessageId: encodeReference(event.transcriptMessageId),
     messageId: canLink ? event.messageId : undefined,
     ...(isTurn && event.messageLink === "linked" && !canLink
       ? { messageLink: "invalid_reference" }
@@ -46,38 +62,80 @@ function encode(event) {
   });
 }
 
-function post(url, headers, ca, body, signal) {
+function post(url, headers, agent, body, signal) {
   return new Promise((resolve, reject) => {
-    const req = request(url, { method: "POST", ca, headers, signal }, (res) => {
+    const req = request(url, { method: "POST", agent, headers, signal }, (res) => {
+      res.on("error", () => {});
       res.resume();
-      resolve(res.statusCode);
+      resolve({
+        status: res.statusCode,
+        retryAfter: res.headers["retry-after"],
+      });
     });
     req.on("error", reject);
     req.end(body);
   });
 }
 
-function openQueue(command, directory = defaultPaths.queueDirectory) {
-  if (!command) {
+function retryDelayMs(status, retryAfter) {
+  const header = Array.isArray(retryAfter) ? retryAfter[0] : retryAfter;
+  if (status === 429 && typeof header === "string") {
+    const trimmed = header.trim();
+    if (/^\d+$/u.test(trimmed)) {
+      const seconds = Number.parseInt(trimmed, 10);
+      return Math.min(retryMs, Math.max(minRetryAfterMs, seconds * 1_000));
+    }
+  }
+  return retryMs;
+}
+
+function checkedPath(directory, filename, existingOnly = false) {
+  if (!existingOnly) {
     mkdirSync(directory, { mode: 0o700, recursive: true });
   }
   let dir = lstatSync(directory);
-  if (!command && dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o077) !== 0) {
+  if (
+    !existingOnly &&
+    dir.isDirectory() &&
+    dir.uid === process.getuid() &&
+    (dir.mode & 0o077) !== 0
+  ) {
     chmodSync(directory, 0o700);
     dir = lstatSync(directory);
   }
   if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o077) !== 0) {
     throw new Error("Invalid runtime audit queue directory.");
   }
-  const path = join(directory, "observations.sqlite");
-  const stat = lstatSync(path, { throwIfNoEntry: !!command });
+  const path = join(directory, filename);
+  const stat = lstatSync(path, { throwIfNoEntry: existingOnly });
   if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== dir.uid)) {
     throw new Error("Invalid runtime audit queue file.");
   }
+  return path;
+}
+
+// A retained queue may be opened by the retry CLI before its first new Gateway.
+// SQLite trigger DDL does not accept bound parameters; capacities are module constants.
+function protectRetries(db) {
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS retry_needs_pending_slot
+    BEFORE UPDATE OF held_status ON observations
+    WHEN OLD.held_status IS NOT NULL AND NEW.held_status IS NULL AND NOT (
+      (SELECT count(*) FROM observations WHERE held_status IS NULL) < ${totalCapacity}
+      AND (SELECT count(*) FROM observations WHERE scope = NEW.scope AND held_status IS NULL) < ${scopeCapacity}
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'The queue is full. The event is still held. Retry when a slot is free.');
+    END;
+  `);
+}
+
+function openQueue(command, directory = defaultPaths.queueDirectory) {
+  const path = checkedPath(directory, "observations.sqlite", !!command);
   const db = new DatabaseSync(path, {
     readOnly: command === "status",
     // A manual retry briefly takes the same SQLite write lock as a new event.
-    timeout: command ? 1000 : 25,
+    timeout: command ? 1000 : 250,
   });
   try {
     const version = db.prepare("PRAGMA user_version").get().user_version;
@@ -88,11 +146,16 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
       throw new Error("Unsupported runtime audit queue format. Signed observations are required.");
     }
     if (command) {
+      if (command === "retry") {
+        protectRetries(db);
+      }
       return db;
     }
     db.exec(`
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+      -- A commit must not wait for the disk on the Gateway's event loop. The
+      -- log keeps commits across a Gateway crash; a node crash can lose the last ones.
+      PRAGMA synchronous = NORMAL;
       PRAGMA max_page_count = 1024;
       CREATE TABLE IF NOT EXISTS observations (
         scope TEXT NOT NULL,
@@ -105,8 +168,13 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
         held_status INTEGER
       ) STRICT;
       CREATE INDEX IF NOT EXISTS by_scope ON observations(scope, held_status);
+      CREATE TABLE IF NOT EXISTS dropped_held (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        count INTEGER NOT NULL
+      ) STRICT;
       PRAGMA user_version = 1;
     `);
+    protectRetries(db);
     return db;
   } catch (error) {
     db.close();
@@ -114,8 +182,15 @@ function openQueue(command, directory = defaultPaths.queueDirectory) {
   }
 }
 
-function readDestination(file = defaultPaths.destinationFile) {
-  const destination = JSON.parse(readFileSync(file, "utf8"));
+export function hasAuditDestination(file = defaultPaths.destinationFile) {
+  return existsSync(file);
+}
+
+export function readAuditDestination(file = defaultPaths.destinationFile) {
+  return hasAuditDestination(file) ? JSON.parse(readFileSync(file, "utf8")) : undefined;
+}
+
+function validateDestination(destination) {
   const url = new URL(destination.url);
   const source = destination.source;
   if (
@@ -144,12 +219,17 @@ function readDestination(file = defaultPaths.destinationFile) {
 }
 
 export function createAuditSink(paths = defaultPaths) {
-  if (!existsSync(paths.destinationFile)) {
+  const destination = readAuditDestination(paths.destinationFile);
+  if (!destination) {
     return undefined;
   }
-  const { endpoint, source, scope, revisionId } = readDestination(paths.destinationFile);
   const ca = readFileSync(paths.caFile);
   const token = readFileSync(paths.tokenFile, "utf8").trim();
+  return createAuditDelivery(destination, ca, token, paths.queueDirectory);
+}
+
+export function createAuditDelivery(destination, ca, token, directory) {
+  const { endpoint, source, scope, revisionId } = validateDestination(destination);
   const signReplay = createRuntimeAuditReplaySigner(token);
   const currentVerifier = runtimeAuditReplayVerifier(token);
   const headers = {
@@ -157,7 +237,8 @@ export function createAuditSink(paths = defaultPaths) {
     "Content-Type": "application/json",
     "X-OpenClaw-Runtime-Audit-Source": source,
   };
-  const db = openQueue(undefined, paths.queueDirectory);
+  const db = openQueue(undefined, directory);
+  const agent = new Agent({ ca, keepAlive: true });
   const enqueue = db.prepare(`
     INSERT INTO observations(scope, revision_id, source, endpoint, body, verifier, signature)
     SELECT ?, ?, ?, ?, ?, ?, ?
@@ -174,15 +255,42 @@ export function createAuditSink(paths = defaultPaths) {
   const hold = db.prepare(
     "UPDATE observations SET held_status = ? WHERE scope = ? AND rowid = ? AND body = ?",
   );
-  const pruneHeld = db.prepare(`
-    DELETE FROM observations
-    WHERE rowid IN (
-      SELECT rowid FROM observations
-      WHERE held_status IS NOT NULL
-      ORDER BY rowid DESC
-      LIMIT -1 OFFSET ?
-    )
+  const dropOldestHeld = db.prepare(`
+    DELETE FROM observations WHERE rowid IN (
+      SELECT rowid FROM observations WHERE held_status IS NOT NULL ORDER BY rowid
+      LIMIT max(0, (SELECT count(*) FROM observations WHERE held_status IS NOT NULL) - ?))
   `);
+  const countDropped = db.prepare(`
+    INSERT INTO dropped_held (id, count) VALUES (1, ?)
+    ON CONFLICT (id) DO UPDATE SET count = count + excluded.count
+  `);
+
+  function holdRow(status, row) {
+    db.exec("BEGIN IMMEDIATE");
+    let dropped;
+    try {
+      hold.run(status, row.scope, row.rowid, row.body);
+      dropped = dropOldestHeld.run(heldCapacity).changes;
+      if (dropped) {
+        countDropped.run(dropped);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) {
+        db.exec("ROLLBACK");
+      }
+      throw error;
+    }
+    process.emitWarning("Runtime audit event held for manual retry (HTTP " + status + ").");
+    if (dropped) {
+      process.emitWarning(
+        "Runtime audit held events exceeded " +
+          heldCapacity +
+          ". The Gateway dropped the oldest held event. The record is missing.",
+      );
+    }
+  }
+
   if (db.prepare("SELECT 1 FROM observations WHERE endpoint <> ? LIMIT 1").get(endpoint.href)) {
     process.emitWarning(
       "The runtime audit queue retains events for a different destination. They were not sent.",
@@ -198,20 +306,7 @@ export function createAuditSink(paths = defaultPaths) {
   let closePromise;
   const deferredScopes = new Map();
   const shutdown = new AbortController();
-
-  function holdRow(status, row) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      hold.run(status, row.scope, row.rowid, row.body);
-      pruneHeld.run(maxHeld);
-      db.exec("COMMIT");
-    } catch (error) {
-      if (db.isTransaction) {
-        db.exec("ROLLBACK");
-      }
-      throw error;
-    }
-  }
+  const admissionShutdown = new AbortController();
 
   function warnDelay() {
     if (!deliveryDelayed) {
@@ -278,12 +373,12 @@ export function createAuditSink(paths = defaultPaths) {
           break;
         }
         const delivery = prepareDelivery(row);
-        const status = delivery.invalid
-          ? 400
+        const { status, retryAfter } = delivery.invalid
+          ? { status: 400, retryAfter: undefined }
           : await post(
               delivery.url,
               headers,
-              ca,
+              agent,
               delivery.body,
               AbortSignal.any([shutdown.signal, AbortSignal.timeout(2000)]),
             );
@@ -294,12 +389,14 @@ export function createAuditSink(paths = defaultPaths) {
           if (status === 401 || status === 408 || status === 429 || status >= 500) {
             // A refusal for one old revision or credential must not stop delivery for another.
             // Defer 401 so a lost-Secret Pod rollout or grant recovery can still deliver or replay.
-            deferredScopes.set(`${row.scope}:${row.verifier}`, Date.now() + retryMs);
+            deferredScopes.set(
+              `${row.scope}:${row.verifier}`,
+              Date.now() + retryDelayMs(status, retryAfter),
+            );
             warnDelay();
             continue;
           }
           holdRow(status, row);
-          process.emitWarning("Runtime audit event held for manual retry (HTTP " + status + ").");
           continue;
         }
         // Only a 204 confirms the original observation was committed.
@@ -334,19 +431,30 @@ export function createAuditSink(paths = defaultPaths) {
     }
   }
 
+  function finishClose() {
+    closed = true;
+    shutdown.abort();
+    try {
+      agent.destroy();
+    } finally {
+      db.close();
+    }
+  }
+
   // A separate operator process can release a held row while chat is idle.
   const poll = setInterval(() => startDrain(), retryMs);
   poll.unref();
   startDrain();
   return {
     source,
+    revisionId,
     emit(event) {
       if (closing) {
         return;
       }
       try {
         const body = encode(event);
-        if (Buffer.byteLength(body) > 4096) {
+        if (Buffer.byteLength(body) > maxEventBytes) {
           throw new Error("Runtime audit observation exceeds the queue limit.");
         }
         const { verifier, signature } = signReplay({
@@ -379,19 +487,41 @@ export function createAuditSink(paths = defaultPaths) {
         "The Gateway could not queue a runtime audit event. The record is missing.",
       );
     },
+    async requireRecord(event, signal) {
+      // An admission belongs to this waiting operation. Replaying it from the
+      // observation queue cannot release work after the original caller ends.
+      if (closing) {
+        throw new Error("Runtime audit delivery is closed.");
+      }
+      const body = encode(event);
+      if (Buffer.byteLength(body) > maxEventBytes) {
+        throw new Error("Runtime audit event is too large.");
+      }
+      const signals = [admissionShutdown.signal, AbortSignal.timeout(2000)];
+      if (signal) {
+        signals.push(signal);
+      }
+      const delivery = AbortSignal.any(signals);
+      delivery.throwIfAborted();
+      const { status } = await post(endpoint, headers, agent, body, delivery);
+      delivery.throwIfAborted();
+      if (status !== 204) {
+        throw new Error("The control plane did not acknowledge the runtime audit event.");
+      }
+    },
     close() {
       if (closePromise) {
         return closePromise;
       }
       closing = true;
+      // Stop waiting admissions immediately while queued observations get a bounded flush.
+      admissionShutdown.abort();
       clearInterval(poll);
       clearTimeout(retryTimer);
       retryTimer = undefined;
       const pending = activeDrain;
       if (!pending) {
-        closed = true;
-        shutdown.abort();
-        db.close();
+        finishClose();
         closePromise = Promise.resolve();
         return closePromise;
       }
@@ -405,9 +535,7 @@ export function createAuditSink(paths = defaultPaths) {
           await pending;
         } finally {
           clearTimeout(timeout);
-          closed = true;
-          shutdown.abort();
-          db.close();
+          finishClose();
         }
       })();
       return closePromise;
@@ -423,7 +551,9 @@ function manageQueue([command, eventId, ...extra]) {
   ) {
     throw new Error("Use status or retry <eventId>.");
   }
-  const { endpoint, scope } = readDestination();
+  const { endpoint, scope } = validateDestination(
+    JSON.parse(readFileSync(defaultPaths.destinationFile, "utf8")),
+  );
   using db = openQueue(command);
   if (command === "retry") {
     db.exec("BEGIN IMMEDIATE");
@@ -449,6 +579,7 @@ function manageQueue([command, eventId, ...extra]) {
   db.exec("BEGIN");
   let counts;
   let held;
+  let droppedHeld = 0;
   try {
     counts = db
       .prepare(
@@ -466,6 +597,11 @@ function manageQueue([command, eventId, ...extra]) {
     `,
       )
       .all();
+    if (
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dropped_held'").get()
+    ) {
+      droppedHeld = db.prepare("SELECT count FROM dropped_held WHERE id = 1").get()?.count ?? 0;
+    }
     db.exec("COMMIT");
   } catch (error) {
     if (db.isTransaction) {
@@ -473,7 +609,7 @@ function manageQueue([command, eventId, ...extra]) {
     }
     throw error;
   }
-  process.stdout.write(JSON.stringify({ ...counts, held }) + "\n");
+  process.stdout.write(JSON.stringify({ ...counts, held, droppedHeld }) + "\n");
 }
 
 if (import.meta.main) {

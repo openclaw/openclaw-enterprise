@@ -6,7 +6,7 @@ import {
 import {
   configurationSchema,
   validateConfiguration,
-} from "../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 
 try {
   const chunks: Buffer[] = [];

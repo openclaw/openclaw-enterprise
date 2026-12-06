@@ -271,13 +271,32 @@ func (r *runner) developmentImagePlatform(ctx context.Context, image string) (st
 }
 
 // registryNetworkAddress reports the registry container's address on a
-// network, or "" when it is not connected to it.
+// network, or "" when it is not connected to it or has no assigned address
+// (Docker 29 formats an unset netip.Addr as "invalid IP").
 func (r *runner) registryNetworkAddress(ctx context.Context, container, network string) (string, error) {
 	data, err := r.output(ctx, r.engine, "container", "inspect", "--format", `{{with index .NetworkSettings.Networks "`+network+`"}}{{.IPAddress}}{{end}}`, container)
 	if err != nil {
 		return "", fmt.Errorf("read the development image registry address on %s: %w", network, err)
 	}
-	return string(data), nil
+	value := string(data)
+	if value == "invalid IP" {
+		return "", nil
+	}
+	return value, nil
+}
+
+func registryNetworkAttachedFormat(network string) string {
+	return `{{if index .NetworkSettings.Networks "` + network + `"}}present{{end}}`
+}
+
+// registryNetworkAttached reports whether the registry container is attached
+// to network, including when the container is stopped and has no IP address.
+func (r *runner) registryNetworkAttached(ctx context.Context, container, network string) (bool, error) {
+	data, err := r.output(ctx, r.engine, "container", "inspect", "--format", registryNetworkAttachedFormat(network), container)
+	if err != nil {
+		return false, fmt.Errorf("read the development image registry attachment on %s: %w", network, err)
+	}
+	return string(data) == "present", nil
 }
 
 // attach connects the registry container to the cluster network, so the node
@@ -371,15 +390,15 @@ func (r *runner) detachRecordedDevelopmentImageRegistry(ctx context.Context, s *
 // disconnectDevelopmentImageRegistry removes the registry container from a
 // network. A container already detached, or since removed, needs nothing.
 func (r *runner) disconnectDevelopmentImageRegistry(ctx context.Context, container, network string) error {
-	value, err := r.registryNetworkAddress(ctx, container, network)
+	attached, err := r.registryNetworkAttached(ctx, container, network)
 	if err != nil {
 		listed, listErr := r.output(ctx, r.engine, "container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}")
 		if listErr != nil || containerListed(string(listed), container) {
 			return fmt.Errorf("detach the development image registry from %s: %w", network, err)
 		}
-		value = ""
+		attached = false
 	}
-	if value != "" {
+	if attached {
 		if err := r.run(ctx, r.engine, "network", "disconnect", network, container); err != nil {
 			return fmt.Errorf("detach the development image registry from %s: %w", network, err)
 		}
