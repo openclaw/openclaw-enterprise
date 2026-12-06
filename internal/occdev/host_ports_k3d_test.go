@@ -3,6 +3,7 @@ package occdev
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -52,86 +53,68 @@ func TestContainerLabelReadsDockerAndPodmanFormats(t *testing.T) {
 	}
 }
 
-func TestDevelopmentHostPortPreflightNamesTheLikelyHolder(t *testing.T) {
+func TestComposePortAdviceUsesPublishedBinding(t *testing.T) {
+	// The Compose file fixes the host binding. Changing the shell value alone
+	// would leave the same port occupied on the next attempt.
+	composeAPIPortCollisionFixture(t, "3000", "4000", "6443", map[string]string{
+		"docker": `"ps --format "*) printf 'web\t127.0.0.1:4000->3000/tcp\tcom.docker.compose.project=other\n' ;;
+`,
+	})
+	err := Up(t.Context(), Options{Repository: os.Getenv("OCC_TEST_REPOSITORY")})
+	if err == nil || !strings.Contains(err.Error(), "127.0.0.1:4000") || !strings.Contains(err.Error(), "host port for the controller in Compose") {
+		t.Fatalf("expected guidance for the published Compose port, got %v", err)
+	}
+}
+
+func TestDevelopmentHostPortPreflightIdentifiesConflicts(t *testing.T) {
 	ports := []developmentHostPort{{3000, "OPENCLAW_DEV_PORT"}, {8443, "OCC_DEVELOPMENT_BROWSER_PORT"}, {6443, "OCC_DEVELOPMENT_KUBERNETES_API_PORT"}}
 	for _, tc := range []struct {
 		name, listing string
 		starting      developmentStack
 		want          []string
-		absent        []string
 	}{
 		{
 			// The stack holds several ports; the API port is named whatever the listing order.
 			name:    "default Docker-compatible stack",
 			listing: `printf 'openclaw-enterprise-development-browser-proxy-1\t127.0.0.1:8443->8443/tcp\tcom.docker.compose.project=openclaw-enterprise-development\nopenclaw-enterprise-development-postgres-1\t127.0.0.1:55432->5432/tcp\tcom.docker.compose.project=openclaw-enterprise-development\nopenclaw-enterprise-development-controller-1\t127.0.0.1:3000->3000/tcp\tcom.docker.compose.project=openclaw-enterprise-development,com.docker.compose.service=controller\n'`,
 			want: []string{
-				"host port 127.0.0.1:3000 (OPENCLAW_DEV_PORT) is already published by container openclaw-enterprise-development-controller-1",
-				"a Docker-compatible development stack (Compose project openclaw-enterprise-development) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down",
-				"or set OPENCLAW_DEV_PORT to a free port",
+				"127.0.0.1:3000 (OPENCLAW_DEV_PORT)",
+				"container openclaw-enterprise-development-controller-1",
+				"Compose project openclaw-enterprise-development",
+				"Set OPENCLAW_DEV_PORT to a free port",
 			},
 		},
 		{
 			name:    "Compose control plane with Kubernetes Compute",
 			listing: `printf 'openclaw-enterprise-development-kubernetes-browser-proxy-1\t127.0.0.1:8443->8443/tcp\tcom.docker.compose.project=openclaw-enterprise-development-kubernetes\n'`,
-			want:    []string{"(OCC_DEVELOPMENT_BROWSER_PORT)", "stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down"},
+			want:    []string{"OCC_DEVELOPMENT_BROWSER_PORT", "Compose project openclaw-enterprise-development-kubernetes", "Set OCC_DEVELOPMENT_BROWSER_PORT to a free port"},
 		},
 		{
 			name:    "another k3d development cluster",
 			listing: `printf 'k3d-occ-dev-other-serverlb\t0.0.0.0:3000->30080/tcp, 127.0.0.1:6443->6443/tcp\tapp=k3d,k3d.cluster=occ-dev-other,k3d.role=loadbalancer\n'`,
-			want:    []string{"container k3d-occ-dev-other-serverlb", "another Kubernetes development stack (k3d cluster occ-dev-other)"},
+			want:    []string{"container k3d-occ-dev-other-serverlb", "k3d cluster occ-dev-other", "Set OPENCLAW_DEV_PORT to a free port"},
 		},
 		{
-			// Restarting the stack that holds the port: stop it, never move the port.
-			name:     "the Kubernetes Compute control plane being started",
-			listing:  `printf 'openclaw-enterprise-development-kubernetes-controller-1\t127.0.0.1:3000->3000/tcp\tcom.docker.compose.project=openclaw-enterprise-development-kubernetes\n'`,
-			starting: developmentStack{composeProject: "openclaw-enterprise-development-kubernetes", cluster: "occ-dev-new"},
-			want:     []string{"the Compose control plane being started (Compose project openclaw-enterprise-development-kubernetes) is already running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, then start it again"},
-			absent:   []string{"may be running", "to a free port"},
-		},
-		{
-			name:     "the k3d cluster being started",
+			name:     "matching k3d name",
 			listing:  `printf 'k3d-occ-dev-fixed-serverlb\t127.0.0.1:6443->6443/tcp\tapp=k3d,k3d.cluster=occ-dev-fixed\n'`,
 			starting: developmentStack{cluster: "occ-dev-fixed"},
-			want:     []string{"the Kubernetes development stack being started (k3d cluster occ-dev-fixed) is already running", "then start it again"},
-			absent:   []string{"another", "to a free port"},
-		},
-		{
-			name:    "default Docker-compatible stack via Podman compose label",
-			listing: `printf 'openclaw-enterprise-development_controller_1\t127.0.0.1:3000->3000/tcp\tmap[io.podman.compose.project:openclaw-enterprise-development io.podman.compose.service:controller]\n'`,
-			want: []string{
-				"host port 127.0.0.1:3000 (OPENCLAW_DEV_PORT) is already published by container openclaw-enterprise-development_controller_1",
-				"a Docker-compatible development stack (Compose project openclaw-enterprise-development) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down",
-				"or set OPENCLAW_DEV_PORT to a free port",
-			},
+			want:     []string{"k3d cluster occ-dev-fixed", "change OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "original shutdown instructions"},
 		},
 		{
 			name:    "Compose control plane via Podman compose label",
 			listing: `printf 'openclaw-enterprise-development-kubernetes_browser-proxy_1\t127.0.0.1:8443->8443/tcp\tmap[io.podman.compose.project:openclaw-enterprise-development-kubernetes]\n'`,
-			want:    []string{"(OCC_DEVELOPMENT_BROWSER_PORT)", "stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down"},
+			want:    []string{"OCC_DEVELOPMENT_BROWSER_PORT", "Compose project openclaw-enterprise-development-kubernetes", "Set OCC_DEVELOPMENT_BROWSER_PORT to a free port"},
 		},
 		{
-			name:     "starting Compose control plane via Podman compose label",
+			name:     "matching custom project via Podman label",
 			listing:  `printf 'custom-plane_controller_1\t127.0.0.1:3000->3000/tcp\tmap[io.podman.compose.project:custom-plane]\n'`,
 			starting: developmentStack{composeProject: "custom-plane", cluster: "occ-dev-new"},
-			want:     []string{"the Compose control plane being started (Compose project custom-plane) is already running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, then start it again"},
-			absent:   []string{"may be running", "to a free port"},
-		},
-		{
-			name:    "unrelated third-party Docker Compose project",
-			listing: `printf 'myapp-web-1\t127.0.0.1:3000->3000/tcp\tcom.docker.compose.project=myapp,com.docker.compose.service=web\n'`,
-			want:    []string{"container myapp-web-1 (Compose project myapp); stop that container, or set OPENCLAW_DEV_PORT to a free port"},
-			absent:  []string{"Docker-compatible development stack", "occ dev down"},
-		},
-		{
-			name:    "unrelated third-party Podman Compose project",
-			listing: `printf 'otherapp_web_1\t127.0.0.1:8443->8443/tcp\tmap[io.podman.compose.project:otherapp]\n'`,
-			want:    []string{"container otherapp_web_1 (Compose project otherapp); stop that container, or set OCC_DEVELOPMENT_BROWSER_PORT to a free port"},
-			absent:  []string{"Docker-compatible development stack", "occ dev down"},
+			want:     []string{"Compose project custom-plane", "change OCC_DEVELOPMENT_COMPOSE_PROJECT", "verify ownership"},
 		},
 		{
 			name:    "unrelated container",
 			listing: `printf 'web\t[::]:6443->443/tcp\t\n'`,
-			want:    []string{"(OCC_DEVELOPMENT_KUBERNETES_API_PORT) is already published by container web; stop that container"},
+			want:    []string{"OCC_DEVELOPMENT_KUBERNETES_API_PORT", "container web", "Set OCC_DEVELOPMENT_KUBERNETES_API_PORT to a free port"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,10 +130,8 @@ func TestDevelopmentHostPortPreflightNamesTheLikelyHolder(t *testing.T) {
 					t.Errorf("error %q does not contain %q", err, want)
 				}
 			}
-			for _, absent := range tc.absent {
-				if strings.Contains(err.Error(), absent) {
-					t.Errorf("error %q contains %q", err, absent)
-				}
+			if strings.Contains(err.Error(), "occ dev down") || strings.Contains(err.Error(), "stop that container") {
+				t.Errorf("port ownership alone cannot select a shutdown command: %v", err)
 			}
 		})
 	}
