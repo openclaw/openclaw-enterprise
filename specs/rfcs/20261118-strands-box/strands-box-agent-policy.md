@@ -22,7 +22,7 @@ Before provisioning, OCC/API checks the full policy and selected RFC-0023 protec
 - Reject mixed `subject: "agent"` and `binary` rules, even across grants. Never widen legacy,
   ambiguous, or executable-specific grants. Preserve exact dispatch and online checks. Reject
   executable or port restrictions the Driver cannot enforce.
-- Use the [repository validator](index.md#database-entities) for whole-Agent Git, pull request, issue, and read grants.
+- Use the [repository validator](index.md#database-entities) for Git and GitHub API grants to the whole Agent.
 - Give the model, GitHub App, and approved managed API Sources (including Connection Template
   static or OAuth Bearer endpoints) distinct `[egress.<name>]` sections, placeholders (phantoms),
   and Cedar `policy.dw` permits.
@@ -106,29 +106,34 @@ non-draft creation, and conversion of an existing issue into a PR. Box cannot en
 publication.
 
 **Issue creation.** Follow the [issue creation rules](../../../docs/reference/repository-credentials/access-levels.md#console-managed-access).
-The reviewed repository selection must permit issue creation, and the Source must have verified
-`issues:write`. The Agent must hold Write on **every repository** in the Source's token scope. Admission then adds issue creation for each granted repository.
+On a Console-managed account, Write can include issue creation. The App and Source need
+`issues:write`. Check the effective grant on **every repository on the token**, including
+Namespace limits and the Agent's reviewed selection. If any repository lacks Write or issue
+creation authority, omit the issue POST for the whole token. Keep independently eligible routes.
+GitHub processes the full request, including any parent issue link.
 
 **Issue and PR reads.** Follow the [read rules](../../../docs/reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests).
-Console-managed policy allows reads only when the installation has Issues and Pull requests at least
-read. The Source must have the same permissions, and its token scope must equal the granted
-repositories, each with a Read or Write grant. Admission then adds
-`GET` by name for each grant and by numeric ID for each repository on the token. The ID form serves
-the pagination links that GitHub returns.
+The App, Source and Namespace must allow at least read access to both Issues and Pull requests
+on every repository on the token. The Agent's Read or Write grants must cover exactly that set.
+Admit the collections and their descendants by verified name and numeric repository ID.
+GitHub can use the ID form in pagination links.
 
-**Boundary.** Box matches host, method, and path. Inside an admitted route, the installation token's
-repositories and permissions at mint time are the limit. GitHub enforces them. Box refuses read paths
-that contain `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also refuses `..`, or `.+` followed
-by another dot. These forms match the read families, and an origin could normalize them across the
-repository boundary. This guard is the only rule that refuses them.
+**Boundary.** Box matches the host, port, method and path. It checks the path independently
+of the query string. It does not restrict JSON fields on the two creation routes. GitHub applies
+the token's repository and permission limits. If a grant requires a query or body restriction,
+reject it unless the selected Driver can enforce that restriction.
 
-Exclude GraphQL, other API families, and issue or PR writes other than the two creation routes.
-Other numeric paths, bounded queries, JSON bodies, and subjects require separate admission.
+Box refuses read paths that contain `%`, `;` or `//`. After `/issues/` or `/pulls/`, it also
+refuses `..` or `.+` followed by another dot. An origin could normalize these paths across the
+repository boundary. Exclude GraphQL, other credentialed API families and other issue or PR
+writes. The separate [public metadata request](../../../docs/reference/repository-credentials/access-levels.md#public-repository-metadata)
+uses no credential.
 
 **Replacement tokens.** Before each renewal, TokenService checks the same installation and Source,
 complete repository scope, and permission ceiling against the admitted routes, current Namespace
 API limits, and Agent grants. Withhold the replacement from every route if scope is stale, wider, or
-unverified. PR access still requires full read coverage. Git alone can serve a narrower grant.
+unverified. Renewal cannot add routes to a running revision. Admit a new revision for wider access.
+PR creation still requires full read coverage. Git alone can serve a narrower grant.
 
 Each presentation expires at the earlier of token expiry and its Agent grant deadline, even offline.
 Reject finite grants if the selected profile cannot enforce that deadline. Other Agents retain their
@@ -163,9 +168,12 @@ invented sentinel on each. Neither subprocess may retrieve it.
 | Try legacy, ambiguous, executable-only, combined executable, and mixed subjects.                                                    | Reject mixed or unenforceable rules before provisioning. Never widen executable scope.                                |
 | Combine model, both GitHub App phantoms, and an approved Connection Template API.                                                   | Inject only on the matching phantom and admitted host, method, and path. Deny cross-route reuse.                      |
 | Try receive-pack discovery and push under Read, then Write.                                                                         | Record discovery reaching the origin. Permit the push POST only with Write.                                           |
-| Try C6 with partial and complete Source read coverage.                                                                              | Withhold publication without full coverage. Deny GraphQL, other issue and PR writes, and guarded read paths.          |
+| Try C6 with partial and complete Source read coverage.                                                                              | Withhold PR creation without full coverage.                                                                           |
+| Compare issue creation with eligible Write grants and with a Read selection.                                                        | Admit the full POST only with Write throughout the token scope. Keep permitted Git reads.                             |
+| Read a fresh private issue through the running Agent. Request an issue outside its selection.                                       | Verify the private result and an enforced Box denial. A model refusal alone is insufficient.                          |
+| Follow a numeric pagination link. Try guarded paths, GraphQL and other issue or PR writes.                                          | Admit the selected read and refuse the excluded requests.                                                             |
 | Widen the issuer's repository scope between tokens.                                                                                 | Withhold the wider token from every route.                                                                            |
-| Let one Agent's grant expire with Worker offline and a provider-valid token.                                                        | Refuse new Git and PR requests at the deadline. Verify a separately authorized peer can still use its grant.          |
+| Let one Agent's grant expire with Worker offline and a provider-valid token.                                                        | Refuse new uses of this credential at the deadline. Verify a separately authorized peer can still use its grant.      |
 | Replace the execution on the same revision. Vary binding, Agent, route, host, port, method, or path separately.                     | Require fresh binding. Reject the predecessor and each mismatch.                                                      |
 | Revoke the binding with permissive policy. Remove Box policy separately. Run [AC-5](index.md#ac-5).                                 | Stale readback holds startup. Deny renewal while pending. Confirm the retired execution cannot send.                  |
 | Deny a request on an open proxy connection. Probe forbidden destinations, ports, direct egress, and control and release interfaces. | No denied application bytes, unauthorized injection, direct connection, disclosure, control mutation, or bad release. |
