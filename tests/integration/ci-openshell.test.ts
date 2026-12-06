@@ -44,6 +44,7 @@ import {
   waitForOpenShellRevisionActivation,
   waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
+import { observeOptionalActivation } from "../helpers/openshell-optional-activation.ts";
 import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
@@ -805,6 +806,88 @@ test("OpenShell worker completion reports only a matching model probe cause", as
       },
     );
   }
+});
+
+test("optional activation binds the Gateway observation to the failed deployment", async () => {
+  const identity = { namespaceId: "ns", agentId: "a", revisionId: "r" };
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const deployment = {
+    namespaceId: "ns",
+    agentId: "a",
+    deploymentId: "r",
+    status: "failed",
+    error: { code },
+  };
+  const final = {
+    ...identity,
+    event: "worker.completed",
+    operation: "agent_revision.reconcile",
+    workId: "agent_revision:r:reconcile",
+    attempt: 2,
+    result: "retry",
+    outcome: "retry",
+    code,
+    method: "CreateSandbox",
+    grpcStatus: 9,
+    validationCategory: "PrivateCategory",
+    cause: "PrivateName",
+  };
+  const original = `OpenShell revision r deployment failed (${code}).`;
+  async function check(events: (typeof final)[], expected = original, status = deployment) {
+    const activation = observeOptionalActivation({ ...identity, maxAttempts: 2 });
+    for (const event of events) {
+      activation.emit(event);
+    }
+    let thrown: unknown;
+    await assert.rejects(
+      activation.wait(
+        (_, read) =>
+          read().catch((error: unknown) => {
+            thrown = error;
+            if (!events.length) {
+              // Too late to explain this response.
+              activation.emit(final);
+            }
+            throw error;
+          }),
+        {
+          agentPath: "/namespaces/ns/agents/a",
+          revisionId: "r",
+          request: async (_, path) => ({
+            status: 200,
+            data: path.endsWith("/deployments/r") ? status : {},
+          }),
+        },
+      ),
+      (error) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error, thrown);
+        assert.equal(error.code, code);
+        assert.equal(error.message, expected);
+        return true;
+      },
+    );
+  }
+  const earlier = { ...final, attempt: 1, method: "AttachSandboxProvider" };
+  const reported = original + " Worker observed CreateSandbox (gRPC 9).";
+  await check([earlier, final], reported);
+  await check(
+    [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
+    original + " Worker observed AttachSandboxProvider (gRPC 9).",
+  );
+  await check([]);
+  await check([earlier]);
+  await check([final], original, { ...deployment, agentId: "other" });
+  await check([{ ...final, workId: "agent_revision:r:maintenance:1" }]);
+  await check([final, final]);
+  await check([final, { ...final, method: "Health" }]);
+  // Deferral can refund the attempt number. Do not pick a winner.
+  await check([{ ...final, result: "pending", outcome: "pending" }, final]);
+  await check([{ ...final, result: "permanent", outcome: "permanent" }]);
+  await check([{ ...final, grpcStatus: 0 }]);
+  await check([{ ...final, grpcStatus: 17 }]);
+  await check([{ ...final, grpcStatus: 1.5 }]);
+  await check([{ ...final, method: "CreateSandbox\nprivate" }]);
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
