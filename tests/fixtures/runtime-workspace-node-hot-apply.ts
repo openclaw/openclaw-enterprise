@@ -12,7 +12,8 @@ interface GatewayReplies extends WorkspaceNodeGatewayReplies {
     plugins: { id: string; runtime?: { state?: string } }[];
     generation: number;
   };
-  "agents.files.get": { file?: { content?: string } };
+  "agents.files.get": { file?: { content?: string; missing?: boolean } };
+  "agents.files.set": unknown;
 }
 
 interface GatewayRuntime {
@@ -58,8 +59,10 @@ export interface WorkspaceNodeHotApplyReceipt {
   sameProcesses: boolean;
   fileTransferBefore: FileTransferState;
   fileTransferAfter: FileTransferState;
-  readBefore: string;
+  readBefore: "workspace unavailable";
+  writeBefore: "workspace unavailable";
   readAfter: string;
+  writeAfter: string;
 }
 
 const gatewayRuntimeSpecifier = "openclaw/plugin-sdk/gateway-runtime";
@@ -76,8 +79,9 @@ const bindingPath = process.env.OPENCLAW_WORKSPACE_NODE_PATH;
 const statusUrl = `http://127.0.0.1:${process.env.OPENCLAW_RUNTIME_STATUS_PORT}/openclaw/runtime/status`;
 const configPath = "/home/node/.openclaw/openclaw.json";
 const nodeRoot = "/home/node/workspace";
-const localRoot = process.env.OCC_TEST_GATEWAY_WORKSPACE;
-assert.ok(localRoot, "OCC_TEST_GATEWAY_WORKSPACE is required.");
+const localRoot = process.env.OPENCLAW_WORKSPACE_DIR;
+assert.ok(localRoot, "OPENCLAW_WORKSPACE_DIR is required.");
+assert.notEqual(localRoot, nodeRoot, "the Gateway and node fixtures need distinct directories");
 assert.ok(bindingPath, "OPENCLAW_WORKSPACE_NODE_PATH is required.");
 
 async function call<Method extends keyof GatewayReplies>(
@@ -141,14 +145,50 @@ async function readAgentFile(name: string) {
   return result.file?.content;
 }
 
+function assertWorkspaceUnavailable(method: string, result: PromiseSettledResult<unknown>) {
+  assert.ok(result.status === "rejected", `${method} succeeded before the workspace connected`);
+  assert.ok(result.reason instanceof Error && result.reason.cause instanceof Error);
+  assert.match(
+    result.reason.cause.message,
+    /^(?:WorkspaceAccessUnavailableError: )?Workspace access is stopped or not ready(?:: code=WORKSPACE_ACCESS_UNAVAILABLE)?$/u,
+    `${method} did not report the workspace access refusal`,
+  );
+}
+
 let node: ChildProcessByStdio<null, Readable, Readable> | undefined;
 let nodeLog = "";
 try {
   // Distinct content on each side shows which host served the read.
+  const name = "AGENTS.md";
+  const localFile = `${localRoot}/${name}`;
+  const nodeFile = `${nodeRoot}/${name}`;
+  const localContent = "served by the Gateway host\n";
+  const nodeContent = "served by the workspace node\n";
   await mkdir(localRoot, { recursive: true });
-  await writeFile(`${localRoot}/AGENTS.md`, "served by the Gateway host\n");
+  await writeFile(localFile, localContent);
   await mkdir(nodeRoot, { recursive: true });
-  await writeFile(`${nodeRoot}/AGENTS.md`, "served by the workspace node\n");
+  await writeFile(nodeFile, nodeContent);
+
+  const gatewayBefore = await gatewayProcesses();
+  // Check the bytes even if the save reports an error after writing.
+  const [readBefore, writeBefore] = await Promise.allSettled([
+    readAgentFile(name),
+    call("agents.files.set", { agentId: "main", name, content: "rejected save\n" }),
+  ]);
+  assert.equal(await readFile(localFile, "utf8"), localContent, "early save changed Gateway bytes");
+  assert.equal(await readFile(nodeFile, "utf8"), nodeContent, "early save changed node bytes");
+  assertWorkspaceUnavailable("agents.files.get", readBefore);
+  assertWorkspaceUnavailable("agents.files.set", writeBefore);
+
+  // A missing Gateway file must not hide the disconnected workspace.
+  const localBackup = `${localFile}.fixture-backup`;
+  await rename(localFile, localBackup);
+  try {
+    const [readWithoutLocalFile] = await Promise.allSettled([readAgentFile(name)]);
+    assertWorkspaceUnavailable("agents.files.get with no Gateway file", readWithoutLocalFile);
+  } finally {
+    await rename(localBackup, localFile);
+  }
 
   const state = "/home/node/workspace-node-host";
   await mkdir(state, { recursive: true, mode: 0o700 });
@@ -208,15 +248,12 @@ try {
   }
   assert.ok(nodeId, `node host did not connect: ${nodeLog}`);
 
-  const gatewayBefore = await gatewayProcesses();
   const configBefore = JSON.parse(await readFile(configPath, "utf8")) as GatewayConfig;
   const transferBefore = await fileTransfer();
   const statusBefore = await runtimeStatus();
-  const beforeContent = await readAgentFile("AGENTS.md");
   assert.equal(configBefore.plugins.allow.includes("file-transfer"), false);
   assert.notEqual(transferBefore.state, "active");
   assert.equal(statusBefore.workspaceNodeId, undefined);
-  assert.equal(beforeContent, "served by the Gateway host\n");
 
   // The kubelet swaps a refreshed ConfigMap volume in with a rename.
   const writtenAt = Date.now();
@@ -253,12 +290,37 @@ try {
     nodeId,
     remoteRoot: nodeRoot,
   });
+  // The Agent workspace is now served through the paired node.
+  const afterContent = await readAgentFile(name);
+  assert.equal(afterContent, nodeContent);
+
+  // Once paired, only the node decides whether the file exists.
+  const nodeBackup = `${nodeFile}.fixture-backup`;
+  await rename(nodeFile, nodeBackup);
+  try {
+    const missingOnNode = await call("agents.files.get", { agentId: "main", name });
+    assert.equal(
+      missingOnNode.file?.missing,
+      true,
+      "a stale Gateway file masked the missing node file",
+    );
+  } finally {
+    await rename(nodeBackup, nodeFile);
+  }
+
+  const savedContent = "saved to the workspace node\n";
+  await call("agents.files.set", { agentId: "main", name, content: savedContent });
+  assert.equal(await readAgentFile(name), savedContent);
+  const savedOnNode = await readFile(nodeFile, "utf8");
+  assert.equal(savedOnNode, savedContent);
+  assert.equal(
+    await readFile(localFile, "utf8"),
+    localContent,
+    "paired save changed Gateway bytes",
+  );
+
   const gatewayAfter = await gatewayProcesses();
   assert.deepEqual(gatewayAfter, gatewayBefore, "the OpenClaw Gateway process was not restarted");
-
-  // The Agent workspace is now served through the paired node.
-  const afterContent = await readAgentFile("AGENTS.md");
-  assert.equal(afterContent, "served by the workspace node\n");
 
   const receipt: WorkspaceNodeHotApplyReceipt = {
     nodeId,
@@ -267,8 +329,10 @@ try {
     sameProcesses: JSON.stringify(gatewayAfter) === JSON.stringify(gatewayBefore),
     fileTransferBefore: transferBefore,
     fileTransferAfter: transferAfter,
-    readBefore: beforeContent.trim(),
+    readBefore: "workspace unavailable",
+    writeBefore: "workspace unavailable",
     readAfter: afterContent.trim(),
+    writeAfter: savedOnNode.trim(),
   };
   console.log(JSON.stringify(receipt));
 } finally {

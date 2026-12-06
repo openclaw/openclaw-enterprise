@@ -2,6 +2,8 @@ import {
   enterManualModel,
   openAdvancedSettings,
   waitForLiveControls,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -111,6 +113,14 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
   const json = page.getByLabel("Configuration JSON", { exact: true });
   const corrected = (await json.inputValue()) + "\n".repeat(100); // Scrolls even on a tall screen.
   const save = page.getByRole("button", { name: "Save Configuration", exact: true });
+  const saveFromEditor = async () => {
+    // Tab past the Gateway variable field and Add binding to reach Save.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await save.evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+  };
   const error = page.locator("#configuration-json-error");
   const draft = JSON.stringify(nativeValues("corrected")).replace(
     '"thresholds":[1,2,3]',
@@ -140,9 +150,7 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
   assert.ok(quote >= 0);
   await json.fill(pasted);
   await page.keyboard.press("Control+End");
-  await page.keyboard.press("Tab");
-  assert.equal(await save.evaluate((node) => node === document.activeElement), true);
-  await page.keyboard.press("Enter");
+  await saveFromEditor();
   await error.getByText(/curly quote “.*straight quote/u).waitFor();
   await nextFrames(page);
   assert.equal(patches, 0);
@@ -178,9 +186,7 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
     const syntaxDraft = await json.inputValue();
     await page.keyboard.press("Control+End");
     assert.ok((await json.evaluate((node) => node.scrollTop)) > 0, "first line starts offscreen");
-    await page.keyboard.press("Tab");
-    assert.equal(await save.evaluate((node) => node === document.activeElement), true);
-    await page.keyboard.press("Enter");
+    await saveFromEditor();
     const syntaxMessage = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
     await error.getByText(syntaxMessage).waitFor();
     assert.equal(await focusedId(page), "configuration-json");
@@ -219,8 +225,7 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
       response.request().method() === "PATCH" &&
       new URL(response.url()).pathname === configurationPath,
   );
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
+  await saveFromEditor();
   assert.equal((await savedResponse).status(), 200);
   await page.getByText("Configuration saved.", { exact: true }).waitFor();
   assert.equal(patches, 1);
@@ -321,7 +326,7 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await enterManualModel(page, "unused-json-feedback-key", "gpt-4.1");
   await page.getByLabel("Agent name").fill("JSON feedback Agent");
   await openAdvancedSettings(page);
@@ -331,13 +336,16 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   const model = page.getByLabel("Model ID", { exact: true });
 
   // Establish normal Tab focus on this form before comparing syntax and shape failures.
+  await openCreateTab(page, "basics");
   await model.fill("gpt-5.4");
   await model.press("Tab");
   await nextFrames(page);
   const normalFocus = await page.evaluateHandle(() => document.activeElement);
   assert.notEqual(await focusedId(page), "configuration-json");
   for (const draft of ["{ invalid", "[]"]) {
+    await openCreateTab(page, "configuration");
     await json.fill(draft);
+    await openCreateTab(page, "basics");
     await model.fill("gpt-4.1");
     await model.press("Tab");
     await nextFrames(page);
@@ -359,6 +367,7 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   assert.notEqual(overflow, template);
   const originalViewport = page.viewportSize();
   assert.ok(originalViewport);
+  await openCreateTab(page, "configuration");
   // Enlarge the editor using Chromium's native resize grip before shortening the window.
   await json.scrollIntoViewIfNeeded();
   const beforeResize = await json.boundingBox();
@@ -392,6 +401,8 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
     await json.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
     firstLineSelection,
   );
+  // Model ID is on Basics; the editor keeps its selection while its tab is hidden.
+  await openCreateTab(page, "basics");
   await model.fill("gpt-4.1");
   await model.press("Tab");
   await jsonError
@@ -419,11 +430,14 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
     "the editor returns to the user's chosen height when the window has room",
   );
   for (const name of ["Choose a model from the list", "Enter model ID manually"]) {
+    // The JSON message selected the Configuration tab; the model buttons are on Basics.
+    await openCreateTab(page, "basics");
     await page.getByRole("button", { name, exact: true }).click();
     assert.equal(await focusedId(page), "configuration-json");
     assert.equal(await json.inputValue(), overflow);
   }
   await json.fill(overflow.replace("-1e400", "-1.5e2"));
+  await openCreateTab(page, "basics");
   await model.fill("gpt-5.4");
   await model.press("Tab");
   await nextFrames(page);
@@ -431,11 +445,14 @@ test("Create Agent: number-range model edits preserve drafts; syntax, shape, res
   assert.partialDeepStrictEqual(corrected, { metadata: { thresholds: [1, -150, 3] } });
   assert.equal(await jsonError.isHidden(), true);
   assert.equal(await normalFocus.evaluate((node) => node === document.activeElement), true);
+  await openCreateTab(page, "configuration");
   await json.fill(template);
+  await openCreateTab(page, "basics");
   await model.fill("gpt-4.1");
   await model.press("Tab");
 
   // A stray closing brace after the object is located (finding 1939).
+  await openCreateTab(page, "configuration");
   await json.fill(`${template}}`);
   await page.getByRole("button", { name: "Create Agent" }).click();
   const lines = template.split("\n");

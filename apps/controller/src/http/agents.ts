@@ -46,6 +46,17 @@ interface AgentHandlerOptions {
   readonly rejectDeployment: (request: FastifyRequest, context: RequestContext) => Promise<void>;
 }
 
+export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
+  if (access === undefined) {
+    return {};
+  }
+  const { assignmentVersion, ...repositoryAccess } = access;
+  return {
+    repositoryAccess,
+    ...(assignmentVersion === undefined ? {} : { repositoryAssignmentVersion: assignmentVersion }),
+  };
+}
+
 function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
     return { ...agent };
@@ -63,7 +74,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     networkProxy: agent.networkProxy,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
-    repositoryAccess: agent.repositoryAccess,
+    ...clientRepositoryAssignment(agent.repositoryAccess),
     harnessAuth: agent.harnessAuth,
     ...(agent.credentialSources === undefined || agent.credentialSources.length === 0
       ? {}
@@ -103,6 +114,12 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
   if ("configurationReadError" in revision) {
     return { ...revision };
   }
+  const directEnvironments = new Map<string, string>();
+  for (const binding of revision.credentialDeployment?.bindings ?? []) {
+    if (binding.consumer.kind === "credential_source") {
+      directEnvironments.set(binding.consumer.sourceId, binding.projection.environment);
+    }
+  }
   return {
     id: revision.id,
     namespaceId: revision.namespaceId,
@@ -118,7 +135,6 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     harness: revision.harness,
     compute: { id: revision.compute.id, implementation: revision.compute.implementation },
     sandboxDriverId: revision.sandboxDriverId,
-    secretDriverId: revision.secretDriverId,
     secretBindings: revision.secretBindings,
     plugins: revision.plugins,
     pluginApprovers: revision.pluginApprovers,
@@ -127,6 +143,11 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
       : {
           repositoryCredentials: {
             driver: revision.repositoryCredentials.driver,
+            ...(revision.repositoryCredentials.authorization === "credential_source" && {
+              grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants.map(
+                ({ repository, access }) => ({ repository, access }),
+              ),
+            }),
             ...(revision.repositoryCredentials.deadlineWallMs === undefined
               ? {}
               : { deadlineWallMs: revision.repositoryCredentials.deadlineWallMs }),
@@ -139,7 +160,12 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     harnessAuth: harnessAuthBindingFromSnapshot(revision.harnessAuth),
     ...(revision.credentialSources === undefined
       ? {}
-      : { credentialSources: revision.credentialSources.map(({ sourceId }) => ({ sourceId })) }),
+      : {
+          credentialSources: revision.credentialSources.map(({ sourceId }) => {
+            const environment = directEnvironments.get(sourceId);
+            return environment === undefined ? { sourceId } : { sourceId, environment };
+          }),
+        }),
     createdAt: revision.createdAt,
   };
 }
@@ -157,6 +183,7 @@ async function listRepositoryOptions({
       context.actorId,
       namespaceId,
       context.operation.operationId === "listAgentRepositoryOptions" ? params.agentId : undefined,
+      request.query as { githubAppClientId?: string; githubInstallationId?: string },
     )
     .catch((error: unknown) => {
       if (error instanceof RepositoryOptionsUnavailableError) {
@@ -167,6 +194,7 @@ async function listRepositoryOptions({
   reply.send({
     data: result.options.map(
       ({ repositoryRef, displayName, allowedProfiles, description, ...catalog }) => ({
+        ...(catalog.githubSelection && { githubSelection: catalog.githubSelection }),
         ...("githubAccess" in catalog &&
         Check(RepositoryOptionSchema.properties.githubAccess, catalog.githubAccess)
           ? { githubAccess: catalog.githubAccess }
@@ -177,7 +205,11 @@ async function listRepositoryOptions({
         ...(description === undefined ? {} : { description }),
       }),
     ),
-    meta: { requestId: request.id, ...(result.notConfigured ? { notConfigured: true } : {}) },
+    meta: {
+      requestId: request.id,
+      ...(result.notConfigured ? { notConfigured: true } : {}),
+      ...(result.githubInstallations && { githubInstallations: result.githubInstallations }),
+    },
   });
 }
 
@@ -329,19 +361,17 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         );
       }
       validateWorkspaceSetup(input);
+      const create = await controller.prepareCreateAgent(
+        context.actorId,
+        { ...input, namespaceId },
+        options.resolveHarness,
+        nativeAdmin === true
+          ? { expectedGeneration: expectedConfigurationGeneration!, prepare: prepareBrowserAccess }
+          : undefined,
+      );
       const agent = await controller.transact(
         async (unit) => {
-          const created = await controller.createAgent(
-            context.actorId,
-            { ...input, namespaceId },
-            options.resolveHarness,
-            nativeAdmin === true
-              ? {
-                  expectedGeneration: expectedConfigurationGeneration!,
-                  prepare: prepareBrowserAccess,
-                }
-              : undefined,
-          );
+          const created = await create();
           await unit.audit.append(
             mutationEvent(
               { kind: "agent", id: created.id, namespaceId },
@@ -498,16 +528,13 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
         update.repositoryStandingApproval === undefined
           ? controller.transact.bind(controller)
           : transactIAM;
+      const save = await controller.prepareUpdateAgent(
+        context.actorId,
+        { ...update, namespaceId, agentId },
+        options.resolveHarness,
+      );
       const agent = await transact(async (unit) => {
-        const updated = await controller.updateAgent(
-          context.actorId,
-          {
-            ...update,
-            namespaceId,
-            agentId,
-          },
-          options.resolveHarness,
-        );
+        const updated = await save();
         await unit.audit.append(mutationEvent({ kind: "agent", id: updated.id, namespaceId }));
         return clientAgent(updated);
       });

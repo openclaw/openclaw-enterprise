@@ -24,10 +24,12 @@ import { createControllerAuth } from "./password-hasher.ts";
 import { backendSummariesFromDefinitions } from "../../apps/controller/src/composition/installation-config.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
+import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import {
   AgentResponse,
   ConfigurationResponse,
+  CredentialSourceResponse,
   InstallationResponse,
   NamespaceResponse,
   SecretResponse,
@@ -37,7 +39,8 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
+import { installDeviceTokenService } from "./device-token-service.ts";
+import { createTestSecretDriver } from "./secret-driver.ts";
 import { createTestKubernetesComputeDriver } from "./kubernetes-compute.ts";
 import { reservePort } from "./available-port.ts";
 import { sharedRsaPrivateKeyPem } from "../fixtures/repository-credentials/shared-keys.ts";
@@ -73,15 +76,22 @@ export const backendFixtures = Object.freeze([
   }),
 ]);
 
+// Slack's auth.test for the fixture's bot tokens; other Slack methods are unavailable here.
+async function slackAuthStandIn(url) {
+  return new URL(String(url)).pathname === "/api/auth.test"
+    ? Response.json({ ok: true, bot_id: "BFIXTURE", team_id: "TFIXTURE" })
+    : Response.json({ ok: false, error: "not_available_in_fixture" });
+}
+
 function computeDriver({
   repositoryCredentials = false,
   modelProvider,
   channelRuntime = false,
+  channelDrivers,
   routed = true,
   discoverHarnessModels = async () => [],
   agentProvisioning = false,
   sandboxDriver,
-  credentialGatewayDriver,
   resolveSandboxNamespace = async (namespace) => ({
     ...namespace,
     name: kubernetesNamespaceName(namespace.id),
@@ -99,8 +109,8 @@ function computeDriver({
     privateStatus: true,
     repositoryCredentials,
     sandboxDriver,
-    credentialGatewayDriver,
     channelRuntime,
+    channelDrivers,
     routed,
   });
 
@@ -463,6 +473,14 @@ export async function createConsoleAppFixture(t, options = {}) {
     configurationDriver = new FilesystemConfigurationDriver(root);
   }
   let controller;
+  // Composition gives Compute and OCC the same provider-to-Driver set. With a channel runtime,
+  // the default Slack Driver answers credential checks from a local stand-in for Slack's
+  // auth.test, never slack.com; deployment refuses an enabled channel without an OCC Driver.
+  const channelDrivers =
+    options.channelDrivers ??
+    (options.channelRuntime === true
+      ? [{ provider: "slack", driver: new SlackChannelDriver(slackAuthStandIn) }]
+      : undefined);
   const appOptions = {
     metrics: options.metrics,
     ...(options.logger === undefined ? {} : { logger: options.logger }),
@@ -486,12 +504,12 @@ export async function createConsoleAppFixture(t, options = {}) {
       computeDriver({
         repositoryCredentials: options.repositoryCredentials === true,
         channelRuntime: options.channelRuntime === true,
+        channelDrivers,
         routed: options.routed !== false,
         discoverHarnessModels: options.discoverHarnessModels,
         agentProvisioning: options.agentProvisioning,
         modelProvider: options.modelProvider,
         sandboxDriver: options.sandboxDriver,
-        credentialGatewayDriver: options.credentialGatewayDriver,
         resolveSandboxNamespace: options.resolveSandboxNamespace,
         implementation: options.computeImplementation,
       }),
@@ -504,6 +522,7 @@ export async function createConsoleAppFixture(t, options = {}) {
       ? {}
       : { observabilityUrl: options.observabilityUrl }),
     ...(options.consoleTheme === undefined ? {} : { consoleTheme: options.consoleTheme }),
+    ...(channelDrivers === undefined ? {} : { channelDrivers }),
     ...(options.nativeAdmin === undefined ? {} : { nativeAdmin: options.nativeAdmin }),
     ...(options.agentRuntimeLogs === undefined
       ? {}
@@ -524,7 +543,6 @@ export async function createConsoleAppFixture(t, options = {}) {
             ? []
             : [sandboxNamespaceLifecycleBinding(appOptions.computeDriver, options.sandboxDriver)]),
         ...(authorizeWith === undefined ? {} : { authorize: authorizeWith(iamDriver) }),
-        preparedTokens: options.preparedTokens,
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
         ...(options.modelCredentialPreset === undefined
           ? {}
@@ -533,6 +551,8 @@ export async function createConsoleAppFixture(t, options = {}) {
           ? {}
           : { supportsCredentialDeployment: options.supportsCredentialDeployment }),
         sandboxNetworkPolicyCeiling: options.sandboxNetworkPolicyCeiling,
+        repositoryCredentialAdmission: options.repositoryCredentialAdmission,
+        supportsStagedRepositoryRecipient: options.supportsStagedRepositoryRecipient,
         ...(options.prepareStagedRepositorySource === undefined
           ? {}
           : { prepareStagedRepositorySource: options.prepareStagedRepositorySource }),
@@ -792,16 +812,8 @@ export async function createConsoleAppFixture(t, options = {}) {
       },
     });
     const created = fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
-    // An Installation administrator's console reads the model credential's grant as it reads bound
-    // channel Secrets' grants, so it is listed too (finding 2260).
     if (harnessAuth?.method === "api_key") {
       await grantAgentSecretOperate(created, harnessAuth.source, { modelGrant: true });
-    }
-    // The console grants the Agent each Secret its Configuration binds when it binds it.
-    for (const { source } of Object.values(options.secretBindings ?? {})) {
-      if (source?.kind === "secret") {
-        await grantAgentSecretOperate(created, source);
-      }
     }
     return created;
   }
@@ -818,6 +830,8 @@ export async function createConsoleAppFixture(t, options = {}) {
     return fixtureResponse(agent, 200, AgentResponse, "update Agent").data;
   }
 
+  /** @type {ReturnType<typeof installDeviceTokenService> | undefined} */
+  let tokenService;
   const { deployAgent, activateRevision, seedActiveAgentRevision } = createConsoleFixtureRevisions(
     request,
     fixtureResponse,
@@ -826,6 +840,27 @@ export async function createConsoleAppFixture(t, options = {}) {
       return platformState;
     },
   );
+
+  /**
+   * @param {string} namespaceId
+   * @param {string} name
+   * @param {string} value
+   */
+  async function createStaticSource(namespaceId, name, value) {
+    assert.ok(controller && secretDriver);
+    tokenService ??= installDeviceTokenService(
+      controller,
+      platformState,
+      secretDriver,
+      "console-tokens",
+    );
+    await tokenService;
+    const response = await request("POST", `/namespaces/${namespaceId}/credential-sources`, {
+      body: { name, type: "static", secret: value },
+    });
+    return fixtureResponse(response, 201, CredentialSourceResponse, "create Credential Source")
+      .data;
+  }
 
   /**
    * @param {string} namespaceId
@@ -886,6 +921,7 @@ export async function createConsoleAppFixture(t, options = {}) {
     activateRevision,
     seedActiveAgentRevision,
     createSecret,
+    createStaticSource,
     createAccountWithPolicy,
     createNamespaceMember,
     registerCleanupBeforeAppClose,

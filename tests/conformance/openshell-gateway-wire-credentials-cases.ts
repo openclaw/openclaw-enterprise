@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { OpenShellCredentialGatewayDriver } from "../../apps/controller/src/drivers/credential-gateway/openshell.ts";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import type { OpenShellBackendConfiguration } from "../../packages/contracts/src/index.ts";
 import {
   createOpenShellBackend,
   openShellProviderName,
-  openShellWorkspaceName,
-} from "../../apps/controller/src/backends/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/backend.ts";
+import { certificateAuthority, signedLeaf } from "../helpers/certificates.ts";
+import { loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   addWireService,
   bindWireServer,
@@ -13,40 +17,115 @@ import {
   shutdownWireServer,
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import {
+  GrpcOpenShellGatewayClient,
+  OpenShellSecretCreateRefusedError,
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
-import { completeSandboxRevision } from "../integration/sandbox-driver-revision-fixture.ts";
+type WireTime = { seconds?: string; nanos?: number };
+type CredentialValues = Record<string, { value?: string; expiration_time?: WireTime }>;
+type CredentialExportRequest = {
+  workspace_scope?: { workspace?: string };
+  name?: string;
+  credential_keys?: string[];
+};
 
-function sandboxTarget(request: WireRequest<"GetSandboxProviderStatus">) {
-  return [request.workspace_scope?.workspace, request.sandbox, request.provider] as const;
+async function operatorExportWireCertificates(t: TestContext) {
+  const directory = await temporaryDirectory(t, "openshell-provider-credentials-wire-");
+  const ca = await certificateAuthority(directory, { caName: "OpenShell wire test CA", days: 1 });
+  const server = await signedLeaf(directory, ca, {
+    name: "server",
+    commonName: "localhost",
+    subjectAltName: "DNS:localhost,IP:127.0.0.1",
+    days: 1,
+  });
+  const operator = await signedLeaf(directory, ca, {
+    name: "operator",
+    subject: "/CN=wire-client/OU=operator",
+    usage: "clientAuth",
+    days: 1,
+  });
+  const provider = new grpc.experimental.FileWatcherCertificateProvider({
+    caCertificateFile: ca.caPath,
+    certificateFile: server.certPath,
+    privateKeyFile: server.keyPath,
+    refreshIntervalMs: 60_000,
+  });
+  return {
+    rootCertificatePath: ca.caPath,
+    operatorTls: { certificatePath: operator.certPath, privateKeyPath: operator.keyPath },
+    serverCredentials: grpc.experimental.createCertificateProviderServerCredentials(
+      provider,
+      provider,
+      false,
+    ),
+    bearerPath: join(directory, "bearer"),
+  };
 }
 
 export function registerCredentialsCases(): void {
+  test("only the pinned pre-write Secret refusal can release a Client reservation", async () => {
+    // Exercise the transport status boundary. The stock Gateway suite covers
+    // the request schema and custody side effects.
+    const server = new grpc.Server();
+    let details =
+      "workspace secrets are not enabled; set enable_workspace_secrets after every gateway supports them";
+    const refuse: Grpc.handleUnaryCall<Buffer, Buffer> = (_call, callback) => {
+      callback({ code: grpc.status.FAILED_PRECONDITION, details });
+    };
+    server.register<Buffer, Buffer>(
+      "/openshell.v1.OpenShell/CreateSecret",
+      refuse,
+      (bytes) => bytes,
+      (bytes) => bytes,
+      "unary",
+    );
+    const port = await bindWireServer(server);
+    const client = new GrpcOpenShellGatewayClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      auth: { mode: "unauthenticated" },
+    });
+    const create = () =>
+      client.createSecret(
+        "workspace",
+        "client",
+        "synthetic",
+        ["https://issuer.example/token"],
+        {},
+        AbortSignal.timeout(2_000),
+      );
+    try {
+      await assert.rejects(create(), OpenShellSecretCreateRefusedError);
+      details += " synthetic-private-error";
+      await assert.rejects(create(), (error) => {
+        assert.ok(error instanceof Error && "grpcStatus" in error);
+        assert.equal(error.grpcStatus, grpc.status.FAILED_PRECONDITION);
+        assert.ok(!(error instanceof OpenShellSecretCreateRefusedError));
+        assert.ok(!error.message.includes("synthetic-private-error"));
+        return true;
+      });
+    } finally {
+      client.close();
+      await shutdownWireServer(server);
+    }
+  });
+
   test("OpenShell client serializes v0.1.5 provider updates and detach receipts", async () => {
-    const workspace = "tenant-workspace";
-    const sandbox = "sandbox-wire";
-    const provider = "oce-cs-000000000000000000000000";
-    const runtimeProvider = "oce-runtime-0000000000000000";
     const requests: {
       updates: WireRequest<"UpdateProvider">[];
       detaches: WireRequest<"DetachSandboxProvider">[];
       statuses: WireRequest<"GetSandboxProviderStatus">[];
     } = { updates: [], detaches: [], statuses: [] };
-    const assertRequestCounts = () => {
-      assert.equal(requests.updates.length, 2, "UpdateProvider calls");
-      assert.equal(requests.detaches.length, 1, "DetachSandboxProvider calls");
-      assert.equal(requests.statuses.length, 1, "GetSandboxProviderStatus calls");
-    };
     const server = new grpc.Server();
     addWireService(server, {
       UpdateProvider(call, callback) {
         requests.updates.push(call.request);
-        const update = call.request.provider;
-        const config = update?.config;
+        const provider = call.request.provider;
+        const config = provider?.config;
         callback(null, {
           provider: {
             metadata: {
-              name: update?.metadata?.name,
+              name: provider?.metadata?.name,
               labels: { "app.kubernetes.io/managed-by": "openclaw-enterprise" },
               resource_version: "8",
             },
@@ -78,6 +157,10 @@ export function registerCredentialsCases(): void {
       endpoint: `http://127.0.0.1:${port}`,
       auth: { mode: "unauthenticated" },
     });
+    const workspace = "tenant-workspace";
+    const sandbox = "sandbox-wire";
+    const runtimeProvider = "oce-runtime-0000000000000000";
+    const credentialProvider = "oce-cs-000000000000000000000000";
     try {
       const updated = await client.updateProviderConfig(
         workspace,
@@ -88,7 +171,7 @@ export function registerCredentialsCases(): void {
       );
       await client.updateProviderCredentials(
         workspace,
-        provider,
+        credentialProvider,
         { OPENAI_API_KEY: "wire-rotated-value" },
         AbortSignal.timeout(2_000),
         { OPENAI_API_KEY: "2026-10-01T18:00:00Z" },
@@ -96,7 +179,7 @@ export function registerCredentialsCases(): void {
       const detached = await client.detachSandboxProvider(
         workspace,
         sandbox,
-        provider,
+        credentialProvider,
         AbortSignal.timeout(2_000),
         { expectedResourceVersion: "17", requestId: "expiry-detach-wire" },
       );
@@ -104,7 +187,7 @@ export function registerCredentialsCases(): void {
       const status = await client.getSandboxProviderStatus(
         workspace,
         sandbox,
-        provider,
+        credentialProvider,
         AbortSignal.timeout(2_000),
         detached.receiptId,
       );
@@ -129,7 +212,7 @@ export function registerCredentialsCases(): void {
       });
       // Credential rotation retains the existing merge-only request.
       assert.equal(credentialUpdate?.workspace_scope?.workspace, workspace);
-      assert.equal(credentialUpdate?.provider?.metadata?.name, provider);
+      assert.equal(credentialUpdate?.provider?.metadata?.name, credentialProvider);
       assert.deepEqual(credentialUpdate?.provider?.credentials, {
         OPENAI_API_KEY: "wire-rotated-value",
       });
@@ -138,23 +221,26 @@ export function registerCredentialsCases(): void {
       });
       assert.ok(credentialUpdate?.request_id);
       assert.match(credentialUpdate.request_id, /^[0-9a-f-]{36}$/);
-      // Detach names the exact Sandbox and provider; status then follows the detach receipt.
+
+      // A receipt identifies the detach, but the status request must still target the same Provider.
       const [detach] = requests.detaches;
-      assert.deepEqual(requests.detaches.map(sandboxTarget), [[workspace, sandbox, provider]]);
+      assert.equal(detach?.workspace_scope?.workspace, workspace);
+      assert.equal(detach?.sandbox, sandbox);
+      assert.equal(detach?.provider, credentialProvider);
       assert.equal(detach?.expected_resource_version, "17");
       assert.equal(detach?.request_id, "expiry-detach-wire");
       assert.deepEqual(detached, { receiptId: "receipt-detach", detached: true });
-      assert.deepEqual(
-        requests.statuses.map((request) => [...sandboxTarget(request), request.receipt_id]),
-        [[workspace, sandbox, provider, "receipt-detach"]],
-      );
+      const [statusRequest] = requests.statuses;
+      assert.equal(statusRequest?.workspace_scope?.workspace, workspace, "status workspace");
+      assert.equal(statusRequest?.sandbox, sandbox, "status Sandbox");
+      assert.equal(statusRequest?.provider, credentialProvider, "status Provider");
+      assert.equal(statusRequest?.receipt_id, "receipt-detach");
       assert.equal(status.state, "PROVIDER_READINESS_STATE_REVOKED");
-      assertRequestCounts();
       // An empty value would leave the old credential in place, so the client refuses it.
       await assert.rejects(
         client.updateProviderCredentials(
           workspace,
-          provider,
+          credentialProvider,
           { OPENAI_API_KEY: "" },
           AbortSignal.timeout(2_000),
         ),
@@ -164,350 +250,197 @@ export function registerCredentialsCases(): void {
       client.close();
       await shutdownWireServer(server);
     }
-    assertRequestCounts();
+
+    // The refused empty update must never reach the Gateway.
+    assert.equal(requests.updates.length, 2, "UpdateProvider count");
+    assert.equal(requests.detaches.length, 1, "DetachSandboxProvider count");
+    assert.equal(requests.statuses.length, 1, "GetSandboxProviderStatus count");
   });
 
-  test("OpenShell gateway rechecks a revoked source through the Sandbox's provider list", async () => {
-    const sourceId = "cs_recheck";
-    const provider = openShellProviderName(sourceId);
-    const namespace = {
-      id: "ns_recheck",
-      name: "tenant-workspace",
-      status: "ready" as const,
-      createdAt: "2026-09-23T00:00:00.000Z",
-    };
-    const revision = completeSandboxRevision({
-      id: "rev_recheck",
-      namespaceId: namespace.id,
-      agentId: "agt_recheck",
-      sandboxDriverId: "sandbox-openshell",
-      harness: { id: "codex", version: "default", mode: "embedded" },
-    });
-    const workspace = openShellWorkspaceName(namespace);
-    // The provider names each Sandbox lists; a missing entry is a Sandbox that does not exist.
-    const sandboxes = new Map([
-      ["os-listed", ["operator-static", provider]],
-      ["os-detached", ["operator-static"]],
-      // An empty repeated field is not encoded, so the client sees no providers list at all.
-      ["os-bare", []],
-    ]);
-    type Field = string | undefined;
-    const calls: (
-      | ["GetWorkspace", Field]
-      | ["GetSandbox", Field, Field]
-      | ["DetachSandboxProvider", Field, Field, Field]
-      | ["GetSandboxProviderStatus", Field, Field, Field, Field]
-    )[] = [];
-    const server = new grpc.Server();
-    addWireService(server, {
-      GetSandbox({ request }, callback) {
-        calls.push(["GetSandbox", request.workspace_scope?.workspace, request.name]);
-        // Sandbox names are scoped to the Namespace's workspace: another workspace has none.
-        const providers =
-          request.workspace_scope?.workspace === workspace && request.name !== undefined
-            ? sandboxes.get(request.name)
-            : undefined;
-        if (providers === undefined) {
-          callback(Object.assign(new Error("not found"), { code: grpc.status.NOT_FOUND }));
-          return;
-        }
-        callback(null, {
-          sandbox: { metadata: { name: request.name }, spec: { providers } },
-        });
-      },
-      DetachSandboxProvider({ request }, callback) {
-        calls.push(["DetachSandboxProvider", ...sandboxTarget(request)]);
-        assert.ok(request.sandbox !== undefined);
-        const providers = sandboxes.get(request.sandbox);
-        assert.ok(providers);
-        sandboxes.set(
-          request.sandbox,
-          providers.filter((name) => name !== request.provider),
-        );
-        callback(null, { detached: true, receipt: { receipt_id: "receipt-recheck" } });
-      },
-      GetSandboxProviderStatus({ request }, callback) {
-        calls.push(["GetSandboxProviderStatus", ...sandboxTarget(request), request.receipt_id]);
-        callback(null, {
-          status: {
-            receipt: { receipt_id: request.receipt_id },
-            state: "PROVIDER_READINESS_STATE_PENDING",
-            reason: "PROVIDER_READINESS_REASON_WAITING_FOR_SUPERVISOR",
-          },
-        });
-      },
-      // A missing Sandbox is absent only once the Workspace read passes (finding 1676).
-      GetWorkspace(call, callback) {
-        calls.push(["GetWorkspace", call.request.name]);
-        callback(null, {
-          workspace: {
-            metadata: { name: call.request.name },
-            status: { phase: "WORKSPACE_PHASE_ACTIVE" },
-          },
-        });
-      },
-    });
-    const port = await bindWireServer(server);
-    const client = new GrpcOpenShellGatewayClient({
-      endpoint: `http://127.0.0.1:${port}`,
-      auth: { mode: "unauthenticated" },
-    });
-    const gateway = new OpenShellCredentialGatewayDriver(
-      { binaries: ["/usr/local/bin/codex"] },
-      {
-        backend: createOpenShellBackend(
-          {
-            id: "wire-backend",
-            type: "openshell",
-            configuration: {
-              endpoint: `http://127.0.0.1:${port}`,
-              auth: { mode: "unauthenticated" },
-            },
-            drivers: {
-              sandbox: "sandbox-openshell",
-              credential_gateway: "credential-gateway-openshell",
-            },
-          },
-          { gatewayClient: client },
-        ),
-      },
-    );
-    const recheck = (resourceName: string) =>
-      gateway.withdraw({
-        namespace,
-        revision,
-        sandbox: {
-          resourceName,
-          namespaceName: namespace.name,
-          agentId: revision.agentId,
-          revisionId: revision.id,
-        },
-        sourceId,
-        signal: AbortSignal.timeout(2_000),
-        recheck: true,
-      });
-    try {
-      // A Sandbox that lists the provider again, as after a late create, is detached once more;
-      // the fresh receipt is not yet confirmed.
-      assert.deepEqual(await recheck("os-listed"), {
-        sourceId,
-        state: "pending",
-        reason: "PROVIDER_READINESS_REASON_WAITING_FOR_SUPERVISOR",
-      });
-      assert.deepEqual(sandboxes.get("os-listed"), ["operator-static"]);
-      // Once the Sandbox no longer lists it, or no longer exists, a recheck mutates nothing; a
-      // missing Sandbox is absent only after GetWorkspace and a second GetSandbox (finding 1692).
-      assert.deepEqual(await recheck("os-listed"), { sourceId, state: "revoked" });
-      assert.deepEqual(await recheck("os-detached"), { sourceId, state: "revoked" });
-      assert.deepEqual(await recheck("os-bare"), { sourceId, state: "revoked" });
-      assert.deepEqual(await recheck("os-missing"), { sourceId, state: "absent" });
-    } finally {
-      client.close();
-      await shutdownWireServer(server);
-    }
-    assert.deepEqual(calls, [
-      ["GetSandbox", workspace, "os-listed"],
-      ["DetachSandboxProvider", workspace, "os-listed", provider],
-      ["GetSandboxProviderStatus", workspace, "os-listed", provider, "receipt-recheck"],
-      ["GetSandbox", workspace, "os-listed"],
-      ["GetSandbox", workspace, "os-detached"],
-      ["GetSandbox", workspace, "os-bare"],
-      ["GetSandbox", workspace, "os-missing"],
-      ["GetWorkspace", workspace],
-      ["GetSandbox", workspace, "os-missing"],
-    ]);
-  });
-
-  test("OpenShell client serializes v0.1.5 gateway-owned refresh", async () => {
-    const workspace = "tenant-workspace";
-    const credentialKey = "TOOLS_TOKEN";
-    const requests: {
-      profiles: WireRequest<"ImportProviderProfiles">[];
-      configures: WireRequest<"ConfigureProviderRefresh">[];
-      rotations: WireRequest<"RotateProviderCredential">[];
-      statuses: WireRequest<"GetProviderRefreshStatus">[];
-      deletes: WireRequest<"DeleteProviderRefresh">[];
-    } = { profiles: [], configures: [], rotations: [], statuses: [], deletes: [] };
-    const minted = {
-      provider: "oce-cs-000000000000000000000000",
-      credential_key: credentialKey,
-      strategy: "PROVIDER_CREDENTIAL_REFRESH_STRATEGY_OAUTH2_CLIENT_CREDENTIALS" as const,
-      status: "refreshed",
-      expiration_time: { seconds: "1790881200", nanos: 0 },
-      next_refresh_time: { seconds: "1790880900", nanos: 0 },
-      last_refresh_time: { seconds: "1790877600", nanos: 5 },
-    };
-    const server = new grpc.Server();
-    // The upstream oracle decodes every request, so a renumbered refresh field fails here rather
-    // than configuring a provider whose token endpoint or material OpenShell never sees.
-    addWireService(server, {
-      ImportProviderProfiles(call, callback) {
-        requests.profiles.push(call.request);
-        callback(null, {
-          imported: true,
-          profiles:
-            call.request.profiles?.map(({ profile }) => {
-              assert.ok(profile);
-              return profile;
-            }) ?? [],
-        });
-      },
-      ConfigureProviderRefresh(call, callback) {
-        requests.configures.push(call.request);
-        callback(null, { status: { ...minted, status: "configured" } });
-      },
-      RotateProviderCredential(call, callback) {
-        requests.rotations.push(call.request);
-        callback(null, { status: minted });
-      },
-      GetProviderRefreshStatus(call, callback) {
-        requests.statuses.push(call.request);
-        if (call.request.provider !== minted.provider) {
-          callback({ code: grpc.status.NOT_FOUND, details: "provider not found" });
-          return;
-        }
-        callback(null, {
-          credentials: [
-            { ...minted, credential_key: "OTHER_TOKEN", status: "error" },
-            {
-              ...minted,
-              status: "reauthorization_required",
-              recovery_action: "PROVIDER_CREDENTIAL_REFRESH_RECOVERY_ACTION_REAUTHORIZE",
-              failure_code: "oauth_invalid_grant",
-            },
-          ],
-        });
-      },
-      DeleteProviderRefresh(call, callback) {
-        requests.deletes.push(call.request);
-        callback(null, { outcome: "DELETION_OUTCOME_ALREADY_ABSENT" });
-      },
-    });
-    const port = await bindWireServer(server);
-    const client = new GrpcOpenShellGatewayClient({
-      endpoint: `http://127.0.0.1:${port}`,
-      auth: { mode: "unauthenticated" },
-    });
-    const signal = () => AbortSignal.timeout(2_000);
-    try {
-      await client.importProviderProfile(
-        workspace,
+  test(
+    "OpenShell operator credential reads isolate mTLS identity, fail closed, and cancel",
+    { timeout: 20_000 },
+    async (t) => {
+      const certificates = await operatorExportWireCertificates(t);
+      await writeFile(certificates.bearerPath, "synthetic-bearer");
+      const proto = await loader.load(
+        join(import.meta.dirname, "../fixtures/openshell-provider-credentials-wire.proto"),
         {
-          id: minted.provider,
-          displayName: "OAuth2 (wire)",
-          category: "PROVIDER_PROFILE_CATEGORY_OTHER",
-          credentials: [
-            {
-              name: "access_token",
-              envVars: [credentialKey],
-              required: true,
-              authStyle: "bearer",
-              headerName: "authorization",
-              refresh: {
-                strategy: minted.strategy,
-                tokenUrl: "https://issuer.example.test/token",
-                scopes: [],
-                material: [
-                  { name: "client_id", required: true, secret: false },
-                  { name: "client_secret", required: true, secret: true },
-                ],
+          keepCase: true,
+          longs: String,
+          enums: String,
+          defaults: false,
+          oneofs: true,
+        },
+      );
+      const service = openShellService(grpc.loadPackageDefinition(proto));
+      const workspace = "credential-export";
+      const provider = openShellProviderName("source-fixture");
+      const key = "CODEX_ACCESS_TOKEN";
+      const expiry = new Date(Date.now() + 3_600_000);
+      const expiryWire = { seconds: String(Math.floor(expiry.getTime() / 1000)), nanos: 0 };
+      let current = "synthetic-access-first";
+      let denyRead = false;
+      let readResponse: CredentialValues | undefined;
+      let pendingRead = false;
+      const received = Promise.withResolvers<void>();
+      const cancelled = Promise.withResolvers<void>();
+      const server = new grpc.Server();
+      const handlers: {
+        GetProviderCredentials: Grpc.handleUnaryCall<
+          CredentialExportRequest,
+          { credentials?: CredentialValues }
+        >;
+      } = {
+        GetProviderCredentials(call, callback) {
+          assert.equal(call.getAuthContext().sslPeerCertificate?.subject.OU, "operator");
+          assert.deepEqual(call.metadata.get("authorization"), []);
+          assert.deepEqual(call.request, {
+            workspace_scope: { workspace },
+            name: provider,
+            credential_keys: [key],
+          });
+          if (pendingRead) {
+            call.once("cancelled", () => cancelled.resolve());
+            received.resolve();
+            return;
+          }
+          if (denyRead) {
+            callback({
+              code: grpc.status.PERMISSION_DENIED,
+              details: "synthetic-private-provider-error",
+            });
+          } else {
+            callback(null, {
+              credentials: readResponse ?? {
+                [key]: { value: current, expiration_time: expiryWire },
               },
-            },
-          ],
-          endpoints: [{ host: "tools.example.test", port: 443, protocol: "rest", path: "/**" }],
-          binaries: ["/usr/bin/curl"],
-          inferenceCapable: false,
-          annotations: {},
+            });
+          }
         },
-        signal(),
+      };
+      server.addService(service, handlers);
+      const port = await new Promise<number>((resolve, reject) =>
+        server.bindAsync("127.0.0.1:0", certificates.serverCredentials, (error, value) =>
+          error ? reject(error) : resolve(value),
+        ),
       );
-      const configured = await client.configureProviderRefresh(
-        {
-          workspace,
-          provider: minted.provider,
-          credentialKey,
-          strategy: minted.strategy,
-          material: { client_id: "occ-tools", client_secret: "wire-client-secret" },
-          requestId: "6b1f9b8e-2c4f-5a7d-9e3b-0c1d2e3f4a5b",
-        },
-        signal(),
+      t.after(() => server.forceShutdown());
+      const configuration = {
+        endpoint: `https://localhost:${port}`,
+        auth: { mode: "bearerTokenFile", path: certificates.bearerPath },
+        rootCertificatePath: certificates.rootCertificatePath,
+        operatorTls: certificates.operatorTls,
+      } satisfies OpenShellBackendConfiguration;
+      const signal = AbortSignal.timeout(10_000);
+      const backend = createOpenShellBackend({
+        id: "openshell",
+        type: "openshell",
+        configuration,
+        drivers: { sandbox: "sandbox" },
+      });
+      t.after(() => backend.client.close());
+      assert.deepEqual(
+        await backend.client
+          .credentialClientForNamespace(workspace)
+          .getProviderCredential(workspace, provider, key, signal),
+        { value: current, expirationTime: `${expiry.toISOString().slice(0, 19)}.000000000Z` },
       );
-      const rotated = await client.rotateProviderCredential(
-        workspace,
-        minted.provider,
-        credentialKey,
-        "7c2a0c9f-3d5a-5b8e-af4c-1d2e3f4a5b6c",
-        signal(),
+      // Incoming IP-SAN transport must also carry the operator identity without SNI or bearer headers.
+      const ipBackend = createOpenShellBackend({
+        id: "openshell-ip",
+        type: "openshell",
+        configuration: { ...configuration, endpoint: `https://127.0.0.1:${port}` },
+        drivers: { sandbox: "sandbox" },
+      });
+      t.after(() => ipBackend.client.close());
+      const readCredential = (operationSignal: AbortSignal = signal) =>
+        backend.client
+          .credentialClientForNamespace(workspace)
+          .getProviderCredential(workspace, provider, key, operationSignal);
+      assert.equal(
+        (
+          await ipBackend.client
+            .credentialClientForNamespace(workspace)
+            .getProviderCredential(workspace, provider, key, signal)
+        ).value,
+        current,
       );
-      const readStatus = (provider: string) =>
-        client.getProviderRefreshStatus(workspace, provider, credentialKey, signal());
-      const status = await readStatus(minted.provider);
-      const missing = await readStatus("oce-cs-missing");
-      await client.deleteProviderRefresh(workspace, minted.provider, credentialKey, signal());
-
-      // The token endpoint and material declarations travel only in the profile.
-      const credential = requests.profiles[0]?.profiles?.[0]?.profile?.credentials?.[0];
-      assert.deepEqual(credential?.refresh, {
-        strategy: minted.strategy,
-        token_url: "https://issuer.example.test/token",
-        material: [
-          { name: "client_id", required: true, secret: false },
-          { name: "client_secret", required: true, secret: true },
+      assert.equal((await readCredential()).value, "synthetic-access-first");
+      current = "synthetic-access-replacement";
+      assert.equal((await readCredential()).value, current);
+      denyRead = true;
+      await assert.rejects(readCredential(), (error) => {
+        assert.ok(error instanceof Error && "grpcStatus" in error);
+        assert.equal(error.grpcStatus, grpc.status.PERMISSION_DENIED);
+        assert.match(error.message, /GetProviderCredentials failed/);
+        assert.equal(error.message.includes("synthetic-private-provider-error"), false);
+        return true;
+      });
+      denyRead = false;
+      // Fail closed on unexpected selection, unusable values, and malformed declared expiry.
+      const unusable: readonly (readonly [CredentialValues, RegExp])[] = [
+        [{}, /unexpected credential selection/],
+        [{ OTHER_TOKEN: { value: "synthetic-unrequested" } }, /unexpected credential selection/],
+        [
+          { [key]: { value: current }, OTHER_TOKEN: { value: "synthetic-unrequested" } },
+          /unexpected credential selection/,
         ],
-      });
-      const [configure] = requests.configures;
-      assert.equal(configure?.strategy, minted.strategy);
-      assert.deepEqual(configure?.material, {
-        client_id: "occ-tools",
-        client_secret: "wire-client-secret",
-      });
-      assert.equal(configure?.request_id, "6b1f9b8e-2c4f-5a7d-9e3b-0c1d2e3f4a5b");
-      assert.deepEqual(configured, {
-        status: "configured",
-        expirationTime: "2026-10-01T19:00:00.000000000Z",
-        nextRefreshTime: "2026-10-01T18:55:00.000000000Z",
-        lastRefreshTime: "2026-10-01T18:00:00.000000005Z",
-      });
-      assert.equal(requests.rotations[0]?.request_id, "7c2a0c9f-3d5a-5b8e-af4c-1d2e3f4a5b6c");
-      assert.equal(rotated.status, "refreshed");
-      // Status selects the exact credential key and keeps only the safe recovery fields.
-      assert.deepEqual(status, {
-        status: "reauthorization_required",
-        expirationTime: "2026-10-01T19:00:00.000000000Z",
-        nextRefreshTime: "2026-10-01T18:55:00.000000000Z",
-        lastRefreshTime: "2026-10-01T18:00:00.000000005Z",
-        recoveryAction: "PROVIDER_CREDENTIAL_REFRESH_RECOVERY_ACTION_REAUTHORIZE",
-        failureCode: "oauth_invalid_grant",
-      });
-      assert.equal(missing, undefined);
-      const [deleteRequest] = requests.deletes;
-      assert.equal(deleteRequest?.allow_missing, true);
-      assert.ok(deleteRequest?.request_id);
-      assert.match(deleteRequest.request_id, /^[0-9a-f-]{36}$/);
-    } finally {
-      client.close();
-      await shutdownWireServer(server);
-    }
+        [{ [key]: {} }, /must be a nonempty string/],
+        [{ [key]: { value: "" } }, /must be a nonempty string/],
+        [
+          { [key]: { value: current, expiration_time: { seconds: "1", nanos: -1 } } },
+          /invalid credential expiration/,
+        ],
+        [{ [key]: { value: current, expiration_time: { seconds: "1" } } }, /expired/],
+      ];
+      for (const [credentials, error] of unusable) {
+        readResponse = credentials;
+        await assert.rejects(readCredential(), error);
+      }
+      readResponse = { [key]: { value: current } };
+      const exported = await backend.client
+        .credentialClientForNamespace(workspace)
+        .getProviderCredential(workspace, provider, key, signal);
+      assert.deepEqual(
+        exported,
+        { value: current },
+        "credentials without declared expiry remain valid",
+      );
 
-    assert.deepEqual(
-      requests.profiles.map(({ workspace_scope, profiles }) => ({
-        workspace: workspace_scope?.workspace,
-        ids: profiles?.map(({ profile }) => profile?.id),
-      })),
-      [{ workspace, ids: [minted.provider] }],
-    );
-    const providerTarget = (request: WireRequest<"GetProviderRefreshStatus">) => ({
-      workspace: request.workspace_scope?.workspace,
-      provider: request.provider,
-      credentialKey: request.credential_key,
-    });
-    const target = { workspace, provider: minted.provider, credentialKey };
-    assert.deepEqual(requests.configures.map(providerTarget), [target]);
-    assert.deepEqual(requests.rotations.map(providerTarget), [target]);
-    assert.deepEqual(requests.deletes.map(providerTarget), [target]);
-    assert.deepEqual(requests.statuses.map(providerTarget), [
-      target,
-      { ...target, provider: "oce-cs-missing" },
-    ]);
+      // Cancellation still bounds a pending credential read.
+      pendingRead = true;
+      const abort = new AbortController();
+      const reason = new Error("credential discovery cancelled");
+      const pending = readCredential(abort.signal);
+      const rejection = assert.rejects(pending, (error) => error === reason);
+      await received.promise;
+      abort.abort(reason);
+      await Promise.all([rejection, cancelled.promise]);
+    },
+  );
+
+  test("OpenShell mutual TLS rejects insecure endpoints and relative identity paths", () => {
+    const options = {
+      endpoint: "https://gateway.example.test:443",
+      auth: {
+        mode: "mutualTls",
+        certificatePath: "/operator.crt",
+        privateKeyPath: "/operator.key",
+      },
+    } satisfies ConstructorParameters<typeof GrpcOpenShellGatewayClient>[0];
+    for (const endpoint of ["http://gateway.example.test:80", "gateway.example.test:80"]) {
+      assert.throws(() => new GrpcOpenShellGatewayClient({ ...options, endpoint }), /HTTPS/);
+    }
+    for (const path of ["certificatePath", "privateKeyPath"]) {
+      assert.throws(
+        () =>
+          new GrpcOpenShellGatewayClient({
+            ...options,
+            auth: { ...options.auth, [path]: "relative" },
+          }),
+        /must be absolute/,
+      );
+    }
   });
 }

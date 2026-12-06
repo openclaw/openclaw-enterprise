@@ -245,7 +245,7 @@ test("recovery consumes the recorded inventory and rejects rehearsal, replaced o
             ...jobs.slice(0, 2),
             {
               ...jobs[0],
-              name: "Publish images only (Full Integration skipped)",
+              name: "Publish images only (Full Integration skipped) / Publish images",
               conclusion: "timed_out",
             },
           ],
@@ -343,6 +343,7 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   assert.equal(permitsPublication(true, "123", "skipped", "failure"), false);
 
   const imagesOnly = present(release.jobs["publish-images"]);
+  const imagePublisher = "./.github/workflows/publish-oce-images.yml";
   const override = {
     inputs: { publish: true, recovery_run_id: "", images_only: true },
     needs: { approval: { result: "success" }, prepare: { result: "success" } },
@@ -355,7 +356,7 @@ test("only approved publish runs can enter the shared lock and move aliases afte
     actions: "read",
     packages: "write",
   });
-  assert.equal(imagesOnly.environment, "container-publish");
+  assert.equal(imagesOnly.uses, imagePublisher);
   assert.equal(workflowCondition(imagesOnly.if, override), true);
   for (const changed of [{ publish: false }, { recovery_run_id: "123" }, { images_only: false }]) {
     assert.equal(
@@ -412,14 +413,20 @@ test("only approved publish runs can enter the shared lock and move aliases afte
   }
   const wrapper = await readWorkflow("release-oce-publish");
   const stages = Object.entries(wrapper.jobs);
-  const [immutableId] = present(
+  const [immutableId, immutable] = present(
     stages.find(([, job]) => record(job.with ?? {}).phase === "immutable"),
+  );
+  const [chartId, chart] = present(
+    stages.find(([, job]) => record(job.with ?? {}).phase === "chart"),
   );
   const [cliId, cli] = present(
     stages.find(([, job]) => job.uses === "./.github/workflows/cli-release-publish.yml"),
   );
   const [, aliases] = present(stages.find(([, job]) => record(job.with ?? {}).phase === "aliases"));
-  assert.ok([cli.needs].flat().includes(immutableId));
+  assert.equal(immutable.uses, imagePublisher);
+  assert.equal(aliases.uses, imagePublisher);
+  assert.ok([chart.needs].flat().includes(immutableId));
+  assert.ok([cli.needs].flat().includes(chartId));
   assert.ok([aliases.needs].flat().includes(cliId));
   assert.equal(aliases["continue-on-error"], undefined);
   assert.equal(cli["continue-on-error"], undefined);

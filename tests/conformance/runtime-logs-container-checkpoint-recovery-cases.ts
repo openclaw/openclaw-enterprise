@@ -3,7 +3,6 @@ import test from "node:test";
 
 import { gatewayJson, logsRoute } from "../helpers/runtime-logs-content.ts";
 import {
-  boundedPage,
   cutPage,
   gapCount,
   iso,
@@ -33,7 +32,7 @@ async function rotatedWindow(
   route.state.lines = rows;
   const first = await cutPage(route, { tailLines: 100 });
   route.state.lines = rotate(route.state.lines);
-  const second = await boundedPage(route, { tailLines: 100, cursor: first.data.cursor });
+  const second = await readPage(route, { tailLines: 100, cursor: first.data.cursor });
   return [first.data, second.data] as const;
 }
 
@@ -68,7 +67,7 @@ export function registerContainerCheckpointRecoveryCases() {
         const offset = route.state.lines.length;
         route.state.lines.push(...range(3).map((index) => ordinaryRow(start, offset + index)));
       }
-      const response = await boundedPage(route, { tailLines: 100, cursor });
+      const response = await readPage(route, { tailLines: 100, cursor });
       const rows = rowIds(response.data);
       seen.push(...rows);
       counts.push(rows.length);
@@ -120,7 +119,7 @@ export function registerContainerCheckpointRecoveryCases() {
       range(80).map((index) => ordinaryRow(start, index)),
       (lines) => lines.slice(-5),
     );
-    assert.equal(lineRecords(second).length, 5);
+    assert.deepEqual(rowIds(second), [75, 76, 77, 78, 79]);
     assert.ok(gapCount(second, "window_exceeded") > 0);
   });
 
@@ -136,7 +135,12 @@ export function registerContainerCheckpointRecoveryCases() {
           raw: gatewayJson(`new=${index}`),
         })),
     );
-    assert.equal(lineRecords(second).length, 80);
+    const rows = lineRecords(second);
+    assert.equal(rows.length, 80);
+    assert.ok(
+      rows.every(({ message }, index) => message === `new=${index}`),
+      "expected the replacement rows in order",
+    );
     assert.equal(gapCount(second, "window_exceeded"), 1);
   });
 

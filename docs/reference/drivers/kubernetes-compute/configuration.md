@@ -12,7 +12,7 @@
 - [Example](#example)
 
 Set these fields under `drivers.compute.configuration` in the Installation
-startup YAML. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
+startup YAML, except [routing](#private-routing) when Helm runs OCC. Both API and worker load the file at `OCC_CONFIG_PATH`; restart
 both after changes. The [schema and validator](../../../../apps/controller/src/drivers/compute/kubernetes/index.ts)
 reject unknown fields and invalid combinations before provisioning.
 [Selection fields](../compute.md#configuration) are shared with other Drivers.
@@ -77,7 +77,13 @@ for label constraints, egress rules, and source-address verification.
 | `network.pluginStatusProxySourceCidrs` | string array | Optional    | API-server Pod-proxy sources, preferably `/32` or `/128`. Omission adds no diagnostics ingress.                                            |
 | `network.repositoryCredentials`        | object       | Optional    | Broker peer plus `port` (`1`–`65535`). Omission adds no broker peer rule.                                                                  |
 | `network.publicGithubRead`             | object       | Optional    | Reader peer plus IPv4 ClusterIP `address`; single-cluster only. No reader rule by default.                                                 |
-| `network.providerHarness`              | object       | Optional    | Provider peer plus IP `address` and `port` (`1`–`65535`). No bridge by default; supported only for the documented local OpenShell profile. |
+| `network.providerHarness`              | object       | Optional    | Revision-specific `namespace` route for the same cluster, or a fixed peer with an IP address. A port is required. No route set by default. |
+
+For a same-cluster, revision-specific Harness Pod, set `mode: namespace` and
+`port` (`1`–`65535`). For a fixed peer, set `namespace`, `podLabels`, IP
+`address`, and `port`. The mode defaults to `fixed` for that peer. The ClusterIP bridge
+is limited to the documented local OpenShell profile. See
+[provider routing](networking-and-isolation.md#networking) and the [Strands Box configuration](../strands-box.md#configure-the-sandbox-without-credential-proxy).
 
 ## Workload identity
 
@@ -159,21 +165,31 @@ also applies to failed scratch checks.
 
 ## Private routing
 
+Helm supplies the fields below. Omit the **entire** `gatewayRouting` object
+from the Installation when Helm runs OCC, even if routing is disabled.
+Outside Helm, set it here to use an external Gateway. Supply equivalent
+[listeners, TLS and access controls](../../gateway-routing.md#routing-configuration).
+For public domains, set `OCC_AUTH_BASE_URL`, `OCC_AGENT_NATIVE_ADMIN_DOMAIN`
+and the same session mode on each startup consumer so it can check host isolation.
+Omit it for direct access.
+
 With `runtime` configured, dedicated Harnesses require `gatewayRouting` and
 node enrollment. Direct gateway clients cannot satisfy this requirement.
 When using private routing, omit `network.gatewayClients`;
 Compute derives the Envoy peer. See [private routes](networking-and-isolation.md)
 for deployment and authentication requirements.
 
-| Setting                               | Type    | Requirement | Value, default, and constraints                                                                                                                   |
-| ------------------------------------- | ------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gatewayRouting.gatewayName`          | string  | Required    | Existing Gateway name.                                                                                                                            |
-| `gatewayRouting.gatewayNamespace`     | string  | Required    | Namespace containing the Gateway.                                                                                                                 |
-| `gatewayRouting.envoyNamespace`       | string  | Required    | Namespace containing the Envoy proxy.                                                                                                             |
-| `gatewayRouting.hostname`             | string  | Optional    | DNS hostname without port/path. Omission derives an internal hostname from Gateway identity; two-cluster execution requires an explicit hostname. |
-| `gatewayRouting.endpointPort`         | integer | Optional    | External endpoint port, `1`–`65535`; default `443`.                                                                                               |
-| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional    | Envoy target port, `1`–`65535`; default `10443`.                                                                                                  |
-| `gatewayRouting.sandbox`              | object  | Optional    | Requires `domain`; `publicPort` defaults to `443`. Requires `runtime` and a valid, unreserved gateway port plus one. No sandbox route by default. |
+| Setting                               | Type    | Requirement            | Value, default, and constraints                                                                                                                                     |
+| ------------------------------------- | ------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gatewayRouting.gatewayName`          | string  | Required               | Existing Gateway name.                                                                                                                                              |
+| `gatewayRouting.gatewayNamespace`     | string  | Required               | Namespace containing the Gateway.                                                                                                                                   |
+| `gatewayRouting.envoyNamespace`       | string  | Required               | Namespace containing the Envoy proxy.                                                                                                                               |
+| `gatewayRouting.hostname`             | string  | Optional               | Omit for Service DNS. Two clusters require an explicit host. Outside Helm, Compute also accepts canonical IPv4. Verify Gateway support and IP certificate coverage. |
+| `gatewayRouting.endpointPort`         | integer | Optional               | External endpoint port, `1`–`65535`; default `443`.                                                                                                                 |
+| `gatewayRouting.envoyHttpsTargetPort` | integer | Optional               | Envoy target port, `1`–`65535`; default `10443`.                                                                                                                    |
+| `gatewayRouting.public`               | object  | Optional               | Omit for private access alone.                                                                                                                                      |
+| `gatewayRouting.public.domains`       | array   | Required with `public` | Use `[]` for private access alone. See [domain rules](../../gateway-routing.md#public-domains).                                                                     |
+| `gatewayRouting.public.externalPort`  | integer | Optional               | Advertised public HTTPS port, `1`–`65535`. Defaults to `443`.                                                                                                       |
 
 ## Experimental execution cluster
 

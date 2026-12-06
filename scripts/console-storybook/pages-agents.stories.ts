@@ -72,6 +72,8 @@ export const RowDeleteDenied = story("agentsRowDeleteDenied");
 export const RowDeleteRefusedOther = story("agentsRowDeleteRefusedOther");
 export const RowRefocusDeleting = story("agentsRowRefocusDeleting");
 export const RowRefocusStopped = story("agentsRowRefocusStopped");
+export const RefocusReplacement = story("agentsRefocusReplacement", { openInNewTab: true });
+export const RefocusSameDeployment = story("agentsRefocusSameDeployment", { openInNewTab: true });
 export const RowStopUnknown = story("agentsRowStopUnknown");
 export const RowStopPermissionDuringConfirmation = story(
   "agentsRowStopPermissionDuringConfirmation",

@@ -124,6 +124,19 @@ test("generated API reference stays on the approved single page", async () => {
   }
 });
 
+test("OAuth callbacks require state on both paths and iss on the shared path", async () => {
+  const paths = contractPaths(await readContract());
+  for (const path of ["/oauth/callback", "/oauth/callback/{callbackId}"]) {
+    const operation = record(record(paths[path], path).get, path);
+    assert.ok(Array.isArray(operation.parameters));
+    const query = operation.parameters
+      .map((parameter) => record(parameter, path))
+      .filter((parameter) => parameter.in === "query");
+    assert.equal(query.find(({ name }) => name === "state")?.required, true);
+    assert.equal(query.find(({ name }) => name === "iss")?.required, path === "/oauth/callback");
+  }
+});
+
 test("every operation with a request body documents 413 and 415", async () => {
   // The controller answers an oversized body 413 and a non-JSON media type 415 on every
   // route that reads a body; updateCredentialSource and the /api/auth/* operations
@@ -276,26 +289,19 @@ test("Agent and CredentialSource operations document the permissions they check"
     scope,
     condition: "bound_credential_source",
   });
-  // OCC authorizes the caller's operate on every listed, Harness, or Plugin Source.
-  assert.ok(
-    permissions("createAgent").some((permission) =>
-      isDeepStrictEqual(permission, sourceOperate("request_body")),
-    ),
-  );
-  for (const operationId of ["updateAgent", "deployAgent"]) {
+  for (const [operationId, scope] of [
+    ["createAgent", "request_body"],
+    ["provisionAgent", "request_body"],
+    ["updateAgent", "requested"],
+    ["deployAgent", "requested"],
+  ] as const) {
     assert.ok(
       permissions(operationId).some((permission) =>
-        isDeepStrictEqual(permission, sourceOperate("requested")),
+        isDeepStrictEqual(permission, sourceOperate(scope)),
       ),
       operationId,
     );
   }
-  // Guided provisioning refuses credential sources outright.
-  assert.ok(
-    !permissions("provisionAgent").some(
-      (permission) => record(permission, "permission").resourceKind === "credential_source",
-    ),
-  );
   // Source registration and update deliver write-only material directly to TokenService.
   assert.deepEqual(permissions("createCredentialSource"), [
     { action: "create", resourceKind: "credential_source", scope: "namespace" },
@@ -306,10 +312,6 @@ test("Agent and CredentialSource operations document the permissions they check"
 
   const page = generateApiReferenceOutputs(document)[0].content;
   assert.match(page, /^\| `operate` \| `credential_source` \| `requested` \(when bound\) \|$/m);
-  assert.match(
-    page,
-    /Agent service principal to have operate permission on each bound Secret and on each CredentialSource the Agent lists or selects at a Plugin connection\./,
-  );
 });
 
 test("operations without a request body do not list 413 or 415", async () => {

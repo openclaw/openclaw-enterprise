@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-import { readCodexWorkspaceFile } from "./agents.ts";
+import { checkCodexWorkspaceFile, readCodexWorkspaceFile } from "./agents.ts";
 import { log, type SmokeStep } from "./process.ts";
 import type { SmokeAgent, SmokeStack } from "./setup.ts";
 
@@ -15,7 +15,7 @@ export function observeChannelProxyWorkspaceReads(
   smokeStep: SmokeStep,
   stack: Pick<SmokeStack, "api" | "namespaceId">,
   target: WorkspaceTarget,
-  peer: WorkspaceTarget,
+  peer: WorkspaceTarget & { replacementEdit: string },
   { intervalMs = 2_000, report = log } = {},
 ) {
   const completed = new Set<ObservedDeployment>();
@@ -60,9 +60,23 @@ export function observeChannelProxyWorkspaceReads(
     }
 
     const stop = new AbortController();
+    let peerSave:
+      | { outcome: "confirmed-inside-action" | "confirmed-late" | "failed"; completedMs: number }
+      | undefined;
     async function samplePeer() {
       const outcome = await read(peer).catch(() => "unconfirmed" as const);
-      return { outcome, withinAction: !stop.signal.aborted, completedMs: elapsed() };
+      const sample = { outcome, withinAction: !stop.signal.aborted, completedMs: elapsed() };
+      if (sample.outcome === "confirmed" && sample.withinAction) {
+        const saved = await checkCodexWorkspaceFile(stack, peer.agent, peer.replacementEdit, {
+          write: true,
+        }).then(
+          () => true,
+          () => false,
+        );
+        const completion = stop.signal.aborted ? "confirmed-late" : "confirmed-inside-action";
+        peerSave = { outcome: saved ? completion : "failed", completedMs: elapsed() };
+      }
+      return sample;
     }
     let peerSampling: ReturnType<typeof samplePeer> | undefined;
     let peerDuring: Awaited<ReturnType<typeof samplePeer>> | undefined;
@@ -77,7 +91,7 @@ export function observeChannelProxyWorkspaceReads(
           !stop.signal.aborted &&
           peerSampling === undefined
         ) {
-          // Keep sampling A while the single peer read is in flight.
+          // Keep sampling A while B is checked and, when eligible, saved once.
           peerSampling = samplePeer();
         }
         // Stop the cadence timer promptly. The API client bounds each in-flight read.
@@ -113,7 +127,10 @@ export function observeChannelProxyWorkspaceReads(
         }
       }
       if (phase === moveDeploy) {
-        peerAfter = await read(peer);
+        peerAfter = await read({
+          agent: peer.agent,
+          savedEdit: peerSave ? peer.replacementEdit : peer.savedEdit,
+        });
       }
       if (during.mismatch > 0 || after.mismatch > 0) {
         throw new Error(`${phase}: workspace read did not match the saved edit`);
@@ -123,6 +140,9 @@ export function observeChannelProxyWorkspaceReads(
       }
       if (peerDuring && peerDuring.outcome !== "confirmed") {
         throw new Error(`${phase}: peer workspace read during sample ${peerDuring.outcome}`);
+      }
+      if (peerSave?.outcome === "failed") {
+        throw new Error(`${phase}: peer workspace save and readback could not be confirmed`);
       }
       if (phase === moveDeploy && peerAfter !== "confirmed") {
         throw new Error(`${phase}: peer workspace read after deployment ${peerAfter}`);
@@ -145,6 +165,10 @@ export function observeChannelProxyWorkspaceReads(
           report(
             `${phase} peer file check baselineConfirmed=1 during=${duringOutcome} after=${peerAfter} ` +
               `peerReadCompletedMs=${peerDuring?.completedMs ?? -1}`,
+          );
+          report(
+            `${phase} peer save check save=${peerSave?.outcome ?? "not-attempted"} ` +
+              `peerSaveCompletedMs=${peerSave?.completedMs ?? -1}`,
           );
         }
       } catch {
