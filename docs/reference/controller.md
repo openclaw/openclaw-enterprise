@@ -129,17 +129,19 @@ The worker emits fixed operational event classes through the same logger:
   When an Agent stop, deletion or credential-source withdrawal exhausts its
   retries, `result` keeps the Driver classification and `outcome` is `permanent`.
 
-  For retryable failures during candidate preparation, `result` stays `retry`.
-  The same rule applies if the selected version changes (`ACTIVE_REVISION_CHANGED`).
-  Check `outcome` for a queued retry (`retry`) or exhausted attempts (`permanent`).
-  Check the active version separately. A failed work item can leave a version running.
+  For retries during candidate preparation or publication, including the
+  repository authority check and `ACTIVE_REVISION_CHANGED`, `result` stays
+  `retry`. The `outcome` is `retry` if requeued or `permanent` after exhaustion.
 
-  A failed or deferred pass can include the error class in `cause`. For a transient
-  dependency error, `dependency` names the service and `cause` gives its failure code.
-  HTTP failures add `status` and any retained Kubernetes Status `reason`, such as
-  `403` and `Forbidden` for a refused Secret write. If bundled Compute cleanup also
-  fails after a preparation or activation failure, `cleanupCause` gives the first
-  cleanup error class.
+  If the Worker keeps that same version active, deployment or maintenance
+  can exhaust its attempts with `retry` in both fields. Check the work item.
+
+  Failed or deferred passes can include the error class in `cause`. For transient
+  dependency errors, `dependency` names the service and `cause` gives its failure
+  code. HTTP failures add `status` and any retained Kubernetes Status `reason`,
+  such as `403` and `Forbidden`. If bundled Compute cleanup also fails after
+  preparation or activation fails, `cleanupCause` gives the first cleanup error class.
+
   A pass that could not stop a refused candidate stays pending with code
   `REFUSED_CANDIDATE_STOP_PENDING` and adds `refusal`, the refusal's code
   (`CONVERGENCE_DEADLINE_EXCEEDED` once a lifted refusal outlived the deadline),
