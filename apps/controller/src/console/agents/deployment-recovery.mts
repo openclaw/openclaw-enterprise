@@ -248,10 +248,8 @@ export function createDeploymentRecovery(
     if (canOpenLogs && !logsAllowed && permissions?.operate === true && !denied.status) {
       logsLabel = `View ${version} runtime status in Logs`;
     }
-    // Agent permissions can support opening a draft; they do not grant Configuration access.
     const configurationId = agent.configurationId;
-    const configurationAvailable =
-      permissions?.configurationRead !== false &&
+    const canCheckConfiguration =
       typeof configurationId === "string" &&
       configurationId.length > 0 &&
       !("configurationReadError" in agent) &&
@@ -268,12 +266,6 @@ export function createDeploymentRecovery(
       ? "Check the failed version’s logs before deploying a new version."
       : "Ask someone with log access to check the failed version’s logs before deploying a new version.";
     const unavailable = modelUnavailable(record?.error);
-    // Deploying again is the whole next step only where OCC's table says so. The draft
-    // it opens builds Deploy new version only from a readable Configuration, so the link waits
-    // for a successful read of it (finding 1931).
-    const deployAgainAllowed =
-      step === "deploy-again" && permissions?.deploy === true && configurationAvailable;
-    const deployAgain = deployAgainAllowed && readableConfigurationId === configurationId;
     const guidance =
       code && Object.hasOwn(DEPLOYMENT_FAILURE_LINKS, code)
         ? DEPLOYMENT_FAILURE_LINKS[code]
@@ -285,20 +277,25 @@ export function createDeploymentRecovery(
       !configurationCheck &&
       permissions?.configurationUpdate === true &&
       permissions.configurationSecretsOperate !== false;
-    // Without them, the draft's only step is Deploy new version, which it builds only from a
-    // readable Configuration, so "Open draft" waits for the same read (finding 1944).
-    const openDraftAllowed =
-      guidance === "configuration" &&
-      configurationAvailable &&
-      !configurationEditable &&
-      permissions?.deploy === true;
-    if ((deployAgainAllowed || openDraftAllowed) && readableConfigurationId !== configurationId) {
+    // Deploy again and the read-only Open draft both need a readable Configuration.
+    // The summary can hide a link, but only the GET records a denied read in the
+    // audit log and lets this tab remember the refusal.
+    const needsDraftRead =
+      permissions?.deploy === true &&
+      (step === "deploy-again" || (guidance === "configuration" && !configurationEditable));
+    if (canCheckConfiguration && needsDraftRead && readableConfigurationId !== configurationId) {
       checkConfigurationReadable(configurationId);
     }
+    // The current permission summary can still rule out links after a successful read.
+    const configurationAvailable =
+      canCheckConfiguration && permissions?.configurationRead !== false;
+    const canDeployFromDraft =
+      configurationAvailable && needsDraftRead && readableConfigurationId === configurationId;
+    const deployAgain = step === "deploy-again" && canDeployFromDraft;
     const canOpenConfiguration =
       guidance === "configuration" &&
       configurationAvailable &&
-      (configurationEditable || (openDraftAllowed && readableConfigurationId === configurationId));
+      (configurationEditable || canDeployFromDraft);
     const modelLabel = failure.failedModel
       ? `Model ${failure.failedModel}`
       : "The configured model";
