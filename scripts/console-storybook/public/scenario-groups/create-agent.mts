@@ -2343,10 +2343,11 @@ export const createAgentProvisioningScenarios = {
       { selector: 'button[aria-label="Remove acme/site"]', click: true },
     ],
     description:
-      "The simulated API saved the Configuration and refused the first Agent save. The preview reloaded the choices and removed the only repository, acme/site.",
+      "The simulated API saved the Configuration and refused the first Agent save. The preview reloaded the choices and removed acme/site, the only selected repository.",
     steps: [
       "Tab to Save Agent draft. Check that it explains why you need a repository to retry.",
-      "Select Undo. Check that acme/site returns with Read-only Git, then save the draft using the same Configuration.",
+      "Select Undo. Check that acme/site returns with Read-only Git.",
+      "Scroll to the bottom. Check that both recovery buttons appear together above the Save bar. Save the draft using the same Configuration.",
       "Reset the story and select Start a new draft to assign just the account. The original Configuration remains saved.",
     ],
   },
