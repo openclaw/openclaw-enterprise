@@ -167,6 +167,18 @@ esac`,
     }
   });
 
+  test("retained controller Bake passes the Console revision and requests an OCI manifest", () => {
+    const { target } = smokeBakeDefinition({ ...bakeInput, load: false, retainController: true });
+    const controller = target["smoke-controller"];
+    assert.equal(controller.args.OCC_BUILD_REVISION, revision);
+    assert.equal(
+      controller.labels?.["org.opencontainers.image.source"],
+      "https://github.com/openclaw/openclaw-enterprise",
+    );
+    assert.deepEqual(controller.output, [pushOutput("controller") + ",oci-mediatypes=true"]);
+    assert.deepEqual(target["smoke-runtime"].output, [pushOutput("runtime")]);
+  });
+
   test("an artifact-backed smoke derives trust and provider images without compiling a runtime", () => {
     const runtimeContext = `oci-layout:///work/verified-runtime@sha256:${"d".repeat(64)}`;
     for (const load of [false, true]) {

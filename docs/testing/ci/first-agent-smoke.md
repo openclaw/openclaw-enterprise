@@ -116,6 +116,41 @@ steps. The script prints named stages, timing, assertions, and failure diagnosti
 An image build alone is not a passing lifecycle check. Verify that the run
 completes, including cleanup, before reporting success.
 
+### Reuse the controller from a main push
+
+For one day, a full CI push to the canonical `main` can retain
+`first-agent-smoke-controller-amd64-<run>-<attempt>`. Check that both the
+whole run and First Agent Smoke succeeded at the reviewed commit. On the
+`controller` line under **Build checkout images** in that attempt, take only the
+`sha256:…` after `@`. Record the artifact ID and verify the downloaded ZIP
+against its Actions SHA-256. Extract into a fresh private directory, rejecting
+absolute paths, traversal and links. From that checkout, verify the extracted
+OCI layout offline with those independent inputs.
+
+```sh
+GITHUB_SHA="$commit" GITHUB_RUN_ID="$run" GITHUB_RUN_ATTEMPT="$attempt" \
+  IMAGE_DIGEST="$controller_digest" \
+  node scripts/ci/first-agent-smoke/controller-artifact.ts verify "$layout"
+```
+
+The check prints the manifest and config digests with the producer receipt.
+The smoke compares the API Deployment’s desired image reference with the
+install input and reads the Console stamp in an executing API container.
+It does not check the Pod’s live `imageID`. The export keeps that `linux/amd64`
+controller, built with the cache epoch of zero. It
+omits the test-CA runtime and all smoke state. It supplies neither a native
+release receipt nor BuildKit material attestations. Keep the usual image
+qualification and approval before use.
+
+Retention is best effort. Only a successful smoke can upload. Checks use the
+run creation time and runner uptime to reserve 12 minutes inside the 40-minute
+job for verification, copy, upload and cleanup. Late runs, old reruns or unknown
+timing can skip the export. Copy or upload can fail, builds above 512 MiB are
+excluded, and other events or skipped jobs produce no export. If no verified artifact is available, use the normal source
+build.
+
+### Read the timing log
+
 Search for `wait observed` and the deployment label. Each line records the first
 poll that sees a signal. Signals include `deployment-succeeded`, `active-revision`,
 and selected previous-attempt codes. The selected codes are
