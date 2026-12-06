@@ -9,8 +9,6 @@ import {
   AgentReadResponse,
   AgentResponse,
   AgentRevisionResponse,
-  IAMAccessBindingResponse,
-  IAMRoleResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { ProvisionAgentBody } from "../../packages/contracts/src/index.ts";
 import type { AgentProvisioningRecord, ControllerWorkState } from "../../packages/occ/src/index.ts";
@@ -37,6 +35,7 @@ import {
 import {
   admitProvisioning,
   createFixture,
+  grantProvisioningAuditRead,
   createProvisioningSecrets,
   identifier,
   namespaceLockStatement,
@@ -743,27 +742,7 @@ export function registerTransportCases() {
 
         // Checkpoints become readable once provisioning has saved the exact Agent.
         // The handoff must identify the Revision admitted by the worker.
-        const actorId = await fixture.administratorPrincipalId();
-        const iamPath = `/namespaces/${namespace.id}/iam`;
-        const role = await fixture.requestChecked(IAMRoleResponse, "POST", `${iamPath}/roles`, {
-          body: { permissions: [{ action: "read_audit", resourceKind: "agent" }] },
-        });
-        assert.equal(role.status, 201);
-        const binding = await fixture.requestChecked(
-          IAMAccessBindingResponse,
-          "POST",
-          `${iamPath}/access-bindings`,
-          {
-            body: {
-              subjectKind: "identity",
-              subjectId: actorId,
-              roleId: role.data.id,
-              resourceKind: "agent",
-              resourceId: handoff.agentId,
-            },
-          },
-        );
-        assert.equal(binding.status, 201);
+        const actorId = await grantProvisioningAuditRead(fixture, namespace.id, [handoff.agentId]);
         const audit = await fixture.requestChecked(
           AgentAuditResponse,
           "GET",

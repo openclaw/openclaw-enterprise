@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
+import { AgentAuditResponse } from "../../packages/contracts/src/api/agent-audit.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
@@ -30,6 +31,7 @@ import {
   agentDefaults,
   authAccountResponse,
   createFixture,
+  grantProvisioningAuditRead,
   createProvisioningConfigurationDriver,
   createProvisioningSecrets,
   identifier,
@@ -1309,6 +1311,57 @@ export function registerRetainedPlanCase() {
         [namespace.id, failed.agentId],
       );
       assert.equal(revisions.rowCount, 1);
+
+      // A claim before Agent creation belongs to the Namespace. Once the checkpoint
+      // names the Agent, its failed attempt and the retry belong on that Agent alone.
+      const workId = admitted.data.provisioning.workId;
+      const attempts = await waitFor("provisioning claim and settlement records", async () => {
+        const { rows } = await fixture.pool.query<{
+          id: string;
+          resource_kind: string;
+          resource_id: string;
+          action: string;
+          attempt_id: string;
+        }>(
+          `SELECT id, resource_kind, resource_id, action, details->>'attemptId' AS attempt_id
+           FROM occ.audit_events WHERE details->>'workId' = $1
+             AND action IN ('openclaw.controller_work.claimed', 'reconcile', 'openclaw.controller_work.completed')
+           ORDER BY occurred_at, id`,
+          [workId],
+        );
+        const first = rows.find((row) => row.action === "openclaw.controller_work.claimed");
+        const failure = rows.find((row) => row.action === "reconcile");
+        const completed = rows.find((row) => row.action === "openclaw.controller_work.completed");
+        const retry = rows.find((row) => row.id === completed?.attempt_id);
+        return first && failure && retry && completed
+          ? { first, failure, retry, completed }
+          : undefined;
+      });
+      assert.equal(attempts.first.resource_kind, "namespace");
+      assert.equal(attempts.first.resource_id, namespace.id);
+      assert.notEqual(attempts.retry.id, attempts.first.id);
+
+      await grantProvisioningAuditRead(fixture, namespace.id, [succeeded.agentId, other.data.id]);
+      const read = async (agentId: string) => {
+        const audit = await fixture.requestChecked(
+          AgentAuditResponse,
+          "GET",
+          `/namespaces/${namespace.id}/agents/${agentId}/audit-events`,
+        );
+        assert.equal(audit.status, 200);
+        return audit.data.events;
+      };
+      const own = await read(succeeded.agentId);
+      const peer = await read(other.data.id);
+      assert.ok(!own.some(({ id }) => id === attempts.first.id));
+      for (const [record, event] of [
+        [attempts.retry, "work_claimed"],
+        [attempts.failure, "work_result"],
+        [attempts.completed, "work_completed"],
+      ] as const) {
+        assert.equal(own.find(({ id }) => id === record.id)?.event, event);
+        assert.ok(!peer.some(({ id }) => id === record.id));
+      }
     },
   );
 }

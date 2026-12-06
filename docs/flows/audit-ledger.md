@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-04"
-last_updated_session: "authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/b6a74686-be02-492e-8270-a933d36b5a92"
 ---
 
 # Audit ledger flow
@@ -106,6 +106,11 @@ is part of the business statement, and a full ledger cannot keep work queued or
 cause an effect to run again. `controller_work_progress` holds the facts
 revision recovery needs even when evidence cannot be recorded.
 
+Provisioning starts in the Namespace. Each work transition reads the Agent ID
+from the checkpoint for that work ID, Namespace and actor. Once the checkpoint
+names an Agent, that Agent’s timeline includes subsequent claims and results.
+Earlier Namespace observations keep their original scope.
+
 ### 5. Evidence reads retain exact authorization
 
 `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct `read_audit` on the exact
@@ -179,6 +184,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 23:52: Trace provisioning scope at the work transition. (authoring-run/b6a74686-be02-492e-8270-a933d36b5a92 - f3e0dc5f6a466d5537930569d6d7acc3bfc9f14e)
 
 - 2026-12-04 15:21: Trace tombstone discovery and independent storage usage measurements. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 31ac589e)
 

@@ -107,6 +107,7 @@ export interface PostgresWorkQueueOptions {
 }
 
 export interface WorkAuditObservation {
+  readonly provisioningAgentId?: string;
   readonly work: ControllerWork;
   readonly action: string;
   readonly outcome: "success" | "failure";
@@ -130,6 +131,7 @@ interface WorkRow {
   readonly attempt_count: number;
   readonly claim_token: string | null;
   readonly audit_attempt_id: string | null;
+  readonly provisioning_agent_id?: string | null;
   readonly lease_expires_at: Date | string | null;
   readonly lease_active?: boolean;
   readonly age_ms?: number;
@@ -143,6 +145,16 @@ interface WorkRow {
 /** The work's age on PostgreSQL's clock, for a claim or renewal to return. */
 const CLAIM_AGE_SQL = (alias: string) =>
   `GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - ${alias}.created_at) * 1000)::double precision AS age_ms`;
+
+// Provisioning work always targets the Namespace. Capture its checkpoint owner in
+// the transition statement so a later checkpoint or deletion cannot retarget the event.
+const provisioningAuditAgentSql = (work: string) =>
+  `CASE WHEN ${work}.work_kind = 'provisioning' THEN (
+    SELECT provisioning.agent_id FROM occ.agent_provisioning_work AS provisioning
+    WHERE provisioning.work_id = ${work}.idempotency_key
+      AND provisioning.namespace_id = ${work}.namespace_id
+      AND provisioning.actor_id = ${work}.actor_id
+  ) END AS provisioning_agent_id`;
 
 const MAX_BACKOFF_MS = 300_000;
 export const PENDING_WORK_PREDICATE = "state IN ('queued', 'claimed')";
@@ -832,7 +844,7 @@ export class PostgresWorkQueue {
       const work = asWork(inserted.rows[0]);
       if (requestId !== undefined || this.controlPlaneAuditEnabled) {
         this.observe(
-          work,
+          inserted.rows[0],
           CONTROLLER_WORK_AUDIT_ACTIONS.queued,
           "WORK_QUEUED",
           "success",
@@ -1010,7 +1022,7 @@ export class PostgresWorkQueue {
       const work = asWork(row.work);
       if (this.controlPlaneAuditEnabled) {
         this.observe(
-          work,
+          row.work,
           CONTROLLER_WORK_AUDIT_ACTIONS.queued,
           "REPOSITORY_CLEANUP_QUEUED",
           "success",
@@ -1062,7 +1074,7 @@ export class PostgresWorkQueue {
           updated_at = clock_timestamp()
       FROM candidate
       WHERE work.idempotency_key = candidate.idempotency_key
-      RETURNING work.*, ${CLAIM_AGE_SQL("work")}`;
+      RETURNING work.*, ${CLAIM_AGE_SQL("work")}, ${provisioningAuditAgentSql("work")}`;
     const parameters = [
       claimToken,
       this.maxAttempts,
@@ -1080,7 +1092,7 @@ export class PostgresWorkQueue {
         const work = asClaimedWork(claimed.rows[0]);
         if (recordAudit) {
           this.observe(
-            work,
+            claimed.rows[0],
             CONTROLLER_WORK_AUDIT_ACTIONS.claimed,
             "WORK_CLAIMED",
             "success",
@@ -1333,7 +1345,7 @@ export class PostgresWorkQueue {
            AND state = 'claimed'
            AND claim_token = $2::uuid
            AND lease_expires_at > clock_timestamp()
-         RETURNING *
+         RETURNING *, ${provisioningAuditAgentSql("controller_work")}
        ), ${RECORD_PROGRESS_SQL}`,
       [
         claim.idempotencyKey,
@@ -1347,7 +1359,7 @@ export class PostgresWorkQueue {
     if (completed.rows.length === 0) {
       throw new WorkClaimLostError();
     }
-    this.observe(asWork(completed.rows[0]), "reconcile", reasonCode, "success");
+    this.observe(completed.rows[0], "reconcile", reasonCode, "success");
   }
 
   async completeAgentDeletion(
@@ -1425,7 +1437,7 @@ export class PostgresWorkQueue {
            AND state = 'claimed'
            AND claim_token = $2::uuid
            AND lease_expires_at > clock_timestamp()
-         RETURNING *
+         RETURNING *, ${provisioningAuditAgentSql("controller_work")}
        ), ${RECORD_DEFER_PROGRESS_SQL}`,
       [
         claim.idempotencyKey,
@@ -1451,7 +1463,7 @@ export class PostgresWorkQueue {
     const record = progress || (work.revisionId === undefined && (options.recordEvidence ?? true));
     if (record || work.auditAttemptId !== undefined) {
       this.observe(
-        work,
+        deferred.rows[0],
         record ? "reconcile" : CONTROLLER_WORK_AUDIT_ACTIONS.deferred,
         safeFailureCode(pending.code),
         "success",
@@ -1498,7 +1510,7 @@ export class PostgresWorkQueue {
            AND state = 'claimed'
            AND claim_token = $2::uuid
            AND lease_expires_at > clock_timestamp()
-         RETURNING *
+         RETURNING *, ${provisioningAuditAgentSql("work")}
        ), ${transferRepositoryCleanupSql("false", "false")} ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql()} SELECT transitioned.*, ${cleanupSuccessorsSql} AS cleanup_successors FROM transitioned`,
       [
@@ -1515,7 +1527,7 @@ export class PostgresWorkQueue {
     if (retried.rows.length === 0) {
       throw new WorkClaimLostError();
     }
-    this.observe(asWork(retried.rows[0]), "reconcile", failureCode, "failure");
+    this.observe(retried.rows[0], "reconcile", failureCode, "failure");
     this.observeSuccessors(retried.rows[0]);
   }
 
@@ -1587,7 +1599,7 @@ export class PostgresWorkQueue {
          FROM eligible
          WHERE work.idempotency_key = eligible.idempotency_key
            AND work.lease_expires_at > clock_timestamp()
-         RETURNING work.*
+         RETURNING work.*, ${provisioningAuditAgentSql("work")}
        ), ${transferRepositoryCleanupSql("$7::boolean", "source.reason_code = 'REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED'")} ${SETTLE_PROVISIONING_FAILURE_SQL}
        ${recordProgressCteSql({
          details:
@@ -1620,7 +1632,7 @@ export class PostgresWorkQueue {
       );
     }
     this.observe(
-      asWork(result.work),
+      result.work,
       "reconcile",
       failureCode,
       "failure",
@@ -1643,7 +1655,7 @@ export class PostgresWorkQueue {
       }
       for (const item of items) {
         try {
-          this.observe(asWork(item), CONTROLLER_WORK_AUDIT_ACTIONS.queued, reason, "success");
+          this.observe(item, CONTROLLER_WORK_AUDIT_ACTIONS.queued, reason, "success");
         } catch {
           // Formatting an observation cannot change committed successor work.
         }
@@ -1712,7 +1724,7 @@ export class PostgresWorkQueue {
              updated_at = clock_timestamp()
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
-         RETURNING work.*
+         RETURNING work.*, ${provisioningAuditAgentSql("work")}
        ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
@@ -1769,7 +1781,7 @@ export class PostgresWorkQueue {
              updated_at = clock_timestamp()
          FROM candidates
          WHERE work.idempotency_key = candidates.idempotency_key
-         RETURNING work.*
+         RETURNING work.*, ${provisioningAuditAgentSql("work")}
        ), ${continueMaintenanceSql("$5")} ${FAIL_EXHAUSTED_NAMESPACES_SQL},
        ${transferRepositoryCleanupSql(CONTINUING_MAINTENANCE_SOURCE_SQL, "true")}
        ${SETTLE_PROVISIONING_FAILURE_SQL}
@@ -1791,7 +1803,7 @@ export class PostgresWorkQueue {
       for (const row of rows) {
         const progress = row as { progress_reason?: string; progress_refusal?: string };
         this.observe(
-          asWork(row),
+          row,
           "reconcile",
           progress.progress_reason ?? fallback,
           "failure",
@@ -1821,14 +1833,23 @@ export class PostgresWorkQueue {
   }
 
   private observe(
-    work: ControllerWork,
+    row: unknown,
     action: string,
     reasonCode: string,
     outcome: "success" | "failure",
-    extra: Omit<WorkAuditObservation, "work" | "action" | "reasonCode" | "outcome"> = {},
+    extra: Pick<WorkAuditObservation, "id" | "requestId" | "details"> = {},
   ): void {
+    const work = asWork(row);
+    const agentId = asRow(row).provisioning_agent_id;
     try {
-      this.observeAudit?.({ work, action, reasonCode, outcome, ...extra });
+      this.observeAudit?.({
+        work,
+        action,
+        reasonCode,
+        outcome,
+        ...(agentId == null ? {} : { provisioningAgentId: agentId }),
+        ...extra,
+      });
     } catch {
       /* Audit cannot alter work. */
     }

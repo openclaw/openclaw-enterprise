@@ -4038,12 +4038,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         return;
       }
       const { work, action, reasonCode, outcome } = observation;
+      const agentId = work.agentId ?? observation.provisioningAgentId;
       const revisionId = work.revisionId ?? repositoryCleanupRevisionId(work);
       const resource =
         revisionId !== undefined
           ? { kind: "agent_revision" as const, id: revisionId, namespaceId: work.namespaceId }
-          : work.agentId !== undefined
-            ? { kind: "agent" as const, id: work.agentId, namespaceId: work.namespaceId }
+          : agentId !== undefined
+            ? { kind: "agent" as const, id: agentId, namespaceId: work.namespaceId }
             : { kind: "namespace" as const, id: work.namespaceId, namespaceId: work.namespaceId };
       const created = receiptAuditFactory.create({
         installationId,
@@ -4058,7 +4059,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           reasonCode,
           attemptCount: work.attemptCount,
           workId: work.idempotencyKey,
-          ...(work.agentId === undefined ? {} : { agentId: work.agentId }),
+          ...(agentId === undefined ? {} : { agentId }),
           ...(work.auditAttemptId === undefined || action === CONTROLLER_WORK_AUDIT_ACTIONS.queued
             ? {}
             : { attemptId: work.auditAttemptId, workState: work.state }),
@@ -7529,7 +7530,8 @@ export class PostgresPlatformState implements PlatformStateStore {
             if (work.auditAttemptId !== undefined) {
               this.observeWorkAudit(
                 {
-                  work: { ...work, agentId: updated[0].agent_id as string },
+                  work,
+                  provisioningAgentId: updated[0].agent_id as string,
                   action: CONTROLLER_WORK_AUDIT_ACTIONS.completed,
                   reasonCode: "PROVISIONING_HANDOFF",
                   outcome: "success",
