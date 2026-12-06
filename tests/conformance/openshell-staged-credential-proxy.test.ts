@@ -6275,8 +6275,6 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     projection: { environment: "GITHUB_TOKEN" },
   };
   const directSourceId = "cs_direct_oauth";
-  f.sourceVersions.set(repository.sourceRef.id, "gh-v1");
-  f.sourceVersions.set(directSourceId, "direct-v1");
   const directBinding = {
     bindingRef: `credential_source:${directSourceId}`,
     sourceRef: {
@@ -6521,31 +6519,37 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     assert.throws(otherExecutable, /overlaps the Repository credential route/i);
   }
 
-  // Configure all three bindings on the Sandbox and verify live withdrawal preserves repository + model.
-  f.sandbox.spec.policy = structuredClone(baseline);
-  f.state.policyStatus = {
-    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
-    active_version: 1,
-  };
-  await f.proxy.configureDeployment(context, {
-    ...configuration,
-    bindings: [
-      f.suppliedBinding,
-      {
-        binding: repository,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
-      },
-      {
-        binding: directBinding,
-        resolveCredential: async () => ({
-          credential: "synthetic-direct-oauth-v1",
-          version: "direct-v1",
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        }),
-      },
-    ],
-    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
-  });
+  async function configure(target: typeof f, deployment: CredentialDeploymentContext) {
+    target.sourceVersions.set(repository.sourceRef.id, "gh-v1");
+    target.sourceVersions.set(directSourceId, "direct-v1");
+    target.sandbox.spec.policy = structuredClone(baseline);
+    target.state.policyStatus = {
+      revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+      active_version: 1,
+    };
+    await target.proxy.configureDeployment(deployment, {
+      ...configuration,
+      bindings: [
+        target.suppliedBinding,
+        {
+          binding: repository,
+          resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+        },
+        {
+          binding: directBinding,
+          resolveCredential: async () => ({
+            credential: "synthetic-direct-oauth-v1",
+            version: "direct-v1",
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          }),
+        },
+      ],
+      injectionPolicies: deployment.revision.credentialDeployment!.injectionPolicies,
+    });
+    observeConfiguredPolicy(target, baseline);
+  }
+
+  await configure(f, context);
   const modelProviderName = openShellProviderName(binding.sourceRef.id);
   const repoProviderName = openShellProjectedCredentialProviderName(
     repository.sourceRef.id,
@@ -6559,8 +6563,6 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     [...(f.sandbox.spec.providers ?? [])].sort(),
     [directProviderName, modelProviderName, repoProviderName].sort(),
   );
-
-  observeConfiguredPolicy(f, baseline);
 
   // Model the live grant and withdrawal state independently of the persisted Provider.
   let directRenewalAuthorized = true;
@@ -6676,6 +6678,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     [...(f.sandbox.spec.providers ?? [])].sort(),
     [modelProviderName, repoProviderName].sort(),
   );
+  assert.ok(f.state.policyStatus);
   assert.equal(
     Object.values(record(record(f.state.policyStatus.revision).policy).network_policies as Wire)
       .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
@@ -6695,42 +6698,8 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   // Verify the reverse withdrawal order (repository first, then directBinding second) on a fresh
   // Sandbox also preserves live execution and detaches only the selected Provider each step.
   const f2 = await fixture(t);
-  f2.sourceVersions.set(repository.sourceRef.id, "gh-v1");
-  f2.sourceVersions.set(directSourceId, "direct-v1");
-  const context2: CredentialDeploymentContext = {
-    ...f2.context,
-    revision: {
-      ...f2.context.revision,
-      ...(readOnly && { repositoryCredentials }),
-      sandboxPolicy: context.revision.sandboxPolicy!,
-      credentialDeployment: context.revision.credentialDeployment!,
-    },
-  };
-  f2.sandbox.spec.policy = structuredClone(baseline);
-  f2.state.policyStatus = {
-    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
-    active_version: 1,
-  };
-  await f2.proxy.configureDeployment(context2, {
-    ...configuration,
-    bindings: [
-      f2.suppliedBinding,
-      {
-        binding: repository,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token-2", version: "gh-v1" }),
-      },
-      {
-        binding: directBinding,
-        resolveCredential: async () => ({
-          credential: "synthetic-direct-oauth-2",
-          version: "direct-v1",
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        }),
-      },
-    ],
-    injectionPolicies: context2.revision.credentialDeployment!.injectionPolicies,
-  });
-  observeConfiguredPolicy(f2, baseline);
+  const context2 = { ...f2.context, revision: context.revision };
+  await configure(f2, context2);
   await f2.proxy.removeDeployment(context2, {
     targetRef: configuration.targetRef,
     bindingRefs: [repository.bindingRef],
@@ -6745,6 +6714,106 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     bindingRefs: [directBinding.bindingRef],
   });
   assert.deepEqual(f2.sandbox.spec.providers, [modelProviderName]);
+
+  if (readOnly) {
+    await t.test(
+      "withdraw a direct Source beside a repository and a saved model default",
+      async (t) => {
+        const saved = await fixture(t);
+        await configure(saved, { ...saved.context, revision: context.revision });
+
+        // Restore the inspected default an older revision could keep on the model host.
+        // The creation baseline, loaded policy and effective policy all carried this rule.
+        const retained = {
+          name: "retained",
+          binaries: [{ path: "/usr/bin/python3" }],
+          endpoints: [
+            {
+              host: "*.openai.com",
+              ports: [443],
+              protocol: "rest",
+              access: "NETWORK_ACCESS_PRESET_READ_ONLY",
+            },
+          ],
+        };
+        const restore = (policy: Wire) => ({
+          ...policy,
+          network_policies: { ...record(policy.network_policies), retained },
+        });
+        const revision = {
+          ...context.revision,
+          sandboxPolicy: { ...snapshot, defaults: { ...snapshot.defaults, retained } },
+        };
+        const target = { ...saved.context, revision };
+        const creation = restore(baseline);
+        saved.sandbox.spec.policy = creation;
+        const loaded = () => record(saved.state.policyStatus!.revision);
+        loaded().policy = restore(record(loaded().policy));
+        saved.state.config!.policy = restore(record(saved.state.config!.policy));
+        assert.throws(
+          () => openShellRepositoryDeploymentPolicy(revision, creation, allRoutes),
+          /default network rule covers the model credential host/,
+        );
+        const withdraw = (bindingRef: string) =>
+          saved.proxy.removeDeployment(target, {
+            targetRef: configuration.targetRef,
+            bindingRefs: [bindingRef],
+          });
+        const expected = structuredClone(record(loaded().policy));
+        const rules = record(expected.network_policies);
+        const selected = Object.keys(rules).filter((name) =>
+          (record(rules[name]).endpoints as Wire[]).some((endpoint) => endpoint.path === "/user"),
+        );
+        assert.equal(selected.length, 1);
+        delete rules[selected[0]!];
+
+        // A loaded reduction is insufficient while the effective policy differs.
+        saved.state.policyUpdateReadback = "widened";
+        await assert.rejects(
+          withdraw(directBinding.bindingRef),
+          /effective reduced policy is unsafe/,
+        );
+        assert.deepEqual(saved.state.detaches, []);
+        assert.deepEqual(loaded().policy, expected);
+        const version = loaded().version;
+        saved.sandbox.spec.policy = creation;
+        saved.state.policyUpdateReadback = "normal";
+        const effective = record(record(saved.state.config!.policy).network_policies);
+        delete effective.unexpected_github;
+        // A matching name alone cannot identify the saved rule.
+        effective.retained = { ...retained, binaries: [{ path: "/usr/bin/curl" }] };
+        await assert.rejects(
+          withdraw(directBinding.bindingRef),
+          /effective reduced policy is unsafe/,
+        );
+        effective.retained = retained;
+        // The saved default cannot stand in for the model's effective credential marker.
+        const model = Object.values(effective)
+          .flatMap((rule) => record(rule).endpoints as Wire[])
+          .find((endpoint) => endpoint.path === "/v1/responses")!;
+        assert.equal(model.provider_credentialed, true);
+        delete model.provider_credentialed;
+        await assert.rejects(
+          withdraw(directBinding.bindingRef),
+          /effective reduced policy is unsafe/,
+        );
+        assert.deepEqual(saved.state.detaches, []);
+        model.provider_credentialed = true;
+        await withdraw(directBinding.bindingRef);
+        // The saved wildcard still covers the model, even after the direct Source is gone.
+        await assert.rejects(
+          withdraw(binding.bindingRef),
+          /still permits the selected credential path/,
+        );
+        assert.equal(loaded().version, version);
+        assert.deepEqual(loaded().policy, expected);
+        assert.deepEqual(
+          [...(saved.sandbox.spec.providers ?? [])].sort(),
+          [modelProviderName, repoProviderName].sort(),
+        );
+      },
+    );
+  }
 
   // Verify standalone (model + direct, no repository) live withdrawal routes through
   // sandbox.withdrawStagedCredentialRoute and detaches only the direct Provider.

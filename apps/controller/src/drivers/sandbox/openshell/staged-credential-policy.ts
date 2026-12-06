@@ -228,6 +228,7 @@ export function stagedCredentialPolicies(
     }
   }
   return {
+    ...(operation === "withdraw" && { withdrawalDefaults: desiredDefaults }),
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
   };

@@ -530,6 +530,7 @@ export function openShellPushedPolicyMatches(
   source: unknown,
   effective: unknown,
   routes: readonly OpenShellCredentialRoute[],
+  withdrawalDefaults?: Readonly<Record<string, unknown>>,
 ): boolean {
   const sourceNetworks = asRecord(asRecord(source)?.network_policies);
   const networks = asRecord(asRecord(effective)?.network_policies);
@@ -611,6 +612,18 @@ export function openShellPushedPolicyMatches(
     }
   }
   const names = [...matched.values()];
+  // A retained model can share its host with an older Installation default.
+  // During withdrawal only, recognize that exact rendered rule in both views.
+  // The caller still checks the selected route against every remaining rule.
+  const modelNames = [...names];
+  for (const [name, rule] of Object.entries(withdrawalDefaults ?? {})) {
+    if (
+      sameOpenShellPolicy(sourceNetworks[name], rule) &&
+      sameOpenShellPolicy(networks[name], rule)
+    ) {
+      modelNames.push(name);
+    }
+  }
   return (
     matched.size === routes.length &&
     routes.every(
@@ -618,7 +631,9 @@ export function openShellPushedPolicyMatches(
         !openShellNetworkRouteMayOverlap(
           openShellNetworksOverlappingCredentialPath(networks, route.path),
           route,
-          names,
+          route.binding.consumer.kind === "model" && route.binding.bindingRef === "model"
+            ? modelNames
+            : names,
         ),
     )
   );

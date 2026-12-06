@@ -213,7 +213,9 @@ export function openShellRepositoryDeploymentPolicy(
   baseline: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
   nativeSourceOwner = false,
+  operation?: "withdraw",
 ): {
+  readonly withdrawalDefaults?: Readonly<Record<string, unknown>>;
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
@@ -227,6 +229,8 @@ export function openShellRepositoryDeploymentPolicy(
   const admittedNonRepoRoutes = compileOpenShellCredentialPolicy(
     deployment,
     snapshot.defaults,
+    nativeSourceOwner,
+    operation,
   ).credentialRoutes.filter(({ binding }) => binding.consumer.kind !== "repository");
   const additions = openShellAgentNetworkRules(snapshot.additions);
   // A repository overlap check considers one port at a time. Ignore the exact generic
@@ -252,12 +256,17 @@ export function openShellRepositoryDeploymentPolicy(
     throw new Error("A generic network grant overlaps the Repository credential route.");
   }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));
-  const { idle, admitted: generic } = stagedCredentialPolicies(
+  const {
+    idle,
+    admitted: generic,
+    withdrawalDefaults,
+  } = stagedCredentialPolicies(
     baseline,
     revision,
     snapshot,
     activeBindingRefs,
     nativeSourceOwner,
+    operation,
   );
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
@@ -286,5 +295,10 @@ export function openShellRepositoryDeploymentPolicy(
       ],
     };
   }
-  return { idle, generic, combined: { ...generic, network_policies: networks } };
+  return {
+    ...(withdrawalDefaults && { withdrawalDefaults }),
+    idle,
+    generic,
+    combined: { ...generic, network_policies: networks },
+  };
 }
