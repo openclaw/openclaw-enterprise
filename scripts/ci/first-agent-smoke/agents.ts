@@ -133,6 +133,11 @@ function deploymentWaitObserver(
   };
 }
 
+interface DeploymentSignals {
+  signal?: AbortSignal | undefined;
+  stopPolling?: AbortSignal | undefined;
+}
+
 // A deployment must settle at succeeded with its revision active; a failed
 // status fails the smoke at once. Serving is proven separately by a model turn.
 export async function waitForDeployment(
@@ -140,10 +145,10 @@ export async function waitForDeployment(
   agentId: string,
   revisionId: string | undefined,
   label: string,
-  options: Parameters<typeof waitFor>[3] & {
-    context?: ChannelProxyDeployment;
-    signal?: AbortSignal;
-  } = {},
+  options: Parameters<typeof waitFor>[3] &
+    DeploymentSignals & {
+      context?: ChannelProxyDeployment | undefined;
+    } = {},
 ) {
   const signal = options.signal;
   const observe = deploymentWaitObserver(options.context, options.now);
@@ -160,6 +165,7 @@ export async function waitForDeployment(
       if (
         !eligible ||
         signal?.aborted ||
+        options.stopPolling?.aborted ||
         !(socket instanceof Error) ||
         !("code" in socket) ||
         socket.code !== "UND_ERR_SOCKET" ||
@@ -180,6 +186,9 @@ export async function waitForDeployment(
   await waitFor(
     `${label} revision ${revisionId}`,
     async (hasTime) => {
+      // A peer failure stops the next poll. Keep submitted writes and current reads
+      // on their existing deadlines, including the client's default GET timeout.
+      options.stopPolling?.throwIfAborted();
       const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
       const terminalCheck = deploymentRead.then((deployment) => {
         if (deployment != null && wireField(deployment, "status") === "failed") {
@@ -2216,14 +2225,14 @@ export async function deployAgent(
   timing?: ChannelProxyDeploymentTiming,
   signal?: AbortSignal,
 ): Promise<string> {
-  return (await deployAgentRevision(stack, agent, timing, signal)).id;
+  return (await deployAgentRevision(stack, agent, timing, { signal })).id;
 }
 
 export async function deployAgentRevision(
   stack: SmokeStack,
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
-  signal?: AbortSignal,
+  { signal, stopPolling }: DeploymentSignals = {},
 ): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
   const revision = await measure("submit", async () => {
@@ -2232,7 +2241,7 @@ export async function deployAgentRevision(
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
     return { id: id!, createdAt: wireField(revision, "createdAt") };
   });
-  const options = { ...(timing ? { context: timing.context } : {}), ...(signal ? { signal } : {}) };
+  const options = { context: timing?.context, signal, stopPolling };
   await measure("wait", () =>
     waitForDeployment(stack, agent.id, revision.id, agent.label, options),
   );

@@ -840,6 +840,35 @@ async function containment(
   return gateway;
 }
 
+export function deployInitialChannelPair<Admission, Revision>(
+  smokeStep: SmokeStep,
+  [a, b]: readonly [Admission, Admission],
+  deploy: (
+    admission: Admission,
+    context: ChannelProxyDeployment,
+    stopPolling: AbortSignal,
+  ) => Promise<Revision>,
+) {
+  return smokeStep("channel-proxy-initial-deploy", async () => {
+    const stopPolling = new AbortController();
+    const start = async (admission: Admission, context: ChannelProxyDeployment) =>
+      deploy(admission, context, stopPolling.signal);
+    const pair = [
+      start(a, "channel-proxy-initial-deploy-a"),
+      start(b, "channel-proxy-initial-deploy-b"),
+    ] as const;
+    try {
+      return await Promise.all(pair);
+    } catch (firstFailure) {
+      // Cleanup stops both Agents. Let the other deployment finish its current
+      // operation before handing control back, even if it also fails.
+      stopPolling.abort();
+      await Promise.allSettled(pair);
+      throw firstFailure;
+    }
+  });
+}
+
 export async function proveControlledChannelProxy(
   stack: SmokeStack,
   admissions: [CodexAdmission, CodexAdmission],
@@ -892,21 +921,22 @@ export async function proveControlledChannelProxy(
     async function deploy(
       admission: CodexAdmission,
       context: ChannelProxyDeployment,
+      stopPolling?: AbortSignal,
     ): Promise<ProxyDeployment> {
       const agentId = admission.agent.id;
-      const revision = await deployAgentRevision(stack, admission.agent, { smokeStep, context });
+      const revision = await deployAgentRevision(
+        stack,
+        admission.agent,
+        { smokeStep, context },
+        { stopPolling },
+      );
       return {
         admission,
         revisionId: revision.id,
         readGateway: () => readyGateway(stack, agentId, revision, context),
       };
     }
-    const [initialA, initialB] = await smokeStep("channel-proxy-initial-deploy", () =>
-      Promise.all([
-        deploy(a, "channel-proxy-initial-deploy-a"),
-        deploy(b, "channel-proxy-initial-deploy-b"),
-      ]),
-    );
+    const [initialA, initialB] = await deployInitialChannelPair(smokeStep, admissions, deploy);
     const aRevision = initialA.revisionId;
     await Promise.all([waitSocket("A"), waitSocket("B")]);
     const admissionEvents = await modelEvents();
