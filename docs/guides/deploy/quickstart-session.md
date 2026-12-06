@@ -35,6 +35,21 @@ If refresh fails, stop and complete it before proceeding. Reopen the saved sessi
 
 Ask the installation owner to compare previously applied policies with the retained manifests and current requirements. Keep those records. Regenerate the policies for the verified Agent with `deployment_network` or for repository access with `repository_network` when that step is required. Both helpers apply the regenerated policies. Reconcile any obsolete grants individually with their owners.
 
+## Save a separately managed Gateway
+
+Use these commands only after you [verify the separately managed Gateway](deploy-first-agent.md#prepare-an-existing-openshell-gateway). In the same Bash shell, set `OPENSHELL_NAMESPACE` to its verified namespace. OCE stays in `oce-system`.
+
+From the matching checkout, stage the general helper and save your selection for future sessions.
+
+```bash
+: "${OPENSHELL_NAMESPACE:?Set the verified Gateway namespace}"
+install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh" || exit 1
+source "$RUN_DIR/platform.sh" || exit 1
+save_session
+```
+
+Return to [the Gateway checks](deploy-first-agent.md#prepare-an-existing-openshell-gateway) and continue with step 2.
+
 ## Session values
 
 | Value                                   | Meaning                                                                                                                                                      |

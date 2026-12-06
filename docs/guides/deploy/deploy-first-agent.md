@@ -34,14 +34,7 @@ The Kubernetes and EKS walkthroughs install the Gateway in `oce-system`. Skip th
      "$INSTALLATION_FILE"
    ```
 
-   Only for this separately managed Gateway, set `OPENSHELL_NAMESPACE` to the verified namespace. OCE stays in `oce-system`. Stage the general helper from the matching checkout so that this session uses your selection on each resume.
-
-   ```bash
-   : "${OPENSHELL_NAMESPACE:?Set the verified Gateway namespace}"
-   install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh" || exit 1
-   source "$RUN_DIR/platform.sh" || exit 1
-   save_session
-   ```
+   [Save the verified Gateway namespace](quickstart-session.md#save-a-separately-managed-gateway) in this operator session before continuing with the access checks below.
 
 2. Confirm that the operator can read the Services used by the helper and manage NetworkPolicies in the affected namespaces.
 3. Check that the API and worker Pods can reach the `openshell-gateway` Service on TCP 8080. The chart permits their outbound connections; the Gateway's ingress policy must admit them.
