@@ -1,12 +1,12 @@
 # Install OCE with Strands Box on EKS
 
-Use this guide for a fresh installation on Amazon EKS 1.36 with one empty,
-managed tenant. OpenShell remains the default. For Strands Box, render the
-`stock-box` profile and use `occ installation install` with the same OCE Helm chart.
+For a fresh Amazon EKS 1.36 installation with one empty managed tenant, render
+the `stock-box` profile and run `occ installation install` with the standard Helm chart.
+OpenShell remains the default.
 
-Start with the tenant at Restricted. Before switching it to Baseline, verify
-that admission policies reserve the unmasked outer `/proc` for the trusted Box
-launcher container. The launcher restores the masks before it starts the Agent.
+Start the tenant at Restricted. Before switching to Baseline, verify that only
+the trusted Box launcher container may use an unmasked outer `/proc`. The launcher
+restores the masks before starting the Agent.
 
 | Who                                | What they prepare                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------ |
@@ -14,12 +14,13 @@ launcher container. The launcher restores the masks before it starts the Agent.
 | Independent security administrator | Reserve policies and bindings protected from other writers                           |
 | OCE operator                       | Site inputs, chart installation, primary policies, tenant transition and recovery    |
 
-Rehearse on an isolated cluster with the exact target configuration before any
-live rollout. Verify a saved Agent and the return to Restricted with synthetic credentials.
-Keep ordinary enrollment closed until both pass. Before installation, confirm
-you can identify every serving API server and read trusted
-[EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html).
-Log delivery is best effort. Missing evidence blocks cutover.
+Rehearse the exact configuration on an isolated cluster before rollout. With
+synthetic credentials, verify a saved Agent and the return to Restricted.
+Keep ordinary enrollment closed until both pass.
+
+Before installation, confirm you can read trusted
+[EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html)
+and identify every serving API server. Delivery is best effort. Missing evidence blocks cutover.
 
 ## 1. Prepare AWS and node infrastructure
 
@@ -299,8 +300,14 @@ UID/resourceVersion-tested JSON Patch. Stop on conflicts, unexpected ownership
 or Compute Apply fields that could prune the pins. Do not force SSA or omit
 Apply-owned fields. Restored enforce may have shared same-value ownership.
 
-Keep the target Restricted and fenced through both rounds. The security
-administrator installs the reserve alone.
+**Isolated rehearsal only.** Verify the primary alone under Restricted,
+with no reserve policies or bindings present. Unset `OCE_STOCK_ADMISSION_SET`
+and omit `OCE_STOCK_ADMISSION_SET=reserve` from the first probe command below.
+Exercise evaluation failure, weakening, policy loss and binding loss here.
+Verify that ordinary noncompliant Pods remain denied.
+
+**Target cluster.** Keep the tenant Restricted and fenced through both rounds.
+The security administrator installs the reserve alone.
 
 ```bash
 kubectl --kubeconfig "$SECURITY_KUBECONFIG_FILE" --context "$SECURITY_CONTEXT" \
@@ -373,9 +380,9 @@ On drift, failure or uncertainty, stay Restricted. Keep the fence and guards.
 Reconcile partial creates by UID before recovery. Never disable admission to
 force attribution.
 
-In the isolated rehearsal, also verify the primary alone under Restricted
-(unset `OCE_STOCK_ADMISSION_SET`). Exercise evaluation failure, weakening,
-policy loss and binding loss. Check that ordinary noncompliant Pods remain denied.
+Confirm the [tenant is empty](../../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
+Check for workload Pods and any controllers that could recreate them.
+
 Only after all gates pass may the pinned operator change enforce alone to
 `baseline` with fresh UID and resourceVersion tests. Read back the same UID and
 ownership. Audit and warn stay `restricted`. All three versions stay `v1.36`.
