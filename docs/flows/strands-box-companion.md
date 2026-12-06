@@ -157,9 +157,7 @@ it rechecks the selected Drivers, verifier and observer. For first release it
 matches staged Git expiry against TokenService and checks the earliest deadline.
 Expiry blocks CREATE (`CREDENTIAL_ACTIVATION_PENDING`). Persistent delay fails
 at the convergence deadline (normally 15 minutes). Static credentials have no
-staged deadline. Validity can change during the write. A GitHub or OAuth renewal
-that lands while the launcher is held does not fail the revision: release uses the
-unexpired seed, then `-refresh` delivers the renewal. An expired seed still fails.
+staged deadline. Validity can change during the write.
 
 Sandbox can recover a matching release after expiry. A replacement launcher
 cannot reuse it. Stop and redeploy to replace the immutable seed. Retirement
