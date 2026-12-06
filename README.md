@@ -20,7 +20,7 @@ go build -trimpath -o bin/occ ./cmd/occ
 This starts the Kubernetes-only profile, which deploys Agents. The first build
 can take a long time. Other profiles need an [explicit selection](docs/guides/deploy/local-kubernetes-development.md#select-another-profile).
 
-You need Docker Engine or Podman, k3d, kubectl, Helm, jq, Bash, Python 3, Go (the version in [`go.mod`](go.mod)), Node.js 24.22.1 or newer, and the pnpm version in [`package.json`](package.json). The quickstart covers installation checks, the local API credentials, and cleanup.
+You need Docker Engine or Podman, k3d, kubectl, Helm, Git, Python 3, `yq` v4, Go (the version in [`go.mod`](go.mod)), and Node.js 24.22.1 or newer. Post-startup shell examples also use Bash and `jq` (`jq` is not needed for `occ dev up` itself). The quickstart covers installation checks, the local API credentials, and cleanup.
 
 For a dedicated OpenShell Codex Agent, complete [local k3d setup](docs/guides/deploy/local-setup.md), then [deploy and onboard your Agent](docs/guides/deploy/deploy-first-agent.md). For an existing installation, [deploy and verify an Agent](docs/guides/deploy/production-agents.md).
 

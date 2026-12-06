@@ -227,7 +227,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     "gatewayRouting.envoyNamespace": envoyNamespace,
     "gatewayRouting.gatewayName": "access",
     "gatewayRouting.gatewayClassName": "fixture",
-    "gatewayRouting.apiKeySecretName": "fixture",
+    "gatewayRouting.private.apiKeySecretName": "fixture",
   };
   const chart = async (overrides = {}, release) =>
     parseProductionChart(
@@ -329,6 +329,55 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
     apiEndpointSlice = updated;
   }
   return {
+    async setGatewayPurposes(purposes) {
+      // Keep both TCP listeners running throughout withdrawal. A failed connection
+      // must reflect the chart policy, independent of Envoy configuration changes.
+      if (!targets.preview) {
+        sources.envoy = { namespace: envoyNamespace };
+        targets.publicEnvoy = { ...targets.envoy, port: 10444 };
+        await kubectl(
+          "label",
+          "namespace",
+          destinations,
+          `openclaw-enterprise.io/gateway=${kubernetesHash(`${namespace}/access`)}`,
+        );
+        const host = await pod(
+          "preview",
+          destinations,
+          { "openclaw.dev/workload-role": "gateway" },
+          8080,
+        );
+        targets.gateway = { host, port: 8080 };
+        targets.preview = { host, port: 8081 };
+      }
+      const peer = "gatewayRouting.public.ingressPeers[0]";
+      const domains = Object.fromEntries(
+        purposes.flatMap((purpose, index) => [
+          [`gatewayRouting.public.domains[${index}].purpose`, purpose],
+          [
+            `gatewayRouting.public.domains[${index}].hostname`,
+            purpose === "sandbox" ? "*.preview.test" : "channels.preview.test",
+          ],
+        ]),
+      );
+      const rendered = await chart({
+        "gatewayRouting.enabled": true,
+        "gatewayRouting.public.listenerPort": 10444,
+        "gatewayRouting.public.tlsSecretName": "public-tls",
+        [`${peer}.namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name`]: namespace,
+        [`${peer}.podSelector.matchLabels.app`]: "operator",
+        ...domains,
+      });
+      const policy = rendered.find(
+        (object) =>
+          object.kind === "NetworkPolicy" &&
+          object.metadata.namespace === envoyNamespace &&
+          object.spec.podSelector.matchLabels["gateway.envoyproxy.io/owning-gateway-name"] ===
+            "access",
+      );
+      assert.ok(policy, "the existing Gateway must retain a chart-owned policy");
+      await apply([policy]);
+    },
     async installOpenShellManagement(tenantIndex) {
       if (!managementTenants) {
         const api = baseline.find(
@@ -579,6 +628,7 @@ export async function createProductionNetworkAccess(t, { selection, image }) {
       // the acknowledged proxy slice as its complete discovery snapshot; every
       // other query and all writes still reach kubectl and the real API server.
       const directory = await temporaryDirectory(t, "oce-api-discovery-");
+      const toolPath = process.env.PATH ?? "";
       const binary = (await execute("sh", ["-c", "command -v kubectl"])).stdout.trim();
       assert.ok(binary.startsWith("/"), "kubectl must resolve to an absolute path");
       const query = kubectlArguments(selection, [
@@ -599,6 +649,8 @@ import os
 import subprocess
 import sys
 binary = ${JSON.stringify(binary)}
+# A command proxy must resolve its target without reentering this fixture.
+os.environ["PATH"] = ${JSON.stringify(toolPath)}
 arguments = sys.argv[1:]
 if arguments != ${JSON.stringify(query)}:
     os.execv(binary, [binary] + arguments)
@@ -619,7 +671,7 @@ print(json.dumps(payload))
 `,
         { mode: 0o700 },
       );
-      ownedApiDiscoveryPath = `${directory}:${process.env.PATH}`;
+      ownedApiDiscoveryPath = toolPath ? `${directory}:${toolPath}` : directory;
       await updateApiEndpointSlice((slice) => {
         for (const endpoint of slice.endpoints) {
           endpoint.conditions.ready = true;

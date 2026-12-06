@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-11-30"
-last_updated_session: "authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58"
+updated: "2026-12-04"
+last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
 ---
 
 # Container publication flow
@@ -114,10 +114,10 @@ requires packaged Gateway shutdown and restart tests. Stock Node 24.22.1 can
 abort the Gateway if worker termination interrupts synchronous ESM loading;
 see the [runtime limits](../../deploy/runtime/README.md#build-a-local-runtime-image).
 
-`deploy/runtime/Dockerfile` and `deploy/runtime/repository-credentials/Dockerfile.client`
-retry pinned GitHub CLI archive and manifest downloads up to six times, including partial
-transfers and permanent errors. Curl resets partial files. Before extraction or execution,
-both recipes check the pinned manifest digest, then its archive checksum.
+The Agent runtime installs stock GitHub CLI. `deploy/runtime/Dockerfile`
+retries the archive and manifest downloads up to six times, including partial
+transfers and permanent errors. Curl resets partial files. Before extraction
+or execution, the build checks the pinned manifest digest and the archive checksum.
 Exhausted retries or a checksum failure stop the build immediately.
 
 Publication builds use the default package registries. Operators building from
@@ -303,6 +303,7 @@ owns package-write access and coordination.
 
 ## Changelog
 
+- 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 
 - 2026-11-30 11:25: Trace the direct and reusable image publication workflow. (authoring-run/fbf671d4-c85d-476e-8f47-dd38bba3fe58 - c2fb1e773d579148c35fa33872ddd3dabaf69fd5)

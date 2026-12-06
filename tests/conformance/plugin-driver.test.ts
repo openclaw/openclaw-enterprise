@@ -104,7 +104,7 @@ test("OpenClaw refuses malformed or disabled credential selections", () => {
   }
 });
 
-test("Google deployment describes only exact reviewed credential requests", async () => {
+test("Google deployment grants the Gmail messages subtree only for GET", async () => {
   const driver = new OCCPluginDriver();
   const slot = driver.credentials
     .choices([])
@@ -123,7 +123,14 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     },
     connections: { account: { default: source } },
   });
-  const ids = new Set(description.credentials.account?.default?.networkRequirementIds);
+  const ids = new Set(
+    description.credentials.account?.default?.requests.map(
+      ({ networkRequirementId, presentation }) => {
+        assert.deepEqual(presentation, { header: "authorization" });
+        return networkRequirementId;
+      },
+    ),
+  );
   const rules = description.networkRequirements.filter(({ id }) => ids.has(id));
   const gmail = rules.filter(({ match }) => match.host === "gmail.googleapis.com");
   assert.ok(
@@ -136,24 +143,16 @@ test("Google deployment describes only exact reviewed credential requests", asyn
     ),
   );
 
-  // A broad approved Template must not turn an unreviewed Gmail route into an injection rule.
-  assert.ok(
-    gmail.some(
-      ({ match }) =>
-        match.binary === "/usr/local/lib/oce/plugins/google/bin/gog" &&
-        match.requestPolicy?.type === "http" &&
-        match.requestPolicy.method === "GET" &&
-        match.requestPolicy.path === "/gmail/v1/users/me/messages",
-    ),
-  );
   assert.deepEqual(
-    gmail.flatMap(({ match }) =>
-      match.requestPolicy?.type === "http" &&
-      match.requestPolicy.path === "/gmail/v1/users/me/messages"
-        ? [match.requestPolicy.method]
-        : [],
-    ),
-    ["GET"],
+    rules.filter(({ match }) => match.requestPolicy?.path.includes("*")).map(({ match }) => match),
+    [
+      {
+        binary: "/usr/local/lib/oce/plugins/google/bin/gog",
+        host: "gmail.googleapis.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: { type: "http", method: "GET", path: "/gmail/v1/users/me/messages/**" },
+      },
+    ],
   );
   assert.ok(
     gmail.some(
@@ -168,7 +167,7 @@ test("Google deployment describes only exact reviewed credential requests", asyn
       ({ match }) =>
         match.binary === "/usr/local/lib/oce/plugins/google/bin/gog" &&
         match.requestPolicy?.type === "http" &&
-        !match.requestPolicy.path.includes("*") &&
+        !match.requestPolicy.path.includes("{") &&
         match.requestPolicy.path !== "/gmail/v1/users/me/not-a-google-operation",
     ),
   );
@@ -195,16 +194,15 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     kind: "connection_template",
     ownerPrincipalId: "pr_user",
     version: 1,
-    oauthClientId: id("ccr"),
     requestedScopes: [],
     grantedScopes: [],
   } as const;
-  const slackConsent = { ...consent, oauthClientId: id("ccr") };
   const google: CredentialSource = {
     ...oauth,
     id: id("cs"),
     name: "Google account",
     connectionTemplateId: googleTemplateId,
+    credentialClientId: id("ccr"),
     consent,
   };
   const slack: CredentialSource = {
@@ -212,7 +210,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     id: id("cs"),
     name: "Slack account",
     connectionTemplateId: slackTemplateId,
-    consent: slackConsent,
+    credentialClientId: id("ccr"),
+    consent,
   };
   const staticSlack: CredentialSource = {
     ownerCapability: "token_service",
@@ -227,6 +226,8 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     config: {},
   };
   const common = {
+    configured: true,
+    useSharedCallback: false,
     version: 1,
     createdAt,
     scopes: [],
@@ -259,7 +260,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     templateId: staticTemplateId,
     version: 1,
     createdAt,
-    mode: "static_bearer",
+    mode: "static",
     destinations: [{ method: "POST", host: "mcp.slack.com", port: 443, path: "/mcp" }],
   };
   templates.set(staticSlack.id, staticTemplate);
@@ -272,7 +273,7 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     { id: staticSlack.id, name: staticSlack.name },
   ]);
   assert.ok(googleSlot && slackSlot);
-  // Imported endpoints use the same Namespace-approved Templates, with no manifest credential.
+  // Imported endpoints use the same Templates configured for the Namespace, with no manifest credential.
   const release = {
     name: "Shared tools",
     digest: "a".repeat(64),
@@ -387,6 +388,25 @@ test("released Google and Slack slots accept authorized typed Template Sources w
     {
       endpoint: "https://mcp.slack.com/mcp",
     },
+  );
+
+  // The collection has a reviewed GET. Its separate send operation lives on another path.
+  const writeOnly = new Map(templates);
+  writeOnly.set(google.id, {
+    ...googleTemplate,
+    destinations: [
+      {
+        host: "gmail.googleapis.com",
+        port: 443,
+        path: "/gmail/v1/users/me/messages",
+        methods: ["POST"],
+      },
+    ],
+  });
+  assert.deepEqual(
+    driver.credentials.choices([google], writeOnly).find(({ pluginId }) => pluginId === googleId)
+      ?.sources,
+    [],
   );
 
   // A valid Source cannot be substituted across a reviewed issuer or protected MCP resource.
@@ -550,7 +570,10 @@ test("a multi-server import segregates exact endpoint tools, credentials and app
     [first, "tools.example", ["read"]],
     [second, "remote.example", ["read", "update"]],
   ] as const) {
-    const requests = account.networkRequirementIds.map((key) => rules.get(key)!);
+    const requests = account.requests.map(({ networkRequirementId, presentation }) => {
+      assert.deepEqual(presentation, { header: "authorization" });
+      return rules.get(networkRequirementId)!;
+    });
     assert.ok(requests.every(({ match }) => match.host === host));
     assert.deepEqual(
       requests.flatMap(({ match }) =>

@@ -5,7 +5,10 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { failureSecrets } from "../../scripts/ci/failure-redaction.ts";
-import { probeChannelConnect } from "../helpers/channel-egress-probe.ts";
+import {
+  assertSingleRetriedGateway,
+  probeChannelConnect,
+} from "../helpers/channel-egress-probe.ts";
 import { setEnvironment } from "../helpers/environment.ts";
 import {
   codexTurnTrace,
@@ -154,6 +157,75 @@ function fakeKubectl({
   };
   return { kubectl, calls };
 }
+
+test("a deleting Ready Pod still counts against the retried Gateway limit", () => {
+  const metadata = {
+    uid: syntheticSecret,
+    labels: { "openclaw.dev/channel-egress-binding": syntheticSecret },
+    ownerReferences: [{ controller: true, uid: syntheticSecret }],
+  };
+  const status = { conditions: [{ type: "Ready", status: "True" }] };
+  const current = { metadata, status };
+  const retiring = {
+    metadata: {
+      ...metadata,
+      uid: "previous",
+      deletionTimestamp: "2026-01-01T00:00:00Z",
+      labels: { "openclaw.dev/channel-egress-binding": "previous" },
+    },
+    status,
+  };
+  assert.throws(
+    () => assertSingleRetriedGateway([current, retiring], syntheticSecret),
+    (error) => {
+      assert.ok(error instanceof assert.AssertionError);
+      assert.equal(error.actual, 2);
+      assert.equal(error.expected, 1);
+      assert.match(error.message, /Ready 2, deleting 1, Ready without deletion 1/);
+      assert.match(error.message, /Pod UIDs 2 distinct of 2 known/);
+      assert.match(error.message, /Controller UIDs 1 distinct of 2 known/);
+      assert.match(error.message, /Earlier binding ID matched 1 of 2 known Pod labels/);
+      assert.ok(!error.message.includes(syntheticSecret));
+      assert.ok(!JSON.stringify(error).includes(syntheticSecret));
+      return true;
+    },
+  );
+  assert.throws(
+    () => assertSingleRetriedGateway([current, current], syntheticSecret),
+    /Ready without deletion 2.*Pod UIDs 1 distinct of 2 known/,
+  );
+});
+
+test("missing and ambiguous Gateway evidence stays separate from confirmed observations", () => {
+  const ambiguous = {
+    metadata: {
+      ownerReferences: [
+        { controller: true, uid: "one" },
+        { controller: true, uid: "two" },
+      ],
+    },
+    status: {
+      conditions: [
+        { type: "Ready", status: "True" },
+        { type: "Ready", status: "False" },
+      ],
+    },
+  };
+  assert.throws(
+    () => assertSingleRetriedGateway([{}, ambiguous], undefined),
+    (error) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /Ready 0, deleting 0, Ready without deletion 0/);
+      assert.match(error.message, /Unknown Ready 1, unknown deletion 1/);
+      assert.match(error.message, /multiple Ready conditions 1, multiple controllers 1/);
+      assert.match(error.message, /Earlier binding ID unavailable \(0 known Pod labels\)/);
+      return true;
+    },
+  );
+  assert.throws(() => assertSingleRetriedGateway([], undefined), /found 0/);
+  // The count alone gates the probes, even when the singleton lacks Ready evidence.
+  assertSingleRetriedGateway([{ metadata: { name: "only" } }], undefined);
+});
 
 test("a Gateway CONNECT probe reports fixed progress and requires a successful exec", async (t) => {
   const proxy = createServer();

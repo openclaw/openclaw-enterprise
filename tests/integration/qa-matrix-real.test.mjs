@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
+import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
@@ -170,7 +171,7 @@ async function verifyAgentAudit(f, agent) {
       body,
       timeout: 30_000,
     });
-    assert.equal(result.response.status, expectedStatus, `${method} ${path}`);
+    assert.equal(result.response.status, expectedStatus, `${method} ${path.split("?")[0]}`);
     return JSON.parse(result.text);
   };
   const base = `/namespaces/${agent.namespaceId}`;
@@ -198,35 +199,12 @@ async function verifyAgentAudit(f, agent) {
   });
 
   const { meta } = await request(session, "GET", agentPath, 200);
-  const { data } = await request(session, "GET", auditPath, 200);
-  assert.ok(
-    data.events.some(
-      (entry) => entry.operationId === "getAgent" && entry.requestId === meta.requestId,
-    ),
-    "the successful Agent read must have an audit record",
-  );
-  // Use the request ID returned by the original deployment and match the successful attempt.
-  assert.ok(agent.deployRequestId, "the deployment must return its request ID");
-  const queued = data.events.find(
-    (entry) => entry.event === "work_queued" && entry.requestId === agent.deployRequestId,
-  );
-  assert.ok(queued?.workId, "the deployment must have a queue record");
-  const result = data.events.find(
-    (entry) =>
-      entry.event === "work_result" &&
-      entry.workId === queued.workId &&
-      entry.workState === "succeeded",
-  );
-  assert.ok(result?.attemptId, "the deployment must have a successful worker result");
-  assert.ok(
-    data.events.some(
-      (entry) =>
-        entry.event === "work_claimed" &&
-        entry.workId === queued.workId &&
-        entry.attemptId === result.attemptId,
-    ),
-    "the result must refer to the claim for this deployment",
-  );
+  await assertLinkedAgentAudit({
+    auditPath,
+    readRequestId: meta.requestId,
+    deployRequestId: agent.deployRequestId,
+    readPage: async (path) => (await request(session, "GET", path, 200)).data,
+  });
 }
 
 test(
@@ -240,7 +218,7 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent } =
+    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
       await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
@@ -399,25 +377,12 @@ test(
         "oidc-agent-chat-upgrade",
       );
     }
-    for (const gitReplacement of [false, true].filter((git) =>
-      git ? selection.gitReplacement : selection.providerReplacement,
-    )) {
-      const { verifyOpenShellProviderReplacement } =
-        await import("../helpers/openshell-provider-replacement.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        gitReplacement ? "managed Git replacement" : "managed Provider replacement",
-        () => verifyOpenShellProviderReplacement(context, { gitReplacement }),
-        gitReplacement ? "openshell-git-replacement" : "openshell-provider-replacement",
-      );
-    }
     if (selection.templateResources) {
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
       const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-provider-replacement.mjs");
+        await import("../helpers/openshell-template-resources.mjs");
       for (const workspaceMode of ["operator", "managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
@@ -463,7 +428,7 @@ test(
       selection.cells.some((cell) => cell.installation === value && cell.scenarios.length > 0),
     )) {
       await context.test(
-        `${installation} OCC + Kubernetes compute / Sandbox none`,
+        `${installation} OCC + Kubernetes compute / Sandbox ${process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none"}`,
         { timeout: 7_000_000 },
         async (installationContext) => {
           const f = await stage(
@@ -557,12 +522,14 @@ test(
                     const step = (title, action) =>
                       stage(scenarioContext, cell, title, action, name);
                     const suffix = `-${name}`;
+                    const owner = { closed: false };
                     try {
                       const agent = await step(
                         "preset deployment and supported authentication",
                         async () => {
                           assert.ok(ready, "blocked by preset preparation failure");
                           return createQaAgent(f, preset, browser?.nativeOrigin, suffix, {
+                            owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
                           });
@@ -575,21 +542,7 @@ test(
                         }),
                       );
                     } finally {
-                      // Include partially provisioned Agents whose deployment threw.
-                      // Cleanup belongs to this worker, never another worker's Agent.
-                      const owned = f?.agents.find(
-                        (agent) => agent.preset === preset && agent.qaScenario === suffix,
-                      );
-                      if (owned && !owned.stopped) {
-                        await step("ordinary Agent cleanup", async () => {
-                          try {
-                            await stopQaAgent(f, owned);
-                          } catch (error) {
-                            f.retained = true;
-                            throw error;
-                          }
-                        });
-                      }
+                      await cleanupQaScenario(f, owner, step);
                     }
                   });
                 }
@@ -615,10 +568,10 @@ test(
                     "console-secrets",
                     async (agent, step) => {
                       await step(
-                        "console Secret lifecycle, Agent references and Namespace deletion blockers",
+                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
-                          await browser.verifySecrets(agent);
+                          await browser.verifyCredentialSource(agent);
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
                       );
@@ -684,9 +637,9 @@ test(
                         },
                       );
                       await step(
-                        "embedded configured-provider Secret and real model turn",
+                        "embedded configured-provider Source and real model turn",
                         async () => {
-                          // Keep the admitted model and Secret, changing only the logical provider.
+                          // Keep the admitted model and Source, changing only the logical provider.
                           const values = structuredClone(agent.configuration.values);
                           const selected = values.agents.defaults.model;
                           const primary =

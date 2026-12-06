@@ -5,7 +5,7 @@ import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   AgentResponse,
   AgentRevisionListResponse,
@@ -166,8 +166,7 @@ async function createEnvSourceBinding(
   name: string,
 ): Promise<SecretBinding> {
   if (!sourceOwners.has(context.controller)) {
-    const store = context.controller.selectedDriver("secret").privateSecrets;
-    assert.ok(store);
+    const store = context.controller.selectedDriver("secret");
     const instanceId = await context.controller.activateTokenServiceInstance(
       "configuration-source-owner",
       randomUUID(),
@@ -276,7 +275,6 @@ export function registerConfigurationChannelCredentialCases(
     message: string,
     options?: { label?: string; sentinel?: string },
   ) => {
-    assert.equal(response.status, 400, `${options?.label ?? ""}: ${JSON.stringify(response.body)}`);
     assert.ok(Check(ErrorResponse, response.body));
     fixtures.assertRefused({ status: response.status, body: response.body }, message, options);
   };
@@ -510,25 +508,6 @@ export function registerConfigurationChannelCredentialCases(
     const slack = slackWith({});
     const botRefusal = unboundReferenceRefusal("channels.slack.botToken", "SLACK_BOT_TOKEN");
     const appRefusal = unboundReferenceRefusal("channels.slack.appToken", "SLACK_APP_TOKEN");
-    const legacySecret = await context.controller.createSecret(context.principalId, {
-      namespaceId: context.namespace.id,
-      name: "old-slack-bot",
-      value: "synthetic-old-slack-bot",
-    });
-    // A public Namespace Secret is no longer a valid Slack credential binding, even if
-    // the caller can operate it. Users must recreate it as a Credential Source.
-    assertRefused(
-      await context.request("POST", context.collection, {
-        kind: "agent",
-        values: slack,
-        secretBindings: {
-          ...bothBindings,
-          SLACK_BOT_TOKEN: { source: legacySecret.ref, delivery: { type: "env" } },
-        },
-      }),
-      botRefusal,
-      { label: "old Namespace Secret binding" },
-    );
     const unchanged = async (label: string) => {
       const result = await context.request("GET", item);
       assert.ok(Check(schemaContext, ConfigurationResponse, result.body));
@@ -545,14 +524,9 @@ export function registerConfigurationChannelCredentialCases(
       botRefusal,
       { label: "create with one binding" },
     );
-    // A bound legacy Secret cannot supply a Slack policy ID. The caller enters the ID directly.
-    const policySecret = await context.controller.createSecret(context.principalId, {
-      namespaceId: context.namespace.id,
-      name: "slack-allowed-user",
-      value: "U0123456789",
-    });
+    // Policy IDs stay literal even when the placeholder names an authorized Source.
     const oldPolicy = slackWith({ dmPolicy: "allowlist", allowFrom: ["${SLACK_ALLOWED_USER}"] });
-    const oldPolicyBindings = { ...bothBindings, SLACK_ALLOWED_USER: { source: policySecret.ref } };
+    const oldPolicyBindings = { ...bothBindings, SLACK_ALLOWED_USER: bothBindings.SLACK_BOT_TOKEN };
     const oldPolicyRefusal = setting(
       "channels.slack.allowFrom[0]",
       "must use a literal Slack user ID",
@@ -564,7 +538,25 @@ export function registerConfigurationChannelCredentialCases(
         secretBindings: oldPolicyBindings,
       }),
       oldPolicyRefusal,
-      { label: "Secret-backed Slack policy ID" },
+      { label: "Source-backed Slack policy ID" },
+    );
+    // A partial Preset or Agent validation cannot accept an active policy rejected on save.
+    assertRefused(
+      await context.request("POST", `/namespaces/${context.namespace.id}/agents/validate`, {
+        name: "Old Slack policy",
+        executionMode: "dedicated",
+        configuration: { kind: "agent", values: oldPolicy },
+      }),
+      oldPolicyRefusal,
+      { label: "Agent validation without bindings" },
+    );
+    assertRefused(
+      await context.request("POST", `/namespaces/${context.namespace.id}/presets`, {
+        name: "Old Slack policy",
+        template: { configuration: { values: oldPolicy } },
+      }),
+      oldPolicyRefusal,
+      { label: "Preset with a stored policy reference" },
     );
     const literalPolicy = slackWith({
       dmPolicy: "allowlist",
@@ -660,8 +652,10 @@ export function registerConfigurationChannelCredentialCases(
       unsubstitutedReferenceRefusal("channels.slack.botToken", "${constructor}"),
       { label: "lowercase name" },
     );
+    // An older draft can disable Slack even when its dormant policy contains a reference.
+    await writePastOcc(configurationDriver, configurationId, oldPolicy);
     const disabled = await context.request("PATCH", item, {
-      values: slackWith({ enabled: false }),
+      values: slackWith({ enabled: false, allowFrom: ["${SLACK_ALLOWED_USER}"] }),
       secretBindings: {},
     });
     assert.equal(disabled.status, 200, JSON.stringify(disabled.body));

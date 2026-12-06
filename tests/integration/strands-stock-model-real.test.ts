@@ -116,7 +116,7 @@ test(
     const nonce = `BOX_LAB_CHALLENGE_${randomBytes(12).toString("hex")}`;
     t.diagnostic(`Challenge SHA-256 ${createHash("sha256").update(nonce).digest("hex")}`);
     const reply = await request(`/agents/${agent}/chat`, {
-      user: nonce,
+      user: `BOX_LAB_SESSION_${randomBytes(12).toString("hex")}`,
       messages: [{ role: "user", content: `Reply with exactly ${nonce}.` }],
       stream: false,
     });

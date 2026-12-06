@@ -180,7 +180,6 @@ export async function checkProviderActivationBeforeRouting() {
   const fixture = providerReadinessFixture();
   const context: ComputeRevisionContext = {
     ...authContext(fixture.revision),
-    secretEnvironment: [],
   };
   const resolved = context.harnessAuth;
   assert.ok("backendRef" in resolved && resolved.backendRef !== undefined);
@@ -1163,7 +1162,6 @@ function providerObservationFixture(factory: unknown): ProviderReadinessFixture 
       assertResolvedAuth(resolved, expected);
       return fixture.driver.activateRevision(fixture.revision, {
         harnessAuth: resolved,
-        secretEnvironment: [],
       });
     },
   };

@@ -101,12 +101,15 @@ Only with the credential owner's approval, unset `KUBERC`, omit
 Success prints JSON with `apiCidrs` for API egress and `eks.webhookCidrs` for
 webhook ingress. Each address is IPv4 with a `/32` prefix. API address
 collection omits IPv6 and requires an IPv4 Service address and at least one
-IPv4 endpoint. It refuses malformed or incomplete replies. Review the addresses
-against the infrastructure policies and use the reviewed values in the plan
-below. The reads take place in sequence. Repeat them if the infrastructure
-changes.
-A failed or incomplete read exits with status 2 and leaves stdout empty. It
-writes the reason and any available `Next:` guidance to stderr.
+IPv4 endpoint. The command collects both address lists twice. If either list
+changes or a read fails or is incomplete, it exits with status 2, leaves stdout
+empty and gives the reason on stderr. If the addresses changed, run the command
+again.
+
+The reads are sequential. They can miss a temporary change, and addresses can
+change after the last read. Review the addresses against the infrastructure
+policies and use the reviewed values in the plan below. Repeat collection if
+the infrastructure changes.
 
 ## Select the resources and expected addresses
 
@@ -195,7 +198,8 @@ and EC2 network interfaces filtered by VPC, cluster security group and cluster d
 
 Select the exact EKS HTTPS endpoint or a tunnel at `127.0.0.1` or `[::1]`
 with an explicit port from 1 through 65535 and the EKS hostname in
-`tls-server-name`. Omit the tunnel path or use `/`. Both require the EKS CA.
+`tls-server-name`. You can copy the hostname as AWS returns it, including
+uppercase letters. Omit the tunnel path or use `/`. Both require the EKS CA.
 
 Use a kubeconfig with an explicit `https://` server URL, server verification
 and a configured credential.

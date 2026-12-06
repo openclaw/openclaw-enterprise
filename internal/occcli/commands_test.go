@@ -112,8 +112,7 @@ func runOCCWithArgs(args ...string) (string, string, error) {
 }
 
 func TestAgentStopRejectsAnAcceptedResponseWithoutTheStoppedAgent(t *testing.T) {
-	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	wantRequests := []string{"GET " + agentPath, "POST " + agentPath + "/stop"}
+	wantRequests := []string{stopRequest}
 	for _, test := range []struct {
 		name string
 		data string
@@ -125,8 +124,7 @@ func TestAgentStopRejectsAnAcceptedResponseWithoutTheStoppedAgent(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			out, errOut, requested, err := runOCCWithNotices(t, map[string]string{
-				wantRequests[0]: `{"id":"` + testAgentID + `","namespaceId":"` + testNamespaceID + `","desiredRuntimeState":"running"}`,
-				wantRequests[1]: `raw:202 {"data":` + test.data + `,"meta":{"requestId":"req_00000000-0000-4000-8000-000000000001"}}`,
+				stopRequest: `raw:202 {"data":` + test.data + `,"meta":{"requestId":"req_00000000-0000-4000-8000-000000000001"}}`,
 			}, "--namespace", testNamespaceID, "agent", "stop", testAgentID, "-o", "json")
 			if !slices.Equal(requested, wantRequests) {
 				t.Fatalf("requests = %v, want %v", requested, wantRequests)
@@ -368,9 +366,8 @@ func TestSecretListShowsNamespaceSecrets(t *testing.T) {
 
 func TestSecretGetTableNamesConsumersAndCountsUnreadableOnes(t *testing.T) {
 	const secretID = "sec_55555555-5555-4555-8555-555555555555"
-	const configurationID = "cfg_77777777-7777-4777-8777-777777777777"
 	secret := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":["` + testAgentID + `"],"configurations":["` + configurationID + `"],` +
+		`"consumers":{"agents":["` + testAgentID + `"],` +
 		`"credentialSources":[],"provisioningRequests":[],"unreadable":2,"truncated":true}}`
 	out, _, err := runOCC(t, map[string]string{
 		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: secret,
@@ -378,13 +375,13 @@ func TestSecretGetTableNamesConsumersAndCountsUnreadableOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "agent:" + testAgentID + ", configuration:" + configurationID + ", 2 unreadable, more"
+	want := "agent:" + testAgentID + ", 2 unreadable, more"
 	if !strings.Contains(out, "CONSUMERS") || !strings.Contains(out, want) {
 		t.Fatalf("expected the consumers column %q:\n%s", want, out)
 	}
 
 	unused := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":[],"configurations":[],"credentialSources":[],"provisioningRequests":[],"unreadable":0,"truncated":false}}`
+		`"consumers":{"agents":[],"credentialSources":[],"provisioningRequests":[],"unreadable":0,"truncated":false}}`
 	out, _, err = runOCC(t, map[string]string{
 		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: unused,
 	}, "--namespace", testNamespaceID, "secret", "get", secretID)
@@ -400,7 +397,7 @@ func TestPresetCommandsListShowAndDeleteNamespacePresets(t *testing.T) {
 	const presetID = "pre_66666666-6666-4666-8666-666666666666"
 	collection := "/namespaces/" + testNamespaceID + "/presets"
 	preset := `{"id":"` + presetID + `","namespaceId":"` + testNamespaceID + `","name":"default-codex",` +
-		`"template":{"agent":{"name":"{{ vars.name }}"}},"createdAt":"2026-09-30T00:00:00.000Z"}`
+		`"template":{"variables":{"name":{"type":"string"}},"agent":{"name":"{{ vars.name }}"},"configuration":{"values":{"<<":{"nested":"literal"}}}},"createdAt":"2026-09-30T00:00:00.000Z"}`
 	responses := map[string]string{
 		"GET " + collection:                     "[" + preset + "]",
 		"GET " + collection + "/" + presetID:    preset,
@@ -428,6 +425,19 @@ func TestPresetCommandsListShowAndDeleteNamespacePresets(t *testing.T) {
 	}
 	if template, _ := shown["template"].(map[string]any); shown["id"] != presetID || template["agent"] == nil {
 		t.Fatalf("expected the Preset with its template, got %v", shown)
+	}
+
+	// A literal "<<" key in the template must survive YAML round-trip as data.
+	out, _, err = runOCC(t, responses, "--namespace", testNamespaceID, "-o", "yaml", "preset", "get", presetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := yaml.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("decode Preset YAML: %v\n%s", err, out)
+	}
+	if !reflect.DeepEqual(decoded["template"], shown["template"]) {
+		t.Fatalf("YAML template = %v, want %v", decoded["template"], shown["template"])
 	}
 
 	out, requested, err = runOCC(t, responses, "--namespace", testNamespaceID, "preset", "delete", presetID)
@@ -2169,7 +2179,7 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 						}
 					}
 					w.WriteHeader(http.StatusAccepted)
-					data = map[string]any{"id": testRevision2ID, "revision": 2, "agentId": testAgentID, "configurationId": "cfg_55555555-5555-4555-8555-555555555555"}
+					data = map[string]any{"id": testRevision2ID, "revision": 2, "namespaceId": testNamespaceID, "agentId": testAgentID, "configurationId": "cfg_55555555-5555-4555-8555-555555555555"}
 				case "GET " + base + "/deployments/" + testRevision2ID:
 					data = map[string]any{"deploymentId": testRevision2ID, "namespaceId": testNamespaceID, "agentId": testAgentID, "status": "queued"}
 				default:
@@ -2203,5 +2213,34 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 				t.Fatalf("operations = %v", calls)
 			}
 		})
+	}
+}
+
+func TestVersionInspectsDevelopmentBuildOffline(t *testing.T) {
+	t.Setenv("OCC_TIMEOUT_SECONDS", "invalid")
+	t.Setenv("OCC_SERVICE_KEY_FILE", filepath.Join(t.TempDir(), "missing"))
+	out, _, err := runHelp(t, "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(strings.Fields(out), " "); got != "FIELD VALUE CLI version dev Chart repository - Chart version - Controller image - Runtime image -" {
+		t.Fatalf("development build table = %q", out)
+	}
+	out, _, err = runHelp(t, "version", "-o", "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := yaml.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"version": "dev", "chartRepository": nil, "chartVersion": nil, "controllerImage": nil, "runtimeImage": nil}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("development build metadata = %#v, want %#v", got, want)
+	}
+	for _, args := range [][]string{{"version", "-o", "xml"}, {"version", "extra"}, {"version", "--url="}} {
+		if out, _, err := runHelp(t, args...); err == nil || out != "" {
+			t.Fatalf("occ %v returned %q, %v; want an error without output", args, out, err)
+		}
 	}
 }

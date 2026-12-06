@@ -581,7 +581,11 @@ export function validatePluginSecretInputs() {
   const refusal = (message: string) => ({ name: "ConfigurationHarnessError", message });
   const envRef = (id: string) => ({ source: "env", provider: "default", id });
   const longName = `APP_SERVER_${"X".repeat(30)}`;
-  const source = { kind: "secret", namespaceId: tenant.id, id: "sec_relay" } as const;
+  const source = {
+    kind: "credential_source",
+    namespaceId: tenant.id,
+    id: "cs_00000000-0000-4000-8000-000000000001",
+  } as const;
   // Deployment admission of `harness`; null bindings are Agent save.
   type Admit = (
     configuration: OpenClawConfigurationDocument,
@@ -1326,10 +1330,9 @@ export async function rejectUnmanagedGatewayPasswordDuringPreparation() {
     const auth = asRecord(asRecord(configuration.gateway)?.auth);
     assert.ok(auth);
     auth.password = password;
-    await assert.rejects(
-      driver.prepareRevision({ ...revision, configuration }, { ...context, secretEnvironment: [] }),
-      { message },
-    );
+    await assert.rejects(driver.prepareRevision({ ...revision, configuration }, context), {
+      message,
+    });
   }
 }
 
@@ -1372,7 +1375,7 @@ export async function retainEarlierCodexPluginRuntimeConfigMap() {
       },
     };
     // @ts-expect-error The existing policy matrix includes an explicit undefined property.
-    const prepare = () => driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+    const prepare = () => driver.prepareRevision(revision, context);
     state.ready = true;
     assert.equal((await prepare()).ready, true);
     const runtimeKey = [...objects.keys()].find((key) =>

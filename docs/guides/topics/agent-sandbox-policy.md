@@ -8,8 +8,23 @@ Select its GitHub App Client, repositories, and **Read-only Git** or
 revision before deploying. OCC derives the Git rules from those choices.
 Clear the repository selections to withdraw running Git access.
 
-Use an Agent draft without a separate repository network policy. A manually
-saved list, including an empty list, conflicts with Source-backed Git.
+If the Agent has a separately saved repository policy, open **Manage rules**
+under **Policy denials**.
+
+1. If the saved grant list is empty, skip to step 2. Otherwise, withdrawing
+   the grants also clears ordinary network rules. Review those rules and
+   confirm you have permission to remove them. If prompted, remove and save
+   them first. Choose **Withdraw saved repository grants** and confirm with
+   **Save deny-all policy**.
+2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
+   the Agent's saved Git access in **Repositories**.
+3. In the draft, return to **Policy denials** and open **Manage rules**.
+   Choose **Reset legacy repository policy** and confirm with **Reset policy**.
+   Reset preserves the ordinary rules saved at that point.
+
+Before
+adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
+If an earlier revision had unscoped Git access, configure native Git on a new Agent.
 [GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 ## Network denials
@@ -87,16 +102,18 @@ access, re-enable editing if needed, remove the addition, and apply or deploy it
 
 If a read fails, retry that read. Manual policy editing remains available when
 logs or recommendations are unavailable. If saving reports a stale version,
-refresh and review the current additions. When the running or next version uses
-protected execution (the Credential Proxy), saving additions and deploying with them
-are refused with `SANDBOX_POLICY_PROTECTED_EXECUTION`, as is live application to a
-protected version; the editor says so and offers only removal of saved rules. With OpenShell Git, an Agent
-with a repository binding cannot add a grant for `github.com` or any name under it
-(any port or matching wildcard), or for an IP address, which may lead to GitHub:
-GitHub goes only through the Git route, so save, binding, deploy and apply refuse
-it and name the grant. After a timeout or unconfirmed
-application, refresh and inspect the recorded state before another explicit
-request; do not assume the provider rejected the change.
+refresh and review the current additions. After a timeout or unconfirmed
+application, refresh and inspect the recorded state before submitting another
+request.
+
+Live application is unavailable while the active revision uses the Credential
+Proxy. Clearing additions updates the saved policy. To remove the running
+revision's access, stop the Agent and wait for Stop to complete. You can then
+edit the saved rules and deploy a new version.
+
+Deployment checks the rules against the Installation ceiling and the Sandbox
+Driver's policy. For native Git, the Credential Proxy also rejects any rule
+that overlaps an admitted Repository credential route.
 
 ## CLI
 

@@ -17,8 +17,8 @@ import {
   managedCliInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -28,13 +28,17 @@ import { createHarnessConfiguration, nativeAdminGatewayAuth } from "./harness-co
 import { loadInstallationFile } from "./installation-file.ts";
 import { importedPluginPackage } from "./imported-plugin-package.mjs";
 import { importedMcpProbeScript, startImportedMcpEndpoint } from "./imported-mcp-endpoint.mjs";
-import { performImportedTurn, verifyImportedSkill } from "./imported-skill-evidence.ts";
+import {
+  performImportedTurn,
+  verifyImportedSkill,
+  verifyNativeMcpTurn,
+} from "./imported-skill-evidence.ts";
 import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {
   createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellKubernetesFixture,
-  waitForOpenShellRevisionActivation,
 } from "./openshell-kubernetes-real.mjs";
+import { observeOptionalActivation } from "./openshell-optional-activation.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -57,7 +61,10 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
+export async function verifyOpenShellOptionalPluginWithdrawal(
+  t: TestContext,
+  reportAt: "read" | "cleanup" = "read",
+): Promise<void> {
   assert.ok(
     databaseUrl,
     "The native withdrawal scenario requires a migrated disposable PostgreSQL database.",
@@ -91,6 +98,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const resources: {
     tenantNamespace?: string;
     worker?: ReturnType<typeof createControllerWorker>;
+    finishActivation?: () => void;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
@@ -110,6 +118,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       "--ignore-not-found=true",
       "--wait=false",
     );
+    if (!t.signal.aborted) {
+      resources.finishActivation?.();
+    }
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -232,7 +243,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   assert.ok(delivery);
   const native = new OpenClawController(controller.installation, {
     state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     // Pin issuer metadata independently of the request. The controlled response
     // supports the public test client used with the synthetic grant below.
     oauthIssuer: fixtureOAuthIssuer(
@@ -294,7 +305,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Imported fixture server",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: peerUrl.hostname, port: 443, path: peerUrl.pathname }],
     },
     201,
@@ -316,7 +327,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Slack MCP",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         {
           method: "POST",
@@ -370,6 +381,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       issuer: googleSlot.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
+      allowedTokenUrls: [googleSlot.tokenEndpoint],
       tokenEndpointAuthMethod: "none",
     },
     201,
@@ -380,11 +392,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       namespaceId: namespace.id,
       name: "Google",
       connectionTemplateId: googleTemplate.id,
+      credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         ownerPrincipalId: principal.id,
         version: googleTemplate.current.version,
-        oauthClientId: client.id,
       },
       grant: {
         accessToken: randomUUID(),
@@ -477,15 +489,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   );
   const service = new GrpcOpenShellGatewayClient({ endpoint: forward.url });
   t.after(() => service.close());
+  // Keep the existing five attempts and bind the observation to this Worker's budget.
+  const maxAttempts = 5;
+  const activation = observeOptionalActivation({
+    namespaceId: admitted.namespaceId,
+    agentId: admitted.agentId,
+    revisionId: admitted.id,
+    maxAttempts,
+  });
   const worker = createControllerWorker({
     pool: new pg.Pool({ connectionString: databaseUrl }),
     drivers: runtime,
     pollIntervalMs: 100,
-    emit() {},
+    maxAttempts,
+    emit: activation.emit,
   });
   resources.worker = worker;
   await worker.start();
-  await waitForOpenShellRevisionActivation(
+  await activation.wait(
     (description, read) => waitFor(description, read, { timeoutMs: 180_000, intervalMs: 500 }),
     {
       request: async (method, path) => {
@@ -506,6 +527,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       revisionId: revision.id,
       reportDeploymentStatusOnTimeout: true,
     },
+    reportAt === "cleanup"
+      ? (report) => {
+          resources.finishActivation = report;
+        }
+      : undefined,
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
   const target = runtime.sandboxDriver.harnessResource({
@@ -514,28 +540,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
   // Keep all three results visible, even if another runtime check fails.
-  await t.test(
-    "Native MCP call reaches the imported server with its selected credential",
-    async () => {
-      // Check a real named native tool and the independent receiver's receipt. A model
-      // response alone cannot establish a successful, authenticated call.
-      const nativeResult = await performImportedTurn(
-        "Invoke the configured MCP tool get_allowed with {}. If needed use tool_search for get_allowed, then dispatch_action with its returned action id. Return the tool result verbatim.",
-        agent.id,
-        submit,
-      );
-      assert.ok(
-        nativeResult.includes(peer.marker),
-        "the Agent did not return the controlled MCP result",
-      );
-      assert.ok(
-        (await peer.receipts()).some(
-          (row: { name: string; authenticated: boolean }) =>
-            row.name === "get_allowed" && row.authenticated,
-        ),
-        "the controlled peer did not receive an authorized tool call",
-      );
-    },
+  await t.test("Native MCP call reaches the imported server with its selected credential", () =>
+    verifyNativeMcpTurn(peer.receipts, agent.id, submit),
   );
   await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
     // The receiver accepts both names. A scripted call tries the unselected name under

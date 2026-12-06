@@ -206,6 +206,7 @@ type FixtureClients = {
   networking: NamespacedClient<"NetworkPolicy">;
   objects: {
     read?: (object: FixtureObject) => Promise<FixtureObject>;
+    create?: (object: FixtureObject) => Promise<FixtureObject>;
     patch?: (object: FixtureObject) => Promise<FixtureObject>;
     delete?: (object: FixtureObject, ...args: unknown[]) => Promise<void>;
   };
@@ -657,6 +658,7 @@ export function createDedicatedDeployKubernetesFixture(
     save(value);
     return value;
   };
+  clients.objects.create = clients.objects.patch;
   clients.objects.delete = async (object, ...args) => {
     const options = asRecord(args.at(-1));
     remove(

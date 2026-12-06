@@ -10,7 +10,7 @@ import {
   type QaCommandFixture,
   type QaCommandOptions,
 } from "../helpers/qa-command.ts";
-import { protectedText, registerQaSecret } from "../helpers/qa-secrets.ts";
+import { qaStartupMarker, protectedText, registerQaSecret } from "../helpers/qa-secrets.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 async function readPrivateLog(path: string): Promise<string> {
@@ -310,12 +310,61 @@ export function registerQaCommandFailureCases(): void {
     );
   });
 
+  const podman = {
+    OCC_DEVELOPMENT_CONTAINER_ENGINE: "podman",
+    OCC_DEVELOPMENT_CONTROL_PLANE: "compose",
+  };
+
+  test("only a complete Podman Compose marker can replace an earlier stage", () => {
+    const previous = "[occ-dev-progress] stage=node-dns\n";
+    for (const last of [
+      "[occ-dev-progress] stage=clear\n",
+      "[occ-dev-progress] stage=private-marker-canary\n",
+      "[occ-dev-progress] stage=runtime-build extra\n",
+      "[occ-dev-progress] stage=runtime-build",
+      "[occ-dev-progr",
+      "prefix [occ-dev-progress] stage=runtime-build\n",
+    ]) {
+      assert.equal(qaStartupMarker(previous + last, podman), undefined);
+    }
+    assert.equal(
+      qaStartupMarker(previous, { ...podman, OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker" }),
+      undefined,
+    );
+    assert.equal(
+      qaStartupMarker(previous, { ...podman, OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes" }),
+      undefined,
+    );
+  });
+
+  test("a startup timeout reports the first wait without a completed timing or recorder", async (t) => {
+    const directory = await temporaryDirectory(t, "qa-startup-marker-");
+    await assert.rejects(
+      runQaCommand(
+        { directory, stateDirectory: "s".repeat(700), env: { PATH: process.env.PATH, ...podman } },
+        "/bin/sh",
+        ["-c", "echo '[occ-dev-progress] stage=engine-selection'; exec sleep 10"],
+        { timeout: 1000, captureStartupTimings: true },
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(
+          error.message.slice(0, 600),
+          /timed out .*reported startup marker: engine-selection;/,
+        );
+        assert.doesNotMatch(error.message, /startup timings/);
+        return true;
+      },
+    );
+  });
+
   test("failed QA startup retains only bounded timing records and respects output protection", async (t) => {
     const { f, artifacts } = await commandEvidenceFixture(
       t,
       "qa-startup-timings-",
       "private-startup-canary",
     );
+    Object.assign(f.env, podman);
     // Only exact records from the CLI's timing protocol may cross into uploaded evidence.
     // Unknown stages, extra fields, malformed numbers and ordinary output stay private.
     const lines = [
@@ -331,6 +380,8 @@ export function registerQaCommandFailureCases(): void {
       "[occ-dev-timing] stage=runtime-build elapsed_ms=1 failed=unknown",
       "prefix [occ-dev-timing] stage=runtime-build elapsed_ms=1 failed=false",
       "[occ-dev-timing] stage=kubernetes-readiness elapsed_ms=80 failed=true",
+      "[occ-dev-progress] stage=node-dns",
+      "[occ-dev-progress] stage=kubeconfig",
     ];
     const write = `process.stdout.write(process.env.OCC_TEST_PRIVATE_INPUT + '\\n' + ${JSON.stringify(lines.join("\n") + "\n")});`;
     const run = (end: string, options: QaCommandOptions = {}, installation: QaCommandFixture = f) =>
@@ -347,6 +398,7 @@ export function registerQaCommandFailureCases(): void {
         assert.ok(error instanceof Error);
         assert.ok("timedOut" in error);
         assert.equal(error.timedOut, true);
+        assert.match(error.message, /reported startup marker: kubeconfig;/);
         assert.match(error.message, /startup timings: kubernetes-startup-timings-\d+\.json/);
         assert.doesNotMatch(error.message, /private-startup-canary|process\.stdout/);
         assert.ok(!Object.hasOwn(error, "stdout"));
@@ -405,6 +457,7 @@ export function registerQaCommandFailureCases(): void {
         assert.ok("code" in error);
         assert.equal(error.code, 7);
         assert.match(error.message, /startup timings: unavailable/);
+        assert.doesNotMatch(error.message, /startup marker/);
         assert.doesNotMatch(error.message, /private-startup-canary/);
         return true;
       },

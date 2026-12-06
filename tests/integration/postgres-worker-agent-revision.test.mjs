@@ -1,3 +1,8 @@
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
+import { callbackGatewayFixture } from "../helpers/kubernetes-workspace-setup.ts";
+import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
   CodexPluginDriver,
   OCCPluginDriver,
@@ -10,7 +15,7 @@ import { createControlledClock } from "../fixtures/repository-credentials/clock.
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
 import test, { after } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import {
@@ -45,6 +50,7 @@ import { createPluginRevisionCases } from "./postgres-worker-agent-revision-plug
 import {
   assertFailedReplacementStaysActive,
   assertGatewayLabelRefusal,
+  assertGatewayPolicyRefusal,
   assertSecretWriteRefusal,
   assertUnsupportedSandboxRefusal,
   maintenanceRefusalCases,
@@ -764,11 +770,19 @@ test(
         },
         { method, grpcStatus: status, validationCategory: category },
       );
-      // A one-attempt fixture becomes terminal by exhaustion; the classification itself
-      // still asks the queue to retry and never makes all INVALID_ARGUMENT errors permanent.
-      assert.equal(line.outcome, "retry");
-      assert.equal(line.code, "DEPENDENCY_UNAVAILABLE");
-      assert.equal(line.cause, "DependencyUnavailableError");
+      const permanentPolicy =
+        category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION";
+      // Permanent policy safety/middleware rejections fail immediately without retrying;
+      // other validation errors stay retryable and never make all INVALID_ARGUMENT errors permanent.
+      assert.equal(line.outcome, permanentPolicy ? "permanent" : "retry");
+      assert.equal(
+        line.code,
+        permanentPolicy ? "SANDBOX_POLICY_REJECTED" : "DEPENDENCY_UNAVAILABLE",
+      );
+      assert.equal(
+        line.cause,
+        permanentPolicy ? "SandboxRevisionUnsupportedError" : "DependencyUnavailableError",
+      );
       assert.equal((await fixture.currentAgent(owner)).activeRevisionId, undefined);
       assert.equal((await fixture.deploymentStatus(owner, candidate)).status, "failed");
     }
@@ -783,7 +797,11 @@ test(
     assert.deepEqual(
       requestFailures.map(({ message }) => message).sort(),
       cases
-        .map(({ method, status }) => `OpenShell ${method} failed with gRPC status ${status}.`)
+        .map(({ method, status, category }) =>
+          category === "POLICY_SAFETY" || category === "POLICY_MIDDLEWARE_VALIDATION"
+            ? `OpenShell ${method} rejected the sandbox policy with gRPC status ${status} (${category}).`
+            : `OpenShell ${method} failed with gRPC status ${status}.`,
+        )
         .sort(),
     );
     for (const output of [JSON.stringify(events), JSON.stringify(lines)]) {
@@ -1235,6 +1253,11 @@ revisionTest(
 revisionTest(
   "a Sandbox gateway that refuses the Harness Pod labels fails deployment without retrying",
   assertGatewayLabelRefusal,
+);
+
+revisionTest(
+  "a Sandbox gateway that rejects the sandbox policy fails deployment without retrying",
+  assertGatewayPolicyRefusal,
 );
 
 revisionTest(
@@ -1761,7 +1784,6 @@ revisionTest(
         ...fixture.compute,
         async prepareRevision(revision, dispatch) {
           assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
-          assert.deepEqual(dispatch.secretEnvironment, []);
           prepared.push(revision.id);
           return fixture.compute.prepareRevision(revision, dispatch);
         },
@@ -1805,5 +1827,76 @@ revisionTest(
         (error) => error.code === "23514",
       );
     }
+  },
+);
+
+revisionTest(
+  "Agent deployment publishes a declared callback and Stop withdraws it",
+  async (fixture, t) => {
+    const {
+      controller,
+      actor,
+      namespace: { id: namespaceId },
+    } = fixture;
+    // Point the worker at the model Secret seeded by the Kubernetes transport.
+    const model = {
+      namespaceName: kubernetesNamespaceName(namespaceId),
+      name: "occ-model-key",
+      key: "value",
+      uid: randomUUID(),
+    };
+    fixture.secretDriver.create = async () => model;
+    fixture.secretDriver.setResolveOverride(() => model);
+    const agent = await fixture.agent("callback", { executionMode: "dedicated" });
+    const transport = callbackGatewayFixture(t, { namespaceId, agentId: agent.id });
+    const { driver, objects, namespace, channelDrivers } = transport;
+    objects.get("Secret:" + namespace + ":occ-model-key").metadata.uid = model.uid;
+    transport.clients.version = { getCode: async () => ({ gitVersion: "v1.35.0" }) };
+    transport.clients.apps.listNamespacedDeployment = async () => ({
+      items: [...objects.values()].filter((o) => o.kind === "Deployment"),
+    });
+    controller.registerDriver(driver);
+    controller.selectDriver("compute", driver.id);
+    controller.installChannelDrivers(channelDrivers);
+    const saved = await controller.createConfiguration(actor.id, {
+      namespaceId,
+      kind: "agent",
+      values: {
+        ...transport.revision.configuration,
+        ...createHarnessConfiguration("codex", "gpt-5"),
+        channels: { example: { enabled: true } },
+      },
+    });
+    const target = { namespaceId, agentId: agent.id };
+    await controller.updateAgent(
+      actor.id,
+      { ...target, configurationId: saved.id, gatewayManagedMode: true },
+      resolveApprovedHarness,
+    );
+    const revision = await controller.deployAgent(actor.id, target, resolveApprovedHarness);
+    await fixture.start(driver, {
+      transformDrivers: (drivers) => ({ ...drivers, channelDrivers }),
+    });
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await fixture.currentAgent(agent)).activeRevisionId, revision.id);
+    const name = "gateway-" + digest(agent.id);
+    const snapshot = objects.get(`ConfigMap:${namespace}:${name}-rev-${digest(revision.id)}`);
+    assert.deepEqual(JSON.parse(snapshot.data["openclaw.json"]).channels.example, {
+      enabled: true,
+    });
+    const route = () => objects.get("HTTPRoute:" + namespace + ":" + name + "-channels");
+    const policy = () => objects.get("SecurityPolicy:" + namespace + ":" + name + "-channels");
+    assert.equal(
+      route().spec.rules[0].matches[0].path.value,
+      `/namespaces/${namespaceId}/agents/${agent.id}/channels/example`,
+    );
+    assert.equal(policy().metadata.ownerReferences[0].uid, route().metadata.uid);
+    const stop = await fixture.requestStop(agent);
+    await fixture.work(stop, "succeeded");
+    assert.equal(route(), undefined);
+    assert.equal(policy(), undefined);
   },
 );
