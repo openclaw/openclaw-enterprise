@@ -277,14 +277,20 @@ names if they differ from this example.
 The registry ConfigMap name and all five Secret names must be
 Kubernetes DNS-subdomain resource names of at most 253 characters.
 
-`serviceName` is optional. When omitted, the renderer leaves it out of
-`values.yaml`: a new installation gets the chart's `git` Service, and a Helm
-upgrade fails until you set it. When upgrading an installation whose broker
-Service has another name, set `serviceName` to that current name so TLS and
-active repository sessions keep working, then switch it deliberately after
-sessions drain. A set name must be a DNS-1035 label of at most 63 characters:
-a lowercase letter, then lowercase letters, digits, or hyphens, ending in a
-letter or digit. The chart refuses any other spelling too.
+A fresh Helm install defaults to `git`. For a direct Helm upgrade with the
+broker enabled, set `repository.serviceName` in the profile or
+`repositoryCredentials.serviceName` in Helm. This includes first enablement
+after bootstrap. Use a DNS-1035 label of at most 63 characters. Start with a
+lowercase letter, use lowercase letters, digits or hyphens, and end with a
+letter or digit.
+
+For an [existing broker](../repository-credentials/installation.md#select-composition-and-network-access),
+keep the Service name, exact hostname, CA and certificate until sessions drain.
+The image upgrade helper carries both names forward. For direct Helm upgrades,
+keep any custom `repositoryCredentials.clusterDomain` and compare the rendered
+broker origin with the running one. If the hostname differs, set
+`repositoryCredentials.hostname` in Helm to the running hostname. The profile
+cannot set either field. A broker restart can interrupt sessions.
 
 ## Render files
 

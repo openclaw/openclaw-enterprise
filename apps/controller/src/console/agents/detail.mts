@@ -1473,7 +1473,11 @@ export async function renderAgentDetail(
     element("strong", { className: "stat-value" }, "Stop requested"),
     runtimeNote,
   );
-  const viewSelectionLabel = document.createTextNode("View current version");
+  const viewSelection = button("View current version", () => {
+    if (currentRevisionId) {
+      change(currentRevisionId, "configuration");
+    }
+  });
   // The facts are a stat row (spec 3.5); what they cannot tell the reader is said once, in the
   // disclosure under them, rather than under each fact (spec 3.6, plan D5).
   const currentSummary = element(
@@ -1581,7 +1585,7 @@ export async function renderAgentDetail(
     setText(currentVersionValue, currentRevisionId ? currentVersionLabel() : "None");
     setText(selectionFactLabel, selectionLabel());
     setText(
-      viewSelectionLabel,
+      viewSelection,
       agentRereadFailed ? "View last known selection" : "View current version",
     );
     setText(
@@ -1893,12 +1897,16 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
-  function inUseTabStripTop() {
-    if (!detailShown || !tabs.querySelector("button:hover, button:focus-visible")) {
+  function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
+    if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
     }
     const bounds = tabs.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < window.innerHeight ? bounds.top : null;
+  }
+  function fullyVisibleTabTop(tab: Element) {
+    const { top, bottom } = tab.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight ? top : null;
   }
   function inUseSnapshotAction() {
     // Keep a tab under the pointer even if a snapshot link still has keyboard focus.
@@ -2626,14 +2634,14 @@ export async function renderAgentDetail(
               : "Loading version details…",
       ),
     );
-    const detailsOpen =
-      detailHeading.querySelector<HTMLDetailsElement>(".agent-version-metadata")?.open ?? false;
-    const metadata = element(
-      "details",
-      { className: "agent-version-metadata", ...(detailsOpen ? { open: true } : {}) },
-      element("summary", {}, "Version details"),
-    );
     if (snapshot) {
+      const metadata = element(
+        "details",
+        { className: "agent-version-metadata" },
+        element("summary", {}, "Version details"),
+      );
+      metadata.open =
+        detailHeading.querySelector<HTMLDetailsElement>(".agent-version-metadata")?.open ?? false;
       if (selected !== "draft") {
         metadata.append(element("p", { className: "resource-id" }, snapshot.id));
       }
@@ -2649,20 +2657,16 @@ export async function renderAgentDetail(
       }
       heading.append(metadata);
     }
-    detailHeading.replaceChildren(
+    // History can arrive after the reader has tabbed to either heading control.
+    patchChildren(detailHeading, [
       heading,
-      ...(selected !== "draft" &&
+      selected !== "draft" &&
       currentRevisionId &&
       selected !== currentRevisionId &&
       visibleRevisions.some((revision) => revision.id === currentRevisionId)
-        ? [
-            button(
-              viewSelectionLabel,
-              () => currentRevisionId && change(currentRevisionId, "configuration"),
-            ),
-          ]
-        : []),
-    );
+        ? viewSelection
+        : null,
+    ]);
   }
 
   // Disconnecting an open native select can commit the highlighted option. Keep the
@@ -3260,19 +3264,35 @@ export async function renderAgentDetail(
   }
 
   function renderLatestDeployment() {
-    // Recovery can change when the outcome arrives, or later when permissions or revision details
-    // arrive. Keep an in-use tab in place while that content above it is rendered.
-    const stripTop =
-      latestDeploymentStatus !== null && !deploymentPending(latestDeploymentStatus)
-        ? inUseTabStripTop()
-        : null;
     const active = document.activeElement;
+    const pending = deploymentPending(latestDeploymentStatus);
+    let stripTop: number | null = null;
+    let focusedTop: number | null = null;
+    if (!pending && latestDeploymentStatus !== null) {
+      // Recovery can move an in-use tab as the outcome, permissions or revision details arrive.
+      stripTop = inUseTabStripTop();
+    } else if (pending && deploymentAttention.hidden && detailShown) {
+      // Keep a parked pointer on its tab unless keyboard focus is elsewhere on the page.
+      const keyboardFocus = active?.matches(":focus-visible") ? active : null;
+      if (!keyboardFocus || tabs.contains(keyboardFocus)) {
+        stripTop = inUseTabStripTop("button:enabled:hover");
+        if (stripTop === null && keyboardFocus) {
+          focusedTop = fullyVisibleTabTop(keyboardFocus);
+        }
+      }
+    }
     const shortcut =
       active instanceof HTMLAnchorElement && deploymentAttention.contains(active) ? active : null;
     const shortcutBounds = shortcut?.getBoundingClientRect();
 
     updateLatestDeployment();
-    restoreVerticalPosition(stripTop);
+    if (!pending || !deploymentAttention.hidden) {
+      restoreVerticalPosition(stripTop);
+      // Follow keyboard focus only when the new notice clips a previously visible tab.
+      if (active && focusedTop !== null && fullyVisibleTabTop(active) === null) {
+        restoreVerticalPosition(focusedTop, active);
+      }
+    }
 
     if (
       !shortcut ||

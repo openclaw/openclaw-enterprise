@@ -5672,7 +5672,7 @@ async function assertUpstreamGitRelay(topology, harnessPod) {
 
 /**
  * Disconnect the read-only Git upstream while the same Codex Harness and CONNECT
- * relay stay up. Only the synthetic issuer and the receiver see the issued token.
+ * relay stay up.
  */
 async function assertToolUpstreamOutageFailsClosed(topology, replacementId) {
   const { request, namespaceId, upstreamGit } = topology;
