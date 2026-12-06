@@ -383,6 +383,7 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
             selected_lane:
               name === "logging-collector" && event_name === "workflow_dispatch" ? name : "all",
             run_all: "true",
+            scheduled_k3d: String(event_name === "schedule"),
           },
         },
         slack: { result: "success" },
@@ -397,7 +398,14 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
       const context = { github, needs, inputs: { lane: needs.preflight.outputs.selected_lane } };
       assert.equal(
         workflowCondition(job.if, context),
-        event_name !== "schedule" || name !== "logging-collector",
+        (
+          {
+            "k3d-model": event_name === "schedule",
+            "k3d-model-manual": event_name === "workflow_dispatch",
+            "k3d-model-overrides": false,
+            "logging-collector": event_name === "workflow_dispatch",
+          } as Record<string, boolean>
+        )[name] ?? true,
         `${name}: first attempt`,
       );
       // A failed preflight must block execution even when it publishes lane outputs.
@@ -559,6 +567,237 @@ function assertManualAdmission(workflow: Workflow) {
     );
   }
 }
+
+test("Full Integration selects and aggregates exactly one k3d runtime job", async (t) => {
+  const workflow = await readWorkflow("full-integration-execution");
+  const source = await readFile(
+    join(repositoryRoot, ".github/workflows/full-integration-execution.yml"),
+    "utf8",
+  );
+  const directory = await temporaryDirectory(t, "k3d-aggregate-");
+  const routes = ["k3d-model", "k3d-model-overrides", "k3d-model-manual"];
+  const jobs = routes.map((name) => present(workflow.jobs[name]));
+  assert.deepEqual(
+    jobs.map((job) => job.needs),
+    [
+      ["preflight", "gateway-image-selection", "runtime-artifact"],
+      ["preflight", "gateway-image-selection"],
+      "preflight",
+    ],
+  );
+  for (const job of jobs) {
+    assert.equal(job.environment, "integration-main");
+    const run = present(
+      present(job.steps).find((step) => step.uses === "./.github/actions/run-ci-lane"),
+    );
+    assert.equal(record(run.with).lane, "k3d-model");
+    assert.equal(record(run.with)["artifact-prefix"], "full-results");
+  }
+  const releaseSteps = present(present(workflow.jobs["k3d-model-manual"]).steps);
+  const release = releaseSteps.findIndex(
+    (step) => step.uses === "./.github/actions/select-integration-source",
+  );
+  assert.ok(
+    release >= 0 &&
+      release < releaseSteps.findIndex((step) => step.uses === "./.github/actions/run-ci-lane"),
+  );
+  assert.equal(
+    workflowCondition(present(releaseSteps[release]).if, {
+      inputs: { source_sha: "a".repeat(40) },
+    }),
+    true,
+  );
+  const github = {
+    repository: mainRun.GITHUB_REPOSITORY,
+    ref: mainRun.GITHUB_REF,
+    ref_type: "branch",
+    run_attempt: "1",
+    workflow_ref:
+      "openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/heads/main",
+  };
+  for (const [event_name, lane, mode, source_sha, expected] of [
+    ["schedule", "all", "true", "", "k3d-model"],
+    ["schedule", "all", "false", "", "k3d-model-overrides"],
+    ["schedule", "k3d-model", "true", "", ""],
+    ["schedule", "all", "true", "a".repeat(40), ""],
+    ["workflow_dispatch", "all", "true", "", "k3d-model-manual"],
+    ["workflow_dispatch", "k3d-model", "", "", "k3d-model-manual"],
+    ["workflow_dispatch", "all", "true", "a".repeat(40), "k3d-model-manual"],
+  ] as const) {
+    const selected = { selected_lane: lane, run_all: String(lane === "all") };
+    const scheduled_k3d = String(
+      workflowCondition(record(present(workflow.jobs.preflight).outputs).scheduled_k3d, {
+        github: { ...github, event_name },
+        inputs: { source_sha },
+        steps: { select: { outputs: selected } },
+      }),
+    );
+    const needs = {
+      preflight: {
+        result: "success",
+        outputs: { ...selected, scheduled_k3d },
+      },
+      "gateway-image-selection": { result: "success", outputs: { "use-runtime-artifact": mode } },
+    };
+    const context = { github: { ...github, event_name }, needs, inputs: { source_sha } };
+    assert.deepEqual(
+      routes.filter((_, i) => workflowCondition(jobs[i]?.if, context)),
+      expected ? [expected] : [],
+    );
+    const names = jobs.map((job) => workflowCondition(job.name, context));
+    assert.equal(new Set(names).size, routes.length);
+    assert.deepEqual(
+      routes.filter((_, i) => names[i] === "k3d Model Runtime"),
+      expected ? [expected] : [],
+    );
+    if (!expected) {
+      continue;
+    }
+    for (const [result, extra, outcome] of [
+      ["success", "skipped", "success"],
+      ["failure", "skipped", "failure"],
+      ["success", "success", "missing"],
+      ["failure", "success", "missing"],
+      ["success", "cancelled", "missing"],
+    ] as const) {
+      const states: Record<string, { result: string }> = {};
+      for (const name of routes) {
+        states[name] = { result: name === expected ? result : extra };
+      }
+      const aggregate = spawnSync(process.execPath, ["--input-type=commonjs"], {
+        input: jobStateProgram(source),
+        encoding: "utf8",
+        env: {
+          GITHUB_EVENT_NAME: event_name,
+          RUNNER_TEMP: directory,
+          SELECTED_LANE: lane,
+          NEEDS_JSON: JSON.stringify({ ...needs, ...states }),
+        },
+      });
+      assert.equal(aggregate.status, 0, aggregate.stderr);
+      const recorded = jsonRecord(await readFile(join(directory, "needs.json"), "utf8"));
+      assert.deepEqual(recorded["k3d-model"], { result: outcome });
+      assert.equal(recorded["k3d-model-overrides"], undefined);
+      assert.equal(recorded["k3d-model-manual"], undefined);
+    }
+  }
+});
+
+test("scheduled k3d checks the image snapshot and producer before loading or falling back", async () => {
+  const workflow = await readWorkflow("full-integration-execution");
+  const sourceSha = "a".repeat(40);
+  const valid = {
+    "artifact-id": "75",
+    "archive-sha256": "b".repeat(64),
+    "source-sha": sourceSha,
+    "run-id": mainRun.GITHUB_RUN_ID,
+    "producer-attempt": "1",
+  };
+  const images = { "gateway-image": "", "agent-image": "", "use-runtime-artifact": "true" };
+  const verify = (
+    job: string,
+    selection: typeof images,
+    producer: unknown,
+    gateway = "",
+    agent = "",
+  ) => {
+    const steps = present(present(workflow.jobs[job]).steps);
+    const index = steps.findIndex(
+      (step) =>
+        step.name === "Verify scheduled runtime selection" ||
+        step.name === "Verify scheduled image overrides",
+    );
+    assert.ok(
+      index >= 0 &&
+        index < steps.findIndex((step) => step.uses === "./.github/actions/run-ci-lane"),
+    );
+    const step = present(steps[index]);
+    const context = {
+      needs: { "gateway-image-selection": { outputs: selection }, "runtime-artifact": producer },
+      toJSON: JSON.stringify,
+    };
+    const env = Object.fromEntries(
+      Object.entries(record(step.env)).map(([name, expression]) => [
+        name,
+        text(workflowCondition(expression, context)),
+      ]),
+    );
+    return spawnSync("/bin/bash", ["-e", "-c", text(step.run)], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: {
+        ...mainRun,
+        PATH: dirname(process.execPath),
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_SHA: sourceSha,
+        GITHUB_JOB: job,
+        GITHUB_WORKFLOW_REF:
+          "openclaw/openclaw-enterprise/.github/workflows/full-integration.yml@refs/heads/main",
+        OCC_TEST_KUBERNETES_GATEWAY_IMAGE: gateway,
+        OCC_TEST_KUBERNETES_AGENT_IMAGE: agent,
+        ...env,
+      },
+    });
+  };
+  for (const [result, upload, fields, allowed] of [
+    ["success", "success", valid, true],
+    ["skipped", undefined, {}, true],
+    ["failure", "skipped", {}, true],
+    ["failure", undefined, {}, false],
+    ["cancelled", "skipped", {}, false],
+    ["failure", "failure", {}, false],
+    ["failure", "success", valid, false],
+    ["failure", "skipped", { "source-sha": sourceSha }, false],
+    ["success", "success", {}, false],
+    ["success", "success", { ...valid, "artifact-id": "" }, false],
+    ["success", "success", { ...valid, "source-sha": "f".repeat(40) }, false],
+    ["success", "success", { ...valid, "run-id": "999" }, false],
+    ["success", "success", { ...valid, "producer-attempt": "2" }, false],
+  ] as const) {
+    const producer = { result, outputs: { ...fields, "upload-outcome": upload } };
+    const decision = verify("k3d-model", images, producer);
+    assert.equal(decision.status, allowed ? 0 : 1, decision.stderr);
+    if (!allowed) {
+      assert.match(
+        decision.stderr,
+        /Shared runtime producer result or artifact outputs are invalid or incomplete/,
+      );
+    }
+    if (allowed) {
+      const action = present(
+        present(present(workflow.jobs["k3d-model"]).steps).find(
+          (step) => step.uses === "./.github/actions/run-ci-lane",
+        ),
+      );
+      const inputs = record(action.with);
+      const received = ["id", "sha256", "source-sha", "run-id", "attempt"].map(
+        (key) =>
+          workflowCondition(inputs["runtime-artifact-" + key], {
+            needs: { "runtime-artifact": producer },
+          }) ?? "",
+      );
+      assert.deepEqual(
+        received,
+        result === "success"
+          ? ["75", "b".repeat(64), sourceSha, mainRun.GITHUB_RUN_ID, "1"]
+          : ["", "", "", "", ""],
+      );
+    }
+  }
+  const overrides = {
+    "gateway-image": "gateway",
+    "agent-image": "agent",
+    "use-runtime-artifact": "false",
+  };
+  const selected = verify("k3d-model-overrides", overrides, undefined, "gateway", "agent");
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(verify("k3d-model-overrides", overrides, undefined, "changed", "agent").status, 1);
+  assert.equal(
+    verify("k3d-model", images, { result: "skipped", outputs: {} }, "gateway", "agent").status,
+    1,
+  );
+});
 
 test("workflow gates scheduled and approved manual attempts before starting lanes", async () => {
   const workflow = await readWorkflow("full-integration");

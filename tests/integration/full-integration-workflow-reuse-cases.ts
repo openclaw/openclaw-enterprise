@@ -166,10 +166,17 @@ export async function fullIntegrationReuseCase(t: TestContext): Promise<void> {
       encoding: "utf8",
       env: {
         RUNNER_TEMP: directory,
+        GITHUB_EVENT_NAME: "schedule",
         SELECTED_LANE: "all",
         REUSED_LANES: JSON.stringify(reused),
         NEEDS_JSON: JSON.stringify({
           ...Object.fromEntries(jobs.map((name) => [name, { result: "success" }])),
+          "gateway-image-selection": {
+            result: "success",
+            outputs: { "use-runtime-artifact": "true" },
+          },
+          "k3d-model-overrides": { result: "skipped" },
+          "k3d-model-manual": { result: "skipped" },
           "ci-reuse": { result, outputs: { matrix } },
           "pr-safe-same-sha": { result: parent },
         }),

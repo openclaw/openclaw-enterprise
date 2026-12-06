@@ -2292,7 +2292,7 @@ test("lane lists outside the lane table name every lane they must", async (t) =>
         : cached.includes(lane);
       const acceptsArtifact =
         lane.startsWith("images-") ||
-        ["gateway-routing", "production-tui", "docker-model"].includes(lane);
+        ["gateway-routing", "production-tui", "docker-model", "k3d-model"].includes(lane);
       for (const artifactId of acceptsArtifact ? ["", "123"] : [""]) {
         const expected = builds && !(artifactId && lane.startsWith("images-runtime-startup"));
         const label = `${lane}: ${file}: ${artifactId ? "shared runtime" : "source"}`;
@@ -4022,6 +4022,7 @@ test("shared runtime consumers omit idle builders and preserve source builders",
     ["images-runtime-startup-3", "images", true, false],
     ["images-packaging", "full", true, true],
     ["gateway-routing", "full", true, true],
+    ["k3d-model", "full", true, true],
     ["production-tui", "full", true, true],
     ["runtime-image-fixture", "full", true, true],
     ["checks-browser", "baseline", false, false],
@@ -4324,12 +4325,23 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
         { result: "success" },
       ]),
     );
-    Object.assign(needs, updates);
+    Object.assign(
+      needs,
+      {
+        "k3d-model": { result: "skipped" },
+        "k3d-model-overrides": { result: "skipped" },
+        "k3d-model-manual": {
+          result: lane === "all" || lane === "k3d-model" ? "success" : "skipped",
+        },
+      },
+      updates,
+    );
     const result = spawnSync("bash", ["-e", "-c", present(script)], {
       encoding: "utf8",
       env: {
         ...process.env,
         RUNNER_TEMP: directory,
+        GITHUB_EVENT_NAME: "workflow_dispatch",
         SELECTED_LANE: lane,
         NEEDS_JSON: JSON.stringify(needs),
       },
@@ -4344,6 +4356,7 @@ test("full aggregate attributes lane coverage to its matrix and producer jobs", 
       "runtime-artifact": { result },
       "image-lanes-same-sha": { result: "skipped" },
     });
+    assert.equal(present(output["k3d-model"]).result, "success");
     assert.equal(present(output["runtime-artifact"]).result, result);
     assert.equal(present(output["image-lanes-same-sha"]).result, "skipped");
     assert.ok(
