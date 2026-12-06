@@ -45,7 +45,7 @@ func TestOpenShellPackagedWorkspaceResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	document, err := exec.Command("jq", "-n", "--argjson", "cluster", "{}", "--argjson", "proxyCidrs", "[]",
-		"--arg", "runtime", "", "--arg", "openshellIP", "", "--arg", "hostname", "", "--arg", "storageClass", "",
+		"--arg", "runtime", "", "--arg", "openshellIP", "", "--arg", "storageClass", "",
 		"-f", "../../docs/snippets/openshell-quickstart/kubernetes/installation.jq").Output()
 	if err != nil {
 		t.Fatal(err)

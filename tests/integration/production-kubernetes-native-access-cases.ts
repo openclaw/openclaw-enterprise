@@ -284,8 +284,8 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
     const gateway = productionGateway(rendered);
     const { name: gatewayName, namespace: gatewayNamespace } = gateway.metadata;
     assert.ok(gatewayNamespace, "Expected the release Gateway to have a namespace");
-    const listener = gatewayListener(gateway, "sandbox");
-    assert.equal(listener.hostname, "*.previews.example.test");
+    const listener = gatewayListener(gateway, "public");
+    assert.equal(listener.hostname, undefined);
     assert.equal(listener.port, 8443);
     assert.equal(listener.tls?.certificateRefs[0]?.name, "preview-wildcard");
     assert.equal(gatewayListener(gateway, "https").port, 443);
@@ -305,7 +305,7 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
       )
       .flatMap(({ ingress }) => ingress ?? [])
       .filter(({ ports }) => ports?.some(({ port }) => port === 8443));
-    assert.equal(publicRules.length, 1, "Expected one ingress rule for the sandbox listener");
+    assert.equal(publicRules.length, 1, "Expected one ingress rule for the public listener");
     const [publicRule] = publicRules;
     assert.ok(publicRule);
     assert.deepEqual(publicRule.from, [
@@ -315,37 +315,34 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
 
     function assertDomainRejected(domain: string, expected: RegExp): Promise<void> {
       return assert.rejects(
-        render({ ...sandboxValues, "gatewayRouting.sandbox.domain": domain }),
+        render({ ...sandboxValues, "gatewayRouting.public.domains[0].hostname": `*.${domain}` }),
         expected,
       );
     }
 
-    const invalidAgentDomainMessage =
-      /gatewayRouting\.sandbox\.domain must be a DNS hostname usable after an Agent label/;
-    await assertDomainRejected("127.1", invalidAgentDomainMessage);
-    await assertDomainRejected("api.0x10", invalidAgentDomainMessage);
-    await assertDomainRejected(
-      "api.123",
-      /gatewayRouting\.sandbox\.domain must be .*Agent label; use a DNS suffix/,
-    );
-    await assertDomainRejected("999.1.2.3", invalidAgentDomainMessage);
+    for (const domain of ["127.1", "api.0x10", "api.123", "999.1.2.3"]) {
+      await assertDomainRejected(
+        domain,
+        /must be a DNS hostname without a numeric or 0x last label/,
+      );
+    }
     for (const domain of ["example.invalid", "preview.example.invalid"]) {
       await assertDomainRejected(domain, /outside the OCE shared session cookie domain/);
     }
     await assert.rejects(
-      render({ ...sandboxValues, "gatewayRouting.sandbox.listenerPort": "10443" }),
+      render({ ...sandboxValues, "gatewayRouting.public.listenerPort": "10443" }),
       /distinct from private Envoy HTTPS/,
     );
     // The public listener binds in the unprivileged Envoy container.
     await assert.rejects(
-      render({ ...sandboxValues, "gatewayRouting.sandbox.listenerPort": "1023" }),
-      /gatewayRouting\.sandbox\.listenerPort must be an integer unprivileged port/,
+      render({ ...sandboxValues, "gatewayRouting.public.listenerPort": "1023" }),
+      /gatewayRouting\.public\.listenerPort must be an integer unprivileged port/,
     );
     const lowestListener = await renderObjects({
       ...sandboxValues,
-      "gatewayRouting.sandbox.listenerPort": "1024",
+      "gatewayRouting.public.listenerPort": "1024",
     });
-    assert.equal(gatewayListener(productionGateway(lowestListener), "sandbox").port, 1024);
+    assert.equal(gatewayListener(productionGateway(lowestListener), "public").port, 1024);
     // The sandbox route takes the port after the tenant Gateway port.
     await assert.rejects(
       render({ ...sandboxValues, "gatewayRouting.tenantGatewayPort": "65535" }),
@@ -366,12 +363,12 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
     assert.equal(`agent-${"0".repeat(32)}.${longestDomain}`.length, 253);
     const longest = await renderObjects({
       ...sandboxValues,
-      "gatewayRouting.sandbox.domain": longestDomain,
+      "gatewayRouting.public.domains[0].hostname": `*.${longestDomain}`,
     });
-    assert.equal(
-      gatewayListener(productionGateway(longest), "sandbox").hostname,
-      `*.${longestDomain}`,
+    const routing = deploymentEnvironment(longest, "worker").find(
+      ({ name }) => name === "OCC_CHART_GATEWAY_ROUTING",
     );
+    assert.ok(routing?.value?.includes(`*.${longestDomain}`));
     for (const domain of [
       "a..b.com",
       "example.com-",
@@ -393,7 +390,7 @@ export function registerSandboxIngressCase(sandboxValues: ChartValues): void {
         "agentNativeAdmin.enabled": "false",
         "gatewayRouting.enabled": "false",
       }),
-      /sandbox requires gatewayRouting.enabled/,
+      /public.domains requires gatewayRouting.enabled/,
     );
   });
 }
@@ -848,7 +845,7 @@ export async function checkNamedYamlScalarValues(stringNameCaValues: {
     ["bootstrap.credentials.secretName", "true"],
     ["gatewayRouting.envoyNamespace", "true", gatewayRoutingValues],
     ["gatewayRouting.gatewayName", "2024", gatewayRoutingValues],
-    ["gatewayRouting.tlsSecretName", "true", gatewayRoutingValues],
+    ["gatewayRouting.private.tlsSecretName", "true", gatewayRoutingValues],
     ["api.consoleTheme.configMapName", "true"],
     ["api.consoleTheme.checksum", "1"],
     ["controlPlane.installationChecksum", "1"],
@@ -897,9 +894,20 @@ export async function checkProductionExamples(
   assert.match(example, /<actual-proxy-source-cidr>/);
   const installationPath = join(directory, "installation.yaml");
   await writeFile(installationPath, example.replace("<actual-proxy-source-cidr>", "192.0.2.10/32"));
+  // Read the Helm-derived routing that API startup sees alongside the unchanged Installation.
+  const { stdout } = await execute(helm, productionValuesTemplateArgs(productionChartPath), {
+    cwd: repository,
+    env: goToolEnvironment(),
+    maxBuffer: 2_000_000,
+  });
+  const routing = deploymentEnvironment(await resources(stdout), "api").find(
+    ({ name }) => name === "OCC_CHART_GATEWAY_ROUTING",
+  );
+  assert.ok(routing?.value);
+  const environment = { OCC_CHART_GATEWAY_ROUTING: routing.value };
   const drivers = await loadInstallationConfiguration({
     mode: "production",
-    environment: { OCC_CONFIG_PATH: installationPath },
+    environment: { ...environment, OCC_CONFIG_PATH: installationPath },
   });
   assert.ok(drivers, "Expected production Installation configuration");
   assert.equal(drivers.installation.occ.cluster, "production-west");
@@ -939,7 +947,7 @@ export async function checkProductionExamples(
   await assert.rejects(
     loadInstallationConfiguration({
       mode: "production",
-      environment: { OCC_CONFIG_PATH: unquotedPath },
+      environment: { ...environment, OCC_CONFIG_PATH: unquotedPath },
     }),
     (error) => {
       assert.ok(error instanceof ConfigurationValidationError);
@@ -970,7 +978,7 @@ export async function checkProductionExamples(
   await assert.rejects(
     loadInstallationConfiguration({
       mode: "production",
-      environment: { OCC_CONFIG_PATH: impossiblePath },
+      environment: { ...environment, OCC_CONFIG_PATH: impossiblePath },
     }),
     (error) => {
       assert.ok(error instanceof ConfigurationValidationError);

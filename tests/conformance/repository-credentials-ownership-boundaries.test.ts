@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type {
   Clock,
-  CredentialRef,
-  DriverCustody,
-  RepositoryBackend,
-  RepositoryBackendFactory,
   RequestHead,
 } from "../../apps/controller/src/drivers/repo/access/backend-contracts.ts";
 import type {
@@ -16,12 +12,8 @@ import type { RepositoryCredentialSessionResult } from "../../apps/controller/sr
 import { validateServiceConfig } from "../../apps/controller/src/drivers/repo/access/configuration.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { createAlternateDriverFactory } from "../fixtures/repository-credentials/alternate.ts";
-import {
-  fixtureRepository,
-  startGitHubFixture,
-} from "../fixtures/repository-credentials/github.ts";
 import { requestHead } from "../fixtures/repository-credentials/request-head.ts";
-import { createGitHubTokenServiceFactory } from "../fixtures/repository-credentials/service-resources.ts";
+import { createPreparedGitFixtureFactory } from "../fixtures/repository-credentials/service-resources.ts";
 import {
   createServiceConfiguration,
   eventually,
@@ -31,21 +23,6 @@ const { createCredentialService } = await import("../fixtures/repository-credent
 const completed = { kind: "completed", status: 200 } as const;
 const unavailable = { kind: "not-dispatched", code: "exchange-unavailable" };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-function isBackendFactory(value: unknown): value is RepositoryBackendFactory {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "create" in value &&
-    typeof value.create === "function" &&
-    "resolve" in value &&
-    typeof value.resolve === "function" &&
-    "parseAuthentication" in value &&
-    typeof value.parseAuthentication === "function" &&
-    "unauthenticated" in value &&
-    typeof value.unauthenticated === "function"
-  );
-}
 
 function fixtureHead(clock: Clock, rawTarget: string): RequestHead {
   const result = requestHead("GET", rawTarget, {}, { receivedMonoMs: clock.monotonicNow() });
@@ -58,15 +35,6 @@ function requireStatus(service: CredentialServiceOwner, sessionId: string) {
   assert.ok(result);
   return result;
 }
-
-type Observed = { driver?: RepositoryBackend; custody?: DriverCustody; credential?: CredentialRef };
-type Instance = {
-  service: CredentialServiceOwner;
-  upstream: Awaited<ReturnType<typeof startGitHubFixture>>;
-  observed: Observed;
-  opened?: RepositoryCredentialSessionResult;
-  send?: ExchangeSender;
-};
 
 function reserve(
   service: CredentialServiceOwner,
@@ -83,190 +51,41 @@ function reserve(
   return ref;
 }
 
-test(
-  "independent provider instances with the same repository ID reject each other's bearer and handles",
-  { timeout: 15000 },
-  async (t) => {
-    const clock = createControlledClock();
-    const config = validateServiceConfig(await createServiceConfiguration(t));
-    const instances: Instance[] = [];
-    try {
-      for (const providerInstanceId of ["github-first", "github-second"]) {
-        const upstream = await startGitHubFixture(t, { clock });
-        const token = `gho_${"t".repeat(36)}`;
-        upstream.acceptStatic(token);
-        const factory: unknown = await createGitHubTokenServiceFactory(t, {
-          config,
-          token,
-          clock,
-          providerInstanceId,
-          trustedEndpoints: {
-            apiOrigin: upstream.origin,
-            gitOrigin: upstream.origin,
-            ca: upstream.tls.ca,
-          },
-        });
-        assert.ok(isBackendFactory(factory));
-        const observed: Observed = {};
-        // Observe the actual driver and custody capability at composition. The
-        // provider still creates and returns the original captured outcome.
-        const service = createCredentialService({
-          config,
-          clock,
-          factory: {
-            ...factory,
-            create(input) {
-              const driver = factory.create(input);
-              Object.assign(observed, { driver, custody: input.custody });
-              return {
-                ...driver,
-                async acquire(...args) {
-                  const outcome = await driver.acquire(...args);
-                  if (outcome.kind === "acquired") {
-                    observed.credential = outcome.credential;
-                  }
-                  return outcome;
-                },
-              };
-            },
-          },
-        });
-        const instance: Instance = { service, upstream, observed };
-        instances.push(instance);
-        instance.opened = service.open({ durationSeconds: 3600, profile: "git-full" });
-        instance.send = async ({ headers }, { gate }) =>
-          gate.dispatch(
-            () => {},
-            () => ({
-              kind: "completed",
-              status: upstream.authorize(headers.authorization) ? 200 : 401,
-            }),
-          );
-        assert.deepEqual(
-          await service.execute(
-            reserve(service, instance.opened, clock, `/repos/${fixtureRepository}`),
-            instance.send,
-          ),
-          completed,
-        );
-        assert.ok(observed.credential, "the service must acquire a real owner-produced handle");
-      }
-
-      const [first, second] = instances;
-      assert.ok(
-        first?.opened &&
-          first.send &&
-          first.observed.credential &&
-          first.observed.custody &&
-          first.observed.driver,
-      );
-      assert.ok(
-        second?.opened &&
-          second.send &&
-          second.observed.credential &&
-          second.observed.custody &&
-          second.observed.driver,
-      );
-      assert.equal(
-        first.opened.session.binding.repositoryId,
-        second.opened.session.binding.repositoryId,
-      );
-      assert.equal(first.opened.session.binding.grantId, second.opened.session.binding.grantId);
-      assert.notEqual(
-        first.opened.session.binding.providerInstanceId,
-        second.opened.session.binding.providerInstanceId,
-      );
-      assert.notEqual(first.opened.session.sessionId, second.opened.session.sessionId);
-      assert.notEqual(first.observed.credential, second.observed.credential);
-      const cases = [
-        { name: "first instance at second owner", source: first, target: second },
-        { name: "second instance at first owner", source: second, target: first },
-      ];
-      for (const scenario of cases) {
-        await t.test(scenario.name, async () => {
-          const { source, target } = scenario;
-          assert.ok(source.opened && source.send && source.observed.credential);
-          assert.ok(
-            target.opened && target.send && target.observed.custody && target.observed.driver,
-          );
-          assert.deepEqual(
-            target.service.reserve(
-              source.opened.bearer,
-              fixtureHead(clock, `/repos/${fixtureRepository}`),
-              new AbortController().signal,
-            ),
-            { kind: "denied", status: 401, code: "session-unavailable" },
-          );
-          const targetSend = target.send;
-          const targetDriver = target.observed.driver;
-          const sourceCredential = source.observed.credential;
-          const foreignExchange = reserve(
-            source.service,
-            source.opened,
-            clock,
-            `/repos/${fixtureRepository}`,
-          );
-          const ownExchange = reserve(
-            target.service,
-            target.opened,
-            clock,
-            `/repos/${fixtureRepository}`,
-          );
-          try {
-            assert.throws(() => target.service.plan(foreignExchange), /FOREIGN_EXCHANGE/);
-            assert.throws(
-              () => target.service.execute(foreignExchange, targetSend),
-              /FOREIGN_EXCHANGE/,
-            );
-            assert.equal("withAccess" in target.observed.custody, false);
-            assert.throws(
-              () =>
-                targetDriver.prepareAuthentication(
-                  sourceCredential,
-                  target.service.plan(ownExchange),
-                ),
-              /invalid-credential/,
-            );
-            assert.deepEqual(await target.service.execute(ownExchange, target.send), completed);
-            assert.deepEqual(await source.service.execute(foreignExchange, source.send), completed);
-            assert.equal(
-              target.upstream.issuesOfTokens.length,
-              0,
-              "foreign inputs must not cause issuance",
-            );
-            assert.equal(source.upstream.issuesOfTokens.length, 0);
-          } finally {
-            source.service.cancel(foreignExchange);
-            target.service.cancel(ownExchange);
-          }
-        });
-      }
-    } finally {
-      // Keep both controlled providers alive until session cleanup ends.
-      for (const instance of instances) {
-        if (instance.opened) {
-          instance.service.close(instance.opened.session.sessionId);
-        }
-      }
-      await eventually(() =>
-        instances.every(
-          ({ service, opened }) =>
-            !opened || requireStatus(service, opened.session.sessionId).state === "DISPOSED",
-        ),
-      );
-    }
-    for (const { upstream, service, opened } of instances) {
-      assert.ok(opened);
-      assert.deepEqual(upstream.errors, []);
-      assert.equal(upstream.tokenState().length, 1);
-      const tokenState: unknown = upstream.tokenState()[0];
-      assert.ok(typeof tokenState === "object" && tokenState !== null && "revoked" in tokenState);
-      assert.equal(tokenState.revoked, false);
-      assert.equal(requireStatus(service, opened.session.sessionId).cleanup.pending, 0);
-    }
-    assert.equal(clock.pendingTimers(), 0);
-  },
-);
+test("independent brokers for the same repository reject each other's bearer and exchange", async (t) => {
+  const clock = createControlledClock();
+  const config = await createServiceConfiguration(t);
+  const { factory, sessionInput } = await createPreparedGitFixtureFactory({ config, clock });
+  const start = () => {
+    const service = createCredentialService({ config, clock, factory });
+    t.after(async () => {
+      await service.shutdown(1000);
+    });
+    return { service, opened: service.open(sessionInput(3600)) };
+  };
+  const first = start();
+  const second = start();
+  const path = "/fixture/repository.git/info/refs?service=git-upload-pack";
+  assert.deepEqual(first.opened.session.binding, second.opened.session.binding);
+  assert.deepEqual(
+    second.service.reserve(
+      first.opened.bearer,
+      fixtureHead(clock, path),
+      new AbortController().signal,
+    ),
+    { kind: "denied", status: 401, code: "session-unavailable" },
+  );
+  const exchange = reserve(first.service, first.opened, clock, path);
+  try {
+    assert.throws(() => second.service.plan(exchange), /FOREIGN_EXCHANGE/);
+    assert.throws(
+      () => second.service.execute(exchange, async () => completed),
+      /FOREIGN_EXCHANGE/,
+    );
+    assert.equal(first.service.plan(exchange).target, path);
+  } finally {
+    first.service.cancel(exchange);
+  }
+});
 
 test(
   "exchange deadline expiry during provider authentication denies dispatch and retains its callback lease",

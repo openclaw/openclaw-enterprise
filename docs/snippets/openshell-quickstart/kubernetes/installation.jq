@@ -112,12 +112,6 @@
             "port": 8080
           }
         },
-        "gatewayRouting": {
-          "gatewayName": "oce-agent-gateways",
-          "gatewayNamespace": "oce-system",
-          "envoyNamespace": "envoy-gateway-system",
-          "hostname": $hostname
-        },
         "servicePrincipalCredentials": {
           "mode": "disabled"
         },
@@ -495,6 +489,10 @@
         },
         "sandboxNamePrefix": "os"
       }
+    },
+    "credential_proxy": {
+      "id": "openshell-sandbox",
+      "implementation": "openshell"
     },
     "token_service": {
       "id": "occ",
