@@ -15,9 +15,7 @@ import {
 } from "../../packages/contracts/src/api/resources.ts";
 import type { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import type {
-  AgentRuntimeEvent,
   AgentRuntimeLogChunk,
-  ComputeDriver,
   Permission,
   PermissionAction,
   SandboxLogLine,
@@ -77,35 +75,16 @@ type LogTestWindow = typeof globalThis & {
   inFlightFetchCount(): number;
 };
 
-// The JavaScript Compute fixture adds these test controls to its ready Driver.
-type LogTestDriver = ReturnType<typeof createRuntimeLogComputeDriver> & {
-  state: {
-    lines: LogLine[];
-    previousLines: LogLine[];
-    harnessLines: LogLine[];
-    harnessPod: { ready: boolean; stale?: boolean } | { created: false } | undefined;
-    events: AgentRuntimeEvent[];
-    extraPods: { name: string; uid: string }[];
-    gatewayPod: boolean;
-    podlessRevisions: string[];
-    restartCount: number;
-    observedAt?: string;
-    readPodUid?: string;
-    describeError: Error | undefined;
-    readError: Error | undefined;
-  };
-  calls: { operation: string; revisionId?: string }[];
-  podName(revision: { id: string }): string;
-  runtimeLogging?: ComputeDriver["runtimeLogging"];
-};
-
 // The console runs against the production controller app, IAM, cursor signing and
 // sanitizer. The Compute Driver serves in-memory Pod state in place of a cluster.
 // The tests share one app (fileConsoleApp) and its Compute Driver: each test gets its own
 // Namespace, Agent and revision, and starts and ends with the Driver's Pod state, calls and
 // properties as they were when it was made. The Driver's methods hold its `state` and `calls`, so
 // tests change those in place and never replace them.
-const computeDriver = createRuntimeLogComputeDriver() as LogTestDriver;
+type LogDriver = ReturnType<typeof createRuntimeLogComputeDriver>;
+// The log capability scenario sets runtimeLogging after the shared Driver is created.
+const computeDriver: LogDriver & { runtimeLogging?: LogDriver["runtimeLogging"] } =
+  createRuntimeLogComputeDriver();
 const initialDriver = { ...computeDriver, state: structuredClone(computeDriver.state) };
 // The app's own State, so a test can record what the worker records (a completed stop).
 const logsState: { state?: InMemoryPlatformState } = {};
@@ -753,7 +732,7 @@ test("the Logs tab shows runtime status, sanitized output and follows with a cur
   // Drafts have no runtime and no Logs tab.
   await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "logs").href);
   await page.getByRole("tab", { name: "Configuration", exact: true }).waitFor();
-  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  await expectNoRuntimeTab(page);
 });
 
 test("log timestamps distinguish the repeated hour when daylight saving time ends", async (t) => {
@@ -2923,6 +2902,10 @@ function rateLimitedResponse(retryAfter?: number) {
   };
 }
 
+async function expectNoRuntimeTab(page: Page) {
+  assert.equal(await page.getByRole("tab", { name: /^(Logs|Runtime)$/ }).count(), 0);
+}
+
 function runtimeLogOutput(page: Page) {
   return page.getByRole("log", { name: "Runtime log output" });
 }
@@ -3794,7 +3777,6 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   });
   const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
   const sandbox = createProviderSandboxDriver();
-  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = sandbox.state;
   const fixture = await createConsoleAppFixture(t, {
     computeDriver,
     sandboxDriver: sandbox.driver,
@@ -3822,7 +3804,7 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     source: "sandbox",
     fields,
   });
-  sandboxState.lines = [
+  sandbox.state.lines = [
     sandboxLine(
       1,
       `PROC:LAUNCH [INFO] git(42) [cmd:git clone https://x-access-token:${secret}@github.com/acme/repo.git]`,
@@ -3878,8 +3860,14 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     (await rowFor("blocked.example.com").locator(".log-join").getAttribute("title")) ?? "",
     /does not record which Agent turn made this request/,
   );
-  // A process launch is not a policy decision: no provenance, no join label.
-  assert.equal(await rowFor("PROC:LAUNCH").locator(".log-provenance").count(), 0);
+  // Show the process launch without attributing a policy decision or Gateway lines to it.
+  const launch = rowFor("PROC:LAUNCH");
+  assert.equal(
+    await launch.getByText("PROC:LAUNCH [INFO] git(42)", { exact: true }).isVisible(),
+    true,
+  );
+  assert.equal(await launch.locator(".log-provenance").count(), 0);
+  assert.equal(await launch.locator(".log-join").count(), 0);
   await page.getByText(/Showing policy decisions and supervisor output of sandbox sb-/).waitFor();
   assert.equal(await page.getByText(secret).count(), 0);
   assert.equal(await page.locator("#runtime-log-pod").isVisible(), false);
@@ -3887,7 +3875,7 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   assert.equal(sandbox.logRequests.at(-1)?.namespace, "tenant-console");
 
   const { RuntimeLogsForbiddenByClusterError } = await import("../../packages/occ/src/index.ts");
-  sandboxState.error = new RuntimeLogsForbiddenByClusterError();
+  sandbox.state.error = new RuntimeLogsForbiddenByClusterError();
   await page.getByRole("button", { name: "Refresh logs" }).click();
   await page
     .getByText(/grant the OpenClaw Enterprise gateway identity the sandbox:read scope/)
@@ -4054,7 +4042,7 @@ test("a reader without runtime grants is not offered Logs or status", async (t) 
   await login(page, fixture, url, reader.credentials);
 
   await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
-  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  await expectNoRuntimeTab(page);
   await settlePageRequests(page);
   assert.equal(
     requests.filter(({ path }) => path.endsWith(`/deployments/${revisionId}/runtime`)).length,
@@ -4470,7 +4458,7 @@ test("a member's Back reuses a followed Logs view, and not once log access is re
   const wasPainted = await watchPainted(page, { text: "member before leaving" });
   await page.goBack();
   await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
-  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  await expectNoRuntimeTab(page);
   assert.equal(await wasPainted(), false);
   assert.equal(await panel.evaluate((node) => node.isConnected), false);
   assert.equal(await pane.getByText("member before leaving").count(), 0);
@@ -4580,7 +4568,7 @@ async function leaveTaggedView(page: Page) {
 // `deployment.response`, a recorded result by default, which keeps the view cacheable for Back.
 async function openRetainedLogs(
   t: TestContext,
-  { fixture, namespace, agent, revisionId }: Awaited<ReturnType<typeof logsFixture>>,
+  { fixture, namespace, agent, revisionId }: LogsFixture,
   credentials = fixture.credentials,
   { tab = "logs", firstDeployment = succeededDeployment(namespace, agent, revisionId) } = {},
 ) {
@@ -4701,7 +4689,7 @@ test("a refused follow poll clears the shown output, Back rebuilds the view, and
   const wasPainted = await watchPainted(page, { text: "read before revoke" });
   await page.goBack();
   await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
-  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  await expectNoRuntimeTab(page);
   await waitForIdleFetches(page);
   assert.equal(await viewKept(page), false);
   assert.equal(await wasPainted(), false);
@@ -5090,7 +5078,7 @@ test("runtime status follows operate and a new sign-in reads permitted log text"
   changeGrant(role, "operate", false);
   await page.goBack();
   await page.getByRole("heading", { name: "Configuration snapshot" }).waitFor();
-  assert.equal(await page.getByRole("tab", { name: "Logs", exact: true }).count(), 0);
+  await expectNoRuntimeTab(page);
   assert.equal(await page.locator(".runtime-pod").count(), 0);
 
   changeGrant(role, "read_logs", true);

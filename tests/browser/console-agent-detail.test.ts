@@ -24,6 +24,7 @@ import {
 } from "../../packages/contracts/src/api/resources.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createReadyComputeDriver } from "../helpers/development.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
@@ -982,15 +983,16 @@ const HARNESS_GRANT_REFUSED =
 // An Installation administrator's console read the IAM policy and found no grant (finding 2260).
 const HARNESS_GRANT_MISSING =
   "This Agent has no access to its authentication Secret, so deploying it would be refused. Select Save authentication source to grant it.";
+const HARNESS_DEPLOY_BLOCKED =
+  "Confirm authentication and Secret access in Credentials before deploying.";
 // A member's save sends no grant: the deploy checks the Agent's access (finding D748).
 const HARNESS_SAVED_FOR_MEMBER = `Authentication source saved. ${credentialCheckedAtDeploy("Secret")}`;
 
 test("Agent credentials report partial harness Secret grant failure", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Harness Secret grant failure", {
-    ready: true,
-  });
+  const { fixture, namespace } = await createReadyConsoleNamespace(
+    t,
+    "Harness Secret grant failure",
+  );
   const originalSecret = await fixture.createSecret(
     namespace.id,
     "Original denied harness Secret",
@@ -1122,9 +1124,7 @@ test("Agent credentials report partial harness Secret grant failure", async (t) 
 // granted it. The card settles to one saved state that says the deploy checks the Agent's access
 // and who gives it, and stays editable (finding D748). An administrator's save grants it.
 test("Agent credentials settle a member's harness Secret save and say who grants access", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Member harness grant", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member harness grant");
   const replacementSecret = await fixture.createSecret(
     namespace.id,
     "Member harness Secret",
@@ -1216,9 +1216,7 @@ test("Agent credentials settle a member's harness Secret save and say who grants
   const missing = adminPage.getByText(HARNESS_GRANT_MISSING, { exact: true });
   await missing.waitFor();
   assert.equal(await missing.getAttribute("data-tone"), "warning");
-  await adminPage
-    .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-    .waitFor();
+  await adminPage.getByText(HARNESS_DEPLOY_BLOCKED, { exact: true }).waitFor();
   assert.equal(
     await adminPage.getByRole("button", { name: "Deploy new version" }).isDisabled(),
     true,
@@ -1244,58 +1242,69 @@ test("Agent credentials settle a member's harness Secret save and say who grants
   );
 });
 
+async function missingHarnessGrant(t: TestContext, name: string) {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, `${name} harness grant`);
+  const savedSecret = await fixture.createSecret(namespace.id, "Saved harness Secret", "hidden-a");
+  const original = await fixture.createAgent(
+    namespace.id,
+    `${name} Grant Agent`,
+    nativeValues(name),
+  );
+  // Creation grants access to the initial Secret. Bind a different one without granting it.
+  const agent = await fixture.updateAgent(namespace.id, original.id, {
+    configurationId: original.configurationId,
+    harnessAuth: { method: "api_key", source: savedSecret.ref },
+  });
+  return { fixture, namespace, agent, savedSecret };
+}
+
 // The IAM read can finish after the administrator has left Credentials. Deploy already waits,
 // and the parked form must still explain Save authentication source when they come back.
 test("a harness grant found while Credentials is parked is shown on return", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Parked harness grant", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Parked harness Secret", "hidden");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Parked Grant Agent",
-    nativeValues("parked-grant"),
-  );
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
+  const { fixture, namespace, agent } = await missingHarnessGrant(t, "Parked");
   const { page } = await newPage(t, fixture);
-  const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/iam/**`);
+  const requests = apiRequests(page, fixture.origin);
+  const bindings = `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`;
+  const held = await holdRequests(t, page, bindings, { method: "GET" });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await page.getByRole("heading", { name: "Parked Grant Agent" }).waitFor();
   await held.requested;
+  await page.getByLabel("Authentication source").waitFor();
+  assert.equal(await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).count(), 0);
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("button", { name: "Edit Configuration" }).waitFor();
+
+  const deploy = page.getByRole("button", { name: "Deploy new version" });
+  const checking = "Checking this Agent's credential access before deploying.";
+  await page.getByText(checking, { exact: true }).waitFor();
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(await accessibleDescription(deploy), checking);
+  await deploy.focus();
+  assert.ok(await hasFocus(deploy));
+  await page.keyboard.press("Enter");
+  await settlePageRequests(page);
+  assert.equal(nonAuthWriteRequests(requests).length, 0);
+
+  const read = responseTo(page, "GET", bindings);
   held.release();
-  await page
-    .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-    .waitFor();
-  assert.equal(await page.getByRole("button", { name: "Deploy new version" }).isDisabled(), true);
+  assert.equal((await read).status(), 200);
+  await page.getByText(HARNESS_DEPLOY_BLOCKED, { exact: true }).waitFor();
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(await accessibleDescription(deploy), HARNESS_DEPLOY_BLOCKED);
   await page.getByRole("tab", { name: "Credentials", exact: true }).click();
   await page.getByText(HARNESS_GRANT_MISSING, { exact: true }).waitFor();
   assert.equal(await page.getByLabel("Authentication source").isDisabled(), false);
+  assert.equal(nonAuthWriteRequests(requests).length, 0);
 });
 
 // The missing-grant warning names the Secret Save would grant. Selecting another Secret
 // clears it, and selecting the saved Secret again restores it (review of PR 3476).
 test("a missing harness grant warning follows the selected Secret", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Selected harness grant", { ready: true });
-  const savedSecret = await fixture.createSecret(namespace.id, "Saved harness Secret", "hidden-a");
+  const { fixture, namespace, agent, savedSecret } = await missingHarnessGrant(t, "Selected");
   const otherSecret = await fixture.createSecret(namespace.id, "Other harness Secret", "hidden-b");
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Selected Grant Agent",
-    nativeValues("selected-grant"),
-  );
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: savedSecret.ref },
-  });
   const { page } = await newPage(t, fixture);
-  const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/iam/**`);
+  const bindings = `${fixture.origin}/namespaces/${namespace.id}/iam/access-bindings`;
+  const held = await holdRequests(t, page, bindings, { method: "GET" });
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await page.getByRole("heading", { name: "Selected Grant Agent" }).waitFor();
   await held.requested;
@@ -1305,13 +1314,8 @@ test("a missing harness grant warning follows the selected Secret", async (t) =>
   );
   await selectSecret(page, "API key Secret", otherSecret);
   held.release();
-  await page
-    .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-    .waitFor();
   await expectNoText(page, HARNESS_GRANT_MISSING, () =>
-    page
-      .getByText("Confirm authentication and Secret access in Credentials before deploying.")
-      .waitFor(),
+    page.getByText(HARNESS_DEPLOY_BLOCKED, { exact: true }).waitFor(),
   );
   assert.equal(
     await page.getByLabel("API key Secret", { exact: true }).inputValue(),
@@ -1338,30 +1342,16 @@ test("a missing harness grant warning follows the selected Secret", async (t) =>
 // The harness grant check reads Namespace IAM; a refused read proves nothing missing, so an
 // administrator's Deploy stays as it was and no warning appears (finding 2260).
 test("A refused harness grant read leaves an administrator's Deploy alone", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Unread harness grant", { ready: true });
-  const agent = await fixture.createAgent(namespace.id, "Unread Grant Agent", nativeValues("u"));
-  // The Agent's binding moved to a Secret it holds no grant for.
-  const ungranted = await fixture.createSecret(namespace.id, "Ungranted model key", "hidden");
-  await fixture.updateAgent(namespace.id, agent.id, {
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: ungranted.ref },
-  });
+  const { fixture, namespace, agent } = await missingHarnessGrant(t, "Unread");
   const { page } = await newPage(t, fixture);
-  await page.route(`**/namespaces/${namespace.id}/iam/roles`, (route) =>
-    route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: JSON.stringify({
-        error: { code: "FORBIDDEN", message: "Access denied." },
-        meta: { requestId: "req_00000000-0000-4000-8000-000000002260" },
-      }),
-    }),
+  const roles = `${fixture.origin}/namespaces/${namespace.id}/iam/roles`;
+  const refusal = apiErrorResponse(403, "FORBIDDEN", "Access denied.", {
+    requestId: "req_00000000-0000-4000-8000-000000002260",
+  });
+  await page.route(roles, (route) =>
+    route.request().method() === "GET" ? route.fulfill(refusal) : route.fallback(),
   );
-  const read = page.waitForResponse((response) =>
-    response.url().endsWith(`/namespaces/${namespace.id}/iam/roles`),
-  );
+  const read = responseTo(page, "GET", roles);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
   await page.getByRole("heading", { name: "Unread Grant Agent" }).waitFor();
   assert.equal((await read).status(), 403);

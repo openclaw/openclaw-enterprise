@@ -36,6 +36,7 @@ import {
   createSlackSourceConsoleFixture,
   holdRequests,
   inViewport,
+  isRecord,
   login,
   loginThroughForm,
   nativeValues,
@@ -45,6 +46,8 @@ import {
   routeOneVersionPerPage,
   settledView,
   takeLayoutShifts,
+  versionChooser,
+  versionOption,
   waitForChosenVersion,
   waitForCondition,
   waitForEnabled,
@@ -82,14 +85,8 @@ import {
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
 import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
-import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 
 type DeploymentResponseOptions = Parameters<typeof deploymentStatusResponse>[1];
-
-const versionChooser = (scope: Page | Locator) =>
-  scope.getByLabel("Viewing version", { exact: true });
-const versionOption = (scope: Page | Locator, n: number) =>
-  versionChooser(scope).getByRole("option", { name: new RegExp(`^v${n}(?: ·|$)`) });
 
 declare global {
   var deletionChanges: string[];
@@ -106,10 +103,6 @@ async function requiredAnswer(answer: Promise<Parameters<Route["fulfill"]>[0]> |
 function required<T>(value: T | null | undefined): T {
   assert.ok(value !== null && value !== undefined);
   return value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -234,6 +227,21 @@ function routeFailedRecord(
   });
 }
 
+// v1 keeps serving while the replacement (v2) fails its startup model check.
+async function failedRedeployPage(
+  t: TestContext,
+  namespaceName: string,
+  agentName = namespaceName,
+  fixtureOptions?: object,
+) {
+  const context = await agentPage(t, namespaceName, agentName, fixtureOptions);
+  const { fixture, namespace, agent, page } = context;
+  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const revision = await fixture.deployAgent(namespace.id, agent.id);
+  await routeFailedRecord(page, fixture, namespace, agent, revision);
+  return { ...context, active, revision };
+}
+
 // The in-memory fixture never runs deployment work, so its Versions list reports a deployment as
 // queued at most. This lists `revision` as failed with `code`, as the API does once its record
 // ended that way (finding 2422; postgres-agent-provisioning.test.ts and
@@ -341,14 +349,11 @@ test("deletion status polls leave Refresh and the deletion notice untouched", as
   const refresh = page.getByRole("button", { name: "Refresh deletion status" });
   await refresh.focus();
   await page.evaluate(() => {
-    function html(value: unknown): HTMLElement {
-      if (!(value instanceof HTMLElement)) {
-        throw new Error("Expected an HTML element");
-      }
-      return value;
-    }
-
     globalThis.deletionChanges = [];
+    const note = globalThis.document.querySelector(".deletion-note");
+    if (!(note instanceof HTMLElement)) {
+      throw new Error("Expected the deletion note");
+    }
     new globalThis.MutationObserver((records) => {
       for (const record of records) {
         if (record.target.textContent === null) {
@@ -360,7 +365,7 @@ test("deletion status polls leave Refresh and the deletion notice untouched", as
             : `${record.type}: ${record.target.textContent.slice(0, 40)}`,
         );
       }
-    }).observe(html(globalThis.document.querySelector(".deletion-note")), {
+    }).observe(note, {
       attributes: true,
       characterData: true,
       childList: true,
@@ -1392,7 +1397,6 @@ test("Refocus retires Completed when the same version failed during maintenance"
   assert.equal(await completed.locator(".badge").getAttribute("data-tone"), "success");
   assert.equal(await versionOption(page, 1).textContent(), "v1 · Selected for service");
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
-  await openAdvancedSettings(page);
   const editor = page.locator("#configuration-json");
   const draft = `${await editor.inputValue()}\n`;
   await editor.fill(draft);
@@ -1494,7 +1498,6 @@ test("Refocus refreshes the same Sandbox and preserves the open draft", async (t
   await serving.getByText("Sandbox running.", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
-  await openAdvancedSettings(page);
   const editor = page.locator("#configuration-json");
   const draft = `${await editor.inputValue()}\n`;
   await editor.fill(draft);
@@ -1676,7 +1679,6 @@ for (const previous of ["settled success", "late success", "late 401"] as const)
     await waitForIdleFetches(page, { except: new URL(statusUrl).pathname });
     const edit = page.getByRole("button", { name: "Edit Configuration", exact: true });
     await edit.click();
-    await openAdvancedSettings(page);
     const editor = page.locator("#configuration-json");
     const original = await editor.inputValue();
     const draft = `${original}\n`;
@@ -2017,7 +2019,8 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
       { exact: false },
     )
     .waitFor();
-  await recovery.getByRole("link", { name: "Open draft", exact: true }).waitFor();
+  const draft = recovery.getByRole("link", { name: "Open draft", exact: true });
+  await draft.waitFor();
   assert.deepEqual(await links(), ["Open v1 Logs", "Open draft"]);
 
   // The inverse: an Agent editor whose Agent update would pass but who may not update the
@@ -2030,13 +2033,12 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   answer = await shown();
   assert.equal(answer.configurationUpdate, false);
   assert.equal(answer.agentSourcesOperate, true);
-  await recovery.getByRole("link", { name: "Open draft", exact: true }).waitFor();
+  await draft.waitFor();
   assert.deepEqual(await links(), ["Open v1 Logs", "Open draft"]);
   role.permissions = without("read_logs", "agent");
   answer = await shown();
   assert.equal(answer.readLogs, false);
   assert.equal(answer.operate, false);
-  const draft = recovery.getByRole("link", { name: "Open draft", exact: true });
   await draft.waitFor();
   assert.deepEqual(await links(), ["Open draft"]);
   assert.equal(await draft.getAttribute("class"), "button button--primary");
@@ -2371,10 +2373,7 @@ test("A succeeded version says when the current version is on no loaded page", a
 // reader can read and leaves it out (finding D791). Here it is readable and on an older page: v2,
 // a later failed deployment, is the only version on the first page. The page still reads v1.
 test("A readable current version on an older page is still read", async (t) => {
-  const { fixture, namespace, agent, page } = await agentPage(t, "Paged current", "Paged current");
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const revision = await fixture.deployAgent(namespace.id, agent.id);
-  await routeFailedRecord(page, fixture, namespace, agent, revision);
+  const { fixture, namespace, agent, page, active } = await failedRedeployPage(t, "Paged current");
   await routeOneVersionPerPage(page, fixture, namespace, agent);
   await trackSettledFetches(page);
   const snapshotPath = `/namespaces/${namespace.id}/agents/${agent.id}/revisions/${active.revision.id}`;
@@ -2394,15 +2393,11 @@ test("A readable current version on an older page is still read", async (t) => {
 });
 
 test("Recovery offers no draft link without Configuration update or Agent deploy permission", async (t) => {
-  const { fixture, namespace, agent, page } = await agentPage(
+  const { fixture, namespace, agent, page, active } = await failedRedeployPage(
     t,
     "Read-only recovery",
     "Read-only Agent",
   );
-  const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  // v1 keeps serving; the v2 redeploy failed.
-  const revision = await fixture.deployAgent(namespace.id, agent.id);
-  await routeFailedRecord(page, fixture, namespace, agent, revision);
   // Agent permissions do not describe this reader's Configuration permissions.
   // Keep the Agent grants fixed while changing only Configuration update.
   for (const action of ["update", "deploy", "operate", "delete"] as const) {
@@ -2453,16 +2448,12 @@ test("Recovery offers no draft link without Configuration update or Agent deploy
 });
 
 test("Recovery stops offering a failed version's Logs once this page saw log text denied", async (t) => {
-  const { fixture, namespace, agent, page } = await agentPage(
+  const { fixture, namespace, agent, page, revision } = await failedRedeployPage(
     t,
     "Denied logs",
     "Denied logs",
     runtimeLogs(),
   );
-  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  // v1 keeps serving; the v2 redeploy failed.
-  const revision = await fixture.deployAgent(namespace.id, agent.id);
-  await routeFailedRecord(page, fixture, namespace, agent, revision);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   const recovery = page.getByRole("region", { name: "Deployment needs attention" });
   await recovery
@@ -2494,15 +2485,12 @@ test("Recovery stops offering a failed version's Logs once this page saw log tex
     { exact: true },
   );
   await askForLogs.waitFor();
-  assert.deepEqual(await recovery.getByRole("link").allTextContents(), [
-    "Open Configuration draft",
-  ]);
+  const links = recovery.getByRole("link");
+  assert.deepEqual(await links.allTextContents(), ["Open Configuration draft"]);
   // Leaving Logs for another tab of the same version keeps that.
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await askForLogs.waitFor();
-  assert.deepEqual(await recovery.getByRole("link").allTextContents(), [
-    "Open Configuration draft",
-  ]);
+  assert.deepEqual(await links.allTextContents(), ["Open Configuration draft"]);
   const configuration = recovery.getByRole("link", {
     name: "Open Configuration draft",
     exact: true,
@@ -2514,9 +2502,7 @@ test("Recovery stops offering a failed version's Logs once this page saw log tex
   await page.getByRole("link", { name: "Denied logs" }).click();
   await recovery.getByText("Ask someone with log access", { exact: false }).waitFor();
   await configuration.waitFor();
-  assert.deepEqual(await recovery.getByRole("link").allTextContents(), [
-    "Open Configuration draft",
-  ]);
+  assert.deepEqual(await links.allTextContents(), ["Open Configuration draft"]);
 });
 
 // When a failed newer version replaced the running one, the replacement sentence overrode the
@@ -2560,15 +2546,7 @@ test("A replaced current version still says who can check the logs once Logs is 
 
 test("Recovery waits for the caller's permission answer before offering the draft link", async (t) => {
   const { FIRST_ACTIVITY_WAIT_MS } = await importConsoleModule("agents/detail.mjs");
-  const { fixture, namespace, agent, page } = await agentPage(
-    t,
-    "Pending permissions",
-    "Pending permissions",
-  );
-  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  // v1 keeps serving; the v2 redeploy failed.
-  const revision = await fixture.deployAgent(namespace.id, agent.id);
-  await routeFailedRecord(page, fixture, namespace, agent, revision);
+  const { fixture, namespace, agent, page } = await failedRedeployPage(t, "Pending permissions");
   const permissions = await holdRequests(
     t,
     page,
@@ -2613,15 +2591,7 @@ async function assertOnlyRecoveryLogs(recovery: Locator) {
 }
 
 test("Recovery offers no draft link when the caller's permission answer fails", async (t) => {
-  const { fixture, namespace, agent, page } = await agentPage(
-    t,
-    "Failed permissions",
-    "Failed permissions",
-  );
-  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  // v1 keeps serving; the v2 redeploy failed.
-  const revision = await fixture.deployAgent(namespace.id, agent.id);
-  await routeFailedRecord(page, fixture, namespace, agent, revision);
+  const { fixture, namespace, agent, page } = await failedRedeployPage(t, "Failed permissions");
   await page.route(
     `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
     (route) => route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again later.")),
@@ -2667,10 +2637,7 @@ for (const c of [
     primary: "Open v1 Logs",
   },
 ]) {
-  for (const viewport of [
-    { width: 1440, height: 900 },
-    { width: 390, height: 844 },
-  ]) {
+  for (const viewport of consoleViewports) {
     const size = `${viewport.width}x${viewport.height}`;
     test(`A failed deployment's banner shows the ${c.code} next step in view at ${size}`, async (t) => {
       const { fixture, namespace } = await readyNamespace(t, `Next step ${c.code}`, runtimeLogs());
@@ -2707,6 +2674,8 @@ for (const c of [
       t.diagnostic(
         `${c.code} ${size}: text ${JSON.stringify(textBox)} action ${JSON.stringify(actionBox)}`,
       );
+      assert.ok(textBox.top >= 0, JSON.stringify(textBox));
+      assert.ok(actionBox.top >= 0, JSON.stringify(actionBox));
       assert.ok(textBox.top < textBox.innerHeight, `the message starts below the fold`);
       assert.ok(actionBox.top < actionBox.innerHeight, `${c.action} starts below the fold`);
       assert.ok(actionBox.bottom <= actionBox.innerHeight, `${c.action} ends below the fold`);
@@ -3266,16 +3235,12 @@ test("a failed version's banner does not move the overview on a slow link", asyn
     // makes, leaves it there.
     const leadsOverview = () =>
       recovery.evaluate((card) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const status = card.ownerDocument.querySelector(".agent-overview-status");
+        if (!(status instanceof HTMLElement)) {
+          throw new Error("Expected the overview status");
         }
         return Boolean(
-          card.compareDocumentPosition(
-            html(card.ownerDocument.querySelector(".agent-overview-status")),
-          ) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+          card.compareDocumentPosition(status) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
         );
       });
     assert.equal(await leadsOverview(), true);
@@ -3454,16 +3419,11 @@ test("a late first deployment read moves nothing above the version tabs", async 
 // The version's detail is in view: its top edge at (or, where the page cannot scroll that far,
 // below) the window's top, inside the upper half of the window.
 function versionDetailInView() {
-  function html(value: unknown): HTMLElement {
-    if (!(value instanceof HTMLElement)) {
-      throw new Error("Expected an HTML element");
-    }
-    return value;
+  const detail = globalThis.document.querySelector(".agent-version-detail");
+  if (!(detail instanceof HTMLElement)) {
+    throw new Error("Expected the version detail");
   }
-
-  const top = html(
-    globalThis.document.querySelector(".agent-version-detail"),
-  ).getBoundingClientRect().top;
+  const top = detail.getBoundingClientRect().top;
   return globalThis.scrollY > 0 && top >= -1 && top < globalThis.innerHeight / 2;
 }
 
@@ -3492,10 +3452,7 @@ for (const c of [
     update: false,
   },
 ]) {
-  for (const viewport of [
-    { width: 1440, height: 900 },
-    { width: 390, height: 844 },
-  ]) {
+  for (const viewport of consoleViewports) {
     const size = `${viewport.width}x${viewport.height}`;
     test(`A failed deployment's ${c.label} link brings ${c.name} into view at ${size}`, async (t) => {
       const { fixture, namespace } = await readyNamespace(t, `Recovery ${c.name} ${size}`);
@@ -3545,16 +3502,11 @@ for (const c of [
       // The detail starts low in the first screen or below it: with the Deployment details folded
       // under the card (finding 2094), it can start above the fold at 1440.
       const start = await page.evaluate(() => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const detail = globalThis.document.querySelector(".agent-version-detail");
+        if (!(detail instanceof HTMLElement)) {
+          throw new Error("Expected the version detail");
         }
-        return (
-          html(globalThis.document.querySelector(".agent-version-detail")).getBoundingClientRect()
-            .top / globalThis.innerHeight
-        );
+        return detail.getBoundingClientRect().top / globalThis.innerHeight;
       });
       assert.ok(start >= 0.5, `the version's detail starts ${start} windows down`);
 
@@ -3709,19 +3661,15 @@ test("A failed deployment's recovery link scrolls without motion under reduced m
   assert.deepEqual(taken, [false, false, false, false, false]);
   // Click and read the position in one task: an instant scroll has already landed.
   const top = await open.evaluate((link) => {
-    function html(value: unknown): HTMLElement {
-      if (!(value instanceof HTMLElement)) {
-        throw new Error("Expected an HTML element");
-      }
-      return value;
-    }
-
     if (!(link instanceof HTMLElement)) {
       throw new Error("Expected an HTML link");
     }
     link.click();
-    return html(globalThis.document.querySelector(".agent-version-detail")).getBoundingClientRect()
-      .top;
+    const detail = globalThis.document.querySelector(".agent-version-detail");
+    if (!(detail instanceof HTMLElement)) {
+      throw new Error("Expected the version detail");
+    }
+    return detail.getBoundingClientRect().top;
   });
   assert.ok(Math.abs(top) <= 1, `the version's detail is at ${top} px right after the click`);
   assert.equal(await focusedTab(page), "Configuration");
@@ -3936,16 +3884,11 @@ for (const viewport of consoleViewports) {
     });
     const shareTop = () =>
       page.evaluate(() => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const access = globalThis.document.querySelector(".agent-access");
+        if (!(access instanceof HTMLElement)) {
+          throw new Error("Expected the sharing panel");
         }
-        return (
-          html(globalThis.document.querySelector(".agent-access")).getBoundingClientRect().top +
-          globalThis.scrollY
-        );
+        return access.getBoundingClientRect().top + globalThis.scrollY;
       });
     const firstTop = await shareTop();
     const poll = async () => {
@@ -4011,15 +3954,11 @@ for (const viewport of consoleViewports) {
     // The settled details end just under the outcome, their last line: only the details' own
     // padding is left, not the reserved band of about 150 px.
     const band = await page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
+      const content = globalThis.document.querySelector(".deployment-evidence-content");
+      const outcome = content?.querySelector(".deployment-outcome");
+      if (!(content instanceof HTMLElement) || !(outcome instanceof HTMLElement)) {
+        throw new Error("Expected deployment evidence and its outcome");
       }
-
-      const content = html(globalThis.document.querySelector(".deployment-evidence-content"));
-      const outcome = html(content.querySelector(".deployment-outcome"));
       return {
         minHeight: content.style.minHeight,
         below: content.getBoundingClientRect().bottom - outcome.getBoundingClientRect().bottom,
@@ -4208,19 +4147,14 @@ test("a deploy's details keep their queued height when its first claim starts", 
   await page.evaluate(() => globalThis.document.fonts.ready);
   const measure = () =>
     page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
+      const content = globalThis.document.querySelector(".deployment-evidence-content");
+      const tabs = globalThis.document.querySelector(".agent-tabs");
+      if (!(content instanceof HTMLElement) || !(tabs instanceof HTMLElement)) {
+        throw new Error("Expected deployment evidence and the Agent tabs");
       }
       return {
-        details: html(
-          globalThis.document.querySelector(".deployment-evidence-content"),
-        ).getBoundingClientRect().height,
-        tabs:
-          html(globalThis.document.querySelector(".agent-tabs")).getBoundingClientRect().top +
-          globalThis.scrollY,
+        details: content.getBoundingClientRect().height,
+        tabs: tabs.getBoundingClientRect().top + globalThis.scrollY,
       };
     });
   await page.getByRole("tab", { name: "Deployment", exact: true }).click();
@@ -4753,31 +4687,25 @@ for (const viewport of consoleViewports) {
     // Where the card sits, whether the details are open, and how often the error shows.
     const layout = () =>
       page.evaluate((message) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
-        }
-
         const document = globalThis.document;
-        const card = html(document.querySelector(".deployment-recovery"));
+        const card = document.querySelector(".deployment-recovery");
+        const status = document.querySelector(".agent-overview-status");
+        if (!(card instanceof HTMLElement) || !(status instanceof HTMLElement)) {
+          throw new Error("Expected the recovery card and overview status");
+        }
+        const details = document.querySelector(".deployment-status > details");
+        if (!(details instanceof HTMLDetailsElement)) {
+          throw new Error("Expected details");
+        }
         const shown = [...document.querySelectorAll("p, li, dd")].filter(
           (node) => node.checkVisibility() && node.textContent.includes(message),
         );
         return {
           leadsOverview: Boolean(
-            card.compareDocumentPosition(html(document.querySelector(".agent-overview-status"))) &
-            globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
+            card.compareDocumentPosition(status) & globalThis.Node.DOCUMENT_POSITION_FOLLOWING,
           ),
           top: Math.round(card.getBoundingClientRect().top + globalThis.scrollY),
-          detailsOpen: (() => {
-            const details = document.querySelector(".deployment-status > details");
-            if (!(details instanceof HTMLDetailsElement)) {
-              throw new Error("Expected details");
-            }
-            return details.open;
-          })(),
+          detailsOpen: details.open,
           errorShown: shown.length,
         };
       }, PROBE_FAILED_MESSAGE);
@@ -4984,16 +4912,12 @@ test("A recovery link to a draft retained from an earlier visit brings it into v
   await page.getByRole("heading", { name: "Configuration draft" }).waitFor();
   await settled.waitFor();
   await waitForIdleFetches(page);
-  await page.evaluate(() => {
-    function html(value: unknown): HTMLElement {
-      if (!(value instanceof HTMLElement)) {
-        throw new Error("Expected an HTML element");
-      }
-      return value;
+  const originalDraft = await page.evaluateHandle(() => {
+    const region = globalThis.document.querySelector('.content [aria-live="polite"]');
+    if (!(region instanceof HTMLElement)) {
+      throw new Error("Expected the draft region");
     }
-
-    html(globalThis.document.querySelector('.content [aria-live="polite"]')).dataset.retainedTag =
-      "draft";
+    return region;
   });
   await versionChooser(page).selectOption(revision.id);
   await waitForChosenVersion(page);
@@ -5007,19 +4931,12 @@ test("A recovery link to a draft retained from an earlier visit brings it into v
   await page.getByRole("heading", { name: "Configuration draft" }).waitFor();
   await page.waitForFunction(versionDetailInView);
   assert.equal(await focusedTab(page), "Configuration");
-  // The retained page, not a rebuilt one.
+  // A rebuilt draft can look identical. Check that the original region is back on the page.
   assert.equal(
-    await page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
-      }
-      return html(globalThis.document.querySelector('.content [aria-live="polite"]')).dataset
-        .retainedTag;
-    }),
-    "draft",
+    await originalDraft.evaluate(
+      (node) => node === globalThis.document.querySelector('.content [aria-live="polite"]'),
+    ),
+    true,
   );
 });
 
@@ -5032,10 +4949,7 @@ const GUARANTEES = [
   "Deployment records don’t verify live serving or model access.",
   "Listed bindings describe present configuration; they do not confirm a previous request’s outcome.",
 ];
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`The Agent's facts are a stat row with one disclosure at ${size}`, async (t) => {
     const { fixture, namespace } = await readyNamespace(t, `Stat row ${size}`);
@@ -5132,15 +5046,11 @@ for (const viewport of [
     );
     const placement = () =>
       page.evaluate((sentences) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
-        }
-
         const text = globalThis.document.body.textContent;
-        const details = html(globalThis.document.querySelector("details.disclosure"));
+        const details = globalThis.document.querySelector("details.disclosure");
+        if (!(details instanceof HTMLElement)) {
+          throw new Error("Expected the disclosure");
+        }
         return sentences.map((sentence) => [
           text.split(sentence).length - 1,
           details.textContent.split(sentence).length - 1,
@@ -5303,11 +5213,11 @@ async function sharePage(
   });
   const subjectId = required(fixture.provisionedAccounts[0]).principal.id;
   const bindingsPath = `/namespaces/${namespace.id}/iam/access-bindings`;
+  const bindingsUrl = `${fixture.origin}${bindingsPath}`;
   const requests = apiRequests(page, fixture.origin);
   const panel = page.getByRole("region", { name: "Share Agent", exact: true });
   const submit = panel.getByRole("button", { name: "Share Agent", exact: true });
-  const holdFirstGrant = () =>
-    holdRequests(t, page, `${fixture.origin}${bindingsPath}`, { method: "POST", once: true });
+  const holdFirstGrant = () => holdRequests(t, page, bindingsUrl, { method: "POST", once: true });
   const open = async (revision: string, tab: string) => {
     const url = detailUrl(fixture, namespace.id, agent.id, revision, tab);
     await login(page, fixture, url);
@@ -5316,6 +5226,12 @@ async function sharePage(
   const fillRecipient = async () => {
     await panel.getByLabel("Existing person’s Principal ID").fill(subjectId);
     await panel.getByRole("checkbox").check();
+  };
+  const startHeldShare = async (write: Awaited<ReturnType<typeof holdFirstGrant>>) => {
+    await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
+    await fillRecipient();
+    await submit.click();
+    await write.requested;
   };
   const expectGrants = async () => {
     const expected = [
@@ -5346,7 +5262,9 @@ async function sharePage(
     page,
     panel,
     submit,
+    bindingsUrl,
     holdFirstGrant,
+    startHeldShare,
     open,
     fillRecipient,
     expectGrants,
@@ -5361,15 +5279,36 @@ test("A share in flight finishes across a tab switch", async (t) => {
   const { page, panel } = share;
   const write = await share.holdFirstGrant();
   await share.open("draft", "access");
-  await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await share.fillRecipient();
-  await share.submit.click();
-  await write.requested;
+  await share.startHeldShare(write);
   await page.getByRole("tab", { name: "Plugins", exact: true }).click();
   await page.waitForURL((current) => current.searchParams.get("tab") === "plugins");
+  const plugins = page.getByRole("tab", { name: "Plugins", exact: true, selected: true });
+  await plugins.waitFor();
   assert.equal(await panel.count(), 0);
+  assert.equal(await asksBeforeUnload(page), true);
+
+  // Returning to Access rereads policy. The share must finish and release the page before that.
+  const agentGrant = page.waitForResponse(
+    (response) =>
+      response.url() === share.bindingsUrl &&
+      response.request().method() === "POST" &&
+      record(response.request().postDataJSON()).resourceKind === "agent",
+    { timeout: 10_000 },
+  );
   write.release();
+  assert.equal((await agentGrant).status(), 201);
+  await waitForCondition(
+    async () => !(await asksBeforeUnload(page)),
+    "sharing releases the page while Plugins is selected",
+  );
+  await share.expectGrants();
+  assert.equal(await plugins.isVisible(), true);
+  assert.equal(await panel.count(), 0);
+
+  const recheck = responseTo(page, "GET", share.bindingsUrl);
   await page.getByRole("tab", { name: "Access", exact: true }).click();
+  assert.equal((await recheck).status(), 200);
+  await waitForEnabled(panel.getByRole("button", { name: "Refresh sharing", exact: true }));
   await panel.getByText("Agent access is shared.", { exact: false }).waitFor();
   await share.expectGrants();
 });
@@ -5385,8 +5324,7 @@ test("A share in flight holds version and page changes until it finishes", async
   const write = await share.holdFirstGrant();
   const url = await share.open("draft", "access");
   await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  const versionOptions = { exact: true, includeHidden: true };
-  const version = page.getByLabel("Viewing version", versionOptions);
+  const version = versionChooser(page);
   await waitForEnabled(version);
   await share.fillRecipient();
   assert.equal(await asksBeforeUnload(page), false);
@@ -5430,19 +5368,13 @@ test("A share in flight holds version and page changes until it finishes", async
 // share waits for them too (finding 2108; untested until finding 2125).
 test("A share in flight holds a Retry that would rebuild the page", async (t) => {
   const share = await sharePage(t, "Share retry hold", "Retry Hold Agent", "retry-recipient");
-  const { fixture, namespace, agent, page, panel } = share;
+  const { fixture, namespace, agent, page } = share;
   // The draft's Configuration read fails, so its tab offers Retry.
   await page.route(
     `${fixture.origin}/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
     (route) =>
       route.request().method() === "GET"
-        ? route.fulfill({
-            status: 503,
-            contentType: "application/json",
-            body: JSON.stringify({
-              error: { code: "DEPENDENCY_UNAVAILABLE", message: "Read unavailable" },
-            }),
-          })
+        ? route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Read unavailable"))
         : route.fallback(),
   );
   const write = await share.holdFirstGrant();
@@ -5450,10 +5382,7 @@ test("A share in flight holds a Retry that would rebuild the page", async (t) =>
   const retry = page.getByRole("tabpanel").getByRole("button", { name: "Retry", exact: true });
   await retry.waitFor();
   await page.getByRole("tab", { name: "Access", exact: true }).click();
-  await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await share.fillRecipient();
-  await share.submit.click();
-  await write.requested;
+  await share.startHeldShare(write);
 
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.waitForURL((current) => current.searchParams.get("tab") === "configuration");
@@ -5480,10 +5409,7 @@ test("Delete during a share in flight keeps saying why the page stays open", asy
   const { page, panel } = share;
   const write = await share.holdFirstGrant();
   await share.open("draft", "access");
-  await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await share.fillRecipient();
-  await share.submit.click();
-  await write.requested;
+  await share.startHeldShare(write);
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   const beforeDelete = page.url();
   await page.getByRole("button", { name: "Delete Agent" }).click();
@@ -5585,7 +5511,7 @@ test("A share in flight on a version preserves Back to the draft and Forward to 
     "Hold Version Agent",
     "hold-version-recipient",
   );
-  const { fixture, namespace, agent, page, panel } = share;
+  const { fixture, namespace, agent, page } = share;
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const write = await share.holdFirstGrant();
   await share.open(revision.id, "configuration");
@@ -5593,19 +5519,12 @@ test("A share in flight on a version preserves Back to the draft and Forward to 
   const draft = page.getByRole("heading", { name: "Configuration draft" });
   await draft.waitFor();
   const draftUrl = page.url();
-  await versionChooser(page).selectOption(
-    await page
-      .locator("#revision-selector option")
-      .filter({ hasText: /^v1(?: ·|$)/ })
-      .getAttribute("value"),
-  );
+  assert.equal(await versionOption(page, 1).getAttribute("value"), revision.id);
+  await versionChooser(page).selectOption(revision.id);
   await waitForChosenVersion(page);
   await page.getByRole("tab", { name: "Access", exact: true }).click();
   await page.waitForURL((current) => current.searchParams.get("tab") === "access");
-  await panel.getByText("Current policy loaded.", { exact: true }).waitFor();
-  await share.fillRecipient();
-  await share.submit.click();
-  await write.requested;
+  await share.startHeldShare(write);
 
   const held = page.getByRole("tabpanel").getByText("This page stays open until sharing finishes.");
   const entries = () => page.evaluate(() => globalThis.history.length);
@@ -5650,10 +5569,7 @@ test("A share in flight on a version preserves Back to the draft and Forward to 
 // A draft's next step (UX spec 3.7, plan D1): beside the Versions rail, a checklist whose steps
 // say what is done, then Deploy on the first screen with its status beside it. The deploy
 // explanation moved into the page's disclosure, and the empty Deployment activity card left.
-for (const viewport of [
-  { width: 1440, height: 900 },
-  { width: 390, height: 844 },
-]) {
+for (const viewport of consoleViewports) {
   const size = `${viewport.width}x${viewport.height}`;
   test(`A draft's next-step card brings Deploy up at ${size}`, async (t) => {
     const { fixture, namespace } = await readyNamespace(t, `Next step ${size}`);
@@ -5672,17 +5588,12 @@ for (const viewport of [
     await card.getByRole("heading", { level: 2, name: "Prepare this version" }).waitFor();
     const steps = await card.getByRole("listitem").evaluateAll((items) =>
       items.map((item) => {
-        function html(value: unknown): HTMLElement {
-          if (!(value instanceof HTMLElement)) {
-            throw new Error("Expected an HTML element");
-          }
-          return value;
+        const label = item.querySelector(".visually-hidden");
+        const detail = item.querySelector(".checklist-detail");
+        if (!(label instanceof HTMLElement) || !(detail instanceof HTMLElement)) {
+          throw new Error("Expected a checklist label and detail");
         }
-        return [
-          item.dataset.state,
-          html(item.querySelector(".visually-hidden")).textContent,
-          html(item.querySelector(".checklist-detail")).textContent,
-        ];
+        return [item.dataset.state, label.textContent, detail.textContent];
       }),
     );
     assert.deepEqual(steps, [
@@ -5691,40 +5602,36 @@ for (const viewport of [
       ["pending", "Not done: ", "Use the Installation default at deployment."],
     ]);
 
-    // Deploy is the page's one primary.
-    const deploy = card.getByRole("button", { name: "Deploy new version" });
+    const deploy = card.getByRole("button", { name: "Deploy new version", exact: true });
     await waitForEnabled(deploy);
-    const layout = await page.evaluate(() => {
-      function html(value: unknown): HTMLElement {
-        if (!(value instanceof HTMLElement)) {
-          throw new Error("Expected an HTML element");
-        }
-        return value;
-      }
-
-      const doc = globalThis.document;
-      const box = (node: Element | null) => {
-        if (!node) {
-          throw new Error("Expected layout element");
+    const layout = await deploy.evaluate((button) => {
+      const doc = button.ownerDocument;
+      const box = (selector: string) => {
+        const node = doc.querySelector(selector);
+        if (!(node instanceof HTMLElement)) {
+          throw new Error(`Expected a layout element matching ${selector}`);
         }
         return node.getBoundingClientRect();
       };
-      const deployBox = box(html(doc.querySelector(".agent-draft-actions .primary")));
-      const status = box(html(doc.querySelector('.agent-draft-actions [role="status"]')));
+      // An unavailable control such as Open Agent UI does not count as a live primary.
+      const primary = '.content .button--primary:not(:disabled, [aria-disabled="true"])';
+      const deployBox = button.getBoundingClientRect();
+      const status = box('.agent-draft-actions [role="status"]');
+      const cardBox = box(".agent-draft-actions");
+      const rail = box(".revision-selector");
+      const tabs = box(".agent-tabs");
       return {
         deployTop: deployBox.top,
         deployBottom: deployBox.bottom,
         sameLine: status.top < deployBox.bottom && deployBox.top < status.bottom,
-        cardTop: box(html(doc.querySelector(".agent-draft-actions"))).top,
-        cardBottom: box(html(doc.querySelector(".agent-draft-actions"))).bottom,
-        railTop: box(html(doc.querySelector(".revision-selector"))).top,
-        tabsTop: box(html(doc.querySelector(".agent-tabs"))).top,
-        tabsWidth: box(html(doc.querySelector(".agent-tabs"))).width,
-        layoutWidth: box(html(doc.querySelector(".agent-version-layout"))).width,
-        // An unavailable control (aria-disabled, such as Open Agent UI) is not a live primary.
-        primaries: doc.querySelectorAll(
-          '.content .button--primary:not(:disabled, [aria-disabled="true"])',
-        ).length,
+        cardTop: cardBox.top,
+        cardBottom: cardBox.bottom,
+        railTop: rail.top,
+        tabsTop: tabs.top,
+        tabsWidth: tabs.width,
+        layoutWidth: box(".agent-version-layout").width,
+        deployIsPrimary: button.matches(primary),
+        primaries: doc.querySelectorAll(primary).length,
         activityShown: [...doc.querySelectorAll(".deployment-status")].some((node) =>
           node.checkVisibility(),
         ),
@@ -5732,10 +5639,12 @@ for (const viewport of [
       };
     });
     // On the first screen at 1440x900; on a phone, within 1,100 px of the top (spec P7).
+    assert.ok(layout.deployTop >= 0, JSON.stringify(layout));
     assert.ok(
       viewport.width > 1100 ? layout.deployBottom <= layout.innerHeight : layout.deployTop < 1100,
       JSON.stringify(layout),
     );
+    assert.equal(layout.deployIsPrimary, true, JSON.stringify(layout));
     assert.equal(layout.primaries, 2, JSON.stringify(layout));
     assert.equal(layout.activityShown, false, "no empty Deployment activity card");
     // The tabs run full width under the card, and the rail.
@@ -5749,7 +5658,7 @@ for (const viewport of [
     assert.equal(await page.getByRole("heading", { name: "Open draft" }).count(), 0);
     await page.getByText(/^Saved · Configuration .* · generation 1$/).waitFor();
 
-    // What a deploy does is in the page's disclosure, once, and only beside the next step.
+    // The Deployment tab explains what a deploy does once, outside the next-step card.
     const explanation =
       "Deployment creates an immutable version from the saved Configuration and plugin selections. Connection credentials are generated automatically on first deployment when needed. A successful request means work was admitted; readiness is tracked above.";
     assert.equal(await card.getByText(explanation).count(), 0);

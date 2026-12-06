@@ -1,15 +1,16 @@
-import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { Page } from "playwright";
+import type { Page, Response } from "playwright";
+import { Check } from "typebox/value";
 
+import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import type { AgentWire, NamespaceWire } from "../../packages/contracts/src/api/resources.ts";
-import type { Restriction } from "../../packages/contracts/src/index.ts";
 
 import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { responseTo } from "./console-action-helpers.ts";
+import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { confirmAgentAction, responseTo } from "./console-action-helpers.ts";
 import {
   AGENT_READ,
   apiRequests,
@@ -24,6 +25,7 @@ import {
   nextFrames,
   nonAuthWriteRequests,
   pathRequests,
+  settlePageRequests,
   waitForEnabled,
   grantMember,
   grantStaleConfigurationUpdate,
@@ -33,6 +35,12 @@ import {
   createRepositoryLaunchFixture,
   withholdPermissionSummary,
 } from "./console-agents-test-support.ts";
+import {
+  settledFetches,
+  trackSettledFetches,
+  waitForIdleFetches,
+  waitForSettledFetches,
+} from "./console-fetch-accounting.ts";
 import { createPolicyConsole } from "./console-sandbox-policy-fixture.ts";
 import {
   AGENT_SOURCES_DENIED,
@@ -64,7 +72,7 @@ const AGENT_CONFIGURATION_READ_DENIED =
 // A member who can read the Namespace's Agents and Configurations but change nothing.
 const READER = "save-refusal-reader";
 function createReader(
-  fixture: Awaited<ReturnType<typeof createConsoleAppFixture>>,
+  fixture: Pick<Awaited<ReturnType<typeof createConsoleAppFixture>>, "createNamespaceMember">,
   namespace: Pick<NamespaceWire, "id">,
 ) {
   return fixture.createNamespaceMember(READER, namespace.id, AGENT_READ);
@@ -72,11 +80,7 @@ function createReader(
 
 async function readOnlyMember(t: TestContext, name: string, slack = false) {
   const prepared = slack ? await createSlackSourceConsoleFixture(t, name) : undefined;
-  const fixture = prepared?.fixture ?? (await createConsoleAppFixture(t));
-  if (!prepared) {
-    await fixture.bootstrap();
-  }
-  const namespace = prepared?.namespace ?? (await fixture.createNamespace(name, { ready: true }));
+  const { fixture, namespace } = prepared ?? (await createReadyConsoleNamespace(t, name));
   const harness = await fixture.createSecret(namespace.id, `${name} model key`, "hidden-model-key");
   const app = prepared ? (await prepared.enroll(`${name} app token`, "xapp")).source : undefined;
   const bot = prepared ? (await prepared.enroll(`${name} bot token`, "xoxb")).source : undefined;
@@ -120,80 +124,98 @@ async function readOnlyMember(t: TestContext, name: string, slack = false) {
   }
   const { page } = await newPage(t, fixture, { browser });
   await grantStaleConfigurationUpdate(page);
-  const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
-  const refusedPatch = () =>
-    page.waitForResponse(
-      (response) =>
-        response.request().method() === "PATCH" &&
-        response.url() === `${fixture.origin}${configurationPath}`,
-    );
-  return { fixture, namespace, agent, member, page, configurationPath, refusedPatch };
+  return { fixture, namespace, agent, member, page };
 }
 
-// Both Configuration editors send the same PATCH; each refusal names its grants and keeps the
-// reader's edits on screen.
-const configurationSaves = [
-  {
-    name: "JSON editor",
-    tab: "configuration",
-    async save(page: Page) {
-      await page.getByRole("button", { name: "Edit Configuration" }).click();
-      await openAdvancedSettings(page);
-      const edited = JSON.stringify(nativeValues("edited by a reader"), null, 2);
-      await page.getByLabel("Configuration JSON").fill(edited);
-      await page.getByRole("button", { name: "Save Configuration" }).click();
-      return async () => {
-        await page.getByText(CONFIGURATION_SAVE_DENIED, { exact: true }).waitFor();
-        assert.equal(await page.getByLabel("Configuration JSON").inputValue(), edited);
-      };
-    },
-  },
-  {
-    name: "Slack drawer",
-    tab: "channels",
-    async save(page: Page) {
-      await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
-      const dialog = page.getByRole("dialog", { name: "Edit Slack" });
-      await dialog.getByLabel("Direct-message policy").selectOption("disabled");
-      await dialog.getByRole("button", { name: "Save configuration" }).click();
-      return async () => {
-        await dialog
-          .getByText(
-            /^Not authorized: this needs Configuration update on Configuration cfg_.+\. Ask an Installation administrator to grant it\. Request ID: req_/,
-          )
-          .waitFor();
-        assert.equal(await dialog.getByLabel("Direct-message policy").inputValue(), "disabled");
-      };
-    },
-  },
-];
-
-for (const c of configurationSaves) {
-  test(`a refused ${c.name} save names Configuration update and keeps the edits`, async (t) => {
-    const { fixture, namespace, agent, member, page, configurationPath, refusedPatch } =
-      await readOnlyMember(t, `Refused ${c.name}`, c.tab === "channels");
-    const before = (await fixture.request("GET", configurationPath)).data;
-    await login(
-      page,
-      fixture,
-      detailUrl(fixture, namespace.id, agent.id, "draft", c.tab).href,
-      member.credentials,
-    );
-    const refused = refusedPatch();
-    const check = await c.save(page);
-    assert.equal((await refused).status(), 403);
-    await check();
-    const after = (await fixture.request("GET", configurationPath)).data;
-    assert.equal(after.generation, before.generation);
-  });
+async function refusalRequestId(response: Response) {
+  const body: unknown = await response.json();
+  assert.ok(Check(ErrorResponse, body), "Expected an API refusal with a request ID");
+  const { requestId } = body.meta;
+  assert.match(requestId, /^req_\S+$/);
+  return requestId;
 }
+
+// The stale permission summary opens the editor. The real PATCH must still be refused.
+async function openConfigurationAsReader(
+  t: TestContext,
+  name: string,
+  tab: "configuration" | "channels",
+) {
+  const { fixture, namespace, agent, member, page } = await readOnlyMember(
+    t,
+    name,
+    tab === "channels",
+  );
+  const configurationId = agent.configurationId;
+  const path = `/namespaces/${namespace.id}/configurations/${configurationId}`;
+  const before = await fixture.request("GET", path);
+  assert.equal(before.status, 200);
+  const requests = apiRequests(page, fixture.origin);
+  const draft = detailUrl(fixture, namespace.id, agent.id, "draft", tab);
+  await login(page, fixture, draft.href, member.credentials);
+  return {
+    page,
+    configurationId,
+    url: fixture.origin + path,
+    async assertUnchanged() {
+      assert.equal(pathRequests(requests, "PATCH", path).length, 1);
+      const after = await fixture.request("GET", path);
+      assert.equal(after.status, 200);
+      assert.equal(after.data.generation, before.data.generation);
+      assert.deepEqual(after.data.values, before.data.values);
+      assert.deepEqual(after.data.secretBindings, before.data.secretBindings);
+    },
+  };
+}
+
+test("a refused JSON editor save names Configuration update and keeps the edits", async (t) => {
+  const { page, url, assertUnchanged } = await openConfigurationAsReader(
+    t,
+    "Refused JSON editor",
+    "configuration",
+  );
+  await page.getByRole("button", { name: "Edit Configuration" }).click();
+  const editor = page.getByLabel("Configuration JSON");
+  const edited = JSON.stringify(nativeValues("edited by a reader"), null, 2);
+  await editor.fill(edited);
+  const refused = responseTo(page, "PATCH", url);
+  await page.getByRole("button", { name: "Save Configuration" }).click();
+  assert.equal((await refused).status(), 403);
+  await page.getByText(CONFIGURATION_SAVE_DENIED, { exact: true }).waitFor();
+  assert.equal(await editor.inputValue(), edited);
+  await assertUnchanged();
+});
+
+test("a refused Slack drawer save names Configuration update and keeps the edits", async (t) => {
+  const { page, configurationId, url, assertUnchanged } = await openConfigurationAsReader(
+    t,
+    "Refused Slack drawer",
+    "channels",
+  );
+  await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Slack" });
+  const policy = dialog.getByLabel("Direct-message policy");
+  await policy.selectOption("disabled");
+  const refused = responseTo(page, "PATCH", url);
+  await dialog.getByRole("button", { name: "Save configuration" }).click();
+  const response = await refused;
+  assert.equal(response.status(), 403);
+  const requestId = await refusalRequestId(response);
+  assert.match(configurationId, /^cfg_\S+$/);
+  await dialog
+    .getByText(
+      `Not authorized: this needs Configuration update on Configuration ${configurationId}. Ask an Installation administrator to grant it. Request ID: ${requestId}`,
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await policy.inputValue(), "disabled");
+  await assertUnchanged();
+});
 
 // A member who can only read the Configuration sees what the saved document runs with, but no
 // toggle takes an edit no Save could keep; the reason is linked to each toggle.
 test("a member who can only read the Configuration sees the collaboration and safety settings unavailable", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Safety Reader", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Safety Reader");
   const agent = await fixture.createAgent(namespace.id, "Safety Reader", {
     ...nativeValues("reader"),
     messages: { queue: { allowCollaborativeSteering: false } },
@@ -254,7 +276,7 @@ const agentSaves = (repositorySave?: string) => [
   // Without a save the plugin selections show as a read-only summary with no editor or Save
   // (finding 2455).
   { tab: "plugins", absentSave: "Save plugin selections" },
-  // The Channel Secrets card below saves the Configuration, not the Agent.
+  // Channel bindings save to the Configuration separately.
   {
     tab: "credentials",
     save: "Save authentication source",
@@ -332,9 +354,6 @@ test("an Agent editor without operate on the bound Secrets sees the Agent-side s
   assert.equal(answer.data.agentSourcesOperate, false);
 });
 
-// An Agent that uses a ServiceAccount for Harness authentication: each update also reads it. A
-// member with every operate grant but no read on that account was asked only for operate, which
-// an administrator could grant without effect (finding 2459). The note names both grants.
 // Each Agent update also needs Configuration read. When that read is the missing grant, the note
 // names it instead of source operate, which this member has. The permission answer is held until
 // the draft has read the Configuration, and the read is revoked meanwhile, so the real answer
@@ -367,15 +386,19 @@ test("an Agent editor whose Configuration read was revoked is told to ask for it
   assert.equal(await save.isDisabled(), true);
 });
 
-test("a member without Agent update cannot edit repository access", async (t) => {
-  const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId: string) => [
+function createRepositoryFixture(t: TestContext, repositoryId: string) {
+  return createRepositoryLaunchFixture(t, (namespaceId: string) => [
     {
       repositoryRef: "application",
-      repositoryId: "1600",
+      repositoryId,
       repository: "example/application",
       namespaces: [{ namespaceId, profiles: ["git-read", "git-write", "git-full"] }],
     },
   ]);
+}
+
+test("a member without Agent update cannot edit repository access", async (t) => {
+  const { fixture, namespace } = await createRepositoryFixture(t, "1600");
   const agent = await fixture.createAgent(namespace.id, "Repository Reader", nativeValues("repo"));
   const saved = await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
     body: {
@@ -419,14 +442,7 @@ test("a member without Agent update cannot edit repository access", async (t) =>
 // An unknown permission answer keeps today's behaviour: the editor shows and its choices are
 // read, and the API still authorizes every save (finding 2454).
 test("an unknown permission answer keeps the repository access editor", async (t) => {
-  const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId: string) => [
-    {
-      repositoryRef: "application",
-      repositoryId: "1601",
-      repository: "example/application",
-      namespaces: [{ namespaceId, profiles: ["git-read", "git-write", "git-full"] }],
-    },
-  ]);
+  const { fixture, namespace } = await createRepositoryFixture(t, "1601");
   const agent = await fixture.createAgent(namespace.id, "Repository Editor", nativeValues("repo"));
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
@@ -453,20 +469,15 @@ test("an unknown permission answer keeps the repository access editor", async (t
 // refuses them for lack of Agent update, and the status says so and who grants it, not that the
 // choices are "denied" (finding D753).
 test("a refused repository choices read names the Agent update it needs", async (t) => {
-  const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId: string) => [
-    {
-      repositoryRef: "application",
-      repositoryId: "1602",
-      repository: "example/application",
-      namespaces: [{ namespaceId, profiles: ["git-read", "git-write", "git-full"] }],
-    },
-  ]);
+  const { fixture, namespace } = await createRepositoryFixture(t, "1602");
   const agent = await fixture.createAgent(namespace.id, "Repository Choices", nativeValues("repo"));
   const member = await createReader(fixture, namespace);
   const { page } = await newPage(t, fixture, { browser });
   await withholdPermissionSummary(page, fixture, namespace.id, agent.id);
-  const refused = page.waitForResponse((response) =>
-    response.url().endsWith(`/namespaces/${namespace.id}/agents/${agent.id}/repository-options`),
+  const refused = responseTo(
+    page,
+    "GET",
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/repository-options`,
   );
   await login(
     page,
@@ -515,6 +526,7 @@ test("a granted Agent update enables the Agent-side save on the next draft refre
 // shows the Agent as read, so it drops the kept edit and Deploy no longer waits for it.
 test("a plugin edit kept across a revoked Agent update no longer holds Deploy", async (t) => {
   const { fixture, namespace, agent, member, page } = await readOnlyMember(t, "Plugin Draft");
+  const requests = apiRequests(page, fixture.origin);
   grantMember(fixture, READER, [
     ["update", "agent"],
     ["deploy", "agent"],
@@ -526,79 +538,102 @@ test("a plugin edit kept across a revoked Agent update no longer holds Deploy", 
     detailUrl(fixture, namespace.id, agent.id, "draft", "plugins").href,
     member.credentials,
   );
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
   const held = page.getByText("Save or discard plugin changes before deploying.", {
     exact: true,
   });
-  await page.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
-  const json = page.getByLabel("Plugin selections JSON", { exact: true });
+  async function expectPluginHold() {
+    await held.waitFor();
+    assert.equal(await deploy.isDisabled(), true);
+  }
+  const credentialsTab = page.getByRole("tab", { name: "Credentials", exact: true });
+  const pluginsTab = page.getByRole("tab", { name: "Plugins", exact: true });
+  const plugins = page.getByRole("tabpanel", { name: "Plugins", exact: true });
+  const cleanNotice = plugins.getByText("No plugin changes to save.", { exact: true });
+  const unsavedNotice = plugins.getByText("Unsaved plugin changes.", { exact: true });
+  await cleanNotice.waitFor();
+  await waitForEnabled(deploy);
+  await plugins.locator("summary").filter({ hasText: "Plugin selections JSON" }).click();
+  const json = plugins.getByLabel("Plugin selections JSON", { exact: true });
   await waitForEnabled(json);
-  await json.fill(JSON.stringify({ "codex-plugin:linear@openai-curated-remote": {} }));
-  await held.waitFor();
+  const edit = JSON.stringify({ "codex-plugin:linear@openai-curated-remote": {} });
+  await json.fill(edit);
+  await unsavedNotice.waitFor();
+  await cleanNotice.waitFor({ state: "hidden" });
+  await expectPluginHold();
 
-  // Leaving the tab keeps the edit. Agent update is revoked, and Reload authentication source
-  // rereads the permission answer.
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  // A tab switch alone can reuse the same editor. Refresh before checking the restored draft.
+  const firstEditor = await json.elementHandle();
+  const reload = page.getByRole("button", { name: "Reload authentication source", exact: true });
+  await credentialsTab.click();
+  const firstReload = await reload.elementHandle();
+  await reload.click();
+  await page.waitForFunction((node) => !node.isConnected, firstReload);
+  await firstReload.dispose();
+  await waitForEnabled(reload);
+  await pluginsTab.click();
+  await unsavedNotice.waitFor();
+  await cleanNotice.waitFor({ state: "hidden" });
+  assert.equal(await json.evaluate((node, initial) => node !== initial, firstEditor), true);
+  await firstEditor.dispose();
+  assert.equal(await json.inputValue(), edit);
+  await expectPluginHold();
+
+  // Reload authentication source rereads the permission after Agent update is revoked.
+  await credentialsTab.click();
   revokeMemberGrant(fixture, READER, ["update", "agent"]);
-  await page.getByRole("button", { name: "Reload authentication source", exact: true }).click();
+  await reload.click();
   await page.getByRole("status").filter({ hasText: AGENT_UPDATE_DENIED }).waitFor();
-  await held.waitFor();
+  await expectPluginHold();
 
-  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
+  await pluginsTab.click();
   await page.getByRole("heading", { name: "Plugin selections", exact: true }).waitFor();
   await page.getByText("No plugins are selected.", { exact: true }).waitFor();
+  await unsavedNotice.waitFor({ state: "detached" });
+  await cleanNotice.waitFor({ state: "detached" });
   await held.waitFor({ state: "detached" });
-  // The kept edit is gone for good: leaving and reopening the tab does not bring it back.
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
+  await waitForEnabled(deploy);
+  // Returning to Credentials must not bring back the hold from the discarded edit.
+  await credentialsTab.click();
   await page.getByRole("status").filter({ hasText: AGENT_UPDATE_DENIED }).waitFor();
   assert.equal(await held.count(), 0);
+  await settlePageRequests(page);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
 });
 
 // A save first rereads what it saves. A 403 from that read is a missing read grant, not a
 // missing update grant (finding 1540). The read is revoked once the editor is ready.
-const readRefusals: {
-  name: string;
-  tab: string;
-  deny(agent: AgentWire): Pick<Restriction, "resourceKind" | "resourceId" | "action">;
-  edit(page: Page): Promise<void>;
-  save(page: Page): Promise<void>;
-}[] = [
+const readRefusals = [
   {
     name: "authentication source",
     tab: "credentials",
-    deny: (agent) => ({ resourceKind: "agent", resourceId: agent.id, action: "read" }),
-    async edit(page) {
+    resourceKind: "agent",
+    resourceId: (agent: AgentWire) => agent.id,
+    save: "Save authentication source",
+    deniedHeading: "Access denied",
+    async edit(page: Page) {
       await page.getByLabel("Authentication source", { exact: true }).waitFor();
-    },
-    async save(page) {
-      await page.getByRole("button", { name: "Save authentication source", exact: true }).click();
     },
   },
   {
     name: "Configuration JSON editor",
     tab: "configuration",
-    deny: (agent) => ({
-      resourceKind: "configuration",
-      resourceId: agent.configurationId,
-      action: "read",
-    }),
-    async edit(page) {
+    resourceKind: "configuration",
+    resourceId: (agent: AgentWire) => agent.configurationId,
+    save: "Save Configuration",
+    deniedHeading: "Configuration unavailable",
+    async edit(page: Page) {
       await page.getByRole("button", { name: "Edit Configuration" }).click();
-      await openAdvancedSettings(page);
       await page
         .getByLabel("Configuration JSON")
         .fill(JSON.stringify(nativeValues("edited after a revoke"), null, 2));
     },
-    async save(page) {
-      await page.getByRole("button", { name: "Save Configuration" }).click();
-    },
   },
-];
+] as const;
 
 for (const c of readRefusals) {
   test(`a refused read before saving the ${c.name} names read access`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace(`Read ${c.tab}`, { ready: true });
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, `Read ${c.tab}`);
     const secret = await fixture.createSecret(
       namespace.id,
       "Protected harness association",
@@ -619,31 +654,23 @@ for (const c of readRefusals) {
     const url = detailUrl(fixture, namespace.id, agent.id, "draft", c.tab).href;
     await login(page, fixture, url);
     await c.edit(page);
-    const denied = c.deny(agent);
-    const restriction = restrict(fixture.policy, "read", denied.resourceKind, {
+    const resourceId = c.resourceId(agent);
+    const restriction = restrict(fixture.policy, "read", c.resourceKind, {
       namespaceId: namespace.id,
-      resourceId: denied.resourceId,
+      resourceId,
     });
-    const response = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        response
-          .url()
-          .endsWith(
-            `/${denied.resourceKind === "agent" ? "agents" : "configurations"}/${denied.resourceId}`,
-          ),
-    );
-    await c.save(page);
+    const path = `/namespaces/${namespace.id}/${c.resourceKind}s/${resourceId}`;
+    const response = responseTo(page, "GET", fixture.origin + path);
+    await page.getByRole("button", { name: c.save, exact: true }).click();
     const refusal = await response;
     assert.equal(refusal.status(), 403);
-    const requestId = (await refusal.json()).meta.requestId;
+    const requestId = await refusalRequestId(refusal);
     await page.getByText(SAVE_READ_REFUSED, { exact: true }).waitFor();
-    assert.ok(requestId);
     await page.getByText(`Request ID: ${requestId}`, { exact: true }).waitFor();
     assert.equal((await page.locator("body").innerText()).split(requestId).length - 1, 1);
     assert.deepEqual(nonAuthWriteRequests(requests), []);
     // A truthful receipt survives, but the denied preflight must retire all protected editors.
-    const absent = async () => {
+    const expectProtectedContentGone = async () => {
       const html = await page.content();
       for (const value of [secret.id, secret.name, marker, "edited after a revoke"]) {
         assert.equal(html.includes(value), false, value);
@@ -652,22 +679,23 @@ for (const c of readRefusals) {
       assert.equal(await page.getByLabel("API key Secret", { exact: true }).count(), 0);
       if (c.tab === "credentials") {
         assert.equal(html.includes(agent.name), false);
-        assert.equal(await page.getByRole("button", { name: "Deploy", exact: true }).count(), 0);
+        assert.equal(
+          await page.getByRole("button", { name: /^Deploy(?: new version)?$/ }).count(),
+          0,
+        );
       }
     };
-    await absent();
+    await expectProtectedContentGone();
     assert.equal((await page.content()).includes(agent.name), false);
     // Fresh admission and history must not reattach the discarded editor or its draft.
-    const passiveRefusal =
-      c.tab === "credentials"
-        ? page.waitForResponse(
-            (response) =>
-              response.url().endsWith(`/agents/${agent.id}`) && response.status() === 403,
-          )
-        : null;
+    const deniedHeading = page.getByRole("heading", { name: c.deniedHeading, exact: true });
+    const passiveRefusal = c.tab === "credentials" ? responseTo(page, "GET", refusal.url()) : null;
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     if (passiveRefusal) {
-      const passiveId = (await (await passiveRefusal).json()).meta.requestId;
+      const passive = await passiveRefusal;
+      assert.equal(passive.status(), 403);
+      const passiveId = await refusalRequestId(passive);
+      assert.notEqual(passiveId, requestId);
       await page
         .getByText(`Request ID: ${passiveId}`, { exact: true })
         .waitFor({ state: "attached" });
@@ -675,23 +703,13 @@ for (const c of readRefusals) {
       await page.getByText(`Request ID: ${passiveId}`, { exact: true }).waitFor();
       assert.equal((await page.locator("body").innerText()).split(passiveId).length - 1, 1);
     }
-    await page
-      .getByRole("heading", {
-        name: c.tab === "credentials" ? "Access denied" : "Configuration unavailable",
-        exact: true,
-      })
-      .waitFor();
-    await absent();
+    await deniedHeading.waitFor();
+    await expectProtectedContentGone();
     await page.getByRole("link", { name: "Namespaces", exact: true }).click();
     await page.getByRole("heading", { name: "Namespaces", exact: true }).waitFor();
     await page.goBack();
-    await page
-      .getByRole("heading", {
-        name: c.tab === "credentials" ? "Access denied" : "Configuration unavailable",
-        exact: true,
-      })
-      .waitFor();
-    await absent();
+    await deniedHeading.waitFor();
+    await expectProtectedContentGone();
     assert.deepEqual(nonAuthWriteRequests(requests), []);
     liftRestriction(fixture.policy, restriction);
     const restored = responseTo(page, "GET", refusal.url());
@@ -700,21 +718,19 @@ for (const c of readRefusals) {
     if (c.tab === "configuration") {
       // Restoring access reads saved values, never the draft captured before revocation.
       await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
-      await openAdvancedSettings(page);
       const value = await page.getByLabel("Configuration JSON", { exact: true }).inputValue();
       assert.ok(value.includes(marker));
       assert.equal(value.includes("edited after a revoke"), false);
     } else {
       await page.getByLabel("API key Secret", { exact: true }).waitFor();
     }
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
   });
 }
 
-// Saving a workspace file is an Agent operate action; its refusal names that grant.
+// Simulate a workspace PUT refusal after editing. The Console must name Agent operate.
 test("a refused workspace file save names Agent operate", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Workspace Refusal", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Workspace Refusal");
   const agent = await fixture.createAgent(namespace.id, "Workspace Refusal", nativeValues("ws"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const { page } = await newPage(t, fixture, { browser });
@@ -741,50 +757,50 @@ test("a refused workspace file save names Agent operate", async (t) => {
   const editor = page.getByLabel("AGENTS.md", { exact: true });
   await page.getByText("AGENTS.md loaded.", { exact: true }).waitFor();
   await editor.fill("after");
+  const refused = responseTo(
+    page,
+    "PUT",
+    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/AGENTS.md`,
+  );
   await page.getByRole("button", { name: "Save AGENTS.md", exact: true }).click();
+  assert.equal((await refused).status(), 403);
   await page.getByText(WORKSPACE_SAVE_REFUSED, { exact: true }).waitFor();
   assert.equal(await editor.inputValue(), "after");
 });
 
 const OPERATE_REASON = WORKSPACE_SAVE_DENIED;
 
-// A member who can read the Agent but not operate it was offered an enabled Save on every
-// workspace file, and learned only from the refusal that saving needs Agent operate (finding
-// 521, D443). When the Agent permission answer denies operate, each Save is marked unavailable
-// up front, its description names the grant, the files stay readable but not editable, and
-// activating Save sends nothing.
+// Only file transport needs a stand-in for the absent gateway. The API and IAM answer permissions.
+async function serveWorkspaceFiles(page: Page, agentUrl: string) {
+  const contents = new Map<string, string>();
+  const writes: string[] = [];
+  await page.route(`${agentUrl}/workspace/files/*`, (route) => {
+    const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1)!);
+    if (route.request().method() !== "GET") {
+      writes.push(name);
+      return route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
+    }
+    const content = contents.get(name) ?? `# ${name}\n`;
+    return route.fulfill({ json: { data: { name, content } } });
+  });
+  return { contents, writes };
+}
+
+// Once permissions confirm view access, the loaded files stay readable without Save actions
+// or an editor's denial notice (findings 521, D443).
 test("a member without Agent operate reads workspace files without Save actions", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Workspace Reader", { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Workspace Reader");
   const agent = await fixture.createAgent(namespace.id, "Workspace Reader", nativeValues("ws"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const member = await createReader(fixture, namespace);
   const { page } = await newPage(t, fixture, { browser });
-  // The fixture has no Agent gateway, so the file reads are answered here; the permission
-  // answer comes from the real API and IAM policy.
-  const writes: string[] = [];
-  await page.route(
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/workspace/files/*`,
-    (route) => {
-      const name = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1)!);
-      if (route.request().method() !== "GET") {
-        writes.push(name);
-        return route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: { name, content: `# ${name}\n` } }),
-      });
-    },
-  );
-  const permissions = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
-    { once: true, method: "GET", afterServer: true },
-  );
+  const agentUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}`;
+  const { contents, writes } = await serveWorkspaceFiles(page, agentUrl);
+  const permissions = await holdRequests(t, page, `${agentUrl}/permissions`, {
+    once: true,
+    method: "GET",
+    afterServer: true,
+  });
   await login(
     page,
     fixture,
@@ -799,20 +815,34 @@ test("a member without Agent operate reads workspace files without Save actions"
   await page.getByText("View access", { exact: true }).waitFor();
   assert.equal(await heading.isVisible(), false);
   assert.equal(await page.getByText(OPERATE_REASON, { exact: true }).isVisible(), false);
+
+  async function expectReadOnlyFile(name: string, expected: string) {
+    await page.getByText(`${name} loaded.`, { exact: true }).waitFor();
+    const editor = page.getByLabel(name, { exact: true });
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), expected);
+    assert.equal(await editor.isEnabled(), true, `${name} remains selectable`);
+    assert.equal(await editor.isEditable(), false, `${name} is read-only`);
+    const save = page.getByRole("button", { name: `Save ${name}`, exact: true });
+    assert.equal(await save.count(), 0);
+  }
+
   for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"]) {
     await page
       .getByRole("tablist", { name: "Workspace file", exact: true })
       .getByRole("tab", { name: new RegExp(name.replace(".", "\\.")) })
       .click();
-    await page.getByText(`${name} loaded.`, { exact: true }).waitFor();
-    const editor = page.getByLabel(name, { exact: true });
-    assert.equal(await editor.inputValue(), `# ${name}\n`);
-    assert.equal(await editor.isEditable(), false, `${name} is read-only`);
-    const save = page.getByRole("button", { name: `Save ${name}`, exact: true });
-    assert.equal(await save.count(), 0);
-    await page.getByRole("button", { name: `Reload ${name}`, exact: true }).waitFor();
+    await expectReadOnlyFile(name, `# ${name}\n`);
+
+    const updated = `# ${name} after reload\n`;
+    contents.set(name, updated);
+    const reloaded = responseTo(page, "GET", `${agentUrl}/workspace/files/${name}`);
+    await page.getByRole("button", { name: `Reload ${name}`, exact: true }).click();
+    assert.equal((await reloaded).status(), 200);
+    await expectReadOnlyFile(name, updated);
   }
   await nextFrames(page);
+  await settlePageRequests(page);
   assert.deepEqual(writes, []);
 });
 
@@ -835,9 +865,7 @@ async function expectOperateControls(page: Page, allowed: boolean) {
 // Logs remembers a status denial and every later Logs visit rereads the permission answer from
 // the real API and IAM policy; `operate` grants or removes Agent operate there.
 async function operateScenario(t: TestContext, name: string) {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace(name, { ready: true });
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
   const agent = await fixture.createAgent(namespace.id, name, nativeValues("ws-operate"));
   const active = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const member = await fixture.createNamespaceMember("workspace-operate-reader", namespace.id, [
@@ -847,7 +875,9 @@ async function operateScenario(t: TestContext, name: string) {
   ]);
   const { page } = await newPage(t, fixture, { browser });
   const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const permissionsUrl = `${fixture.origin}${agentPath}/permissions`;
+  const permissionsPath = `${agentPath}/permissions`;
+  const permissionsUrl = fixture.origin + permissionsPath;
+  await trackSettledFetches(page);
   await page.route(
     `${fixture.origin}${agentPath}/deployments/${active.revision.id}/runtime`,
     (route) =>
@@ -857,17 +887,7 @@ async function operateScenario(t: TestContext, name: string) {
         body: JSON.stringify({ error: { code: "FORBIDDEN", message: "Forbidden." } }),
       }),
   );
-  await page.route(`${fixture.origin}${agentPath}/workspace/files/*`, (route) => {
-    const file = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1)!);
-    if (route.request().method() !== "GET") {
-      return route.fulfill({ status: 403, contentType: "application/json", body: "{}" });
-    }
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ data: { name: file, content: `# ${file}\n` } }),
-    });
-  });
+  await serveWorkspaceFiles(page, fixture.origin + agentPath);
   const binding = {
     id: "binding-workspace-operate",
     namespaceId: namespace.id,
@@ -918,16 +938,15 @@ async function operateScenario(t: TestContext, name: string) {
       await page.getByText(/Runtime status requires Agent operate/).waitFor();
       await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
     },
-    // A later Logs visit rereads the answer; Workspace is shown again once it has answered.
     async rereadThroughLogs() {
-      const answered = page.waitForResponse(
-        (response) =>
-          response.url() === permissionsUrl &&
-          response.request().method() === "GET" &&
-          response.status() === 200,
-      );
+      // Logs can reuse an outstanding read. Start with none so only the new answer counts.
+      await waitForIdleFetches(page);
+      const before = await settledFetches(page, permissionsPath);
+      const answered = responseTo(page, "GET", permissionsUrl);
       await page.getByRole("tab", { name: "Logs", exact: true }).click();
-      await answered;
+      assert.equal((await answered).status(), 200);
+      // Let the page apply the answer while the Workspace editor is still parked.
+      await waitForSettledFetches(page, permissionsPath, before + 1);
       await page.getByRole("tab", { name: "Workspace files", exact: true }).click();
     },
   };
@@ -998,10 +1017,7 @@ test("a Stop refusal clears once a later answer grants Agent operate", async (t)
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   const stopRow = page.getByRole("region", { name: "Stop Agent", exact: true });
   await stopRow.getByRole("button", { name: "Stop Agent", exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "Stop this Agent?" })
-    .getByRole("button", { name: "Stop Agent", exact: true })
-    .click();
+  await confirmAgentAction(page, "Stop this Agent?", "Stop");
   const refusal = page.getByText(stopRefused("Stop refusal grant"), { exact: true });
   await refusal.waitFor();
   await page.unroute(scenario.permissionsUrl);
@@ -1044,10 +1060,7 @@ test("a refused Request Stop again stays reachable with its reason", async (t) =
   const stop = stopRow.getByRole("button", { name: "Stop Agent", exact: true });
   await waitForEnabled(stop);
   await stop.click();
-  await page
-    .getByRole("dialog", { name: "Stop this Agent?" })
-    .getByRole("button", { name: "Stop Agent", exact: true })
-    .click();
+  await confirmAgentAction(page, "Stop this Agent?", "Stop");
   const repeat = stopRow.getByRole("button", { name: "Request Stop again", exact: true });
   await waitForEnabled(repeat);
   scenario.operate(false);
@@ -1139,9 +1152,11 @@ for (const reply of [
       });
       await page.getByRole("button", { name: "Save and apply to current revision" }).click();
       await reconcile.requested;
-      const delivered = page.waitForResponse(policyUrl);
+      const delivered = responseTo(page, "GET", policyUrl);
       stale.release();
-      assert.equal((await (await delivered).json()).data.policy.version, 2);
+      const staleResponse = await delivered;
+      assert.equal(staleResponse.status(), 200);
+      assert.equal((await staleResponse.json()).data.policy.version, 2);
       await nextFrames(page);
       assert.equal(await refresh.isDisabled(), true);
       reconcile.release();
@@ -1184,9 +1199,7 @@ for (const reply of [
 // and permit one explicit retry after the dependency recovers.
 for (const c of readRefusals) {
   test(`a transient read before saving the ${c.name} retains the editor for explicit retry`, async (t) => {
-    const fixture = await createConsoleAppFixture(t);
-    await fixture.bootstrap();
-    const namespace = await fixture.createNamespace("Transient save read", { ready: true });
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "Transient save read");
     const agent = await fixture.createAgent(
       namespace.id,
       "Transient save Agent",
@@ -1196,22 +1209,17 @@ for (const c of readRefusals) {
     const requests = apiRequests(page, fixture.origin);
     await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", c.tab).href);
     await c.edit(page);
-    const resource = c.deny(agent);
-    const path = `/namespaces/${namespace.id}/${resource.resourceKind === "agent" ? "agents" : "configurations"}/${resource.resourceId}`;
-    await page.route(`${fixture.origin}${path}`, (route) =>
+    const path = `/namespaces/${namespace.id}/${c.resourceKind}s/${c.resourceId(agent)}`;
+    const url = fixture.origin + path;
+    await page.route(url, (route) =>
       route.request().method() === "GET"
         ? route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Temporarily unavailable"))
         : route.continue(),
     );
-    const response = page.waitForResponse(
-      (r) => r.url().endsWith(path) && r.request().method() === "GET",
-    );
-    await c.save(page);
+    const save = page.getByRole("button", { name: c.save, exact: true });
+    const response = responseTo(page, "GET", url);
+    await save.click();
     assert.equal((await response).status(), 503);
-    const save = page.getByRole("button", {
-      name: c.tab === "credentials" ? "Save authentication source" : "Save Configuration",
-      exact: true,
-    });
     await waitForEnabled(save);
     await page.getByRole("heading", { name: agent.name, exact: true }).waitFor();
     if (c.tab === "configuration") {
@@ -1222,12 +1230,19 @@ for (const c of readRefusals) {
       );
     }
     assert.deepEqual(nonAuthWriteRequests(requests), []);
-    await page.unroute(`${fixture.origin}${path}`);
-    const saved = page.waitForResponse(
-      (r) => r.request().method() === "PATCH" && r.url().endsWith(path),
-    );
+    await page.unroute(url);
+    const saved = responseTo(page, "PATCH", url);
     await save.click();
     assert.equal((await saved).status(), 200);
+    await settlePageRequests(page);
     assert.equal(pathRequests(requests, "PATCH", path).length, 1);
+    if (c.tab === "configuration") {
+      const stored = await fixture.request("GET", path);
+      assert.equal(stored.status, 200);
+      assert.equal(
+        stored.data.values.plugins.entries.knowledge.config.marker,
+        "edited after a revoke",
+      );
+    }
   });
 }
