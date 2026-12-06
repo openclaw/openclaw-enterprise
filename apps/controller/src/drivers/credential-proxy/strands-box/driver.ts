@@ -653,12 +653,18 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         }
         continue;
       }
-      // A held launcher needs its exact immutable seed. Only a released launcher reloads Git.
-      if (
-        target.status?.released === true &&
-        isRotatingSourceType(bindingSourceType(context, delivery.sourceId))
-      ) {
+      const rotating = isRotatingSourceType(bindingSourceType(context, delivery.sourceId));
+      const seedExpiry = Date.parse(delivery.expiresAt ?? "");
+      if (rotating && target.status?.released === true) {
         rotations.push({ sourceRef, delivery, before: status.gitDelivery });
+      } else if (rotating && seedExpiry > Date.now()) {
+        // A renewal of a rotating Source can land while the launcher is held. Custody
+        // verified this immutable seed when it was written, and the Source is still
+        // ready and in scope. Release before the seed expires; after release the
+        // refresh Secret delivers the renewal and custody verifies it.
+        if (releaseBefore !== "mismatch") {
+          releaseBefore = Math.min(releaseBefore, seedExpiry);
+        }
       } else {
         states.push("changed");
       }

@@ -1282,6 +1282,17 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(context, credentialProjections);
+  // A later revision starts from the Source's existing token, so a scheduled renewal can
+  // land while its launcher is held. The unexpired seed can still be released.
+  const seedVersion = repoVer;
+  repoVer = randomUUID();
+  currentVersions[repoSourceId] = repoVer;
+  deliveryPending = true;
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "ready" });
+  await driver.prepareStagedHarness(context, credentialProjections);
+  repoVer = seedVersion;
+  currentVersions[repoSourceId] = seedVersion;
+  deliveryPending = false;
   const releaseKey = "ConfigMap/" + name + "-release";
   const expired = { code: "CREDENTIAL_ACTIVATION_PENDING" };
   // Even a matching held receipt cannot authorize a fresh release at or after
@@ -1611,7 +1622,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const changed = { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
   const status = () => proxy.getDeploymentStatus(context, expected);
-  // Even a current refresh cannot satisfy an unreleased launcher.
+  // A held launcher whose rotated seed has expired cannot be released.
   receipt = report;
   assert.deepEqual(await status(), changed);
   receipt = released;
@@ -1641,7 +1652,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     };
     if (timing === "already pending") {
       mint();
-      // Neither an unreleased launcher nor a changed static model can defer failure.
+      // Neither a held launcher with an expired seed nor a changed static model can defer failure.
       receipt = report;
       assert.deepEqual(await status(), changed);
       receipt = released;
@@ -2624,6 +2635,49 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     message: "The held Box credential has expired.",
   });
   t.mock.timers.reset();
+
+  // A later revision starts from the Source's existing token, so a scheduled renewal can
+  // land while its launcher is held. Release uses the unexpired seed; the refresh Secret
+  // then delivers the current token.
+  const renewedWhileHeld = await deliver();
+  await renewedWhileHeld.renew(new Date(Date.now() + 1_800_000).toISOString());
+  assert.deepEqual(await renewedWhileHeld.status(), { state: "ready" });
+  await renewedWhileHeld.box.driver.activateStagedHarness(renewedWhileHeld.driverContext);
+  assert.ok(renewedWhileHeld.box.resources.has(`ConfigMap/${renewedWhileHeld.box.name}-release`));
+  renewedWhileHeld.box.setReceipt({ ...renewedWhileHeld.report, released: true });
+  assert.deepEqual(await renewedWhileHeld.status(), { state: "pending" });
+  await renewedWhileHeld.box.proxy.notifyCredentialUpdated(
+    { sourceRef: renewedWhileHeld.oauthRef },
+    renewedWhileHeld.token,
+    t.signal,
+  );
+  assert.deepEqual(await renewedWhileHeld.status(), { state: "ready" });
+  const renewedToken = await renewedWhileHeld.token();
+  const renewedRefresh = renewedWhileHeld.box.resources.get(
+    `Secret/${renewedWhileHeld.box.name}-refresh`,
+  ) as V1Secret;
+  assert.deepEqual(
+    JSON.parse(Buffer.from(renewedRefresh.data!["tokens.json"]!, "base64").toString("utf8"))
+      .tokens[renewedWhileHeld.oauthRef.id],
+    {
+      version: renewedToken.version,
+      value: renewedToken.credential,
+      expiresAt: renewedToken.expiresAt,
+    },
+  );
+
+  // A renewed Source whose held seed expires before release still fails permanently.
+  const expiredWhileHeld = await deliver();
+  await expiredWhileHeld.renew(new Date(Date.now() + 7_200_000).toISOString());
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3_601_000 });
+  try {
+    assert.deepEqual(await expiredWhileHeld.status(), {
+      state: "failed",
+      code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+    });
+  } finally {
+    t.mock.timers.reset();
+  }
 
   // Custody renews before its push reaches the Pod: pending, then ready once pushed.
   const live = await deliver();
