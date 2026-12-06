@@ -1,10 +1,14 @@
-# Credential Proxy threat model
+# Protected metadata sender threat model
+
+This page records the threat model for the retired protected metadata exchange
+in earlier releases. Ordinary network-only metadata reads return the upstream
+response without the historical exchange's field filtering or live OCC checks.
 
 Assume a downloaded script can read the Agent's environment and files, run
 commands and open network connections. In the credential-free repository metadata profile,
 the grant covers the whole Agent execution. The trusted sender controls which
 requests reach GitHub and which responses return to that execution. See the
-[worked repository read](../../design/credential-proxy.md#read-one-repositorys-identity).
+[retired protected metadata exchange](../credential-sources/protected-repository-metadata.md).
 
 ## What can a process inside the execution do?
 
@@ -15,11 +19,11 @@ requests reach GitHub and which responses return to that execution. See the
 | Read extra fields from GitHub's reply.         | The sender holds the whole reply. The adapter checks the ID and name and releases only `id` and the granted `full_name`.     | The script can keep those two fields. The sender withholds a redirect, ambiguous JSON or a reply with a different ID. |
 
 Ordinary OpenShell delivery can expose a placeholder that a child
-can use at the allowed endpoint. Native Git puts a usable repository session
+can use at the allowed endpoint. The separate prepared Git sender puts a usable repository session
 credential in the workload. Direct Harness authentication can supply a real
 model credential to the process that runs the Agent. See
-[OpenShell process matching](../drivers/openshell-credential-gateway.md#what-the-boundary-covers),
-[native Git sessions](../repository-credentials/prepared-native-git.md) and
+[OpenShell enforcement limits](../credential-sources.md#implementation-status),
+[prepared Git sessions](../repository-credentials/prepared-native-git.md) and
 [direct Harness credentials](runtime-isolation.md#temporary-runtime-credential-exceptions).
 
 ## What stops another execution or a direct connection?
@@ -36,30 +40,22 @@ the request and response checks, even on a credential-free read. A proxy setting
 startup hook cannot establish that every request takes this path. See the
 [installed bypass checks](../../testing/static-egress.md#select-the-prepared-connected-lane).
 
-Stock OpenShell 0.1.5 and 0.1.6 offer a separately approved installation-wide GitHub
-preview. GitHub installation membership, permissions and branch rules bound
-that access. OpenClaw Enterprise adds no Git ref allowlist for the installation
-preview. Repository-scoped access has separate grant and request-binding checks.
-See [OpenShell Git profiles](../repository-credentials/protected-openshell-git.md).
+Earlier releases offered a separately approved installation-wide GitHub
+preview on stock OpenShell 0.1.5 and 0.1.6. GitHub installation membership,
+permissions, and branch rules bounded that access. See the
+[retired OpenShell Git profiles](../repository-credentials/protected-openshell-git.md).
 
 ## What happens when access changes?
 
-Withdraw the metadata source binding from the Agent's running revision to
-stop the walkthrough's read. OCC checks access before selecting the operation
-and again before authorizing the send. A withdrawal between those checks denies
-the send.
-A request that already has a permit can still reach GitHub. If the outcome
-is unknown, inspect the original attempt. Repeating a possible write can apply it twice.
-See [send authorization](../../../packages/occ/src/credential-proxy.ts) and
-[source withdrawal](../credential-sources/withdrawal.md).
+OCC checked the metadata Source before selecting the operation and again
+before issuing a send permit. Withdrawal between those checks denied the send.
+A permitted request could still reach GitHub. Git access had its own approval,
+separate from the metadata Source binding.
 
-Git access through `repositoryAccess` has its own approval. An operator can
-withdraw Git approval while a separate metadata Source still permits its read.
-OCC denial, removal of an installed route and revocation or expiry at GitHub
-are separate events. See the
-[Token Service lifecycle](../repository-credentials.md#token-service-lifecycle).
-
-In the [withdrawal example](../../../tests/integration/credential-proxy-withdrawal.test.ts), the operator removes binding A while B keeps working. After B is withdrawn, OCC denies it, but the test peer still returns `200` until policy takes effect. After policy application and restart, the stored plan has no routes and both requests receive `403`. An installed sender needs its own [custody and withdrawal checks](../../testing/protected-repository-custody.md#qualify-installed-custody).
+The [historical withdrawal test](https://github.com/openclaw/openclaw-enterprise/blob/67865414220f9d67820f165fe932fe23df025322/tests/integration/credential-proxy-withdrawal.test.ts)
+showed that OCC could deny a withdrawn Source before the installed route stopped
+serving it. After policy application and restart, both withdrawn routes returned
+`403`.
 
 ## Who remains trusted?
 
@@ -68,8 +64,16 @@ In the [withdrawal example](../../../tests/integration/credential-proxy-withdraw
 
 Once the workload receives data, withdrawal cannot take it back. See
 [credential custody](../credential-sources.md) and
-[OpenShell administrative access](../drivers/openshell-credential-gateway.md#trust-requirements).
-The [metadata adapter](../../../apps/controller/src/drivers/egress-proxy/github-metadata.ts)
+[OpenShell administrative access](../drivers/openshell-sandbox.md#qualification-contract).
+
+OpenShell Workspace members can attach Providers to Sandboxes. With
+[OpenShell custody](../credential-sources/openshell.md),
+leave the member list empty. Do not add OCC itself as a member.
+Restrict Platform Admin and operator access separately. Both can manage a
+Workspace without appearing in its member list. Keep management credentials
+outside tenant workloads.
+
+The [metadata adapter](https://github.com/openclaw/openclaw-enterprise/blob/67865414220f9d67820f165fe932fe23df025322/apps/controller/src/drivers/egress-proxy/github-metadata.ts)
 defines the implemented read. [RFC-0023](../../../specs/rfcs/0023-egress-proxy-credential-lifecycle/index.md)
 describes the broader proposal. A controlled peer shows what reached that peer.
 Confirming that a particular build reached GitHub requires evidence from that build and provider.

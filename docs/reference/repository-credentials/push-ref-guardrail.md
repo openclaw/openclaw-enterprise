@@ -1,38 +1,26 @@
 # Push-ref guardrail
 
-Set `pushRefAllowlist` on a repository's Namespace policy in the
-[credential registry](../repository-credentials.md#canonical-platform-registry)
-to catch accidental branch pushes, such as pushing directly to `main`:
-
-```json
-{
-  "namespaceId": "team",
-  "profiles": ["git-write", "git-full"],
-  "pushRefAllowlist": ["refs/heads/agent/*"]
-}
-```
-
-Use actual Namespace IDs. This example permits `agent/feature` but rejects
-`main`. The policy applies to every selected profile in that Namespace;
-it does not add token permissions or change GraphQL access.
+For [prepared Git](prepared-native-git.md), give the Agent one writable branch
+in the [credential registry](../repository-credentials.md#canonical-platform-registry).
+The client hook catches mistakes early. The broker checks the branch again
+before it forwards a push. See the [registry example](#enforce-the-ref-policy-at-the-gateway-for-a-github-app).
 
 ## Matching and delivery
 
-- Entries are case-sensitive full branch refs: an exact `refs/heads/release`,
-  or a prefix ending in `/*`, such as `refs/heads/agent/*`.
-- Branch names may use any UTF-8 text Git's refname rules accept, such as
-  `agent/café`. Matching compares bytes exactly, with no Unicode normalization
-  or case folding: an entry spelled with a composed `é` (U+00E9) does not match
-  a push to the decomposed `e` + U+0301, though both render alike. Write entries
-  in the spelling your clients push. A ref that is not valid UTF-8 or contains
-  a control character (C0, DEL or C1) is refused.
+- The client hook matches case-sensitive full branch refs. Its matcher also
+  understands prefixes ending in `/*`, but the prepared broker requires one
+  exact ref.
+- Choose a UTF-8 branch name that meets Git's refname rules and the restrictions
+  below. For `agent/café`, enter `refs/heads/agent/café` in the allowlist.
+  The hook and broker match bytes exactly, without case folding or Unicode
+  normalization. Composed `é` (U+00E9) and decomposed `e` + U+0301 are
+  distinct. Both checks reject pushed refs with invalid UTF-8 or control
+  characters (C0, DEL or C1).
 - Invisible and direction-changing characters are refused in refs and entries,
-  even under an allowed prefix: bidi controls (U+061C, U+200E-U+200F,
+  including bidi controls (U+061C, U+200E-U+200F,
   U+202A-U+202E, U+2066-U+2069), zero-width characters (U+200B-U+200D, U+2060,
   U+FEFF, so also emoji joined with U+200D), and U+2028 and U+2029. The hook
   names the refused character.
-- Omission preserves existing push behavior. An empty array denies all ref
-  updates through the managed hook.
 - Creation, deletion and force updates use the same destination-ref check.
   Tags are not branch refs and are denied. One disallowed ref rejects the
   entire push before ref updates; discovery and authentication may already occur.
@@ -50,8 +38,6 @@ repository's common Git directory still run, including for linked worktrees.
 Symlinks to the managed wrapper resolve from its installed location. A hook that
 links back to that wrapper is refused with `recursive-repository-hook`.
 Repository initialization works before the initial `HEAD` exists.
-Standalone sessions with this policy require the emitted client from
-`pnpm credentials:build`.
 
 ## Enforce the ref policy at the gateway for a GitHub App
 
@@ -79,26 +65,15 @@ changes the grant identity; close old sessions when narrowing access. See
 [Prepared native Git](prepared-native-git.md) for the credential lifecycle and
 deployment requirements.
 
-The branch restriction is enforced by this gateway, not encoded in the provider
-token. The allowlist admits creation, updates, force pushes and deletion of the
-named branch, subject to the repository's own rules. Reading is repository-wide.
-Use a new disposable branch or a disposable repository with appropriate workflow
-and secret policies. This setting grants no Sandbox or network access on its own.
+GitHub grants the token repository-wide write permission. The broker reads
+the receive-pack commands and rejects the whole push if any ref falls outside
+the grant. It checks the ref even if the client hook never runs. The parser
+also rejects more than 256 ref updates in one request.
 
-## Gateway enforcement for the development token authority
-
-With the [development token authority](development-token.md), the same allowlist
-is also enforced by the gateway. It reads the receive-pack commands before any
-byte goes upstream and refuses the whole push with HTTP 400 when one ref fails,
-so `--no-verify` or a replaced `core.hooksPath` changes nothing. The client hook
-still gives the first, friendlier refusal. No admitted REST route writes refs,
-and GraphQL mutations are refused for this authority, so the allowlist bounds
-every ref write. The client hook alone is not a security boundary.
-
-The gateway also limits one push to 256 refs and refuses a larger push with
-HTTP 413 `push-ref-limit-exceeded`, even when every ref is allowed. The client
-hook does not count refs, so this refusal comes from the gateway. Push the refs
-in batches of 256 or fewer.
+An Agent can create, update, force-push or delete the named branch, subject
+to the repository's rules. Reads cover the repository. Use a disposable branch
+or repository with appropriate workflow and secret policies. This setting
+grants no Sandbox or network access on its own.
 
 ## Limits
 

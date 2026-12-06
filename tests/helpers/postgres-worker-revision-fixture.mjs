@@ -7,9 +7,9 @@ import { authorizedPrincipal } from "./development-iam-state.ts";
 import {
   createBackendWorkerDrivers,
   createBackendController,
-  ensureInstallation,
-  requiresPostgres,
-} from "./postgres-backend-state.mjs";
+} from "./postgres-backend-runtime.mjs";
+import { ensureInstallation } from "./postgres-backend-state.ts";
+import { requiresPostgres } from "./postgres-database.mjs";
 import { waitFor } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
@@ -212,6 +212,7 @@ export async function disposeStep(step, limitMs, work) {
 export function createWorkerRevisionFixtures(
   testFile,
   {
+    lane = "postgres-application",
     exitGraceMs: graceMs = abandonedExitGraceMs,
     exitBackstopMs: backstopMs = abandonedExitBackstopMs,
   } = {},
@@ -248,7 +249,7 @@ export function createWorkerRevisionFixtures(
       "Worker tests copy the database prepared for their file; see docs/testing/postgresql.md.",
     );
     const prepared = await prepareFile({
-      lane: "postgres-application",
+      lane,
       file: fileURLToPath(testFile),
       statePath: process.env.OPENCLAW_ENTERPRISE_CI_STATE,
       template: process.env.OCC_TEST_DATABASE_URL,
@@ -345,7 +346,7 @@ export function createWorkerRevisionFixtures(
     ] = await Promise.all([
       import("pg"),
       import("../../apps/controller/src/worker.ts"),
-      import("./development.mjs"),
+      import("./development.ts"),
       import("../../apps/controller/src/composition/production-harness.ts"),
       import("../../packages/occ/src/state/postgres-state.ts"),
       import("../../packages/occ/src/state/postgres-work-queue.ts"),

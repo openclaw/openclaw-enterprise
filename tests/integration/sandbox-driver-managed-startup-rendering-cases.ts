@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
@@ -9,7 +9,7 @@ import {
   type OpenShellGatewayClient,
   type OpenShellSandboxCreateRequest,
   type OpenShellProviderResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { HarnessWorkloadRequirements } from "../../packages/contracts/src/index.ts";
 import { grpc, loader, openShellService, type Grpc } from "../helpers/openshell-grpc-sdk.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
@@ -541,7 +541,7 @@ export function registerManagedStartupRenderingCases(): void {
         client.getPolicyStatus = async () => policyStatus({ network_policies: {} });
         await assert.rejects(
           provision(next, nextAttachment),
-          /static policy or non-Git middleware bindings/,
+          /static policy or middleware bindings/,
         );
         assert.equal(phase, "SANDBOX_PHASE_STOPPED");
         client.getPolicyStatus = async () => policyStatus(structuredClone(policy));
@@ -564,7 +564,7 @@ export function registerManagedStartupRenderingCases(): void {
         client.getPolicyStatus = async () => policyStatus({ network_policies: {} });
         await assert.rejects(
           provision("rev_00000000-0000-4000-8000-000000000007", attachment),
-          /static policy or non-Git middleware bindings/,
+          /static policy or middleware bindings/,
         );
         assert.equal(mutations.length, 2);
         client.getPolicyStatus = async () => policyStatus(structuredClone(policy));

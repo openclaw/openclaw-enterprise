@@ -15,7 +15,7 @@ import { resolveApprovedHarness } from "../../apps/controller/src/composition/pr
 import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
 import { kubernetesRequest } from "../../apps/controller/src/drivers/kubernetes/request.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import {
   explicitK3dSelection,
@@ -34,7 +34,6 @@ const administrator = {
   password: "private-real-auth-" + randomUUID(),
 };
 const issuer = "https://accounts.example.test";
-const tokenUrl = `${issuer}/token`;
 const authOptions = (installationId: string) => ({
   mode: "development" as const,
   installationId,
@@ -408,7 +407,6 @@ test(
     );
     controller.registerDriver(driver);
     controller.selectDriver("secret", driver.id);
-    assert.ok(driver.privateSecrets);
     const instanceId = await controller.activateTokenServiceInstance(
       "private-real-token-service",
       randomUUID(),
@@ -416,7 +414,7 @@ test(
     const owner = new OCCTokenServiceDriver(
       "private-real-token-service",
       installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
     );
@@ -475,9 +473,9 @@ test(
       return {
         kind: "oauth2",
         issuer,
-        tokenUrl,
         displayName: "Private real API client",
         clientId: randomUUID(),
+        allowedTokenUrls: [issuer + "/token"],
         tokenEndpointAuthMethod: "client_secret_basic" as const,
         clientSecret: "invented-noncredential-" + randomUUID(),
       };

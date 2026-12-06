@@ -1,10 +1,9 @@
 # Plan an OpenClaw Enterprise upgrade
 
-Use this checklist to preserve data across controller, runtime, Helm chart, or
-Installation changes. Follow the [production](production-upgrade.md) or
-[persistent local k3d](local-k3d-image-upgrade.md) procedure. For custom
-Compose or Compose-and-k3d environments, use the checklist as an inventory.
-They have no supported in-place upgrade command.
+Follow the [production](production-upgrade.md) or
+[persistent local k3d](local-k3d-image-upgrade.md) procedure. Use this checklist
+for inventory only on custom Compose or Compose-and-k3d installations. They
+have no supported in-place upgrade command.
 
 ## Classify the release
 
@@ -15,6 +14,8 @@ They have no supported in-place upgrade command.
 - [ ] Diff the deployed and candidate source for database migrations, Helm
       templates, Installation schema, bundled Presets, Driver settings, runtime
       dependencies, and required Kubernetes assets.
+- [ ] Before preflight, review [Worker access to the OpenShell operator key](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+      if you set `backend.openshell.operatorSecretName`.
 - [ ] Confirm the candidate image still ships every `/app/deploy/presets/` file
       that `presets.files` names; the image helper's startup preflight stops
       before quiescence on a missing one. The helper refuses Installation
@@ -26,11 +27,10 @@ They have no supported in-place upgrade command.
       an empty `NAMESPACE` column (a
       [split-layout tenant](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations));
       the image helper's preflight stops before quiescence.
-- [ ] Before the window, render the candidate chart with your live values
+- [ ] Before maintenance, render the candidate chart with live values
       (`helm template --is-upgrade`) and
-      [correct any value it refuses](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
-      The image helper renders again and runs its startup preflight before
-      stopping anything.
+      [correct refused values](production-upgrade-recovery.md#correct-values-the-candidate-refuses).
+      The image helper renders again and runs startup preflight before Stop.
 - [ ] Classify the release as controller-only, runtime-only, or coordinated.
       Controller-only upgrades request no Agent deployments. The new worker
       can still restart existing Agent Pods once and interrupt repository-bound
@@ -182,6 +182,7 @@ Create a private evidence directory and record these values before mutation.
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
 - [ ] PVC names and UIDs, PV names, representative workspace file hashes,
+      saved OpenClaw chat providers and models (including workers),
       session counts, and gateway state. Back up volumes when recovery could
       require restoring Agent data. For a streamed backup,
       including after an interruption, require the producer to finish successfully
@@ -202,23 +203,27 @@ Create a private evidence directory and record these values before mutation.
       Before starting restored services, block production traffic and outbound
       access to production repository, channel, and model providers. A restored
       worker can otherwise revoke credentials still in use or send live
-      deliveries. Use isolated test endpoints and credentials for checks that
-      need a provider. If you restored Configuration values, read a known saved
-      Configuration through the restored application by its exact Namespace and
-      Configuration IDs. Compare its generation and a representative nonsecret
-      value with the source baseline. Through the same application, verify a
-      known Agent revision and compare a nonsecret setting with that revision's
-      baseline. PostgreSQL stores the revision's immutable configuration
-      snapshot, which can differ from the current draft. Do not print or record
-      sensitive Configuration or Secret material. Reopen an existing session
-      and check a known workspace file. Record the recovery time.
+      deliveries. Use isolated test endpoints and credentials.
+      If you restored an Agent, compare a nonsecret revision setting with
+      the baseline through the application. PostgreSQL stores immutable
+      revision snapshots that can differ from drafts. Never print or record
+      sensitive Configuration or Secret material. Reopen an existing session,
+      check a known workspace file and record recovery time.
+      For recovery after production writes,
+      [take a fresh archive of the retained candidate database](upgrade-baseline.md).
+- [ ] If you restored a Configuration, keep production blocked. Read it through
+      the application by exact Namespace and Configuration IDs. Compare its
+      generation and a representative nonsecret setting with the baseline.
+      On this copy, use the candidate controller to save representative release
+      settings. Switch to the intended recovery controller. Save those same
+      values and deploy a test Agent from that Configuration.
 - [ ] Authentication origin, cookie domain, auth-secret identity, TLS material,
       bootstrap key storage, service-principal and service-key identities,
       repository registry metadata, broker sessions, and external provider or
       channel grants.
 - [ ] Inventory Credential Source IDs, status and Agent bindings. Record the
       selected TokenService and Credential Proxy and which credentials need
-      [re-enrollment](credential-proxy-upgrade.md) during a Gateway cutover.
+      [re-enrollment](production-upgrade-credentials.md) when upgrading retired Gateway delivery.
       Keep Slack Channel startup Secrets in the separate channel inventory.
 - [ ] Compare Agent drafts and persisted Preset plugin policies with the
       candidate's [plugin policy contract](../../reference/agent-plugins.md).
@@ -289,6 +294,8 @@ Follow the [operator instructions for each surface](upgrade-dispositions.md).
 - [ ] The configured sign-in paths work and expected operations appear in the
       audit ledger. Check that configured metrics, traces, and test alerts
       reach their destinations.
+- [ ] Before resuming, compare each idle chat’s selection with the baseline.
+      If Doctor changed the provider, reselect the intended pair.
 - [ ] For each execution mode and provider in use, verify the expected Agent
       revision, allowed and denied gateway access, and a fresh reply from the
       intended model provider.

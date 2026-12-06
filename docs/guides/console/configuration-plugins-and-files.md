@@ -91,6 +91,8 @@ Configuration JSON. See the [Configuration reference](../../reference/configurat
 
 ## Plugins tab
 
+For dedicated OpenClaw, [import and select a Namespace release](../topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent) to add skills or hosted MCP servers. Check for workspace skills with the same name before deploying.
+
 In **Open draft** → **Plugins**, edit the Agent's existing selections and
 tool policies with **Configure plugins** or **Plugin selections JSON**. With a bound
 Service Accounts token Secret, the tab preloads the first catalog page for the

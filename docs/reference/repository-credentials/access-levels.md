@@ -1,7 +1,89 @@
 # GitHub access levels
 
-Choose the least access the Agent needs. Each binding selects one level for one
-repository; Namespace policy determines which levels are available.
+For Credential Design 1.0, choose repository **Read** or **Read/write**.
+TokenService supplies credentials for admitted Git operations. Either access
+level can permit [public repository metadata](#public-repository-metadata).
+Read/write can also authorize [pull request creation](#pull-request-creation)
+subject to the Source's Repository coverage. Branch protection and the separate
+prepared broker are outside Credential Design 1.0.
+
+## Console-managed access
+
+Without a [configured registry](../backends.md#github-repository-credentials),
+an Installation administrator approves GitHub installations on each Client.
+Listing accounts or repositories grants no access. The administrator grants
+each Namespace Read or Write through that Client and GitHub account. Write
+can include pull request creation if the administrator explicitly allows it.
+Changing a grant here leaves other Clients alone.
+
+<a id="issue-creation" class="anchor-alias"></a>
+On a Console-managed account using OCC TokenService, **Read/write Git** also
+allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
+Issues write, every repository on the token has Write, and the runtime supports
+the route. Box must allow `api.github.com:443`. GitHub handles the whole issue,
+including any parent link. There is no separate issue switch in this picker. If
+the available permissions change, review the selection again before deploying,
+even if you chose Read. Renewal cannot add issue access to a running revision.
+
+OCC reads the full GitHub list, including when it checks a selected repository
+at deployment. Each list can span at most 100 pages of 20 entries. If the App
+has more installations or an installation has more repositories, the affected
+check fails even when the requested entry appears on the first page. OCC never
+uses a partial list to approve access.
+
+Assign at most 1,000 repositories per Namespace for a Client and GitHub account.
+The administrator assigns one Client and GitHub installation to the Agent.
+An editor can select up to 16 eligible repositories by name. Use one Git access
+level for the revision. With Write, the pull request permission must also match.
+GitHub applies token permissions across the whole set.
+OCC checks the saved IDs, names and permissions on use. Review changed choices
+again, even if a replacement repository has the same name.
+
+For manual GitHub Source enrollment, supply the Client, installation ID and
+repository IDs. OCC checks that policy stays current during enrollment.
+A Source grants no additional
+Agent access. See [assignment](../../guides/repository-credentials.md#assign-repositories)
+and [withdrawal](../credential-sources/withdrawal.md).
+
+### Reading private issues and pull requests
+
+On OpenShell with OCC TokenService and a Console-managed App account, both
+Read and Write can read issues and pull requests on the selected repositories
+when the App grants both Issues and Pull requests read (or write). Each GET
+family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
+and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
+`/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
+headers. It adds no write operations; existing issue and pull request creation
+keep their own checks.
+
+Review the selection and deploy a new revision. A running Agent cannot gain
+these reads by renewing its token. Box and configured registries retain their
+current routes. Stock OpenShell does not yet require TLS on inspected read
+routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
+
+### Optional Installation limit across Clients
+
+By default there is no additional limit. An Installation administrator can
+restrict a repository across all Clients through the API. The Client form
+shows a restriction when it applies. It cannot change it.
+
+Read `GET /credential-clients/:credentialClientId/github-app/installations/:installationId/repositories`.
+Send a separate `PUT` to the same path. Copy the current `version`, repository
+ID and name from the response. For example, to limit all grants to Read, send
+the following body with your values.
+
+```json
+{
+  "version": "<current version>",
+  "installationLimits": [{ "repositoryId": "123", "repository": "acme/site", "access": "read" }]
+}
+```
+
+Use `none` to deny access. That denial follows the repository ID across renames
+and persists even with no grants. Use `null` to remove the limit. A reduction
+narrows existing grants and can trigger withdrawal. Raising or clearing a
+limit restores nothing automatically. Submit Namespace edits in a separate
+request with `changes`.
 
 ## Registry profiles
 
@@ -10,36 +92,45 @@ OCE Namespace may select for the repository. An Agent's
 `repositoryAccess.repositories[].profile` selects one allowed mode. OCE rejects a binding
 whose profile is not allowed by the Namespace policy.
 
-| Profile             | Permission selection                                                          |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `github-repository` | Uses the registry's explicit `permissions` map for the selected repositories. |
-| `git-read`          | Requests the predefined read-access profile.                                  |
-| `git-write`         | Requests the predefined contribution profile.                                 |
-| `git-full`          | Requests the predefined contribution profile with issue management.           |
+| Profile             | Permission selection                                                                      |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `github-repository` | Requests at most the registry's explicit `permissions` map for the selected repositories. |
+| `git-read`          | Requests the predefined read-access profile.                                              |
+| `git-write`         | Requests the predefined contribution profile.                                             |
+| `git-full`          | Requests the predefined contribution profile with issue management.                       |
 
 For `github-repository`, `profiles` must contain only that value and the Namespace
-policy must include `permissions`. For example, `contents: write` and
-`metadata: read` permit content writes and metadata reads within the supported
-[protected repository route](protected-openshell-git.md#use-the-admitted-repository).
-GitHub App permissions and repository rules still apply. This profile does not
-accept an OCE branch allowlist; GitHub governs branch restrictions.
+policy must include the GitHub App token `permissions`, such as `contents: write`
+and `metadata: read`. The map sets the maximum token permissions.
+
+For a configured-registry GitHub App Source, TokenService requests `metadata: read` and the configured
+`contents` permission. With `contents: write`, it can also request `workflows: write`
+when configured and `pull_requests: write` when at least one selected repository
+permits pull request creation. It omits issue permissions. The Sandbox limits each
+Agent to its admitted routes. GitHub enforces repository and branch rules.
 
 For a legacy session with one `github-repository` binding, the Installation and Namespace can opt into
 [standing approval](../../guides/repository-credentials.md#keep-git-access-on-the-same-running-agent).
 The approved scope includes the exact repository identity and permission map.
 Legacy sessions for multiple selected repositories remain finite.
 
-With TokenService Git, the revision records its Agent Repository grants
-independently of the installation token's expiry. The legacy session duration
-does not set a deadline on those grants.
+A TokenService Git Source can cover several repositories in one Namespace. Deploy can reuse it when the caller can operate the Source and it matches the exact selected repositories. The revision records only the Agent's approved repositories and access levels. Token renewal preserves those grants until withdrawal.
+
+Migration 0105 can narrow the permissions saved on a TokenService GitHub App Source.
+OCE can still deploy a new Agent with a token issued before the upgrade. That token
+keeps its original permissions until it expires or GitHub revokes it.
+
+If the new Agent needs a token with the narrower permissions, ask an operator who
+can read and update every matching Source to [rotate each one](../credential-sources.md#request-renewal).
+Confirm each renewal succeeds before you deploy. Your Source list can omit Sources
+you have permission to use but cannot read.
 
 The other profiles do not accept a custom registry `permissions` map. Their
 effective permissions and supported operations depend on the selected delivery,
 as described below. `git-full` does not mean unrestricted GitHub administration.
 
-Installation-wide access uses a separate
-[`installationAccess` entry](protected-openshell-git.md#grant-access-to-a-github-app-installation);
-`github-installation` is not a value in a repository's `profiles` list.
+The retired protected adapter supported an
+[installation-wide access mode](protected-openshell-git.md#grant-access-to-a-github-app-installation).
 
 ### TokenService registry example
 
@@ -72,7 +163,10 @@ the selected GitHub Backend ID.
 }
 ```
 
-Use the same short repository name in the Installation's ceiling. The registry
+The short name example uses OCC custody. For OpenShell custody set
+`repository` to the full `owner/project` and add `repositoryId` as a decimal
+string from `gh api repos/owner/project --jq .id`. Use the corresponding
+name in the Installation's ceiling. The registry
 grants access to the Namespace. The ceiling limits the grants its Agents can save.
 
 ```yaml
@@ -83,194 +177,97 @@ repositoryNetworkPolicyCeiling:
 
 ### Native Git delivery
 
-A Namespace registration can select `nativeGit: "v1"` with the finite
-`github-repository` profile. Select it consistently across the Agent's bindings.
-Deployment also requires a saved [repository policy](../sandbox-policies.md#repository-network-policy)
-and a Compute Driver that admits the placement. Omitting the policy retains
-online authorization. Existing ref, draft and standing grants retain their own profiles.
+Use a Dedicated Agent with a supported TokenService model Source, Kubernetes
+Compute, and the paired OpenShell Sandbox and Credential Proxy.
+[Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
-Before enabling `nativeGit: "v1"`, finish replacing incompatible Workers. An old
-Worker can consume a scoped deployment job attempt before refusing its marked
-revision. The repository policy reference covers recovery and the restriction on
-adopting previously deployed legacy Agents.
+Dedicated Codex and Dedicated OpenClaw use the configured runtime images without
+build-time image approval. Dedicated OpenClaw requires service mode. The
+administrator is responsible for trusting those images. OCC still checks the
+managed Workspace route, the selected Sandbox and Credential Proxy, the saved
+runtime images, and each repository grant.
 
-OpenShell matches discovery and upload-pack for each read grant. Write also
-permits receive-pack. The Sandbox binds each repository path to a credential
-held by the Gateway. A registration with only metadata and contents permissions
-grants Git only.
+In the Namespace registry, select `nativeGit: "v1"` with the
+`github-repository` profile for each selected repository. Register the GitHub
+App Client and choose it on the Agent. Set each repository to **Read-only Git**
+or **Read/write Git**. OCC derives the revision's grants from those selections,
+the current registry and Installation ceiling, and the selected repository identities. A separately saved `repositoryNetworkPolicy`, even an empty
+list, conflicts with the selection and blocks deployment. Use an Agent draft
+without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
-Before installing or renewing the credential, OCE checks that the expected
-Sandbox is the Provider's sole recipient and the workspace has no additional
-members. Operators must retain exclusive control of workspace, Sandbox and
-Provider writes for this delivery mode.
+TokenService holds the installation token. Credential Proxy injects it only
+on the Agent's admitted Git and pull request creation requests. On OpenShell,
+any process in the Sandbox can send the Git requests: each Git route names `/**`,
+not a list of Git executables. A revision deployed earlier keeps its executables
+until the next deployment. Read-only permits Git discovery, clone, and fetch.
+Read/write also permits push.
 
-Native GitHub App REST access on stock OpenShell 0.1.9 follows the selected
-repository's Namespace `permissions` and the Agent's saved repository grant.
-GitHub App permissions that are not configured on the Namespace registration do
-not grant Agent access.
+Stop a running Agent before deploying changed grants. Removing repositories,
+downgrading Read/write to Read-only, or changing the GitHub App Client
+[withdraws running Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
+replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
+can continue for other Agents sharing the Source.
 
-| Operation                              | Namespace `permissions` entry      | Saved grant   |
-| -------------------------------------- | ---------------------------------- | ------------- |
-| List issues or read one issue          | `issues`: `read` or `write`        | Read or Write |
-| Create an issue                        | `issues`: `write`                  | Write         |
-| List pull requests or read one of them | `pull_requests`: `read` or `write` | Read or Write |
-| Create a pull request                  | `pull_requests`: `write`           | Write         |
+### Public repository metadata
 
-GitHub's issue routes also return pull requests as issue records, so Issues read
-can expose pull request titles and descriptions. Use the supplied `GITHUB_TOKEN`
-placeholder with stock `gh api`:
+For either access level, OpenShell adds a public metadata rule for each admitted
+repository when the Installation's `sandboxNetworkPolicyCeiling` permits
+`/usr/bin/curl` to reach `api.github.com:443`. Without this ceiling entry, the
+Agent can still deploy with its Git grants.
 
-```sh
-gh api --method GET repos/OWNER/REPO/issues
-gh api --method GET repos/OWNER/REPO/issues/NUMBER
-gh api --method GET repos/OWNER/REPO/pulls
-gh api --method GET repos/OWNER/REPO/pulls/NUMBER
-```
+The derived rule allows `/usr/bin/curl` to send `GET` to the exact
+`/repos/{owner}/{repository}` path. It grants no `HEAD`, other methods,
+subpaths, or routes for other repositories. OpenClaw Enterprise supplies no
+credential and leaves request headers intact. GitHub returns its full response
+and decides whether the repository is public for an unauthenticated request.
 
-`NUMBER` must be a positive decimal number of at most 19 digits. OpenShell
-checks the method and path before forwarding and injects the Gateway-held
-credential. The Agent holds only a placeholder. OCE generates the rules at
-deployment and renews the credential, with no request-time callback. GitHub
-applies the token's own permissions and repository scope. Native v9 revision
-custody and recipient checks remain unchanged. Comments, reviews, PR updates or
-merges, other issue-write routes, GraphQL, and direct access to ungranted
-repositories remain denied. See [Known limits](#known-limits) for indirect effects.
+If an existing Sandbox rule overlaps this request, OpenShell refuses to prepare
+the deployment. Remove the overlapping rule and keep the Installation ceiling
+entry to use the derived rule.
 
-#### API limits
+The rule uses the Repository grants saved with the Agent revision. Withdrawing
+the Git Source leaves this public rule in place. Deploy a revision without the
+grant to remove the rule.
 
-Omit `apiLimits` for the Contributor defaults in the table above. To narrow
-direct REST access for all Agents, set `apiLimits` on the native repository's
-Namespace registration. To limit one Agent, set `apiLimits` on its
-[saved grant](../sandbox-policies.md#repository-network-policy) and redeploy.
-Both limits apply. Git access stays the same.
+<a id="api-limits"></a>
+<a id="preview-namespace-limits"></a>
+<a id="cut-over-existing-registrations"></a>
+<a id="known-limits"></a>
 
-Each resource, `issues` or `pull_requests`, accepts `none` (no routes), `read`
-(list and detail) or `write` (read and create). A limit cannot add permissions,
-override the saved grant or bypass the pull request safeguard. Creation always
-requires read access to the same resource.
+### Pull request creation
 
-| Example `apiLimits`                    | Effect on eligible routes                    |
-| -------------------------------------- | -------------------------------------------- |
-| `{ issues: "read" }`                   | Block issue creation only                    |
-| `{ pull_requests: "none" }`            | Block direct pull request reads and creation |
-| `{ default: "none", issues: "write" }` | Keep only issue reads and creation           |
-| `{ default: "none" }`                  | Git only                                     |
+The GitHub App and Namespace registration must allow `pull_requests: write`.
+Namespace `apiLimits` can withhold creation while Git Write remains available.
+`pull_requests: read` or `none` withholds creation. `default: none` also
+withholds it unless `pull_requests: write` overrides the default.
+The Agent needs Write on the target and at least Read on every repository
+covered by the Source token. GitHub can read a fork head named in the request
+body, so a missing Read grant withholds publication for the entire Source.
 
-An omitted resource inherits eligible access. Set `default: "none"` to block
-all unlisted resources, including future ones. OCE rejects any other default,
-an empty object, unknown keys and invalid values.
+The Proxy rule covers `/usr/local/bin/gh` and one operation at
+`api.github.com:443`, `POST /repos/{owner}/{repo}/pulls`. Use `gh api` with
+an authorized head and base. The GitHub endpoint also accepts an `issue` field
+to create a pull request from an issue in the target repository.
 
-Any explicit limit requires a saved repository network policy and native
-enforcement, even without API permissions. If either is missing, OCE refuses
-credential delivery and renewal. Withdrawal and Stop remain available.
+Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
+match descendants of `gh`. These temporary exceptions apply to the exact
+publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
-#### Preview Namespace limits
+The executable rule above applies to OpenShell. On
+[managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
+`policy.network.endpoints` must allow `api.github.com` on port `443`. If the
+Agent revision permits pull request creation for a repository, any process in
+its Sandbox can send that request. Box separately limits which programs the
+shell can start.
 
-Choose an example grant to preview direct requests. Open **Advanced** to
-generate limits for every Agent that uses the registration. The preview does
-not read or save your policy.
-
-<div data-repository-limits></div>
-
-To change one Agent, edit its [saved grant](../sandbox-policies.md#repository-network-policy)
-and deploy. Review the [indirect effects](#known-limits). For example, issue
-reads can return pull requests even if you block direct pull request access.
-
-#### Issue creation
-
-Namespace `permissions.issues: write` and saved Agent Write permit
-`POST /repos/{owner}/{repo}/issues` unless an API limit blocks creation. Read-only
-or denied repositories bound to the same credential do not block issue creation
-in a writable repository.
-
-Save the request in `issue.json` and send it with stock `gh api`:
-
-```json
-{ "title": "Investigate failure", "body": "Steps to reproduce" }
-```
-
-```sh
-gh api --method POST repos/OWNER/REPO/issues --input issue.json
-```
-
-Inspect the repository before retrying an uncertain creation result.
-
-#### Cut over existing registrations
-
-Remove the retired `scopedRest`, `createIssues` and `apiActions` fields. Review each
-Namespace's Issues and Pull requests permissions and any `apiLimits`
-before deployment. An existing Agent draft can gain eligible REST routes at its
-next deployment. Changed grant identities can interrupt an older revision's
-credential preparation or renewal, affecting Git and REST until recovery. Edit
-the normal draft and redeploy, then verify retirement of the old Sandbox. A
-registration edit does not immediately revoke a running Sandbox's loaded policy
-or current credential.
-
-#### Pull request creation
-
-To create a normal or draft pull request, save the request in `pull.json` and
-send it as the JSON body:
-
-```json
-{ "title": "Fix", "head": "topic/fix", "base": "main" }
-```
-
-```sh
-gh api --method POST repos/OWNER/REPO/pulls --input pull.json
-```
-
-OCE writes the creation route only when every repository bound to the Agent has a
-saved Read or Write grant. While one binding has no grant, the Agent keeps Git and
-the read routes, and OpenShell refuses creation with 403 before GitHub receives
-it. To allow creation, save a Read grant for that repository, or remove its
-binding, and redeploy. A Sandbox that an earlier Worker started with the
-creation route in that state gets no new credential until the Agent is
-redeployed.
-
-If a creation result is uncertain, inspect the repository before submitting again.
-To withdraw creation, save Read for the repository and redeploy. Verify that the
-old Sandbox retires.
-
-#### Known limits
-
-Issue creation permits GitHub's full endpoint. GitHub can accept labels,
-assignees, milestone, type, status, issue-field values and `parent_issue_id`,
-and can send notifications. A parent link from writable B can affect read-only A
-or denied C when GitHub gives the caller triage access to both repositories, even
-though a direct issue POST to A or C is denied. Other indirect effects remain
-unverified. Broader rollout is on hold pending safety review. Controlled-origin
-results do not qualify live GitHub effects. Disable issue creation if these
-effects are unacceptable.
-
-The [existing pull-request rule](https://github.com/openclaw/openclaw-enterprise/pull/7135)
-remains independent. Blocking issue creation does not prevent conversion of an issue
-through an independently permitted PR POST.
-
-OpenShell matches the method, path and query of a request. It does not inspect
-the body, and OCE does not check it. An Agent that can create pull requests in a
-repository can also do the following in that repository:
-
-- Name another repository's branch as the head, with `head: "OWNER:BRANCH"` or
-  `head_repo`. Commits of that repository become readable through the target's
-  pull request ref and diff. GitHub refuses a head repository that the
-  credential does not cover, with 422 "not all refs are readable" (verified
-  against github.com). The credential covers every repository bound to the
-  Agent, and creation is only available while each of them has a saved grant,
-  so the head can only be a repository the Agent can already read.
-- Convert an existing issue into a pull request, with `issue: NUMBER`, which
-  changes that issue.
-
-A query string can carry the same fields.
-
-Two things bound both cases. GitHub applies the permissions and repositories of
-the credential. The target is always a repository for which the Agent already
-holds a saved Write grant.
-
-Issue conversion stays open: preventing it needs OpenShell to inspect request
-bodies, which it does not. To rule it out, leave `pull_requests` at `read` on
-the registration, which withholds creation.
+Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
+are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
+The separate [prepared native Git broker](prepared-native-git.md) is outside 1.0;
+its draft-PR feature is not equivalent to a Source-backed Git grant.
 
 ## Console access levels
+
+These profile choices apply to the separate **Access profiles** path.
 
 | Console choice          | Configuration value | Meaning                                                                       |
 | ----------------------- | ------------------- | ----------------------------------------------------------------------------- |
@@ -283,11 +280,6 @@ particular command is available. The [prepared native profile](prepared-native-g
 `git-write` for one repository and one exact writable ref. Its Git-only transport permits Git
 operations; `git-and-draft-pr` also permits one draft PR for the approved head and base. The
 worker requests only the provider permissions needed for that selected transport.
-
-The separately selected [development token authority](development-token.md) retains the token's
-own GitHub permissions. Its profile controls forwarded REST write routes, and its configured
-allowlist bounds Git pushes. GraphQL is denied unless explicitly enabled for an eligible token;
-when enabled it remains read-only and is unavailable to `git-read`.
 
 The Console starts with Contributor as the Agent default. Added repositories
 inherit it until customized by expanding their card. Turning off issue management
@@ -323,9 +315,10 @@ A lost response does not authorize repeating a push or draft creation.
 
 ## Supported commands
 
-Use ordinary `git clone`, `git fetch` and `git push` to the approved ref. With a draft grant, use
-`oce-github pr-create --draft` with the approved head and base. The explicit development-token
-profile can also use `gh api` for permitted REST routes; it does not establish production GitHub
-App behavior.
+Use ordinary `git clone` and `git fetch` on approved repositories. Write
+grants permit `git push`. The prepared native sender limits pushes to its
+approved ref. With a prepared draft grant, use
+`oce-github pr-create --draft` with the approved head and base. For a Source
+that permits [pull request creation](#pull-request-creation), use `gh api`.
 
 For Agent setup, use the [repository access guide](../../guides/repository-credentials.md#create-and-deploy-an-agent).

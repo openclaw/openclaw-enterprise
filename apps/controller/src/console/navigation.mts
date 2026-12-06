@@ -24,6 +24,8 @@ interface LoginIntent {
 
 export type AgentsLanding = "deletion-status-unavailable";
 
+export type RestoreHistory = (url: string, onReturn?: () => void) => void;
+
 interface NavigationOptions {
   getNamespaceId(): string | null;
   isLoggingOut(): boolean;
@@ -31,7 +33,7 @@ interface NavigationOptions {
     fromNavigation: boolean;
     openingAgent?: boolean;
     agentsLanding?: AgentsLanding | null;
-    restoreHistory?(url: string): void;
+    restoreHistory?: RestoreHistory;
   }): void;
 }
 
@@ -50,7 +52,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
   // The initial entry is position zero. Keep the position on replaceState, including sign-in,
   // so a refused Back or Forward can return to its starting entry without rewriting history.
   let position: number | null = entryPosition() ?? 0;
-  let restoring: number | null = null;
+  let restoring: { position: number | null; onReturn: (() => void) | undefined } | null = null;
   replaceUrl(canonicalUrl(location.href));
 
   function route() {
@@ -78,6 +80,26 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     return `${url.pathname}${url.search}`;
   }
 
+  // Version links and sign-in can order the same selectors differently.
+  // Share the retained view while preserving the original address for navigation.
+  function retainedViewKey(address: string) {
+    const url = new URL(address, location.origin);
+    const { searchParams } = url;
+    const prefix = "/console/agents/";
+    if (
+      url.pathname.startsWith(prefix) &&
+      agentId.test(url.pathname.slice(prefix.length)) &&
+      searchParams.size === 3 &&
+      searchParams.has("namespace") &&
+      searchParams.has("revision") &&
+      searchParams.has("tab")
+    ) {
+      searchParams.sort();
+      return `${url.pathname}${url.search}`;
+    }
+    return address;
+  }
+
   // Login destinations are structured routes, never a URL supplied to the login page.
   const resourceSuffix = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
   const agentId = new RegExp(`^agt_${resourceSuffix}$`);
@@ -93,6 +115,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     "credentials",
     "workspace",
     "policy",
+    "deployment",
     "logs",
     "access",
   ]);
@@ -228,15 +251,16 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     // same distance, then consume that popstate without reloading the page we kept mounted.
     const previous = position;
     position = entryPosition();
-    const returned = restoring !== null && position === restoring;
+    const returned = position === restoring?.position ? restoring : null;
     restoring = null;
     // Never skip the admission recheck of an inert or no longer mounted page.
     if (returned && fromNavigation && mountedUrl === location.pathname + location.search) {
+      returned.onReturn?.();
       return;
     }
     void loadPage({
       fromNavigation,
-      restoreHistory(url) {
+      restoreHistory(url, onReturn) {
         const delta = position === null || previous === null ? null : previous - position;
         if (
           delta === null ||
@@ -249,8 +273,9 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
           // and reload during the write. Impossible steps do nothing. Keep the editor's URL
           // with an available Back entry when the step is untracked, zero or unrestorable.
           pushUrl(url);
+          onReturn?.();
         } else {
-          restoring = previous;
+          restoring = { position: previous, onReturn };
           history.go(delta);
         }
       },
@@ -262,6 +287,7 @@ export function createNavigation({ getNamespaceId, isLoggingOut, loadPage }: Nav
     replaceUrl,
     route,
     pageUrl,
+    retainedViewKey,
     captureIntent,
     validIntent,
     intentUrl,

@@ -12,31 +12,36 @@ import {
 import {
   ConnectionTemplateValidationError,
   type McpAuthorizationMetadata,
+  type OAuthRefreshAttempt,
+  validateConnectionTemplateAuthorization,
+  validateOAuthUrl,
 } from "@openclaw-enterprise/contracts";
 import { DependencyUnavailableError } from "@openclaw-enterprise/occ";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
+import { createOAuthRefreshDispatcher } from "./oauth-refresh-transport.ts";
 
-type ResolveHost = (host: string) => Promise<LookupAddress[]>;
+export type ResolveHost = (host: string) => Promise<LookupAddress[]>;
 
 type McpRequest = (
   url: string | URL,
   options?: RequestInit,
   headersOnly?: boolean,
 ) => Promise<Response>;
-interface McpTransport {
+export interface OAuthTransport {
   fetch: McpRequest;
   pinEndpoint: (value: string | URL) => Promise<URL>;
 }
-interface TransportOptions {
+export interface OAuthTransportOptions {
   fetchMetadata?: FetchLike;
   resolveHost?: ResolveHost;
 }
 
-function mcpHttpsEndpoint(value: string | URL): URL {
+export type OAuthTransportMode = "manual" | "mcp";
+
+function oauthHttpsEndpoint(value: string | URL, mode: OAuthTransportMode): URL {
   const url = new URL(value);
-  // The management path supports DNS names. A literal IP would bypass the socket lookup hook.
   if (
     url.protocol !== "https:" ||
     url.username ||
@@ -44,16 +49,21 @@ function mcpHttpsEndpoint(value: string | URL): URL {
     url.href.includes("#") ||
     url.port === "0" ||
     url.hostname.includes("*") ||
-    !url.hostname.includes(".") ||
-    isIP(url.hostname) ||
-    url.hostname.startsWith("[")
+    (mode === "mcp" &&
+      (!url.hostname.includes(".") || isIP(url.hostname) || url.hostname.startsWith("[")))
   ) {
     throw new ConnectionTemplateValidationError(
-      "serverUrl",
-      "Use a public HTTPS MCP endpoint without credentials or a fragment.",
+      mode === "mcp" ? "serverUrl" : "issuer",
+      mode === "mcp"
+        ? "Use a public HTTPS MCP endpoint without credentials or a fragment."
+        : "Use an HTTPS OAuth endpoint without credentials or a fragment.",
     );
   }
   return url;
+}
+
+function mcpHttpsEndpoint(value: string | URL): URL {
+  return oauthHttpsEndpoint(value, "mcp");
 }
 
 /** The MCP transport URL determines where a worker may present a credential. */
@@ -69,47 +79,54 @@ function mcpCredentialEndpoint(serverUrl: string | URL) {
   return { host: server.hostname, port: Number(server.port || 443), path: server.pathname };
 }
 
-// Match the template's persisted OAuth URL formats before offering issuer-side registration.
-function isTemplateOAuthUrl(value: string, allowQuery = false): boolean {
-  return (
-    value.length <= 2048 &&
-    /^https:\/\/[^/?#@\s]+(?:\/[^#\s]*)?$/u.test(value) &&
-    (allowQuery || !value.includes("?"))
+const oauthUnavailable = (mode: OAuthTransportMode) =>
+  new DependencyUnavailableError(
+    mode === "mcp"
+      ? "OCC could not reach the MCP OAuth endpoint."
+      : "OCC could not reach the OAuth endpoint.",
   );
-}
 
-const mcpUnavailable = () =>
-  new DependencyUnavailableError("OCC could not reach the MCP OAuth endpoint.");
-
-async function withMcpTransport<T>(
-  operation: (transport: McpTransport) => Promise<T>,
+export async function withOAuthTransport<T>(
+  mode: OAuthTransportMode,
+  purpose: "metadata" | "token",
+  operation: (transport: OAuthTransport) => Promise<T>,
   invalidResponseCode: string,
   signal?: AbortSignal,
-  { fetchMetadata, resolveHost = (host) => lookup(host, { all: true }) }: TransportOptions = {},
+  {
+    fetchMetadata,
+    resolveHost = (host) => lookup(host, { all: true }),
+  }: OAuthTransportOptions = {},
+  attempt?: OAuthRefreshAttempt,
 ): Promise<T> {
-  const timeout = AbortSignal.timeout(10_000);
+  const timeout = AbortSignal.timeout(purpose === "metadata" ? 10_000 : 15_000);
+  const maxResponseSize = (purpose === "metadata" ? 256 : 64) * 1024;
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   if (deadline.aborted) {
-    throw mcpUnavailable();
+    throw oauthUnavailable(mode);
   }
 
   const approved = new Map<string, LookupAddress[]>();
   async function pinEndpoint(value: string | URL) {
-    const url = mcpHttpsEndpoint(value);
+    const url = oauthHttpsEndpoint(value, mode);
+    // A literal manual address is already pinned by the immutable URL; it has no DNS lookup.
+    if (mode === "manual" && (isIP(url.hostname) || url.hostname.startsWith("["))) {
+      return url;
+    }
     if (!approved.has(url.hostname)) {
       const addresses = await resolveHost(url.hostname).catch(() => {
-        throw mcpUnavailable();
+        throw oauthUnavailable(mode);
       });
       deadline.throwIfAborted();
       if (
         !addresses.length ||
-        addresses.some(({ address }) => {
-          const ip = ipaddr.parse(address);
-          return (
-            ip.range() !== "unicast" ||
-            (ip.kind() === "ipv6" && !ip.match(ipaddr.parse("2000::"), 3))
-          );
-        })
+        (mode === "mcp" &&
+          addresses.some(({ address }) => {
+            const ip = ipaddr.parse(address);
+            return (
+              ip.range() !== "unicast" ||
+              (ip.kind() === "ipv6" && !ip.match(ipaddr.parse("2000::"), 3))
+            );
+          }))
       ) {
         throw new ConnectionTemplateValidationError(
           "serverUrl",
@@ -123,42 +140,49 @@ async function withMcpTransport<T>(
 
   // TLS still verifies the requested hostname. Connect only to the IPs checked for this
   // operation, even if the authoritative DNS server changes its answer between requests.
-  const dispatcher = new Agent({
-    allowH2: false,
-    maxResponseSize: 256 * 1024,
-    connect: {
-      lookup(host, options, callback) {
-        const addresses = approved.get(host);
-        const first = addresses?.[0];
-        if (!addresses || !first) {
-          return callback(new Error("Unapproved MCP OAuth host."), "");
-        }
-        if (options.all) {
-          return callback(null, addresses);
-        }
-        callback(null, first.address, first.family);
-      },
-    },
-  });
+  const pinnedLookup: LookupFunction = (host, options, callback) => {
+    const addresses = approved.get(host);
+    const first = addresses?.[0];
+    if (!addresses || !first) {
+      return callback(new Error("Unapproved MCP OAuth host."), "");
+    }
+    if (options.all) {
+      return callback(null, addresses);
+    }
+    callback(null, first.address, first.family);
+  };
+  const dispatcher =
+    attempt && !fetchMetadata
+      ? createOAuthRefreshDispatcher(attempt, deadline, { lookup: pinnedLookup, maxResponseSize })
+      : new Agent({ allowH2: false, maxResponseSize, connect: { lookup: pinnedLookup } });
   const fetch: McpRequest = async (value, options, headersOnly = false) => {
     const url = await pinEndpoint(value);
     const headers = new Headers(options?.headers);
     headers.set("Accept-Encoding", "identity");
     const request = {
       method: options?.method ?? "GET",
-      ...(typeof options?.body === "string" ? { body: options.body } : {}),
+      ...(typeof options?.body === "string" || options?.body instanceof URLSearchParams
+        ? { body: options.body.toString() }
+        : {}),
       headers,
       dispatcher,
       signal: deadline,
       redirect: "manual" as const,
       credentials: "omit" as const,
     };
+    // An injected transport owns its connection, so assume it can send as soon as called.
+    if (attempt && fetchMetadata) {
+      deadline.throwIfAborted();
+      await attempt.claim();
+      deadline.throwIfAborted();
+      attempt.sending();
+    }
     const response = await (
       fetchMetadata
         ? fetchMetadata(url, request)
         : undiciFetch(url, { ...request, headers: Object.fromEntries(headers) })
     ).catch(() => {
-      throw mcpUnavailable();
+      throw oauthUnavailable(mode);
     });
     const encoding = response.headers.get("content-encoding");
     if (
@@ -167,18 +191,22 @@ async function withMcpTransport<T>(
     ) {
       await response.body?.cancel();
       throw new ConnectionTemplateValidationError(
-        "serverUrl",
-        "The MCP server returned an unsupported metadata response.",
+        mode === "mcp" ? "serverUrl" : "issuer",
+        mode === "mcp"
+          ? "The MCP server returned an unsupported metadata response."
+          : "The issuer returned an unsupported OAuth response.",
       );
     }
-    if (headersOnly || !response.ok) {
+    if (headersOnly || (!response.ok && purpose === "metadata")) {
       await response.body?.cancel();
     }
-    if (response.status >= 500) {
-      throw mcpUnavailable();
+    if (response.status >= 500 && purpose === "metadata") {
+      throw oauthUnavailable(mode);
     }
     const body =
-      headersOnly || !response.ok || !response.body ? null : await response.arrayBuffer();
+      headersOnly || (!response.ok && purpose === "metadata") || !response.body
+        ? null
+        : await response.arrayBuffer();
     return new Response(body, {
       status: response.status,
       headers: Object.fromEntries(response.headers),
@@ -195,7 +223,7 @@ async function withMcpTransport<T>(
     ]);
   } catch (error) {
     if (deadline.aborted) {
-      throw mcpUnavailable();
+      throw oauthUnavailable(mode);
     }
     if (
       error instanceof ConnectionTemplateValidationError ||
@@ -204,19 +232,90 @@ async function withMcpTransport<T>(
       throw error;
     }
     // SDK, JSON and URL parser errors can include untrusted document values.
-    throw new ConnectionTemplateValidationError("serverUrl", invalidResponseCode);
+    throw new ConnectionTemplateValidationError(
+      mode === "mcp" ? "serverUrl" : "issuer",
+      invalidResponseCode,
+    );
   } finally {
     await dispatcher.destroy();
   }
+}
+
+/** Use the same issuer metadata checks when saving a Template and exchanging a code. */
+export async function discoverMcpIssuer(issuer: string, { fetch, pinEndpoint }: OAuthTransport) {
+  validateOAuthUrl("issuer", issuer);
+  await pinEndpoint(issuer);
+  const metadata = await discoverAuthorizationServerMetadata(issuer, {
+    async fetchFn(url, init) {
+      const response = await fetch(url, init);
+      if (
+        response.ok &&
+        response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json"
+      ) {
+        throw new ConnectionTemplateValidationError(
+          "issuer",
+          "The issuer must return JSON metadata.",
+        );
+      }
+      return response;
+    },
+  });
+  if (
+    !metadata?.authorization_endpoint ||
+    !metadata.token_endpoint ||
+    metadata.issuer !== issuer ||
+    !metadata.response_types_supported.includes("code") ||
+    (metadata.grant_types_supported &&
+      !metadata.grant_types_supported.includes("authorization_code")) ||
+    (metadata.code_challenge_methods_supported &&
+      !metadata.code_challenge_methods_supported.includes("S256"))
+  ) {
+    throw new ConnectionTemplateValidationError(
+      "issuer",
+      "The selected issuer returned invalid OAuth metadata.",
+    );
+  }
+  const { authorization_endpoint: authorizationUrl, token_endpoint: tokenUrl } = metadata;
+  const registrationUrl = metadata.registration_endpoint;
+  const revocationUrl =
+    "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
+  const endpoints = {
+    issuer,
+    authorizationUrl,
+    tokenUrl,
+    ...(revocationUrl !== undefined && { revocationUrl }),
+  };
+  validateConnectionTemplateAuthorization({ ...endpoints, authorizationParameters: {} });
+  await pinEndpoint(authorizationUrl);
+  await pinEndpoint(tokenUrl);
+  if (registrationUrl) {
+    await pinEndpoint(registrationUrl);
+  }
+  if (revocationUrl) {
+    await pinEndpoint(revocationUrl);
+  }
+  return {
+    ...endpoints,
+    ...(registrationUrl ? { registrationUrl } : {}),
+    ...(metadata.authorization_response_iss_parameter_supported === true && {
+      authorizationResponseIssParameterSupported: true,
+    }),
+    ...(metadata.scopes_supported && { supportedScopes: metadata.scopes_supported }),
+    ...(metadata.token_endpoint_auth_methods_supported && {
+      tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
+    }),
+  };
 }
 
 export async function discoverMcpAuthorization(
   serverUrl: string,
   selectedIssuer?: string,
   signal?: AbortSignal,
-  options?: TransportOptions,
+  options?: OAuthTransportOptions,
 ): Promise<McpAuthorizationMetadata> {
-  async function discover({ fetch: readMetadata, pinEndpoint }: McpTransport) {
+  async function discover(transport: OAuthTransport) {
+    const readMetadata = transport.fetch;
     const server = new URL(serverUrl);
     mcpCredentialEndpoint(server);
     const initial = await readMetadata(
@@ -243,11 +342,14 @@ export async function discoverMcpAuthorization(
       );
     }
     const issuers = [...new Set(resource.authorization_servers ?? [])];
-    if (!issuers.length || issuers.length > 32 || issuers.some((url) => !isTemplateOAuthUrl(url))) {
+    if (!issuers.length || issuers.length > 32) {
       throw new ConnectionTemplateValidationError(
         "issuer",
         "The resource must advertise valid HTTPS authorization servers.",
       );
+    }
+    for (const issuer of issuers) {
+      validateOAuthUrl("issuer", issuer);
     }
     const observed = {
       serverUrl: server.href,
@@ -266,48 +368,14 @@ export async function discoverMcpAuthorization(
         "Choose an issuer advertised by this protected resource.",
       );
     }
-    await pinEndpoint(issuer);
-    const metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn: readMetadata });
-    if (
-      !metadata?.authorization_endpoint ||
-      !metadata.token_endpoint ||
-      metadata.issuer !== issuer ||
-      !isTemplateOAuthUrl(metadata.authorization_endpoint, true) ||
-      metadata.token_endpoint.length > 2048 ||
-      !isTemplateOAuthUrl(metadata.token_endpoint, true) ||
-      !metadata.response_types_supported.includes("code") ||
-      (metadata.code_challenge_methods_supported &&
-        !metadata.code_challenge_methods_supported.includes("S256"))
-    ) {
-      throw new ConnectionTemplateValidationError(
-        "issuer",
-        "The selected issuer returned invalid OAuth metadata.",
-      );
-    }
-    const { authorization_endpoint: authorizationUrl, token_endpoint: tokenUrl } = metadata;
-    await pinEndpoint(authorizationUrl);
-    await pinEndpoint(tokenUrl);
-    const registrationUrl = metadata.registration_endpoint;
-    const revocationUrl =
-      "revocation_endpoint" in metadata ? metadata.revocation_endpoint : undefined;
-    if (registrationUrl) {
-      await pinEndpoint(registrationUrl);
-    }
-    if (revocationUrl) {
-      await pinEndpoint(revocationUrl);
-    }
-    return {
-      ...(registrationUrl ? { registrationUrl } : {}),
-      ...(revocationUrl ? { revocationUrl } : {}),
-      ...observed,
-      issuer: metadata.issuer,
-      authorizationUrl,
-      tokenUrl,
-      ...(metadata.scopes_supported && { supportedScopes: metadata.scopes_supported }),
-      ...(metadata.token_endpoint_auth_methods_supported && {
-        tokenEndpointAuthMethods: metadata.token_endpoint_auth_methods_supported,
-      }),
-    };
+    return { ...observed, ...(await discoverMcpIssuer(issuer, transport)) };
   }
-  return withMcpTransport(discover, "The MCP metadata is invalid.", signal, options);
+  return withOAuthTransport(
+    "mcp",
+    "metadata",
+    discover,
+    "The MCP metadata is invalid.",
+    signal,
+    options,
+  );
 }

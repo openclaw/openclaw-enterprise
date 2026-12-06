@@ -533,8 +533,8 @@ export function createK3dPreparation({
             deleteOwnedK3dCluster(
               { name: resource.name },
               {
-                execFile: (command, commandArgs) =>
-                  execFile(command, commandArgs, { timeoutMs: 2 * 60_000 }),
+                execFile: (command, commandArgs, options) =>
+                  execFile(command, commandArgs, { ...options, timeoutMs: 2 * 60_000 }),
               },
             ),
           );

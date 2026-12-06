@@ -8,7 +8,7 @@ import {
   captureOpenShellHarness,
   providerEndpointFixture,
 } from "../fixtures/kubernetes-provider-endpoint.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 
 type HarnessCapture = Omit<ReturnType<typeof captureOpenShellHarness>, "request"> & {

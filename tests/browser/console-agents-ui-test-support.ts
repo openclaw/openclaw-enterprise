@@ -5,7 +5,6 @@ import { AgentResponse, SecretResponse } from "../../packages/contracts/src/api/
 import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createFixtureResponse } from "../helpers/console-fixture-response.ts";
 import { settledFetches, waitForIdleFetches } from "./console-fetch-accounting.ts";
-import { chooseCredentialSecretStorage } from "./console-agents-browser-helpers.ts";
 
 type ConsoleFixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
@@ -14,7 +13,6 @@ export async function openCreateSecretDialog(
   label: string,
   options: { query?: string } = {},
 ) {
-  await chooseCredentialSecretStorage(scope, label);
   const field = scope.getByLabel(label, { exact: true });
   await field.fill(options.query ?? "Create a new Secret");
   await scope.getByRole("option", { name: "Create new Secret...", exact: true }).click();
@@ -23,12 +21,21 @@ export async function openCreateSecretDialog(
 export async function createModelCredentialSecret(page: Page, secretValue: string) {
   // Preset quick-start reads the installed template before rendering its credential fields.
   await page.locator("#create-agent-form").waitFor();
-  const storage = page.getByLabel("Credential storage", { exact: true });
-  if ((await storage.count()) > 0 && (await storage.isVisible())) {
-    await storage.selectOption("secret");
-  }
+  // The model credential is on the Basics tab.
+  await openCreateTab(page, "basics");
+  // Capability discovery determines whether this installation uses Sources or Secrets. Do not
+  // choose from the temporary form shown while that real read is still pending.
+  await page.waitForFunction(
+    () =>
+      globalThis.document.querySelector("#create-agent-capability-status")?.textContent !==
+      "Checking installation capabilities…",
+  );
   const picker = page.locator("#provider-credential-secret");
   if ((await picker.count()) === 0 || !(await picker.isVisible())) {
+    const choice = page.getByLabel("Model credential", { exact: true });
+    if ((await choice.count()) > 0 && (await choice.isVisible())) {
+      await choice.selectOption("new");
+    }
     const legacyCredential = page.getByLabel("API key", { exact: true });
     await legacyCredential.fill(secretValue);
     await legacyCredential.press("Tab");
@@ -106,10 +113,28 @@ export async function createAgentThroughForm(
   ).data;
 }
 
+// Create Agent keeps each section in a tab. Selects one, unless it already shows.
+export type CreateAgentTab =
+  "basics" | "configuration" | "plugins" | "channels" | "repositories" | "workspace";
+
+export async function openCreateTab(page: Page, id: CreateAgentTab) {
+  const tab = page.locator(`#create-tab-${id}`);
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.click();
+  }
+}
+
+// Fills a new Create Agent form from the installed default Preset in one action, as a reader does.
+export async function useDefaultPreset(page: Page) {
+  await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+}
+
+// Shows the Configuration JSON on Create Agent, which keeps it on the Configuration tab. An
+// Agent page's editor needs no such step.
 export async function openAdvancedSettings(page: Page) {
-  const summary = page.locator(".launch-advanced:not([open]) > summary");
-  if (await summary.count()) {
-    await summary.click();
+  if (await page.locator("#create-tab-configuration").count()) {
+    await openCreateTab(page, "configuration");
   }
 }
 
@@ -135,7 +160,7 @@ export async function expectCreateAccess(
       tone,
       label: "Your access",
       body: [body],
-      next: "create-agent-form",
+      next: "create-agent-tabs",
     },
   );
   assert.equal(await page.getByText(body, { exact: true }).count(), 1);

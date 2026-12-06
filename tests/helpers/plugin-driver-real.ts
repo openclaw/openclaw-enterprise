@@ -46,7 +46,7 @@ import type {
 import type { PostgresQueryClient } from "../../packages/occ/src/state/postgres-work-queue.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
@@ -528,7 +528,7 @@ function createImportedCodexServiceAccountDriverFactory(
           ),
         );
         assert.equal(result.rowCount, 1, "imported ServiceAccount binding must be exact.");
-        return { kind: "access_token", sourceId: source.id };
+        return source.id;
       },
       async delete(account) {
         await controller.transact((unit) =>
@@ -1054,7 +1054,7 @@ export async function createPluginDriverRealFixture(
       {},
     );
     const serviceAccount = responseData(issued, 201, ServiceAccountResponse);
-    assert.equal(serviceAccount.credential?.kind, "access_token");
+    assert.match(serviceAccount.credentialSourceId ?? "", /^cs_/);
     assertNoSecretMaterial(
       issued,
       [accessToken, codexServiceAccountImport.workspaceId],

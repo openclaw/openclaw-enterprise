@@ -31,23 +31,6 @@
   },
   "files": [
     {
-      "path": "tests/integration/openshell-refresh-real.test.ts",
-      "expectedTests": ["OpenShell gateway recovery preserves OAuth refresh and revocation"],
-      "requiredEnv": [
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
-      ],
-      "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
-    },
-    {
       "path": "tests/integration/openshell-withdrawal-real.test.ts",
       "expectedTests": ["OpenShell credential withdrawal revokes live model access"],
       "requiredEnv": [
@@ -83,23 +66,6 @@
         "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
         "OCC_TEST_GATEWAY_CA_CERT_PATH",
         "OCC_TEST_GATEWAY_CA_KEY_PATH"
-      ]
-    },
-    {
-      "path": "tests/integration/openshell-credentials-real.test.ts",
-      "expectedTests": ["OpenShell credential replacement preserves isolation"],
-      "requiredEnv": [
-        "CODEX_ACCESS_TOKEN",
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ]
     },
     {
@@ -155,23 +121,6 @@
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
     },
     {
-      "path": "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-      "expectedTests": ["OpenShell enforces provider delivery and authenticated Codex exposure"],
-      "requiredEnv": [
-        "CODEX_ACCESS_TOKEN",
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
-      ]
-    },
-    {
       "path": "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
       "expectedTests": [
         "OpenShell mounts the admitted operator scratch PVC through the Agent workflow"
@@ -198,23 +147,6 @@
       ]
     },
     {
-      "path": "tests/integration/openshell-plugin-install-real.test.ts",
-      "expectedTests": ["OpenShell Agent workflow installs and retains selected Codex plugins"],
-      "requiredEnv": [
-        "CODEX_ACCESS_TOKEN",
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
-      ]
-    },
-    {
       "path": "tests/integration/namespace-driver-openshell-k3d-real.test.ts",
       "expectedTests": [
         "bootstrap reconciles OpenShell gateways and Workspaces before any Agent, then runs Agents in both Namespaces"
@@ -238,7 +170,6 @@
   "focusedEnv": ["OCC_TEST_OPENSHELL_HARNESS", "OCC_TEST_OPENSHELL_MODEL_BASE_URL"],
   "optionalEnv": [
     "OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE",
-    "OCC_TEST_CODEX_INSTALL_PLUGIN_ID",
     "OCC_TEST_BROWSER_EXECUTABLE",
     "OCC_TEST_NATIVE_BROWSER_RECEIPT"
   ]

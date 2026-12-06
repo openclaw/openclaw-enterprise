@@ -171,6 +171,7 @@ export function createShell({
   let drawerControls: {
     shell: HTMLElement;
     sidebar: HTMLElement;
+    toggle: HTMLButtonElement;
     close(focus?: boolean): void;
   } | null = null;
   let namespaceSelect: HTMLSelectElement | null = null;
@@ -475,8 +476,7 @@ export function createShell({
     return svg;
   }
 
-  // The Agent's ID under its name, with a copy button. Copying falls back to selecting the ID
-  // where the clipboard is unavailable (an http origin, say), so it can be copied by hand.
+  // If the clipboard is unavailable, select the ID when the reader is still at the copy action.
   function agentIdentity(agentId: string) {
     const id = element("span", { className: "resource-id", title: "Agent ID" }, agentId);
     const feedback = element("span", { className: "page-meta-copied" });
@@ -490,6 +490,10 @@ export function createShell({
         clearTimeout(clearFeedback);
         feedback.textContent = "";
 
+        // The Selection is live; remember its positions before waiting for the clipboard.
+        const focus = document.activeElement;
+        const { anchorNode, anchorOffset, focusNode, focusOffset, rangeCount } =
+          document.getSelection() ?? {};
         let copied = false;
         try {
           if (typeof navigator.clipboard?.writeText === "function") {
@@ -507,10 +511,37 @@ export function createShell({
           clearFeedback = window.setTimeout(() => {
             feedback.textContent = "";
           }, 2000);
-        } else {
-          document.getSelection()?.selectAllChildren(id);
-          feedback.textContent = "Copy selection";
+          return;
         }
+
+        const selection = document.getSelection();
+        // Text controls can keep a selection outside the document Selection, including on click.
+        const focusIsEditable =
+          focus instanceof HTMLInputElement ||
+          focus instanceof HTMLTextAreaElement ||
+          (focus instanceof HTMLElement && focus.isContentEditable);
+        if (
+          selection &&
+          document.activeElement === focus &&
+          !focusIsEditable &&
+          selection.rangeCount <= 1 &&
+          selection.rangeCount === rangeCount &&
+          selection.anchorNode === anchorNode &&
+          selection.anchorOffset === anchorOffset &&
+          selection.focusNode === focusNode &&
+          selection.focusOffset === focusOffset
+        ) {
+          selection.selectAllChildren(id);
+          if (
+            id.contains(selection.anchorNode) &&
+            id.contains(selection.focusNode) &&
+            selection.toString() === agentId
+          ) {
+            feedback.textContent = "Copy selection";
+            return;
+          }
+        }
+        feedback.textContent = "Copy the ID manually";
       },
       {
         tone: "ghost",
@@ -522,7 +553,12 @@ export function createShell({
     );
     copy.style.flexShrink = "0";
     copy.append(copyIcon());
-    return element("span", { className: "page-meta-id" }, id, copy, status);
+    return element(
+      "span",
+      { className: "page-meta-id" },
+      element("span", { className: "page-meta-id-controls" }, id, copy),
+      status,
+    );
   }
 
   // ← Agents on an Agent's page and on Create Agent. A page that cannot be left yet (an open
@@ -602,6 +638,8 @@ export function createShell({
       Boolean(drawerControls?.shell.classList.contains("drawer-open"));
     const drawerFocus =
       drawerOpen && !menuFocus && drawerControls?.sidebar.contains(focused) ? focused : null;
+    // The closed drawer's toggle is outside the sidebar but belongs to the same load.
+    const drawerToggleFocused = !drawerOpen && focused === drawerControls?.toggle;
     // Focus the person moved to a sidebar control during a load stays on it through the load's
     // later renders (loading, then the page). reset() runs as each load starts, so the first
     // render keeps none.
@@ -634,7 +672,7 @@ export function createShell({
         navigate(name);
       });
     }
-    const credentialAdministration =
+    const credentialSection =
       feature === connectionTemplatesPage || feature === credentialClientsPage;
     const icons = {
       agents:
@@ -648,7 +686,7 @@ export function createShell({
         {
           href: pageUrl(name),
           "data-nav": name,
-          ...(feature === name || (credentialAdministration && name === "secrets")
+          ...(feature === name || (credentialSection && name === "secrets")
             ? { "aria-current": "page" }
             : {}),
         },
@@ -717,7 +755,7 @@ export function createShell({
     const main = element("main", { className: "content", id: "main" });
     const selected = namespaces.find((item) => item.id === namespaceId);
     const scope =
-      credentialAdministration || ["agents", "secrets"].includes(feature)
+      credentialSection || ["agents", "secrets"].includes(feature)
         ? `Namespace · ${selected?.name ?? (session && !namespaceAdmissionPending ? "No available selection" : "Checking access")}`
         : feature === "settings"
           ? "Your account"
@@ -779,17 +817,20 @@ export function createShell({
         );
     const view = element("div", { "aria-live": "polite", "aria-busy": "true" });
     main.append(header);
-    if (feature === "secrets" || credentialAdministration) {
+    if (feature === "secrets" || credentialSection) {
       const sections = element("nav", {
         className: "credential-tabs",
         "aria-label": "Credential sections",
       });
       for (const [name, label] of [
-        ["secrets", "Secrets"],
+        ["secrets", "Credentials"],
         [connectionTemplatesPage, "Connection templates"],
         [credentialClientsPage, "Credential clients"],
       ] as const) {
-        if (name !== "secrets" && !state.installationAdmin) {
+        if (
+          (name === connectionTemplatesPage || name === credentialClientsPage) &&
+          !state.installationAdmin
+        ) {
           continue;
         }
         const link = element(
@@ -882,7 +923,7 @@ export function createShell({
         tabindex: "-1",
       }),
     );
-    drawerControls = { shell, sidebar, close: closeDrawer };
+    drawerControls = { shell, sidebar, toggle: mobileToggle, close: closeDrawer };
     app.replaceChildren(shell);
     if (drawerOpen) {
       // Focus moves to the same control in the new drawer; close if it has none.
@@ -897,6 +938,16 @@ export function createShell({
     }
     if (sidebarFocus) {
       sameControl(sidebarFocus, sidebar)?.focus({ preventScroll: true });
+    }
+    if (
+      drawerToggleFocused &&
+      session &&
+      mobileLayout.matches &&
+      !document.hidden &&
+      document.hasFocus() &&
+      document.activeElement === document.body
+    ) {
+      mobileToggle.focus({ preventScroll: true });
     }
     if (menuFocus) {
       menuFocus.focus({ preventScroll: true });
@@ -1097,6 +1148,7 @@ export function createShell({
       observabilityLink?.remove();
       observabilityLink = null;
     },
+    focusLeaveFeedback,
     setLeaveGuard(guard: LeaveGuard) {
       refuseLeave = guard;
     },

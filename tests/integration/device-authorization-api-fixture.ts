@@ -8,8 +8,8 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { OccLogger } from "../../apps/controller/src/logging.ts";
@@ -38,6 +38,7 @@ type ApiResponse = Omit<Awaited<ReturnType<ConsoleFixture["request"]>>, "body" |
   data: unknown;
 };
 type FixtureOptions = DeviceIssuerOptions & {
+  oauthIssuer?: import("../../packages/occ/src/controller-composition.ts").ControllerOptions["oauthIssuer"];
   logger?: OccLogger;
   auditSink?: InMemoryAuditSink;
   native?: boolean;
@@ -55,6 +56,7 @@ export async function createFixture(
     native = false,
     ceiling,
     gatewayClient,
+    oauthIssuer,
     ...issuerOptions
   }: FixtureOptions = {},
 ) {
@@ -65,9 +67,10 @@ export async function createFixture(
   let runtime: Awaited<ReturnType<typeof loadInstallationFile>> = undefined;
   if (native) {
     const configuration = buildSandboxInstallation();
-    Reflect.deleteProperty(configuration.drivers, "credential_gateway");
-    Reflect.deleteProperty(configuration.backend[0]?.drivers ?? {}, "credential_gateway");
-    Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+    Object.assign(configuration.drivers, {
+      credential_proxy: { id: configuration.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    });
     if (ceiling !== undefined) {
       Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");
       Object.assign(configuration.drivers.compute.configuration, { gatewayRouting });
@@ -102,12 +105,13 @@ export async function createFixture(
   const fixture = await createConsoleAppFixture(t, {
     ...(runtime
       ? {
-          ...installationControllerOptions(runtime.installation),
+          ...installationControllerOptions(runtime),
           namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
           credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
         }
       : {}),
     auditSink,
+    ...(oauthIssuer === undefined ? {} : { oauthIssuer }),
     secretDriver,
     logger,
     now: () => new Date(clock.wallNow()),

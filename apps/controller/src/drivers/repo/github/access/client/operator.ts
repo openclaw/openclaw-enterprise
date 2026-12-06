@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { RepositoryCredentialBoundSessionInput } from "../../../access/service-contracts.ts";
 import { clientSessionFileMaxBytes, readPrivateFile } from "./private-files.ts";
 import {
+  admissionIdTimestamp,
   controlRequestBodyMaxBytes,
   hasControlCharacter,
 } from "../../../access/client-contracts.ts";
@@ -20,12 +21,6 @@ import {
   writeClientConfiguration,
 } from "./config.ts";
 
-function assertOperatorAdmissionId(admissionId: string): void {
-  if (!/^[0-9]{13}-[0-9a-f-]{36}$/.test(admissionId)) {
-    throw new Error("invalid-admission-id");
-  }
-}
-
 export async function callControl(
   socket: string,
   request: ControlRequest,
@@ -38,7 +33,9 @@ export async function callControl(
   ) {
     throw new Error("invalid-control-request");
   }
-  assertOperatorAdmissionId(admissionId);
+  if (admissionIdTimestamp(admissionId) === undefined) {
+    throw new Error("invalid-admission-id");
+  }
   const body = "body" in request ? JSON.stringify(request.body) : "";
   if (Buffer.byteLength(body) > controlRequestBodyMaxBytes) {
     throw new Error("invalid-control-request");
@@ -217,17 +214,16 @@ async function main(): Promise<void> {
     }
     options.set(name, value);
   }
+  const openUsage =
+    "For prepared Git, pass the saved request file with --request-json and the original Worker admission ID with --admission-id.";
+  if (operation === "open" && (options.has("--duration-seconds") || options.has("--profile"))) {
+    process.stderr.write(`Unbound sessions are retired. ${openUsage}\n`);
+    process.exitCode = 1;
+    return;
+  }
   const allowed =
     operation === "open"
-      ? [
-          "--socket",
-          "--duration-seconds",
-          "--profile",
-          "--request-json",
-          "--output",
-          "--ca",
-          "--admission-id",
-        ]
+      ? ["--socket", "--request-json", "--output", "--ca", "--admission-id"]
       : ["--socket", "--session"];
   if ([...options.keys()].some((key) => !allowed.includes(key))) {
     throw new Error("invalid-arguments");
@@ -238,29 +234,22 @@ async function main(): Promise<void> {
   }
   if (operation === "open") {
     const requestPath = options.get("--request-json");
+    const admissionId = options.get("--admission-id");
+    if (!requestPath || !admissionId || admissionIdTimestamp(admissionId) === undefined) {
+      process.stderr.write(`${openUsage}\n`);
+      process.exitCode = 1;
+      return;
+    }
     const directory = options.get("--output");
-    if (
-      !directory ||
-      (requestPath && (options.has("--duration-seconds") || options.has("--profile")))
-    ) {
+    if (!directory) {
       throw new Error("invalid-arguments");
     }
-    const body = requestPath
-      ? await readBoundRequest(requestPath)
-      : {
-          durationSeconds: Number(options.get("--duration-seconds")),
-          profile: options.get("--profile"),
-        };
-    if (!Number.isSafeInteger(body.durationSeconds) || body.durationSeconds <= 0) {
-      throw new Error("invalid-arguments");
-    }
+    const body = await readBoundRequest(requestPath);
     const caPath = options.get("--ca");
     const ca = caPath ? await readFile(caPath) : undefined;
     if (ca && ca.length > clientSessionFileMaxBytes["ca.pem"]) {
       throw new Error("invalid-ca");
     }
-    const admissionId = options.get("--admission-id") ?? `${Date.now()}-${randomUUID()}`;
-    assertOperatorAdmissionId(admissionId);
     // Refuse an unusable --output before admission; the publish below checks again for races.
     try {
       await assertClientDirectoryAvailable(directory);

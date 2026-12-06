@@ -7,13 +7,9 @@ const scenarioPresets = {
   "http-chat": ["OpenClaw", "Codex"],
   "namespace-lifecycle": ["OpenClaw"],
   "oidc-agent-chat": ["OpenClaw"],
-  "sandbox-policy": ["Codex"],
   "scratch-volume": ["Codex"],
-  "plugin-install": ["Codex"],
   "openshell-linear-read": ["Codex"],
   "openshell-template-resources": ["Codex"],
-  "openshell-provider-replacement": ["Codex"],
-  "openshell-git-replacement": ["Codex"],
   "openshell-optional-plugin-withdrawal": ["OpenClaw"],
   "openshell-token-service-agent": ["OpenClaw"],
   "model-ui": ["OpenClaw"],
@@ -24,6 +20,7 @@ const scenarioPresets = {
   "git-write": ["Codex"],
   "git-push-denied": ["Codex"],
   slack: ["Codex"],
+  "gateway-startup-credentials": ["Codex"],
 };
 
 // One selection contract serves local execution and hosted credential setup.
@@ -45,13 +42,9 @@ export function selectQaMatrix(env = process.env) {
         "channel-egress-upgrade",
         "namespace-lifecycle",
         "oidc-agent-chat",
-        "sandbox-policy",
         "scratch-volume",
-        "plugin-install",
         "openshell-linear-read",
         "openshell-template-resources",
-        "openshell-provider-replacement",
-        "openshell-git-replacement",
         "openshell-optional-plugin-withdrawal",
         "openshell-token-service-agent",
         "codex-search-config",
@@ -101,7 +94,8 @@ export function selectQaMatrix(env = process.env) {
   const installations = installation === "all" ? ["compose", "kubernetes"] : [installation];
   const applies = (scenario, installation, preset) =>
     scenarioPresets[scenario].includes(preset) &&
-    (scenario !== "agent-audit" || installation === "compose");
+    (scenario !== "agent-audit" || installation === "compose") &&
+    (scenario !== "gateway-startup-credentials" || installation === "kubernetes");
   for (const name of scenarios) {
     assert.ok(
       input === "all" ||
@@ -123,14 +117,10 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
           ].includes(scenario) && applies(scenario, value, name),
@@ -142,14 +132,10 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
           ].includes(scenario) &&
@@ -163,14 +149,10 @@ export function selectQaMatrix(env = process.env) {
             "channel-egress-upgrade",
             "openshell-template-resources",
             "namespace-lifecycle",
-            "sandbox-policy",
             "scratch-volume",
-            "plugin-install",
             "openshell-linear-read",
             "harness-overrides",
             "oidc-agent-chat",
-            "openshell-provider-replacement",
-            "openshell-git-replacement",
             "openshell-optional-plugin-withdrawal",
             "openshell-token-service-agent",
           ].includes(scenario) && !applies(scenario, value, name),
@@ -297,12 +279,8 @@ export function selectQaMatrix(env = process.env) {
     requiredEnv.push("OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE");
   }
   const namespaceLifecycle = scenarios.includes("namespace-lifecycle");
-  const sandboxPolicy = scenarios.includes("sandbox-policy");
   const scratchVolume = scenarios.includes("scratch-volume");
-  const pluginInstall = scenarios.includes("plugin-install");
   const linearRead = scenarios.includes("openshell-linear-read");
-  const gitReplacement = scenarios.includes("openshell-git-replacement");
-  const providerReplacement = scenarios.includes("openshell-provider-replacement");
   const optionalPluginWithdrawal = scenarios.includes("openshell-optional-plugin-withdrawal");
   if (optionalPluginWithdrawal) {
     assert.equal(
@@ -337,14 +315,6 @@ export function selectQaMatrix(env = process.env) {
       "OCC_TEST_GATEWAY_CA_KEY_PATH",
     );
   }
-  if (providerReplacement || gitReplacement) {
-    assert.notEqual(installation, "compose", "Provider replacement requires Kubernetes setup");
-    requiredEnv.push(
-      "OCC_TEST_OPENSHELL_REPLACEMENT_INPUT_FILE",
-      "OCC_TEST_KUBERNETES_KUBECONFIG",
-      "OCC_TEST_KUBERNETES_CONTEXT",
-    );
-  }
   const harnessOverrides = scenarios.includes("harness-overrides");
   if (harnessOverrides) {
     assert.notEqual(
@@ -366,13 +336,9 @@ export function selectQaMatrix(env = process.env) {
       nativeRestart ||
       channelUpgrade ||
       namespaceLifecycle ||
-      sandboxPolicy ||
       scratchVolume ||
-      pluginInstall ||
       linearRead ||
       harnessOverrides ||
-      providerReplacement ||
-      gitReplacement ||
       optionalPluginWithdrawal,
     "All selected QA scenarios require a custom Codex permission profile",
   );
@@ -408,10 +374,7 @@ export function selectQaMatrix(env = process.env) {
       }
     }
   }
-  if (namespaceLifecycle || sandboxPolicy || pluginInstall || scratchVolume) {
-    if ((sandboxPolicy || pluginInstall) && !requiredEnv.includes("OCC_TEST_QA_CODEX_TOKEN_FILE")) {
-      requiredEnv.push("OCC_TEST_QA_CODEX_TOKEN_FILE");
-    }
+  if (namespaceLifecycle || scratchVolume) {
     requiredEnv.push("OCC_TEST_QA_SANDBOX_ENV");
   }
   if (repository) {
@@ -439,16 +402,12 @@ export function selectQaMatrix(env = process.env) {
     exclusions,
     namespaceLifecycle,
     oidcAgentChat,
-    sandboxPolicy,
     scratchVolume,
-    pluginInstall,
     linearRead,
     harnessOverrides,
     nativeRestart,
     channelUpgrade,
     presets,
-    providerReplacement,
-    gitReplacement,
     optionalPluginWithdrawal,
     tokenServiceAgent,
     templateResources,

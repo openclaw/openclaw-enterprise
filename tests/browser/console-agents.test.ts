@@ -2,10 +2,10 @@ import { repositoryAccessSelections } from "../../packages/contracts/src/index.t
 /// <reference lib="es2024.promise" />
 
 import {
-  openCreateSecretDialog,
   createModelCredentialSecret,
   enterManualModel,
   openAdvancedSettings,
+  openCreateTab,
   optionValues,
   runProvisioningPolls,
   waitForCreateFormReads,
@@ -13,6 +13,7 @@ import {
   createAgentThroughForm,
   expectCreateAccess,
   expectCreateRefused,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -25,7 +26,6 @@ import { Check } from "typebox/value";
 import type {
   CreateAgentBody,
   CreateConfigurationBody,
-  CreateSecretBody,
   ProvisionAgentBody,
 } from "../../packages/contracts/src/api/common.ts";
 import { JsonValue } from "../../packages/contracts/src/api/common.ts";
@@ -55,10 +55,11 @@ import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import {
   accessBindingPostRequests,
   apiRequests,
+  createSlackSourceConsoleFixture,
   detailUrl,
   expectReachableReason,
   holdRequests,
@@ -77,7 +78,6 @@ import {
   waitForEnabled,
   waitForInputValue,
   statusTone,
-  isMaskedSecretValue,
 } from "./console-agents-browser-helpers.ts";
 import { trackSettledFetches } from "./console-fetch-accounting.ts";
 import {
@@ -121,22 +121,6 @@ function submittedBody<Body>(request: { body: unknown } | undefined): Body {
   return request.body as Body;
 }
 
-// Native Configuration values are open-ended. Check the Slack branch these scenarios exercise.
-function slackConfiguration(values: object) {
-  assert.ok("channels" in values);
-  const { channels } = values;
-  assert.ok(channels && typeof channels === "object" && "slack" in channels);
-  const { slack } = channels;
-  assert.ok(slack && typeof slack === "object" && "channels" in slack);
-  return slack;
-}
-
-function savedSecretReference(secrets: ReadonlyMap<string, SecretWire>, name: string) {
-  const secret = secrets.get(name);
-  assert.ok(secret, `expected the saved Secret ${name}`);
-  return secret.ref;
-}
-
 test("Agent creation stores its API key separately, grants exact access, and saves a draft without a revision", async (t) => {
   const audit = new InMemoryAuditSink();
   const state = new InMemoryPlatformState({ auditSink: audit });
@@ -145,17 +129,6 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Agent authoring", { ready: true });
   const key = "at-explicit-api-key-not-auto-detected";
-  const existingSlackAppSecret = await fixture.createSecret(
-    namespace.id,
-    "Existing Slack app token",
-    "never-visible-existing-slack-app-token",
-  );
-  const replacementSlackAppSecret = await fixture.createSecret(
-    namespace.id,
-    "Replacement Slack app token",
-    "never-visible-replacement-slack-app-token",
-  );
-  const createdSlackBotSecretValue = "never-visible-created-slack-bot-token";
   const values = nativeValues("create", { harnessId: "codex", providerModel: "gpt-5.1" });
   const { page } = await newPage(t, fixture);
   // Exercise the supported draft path; dedicated provisioning has separate workflow coverage.
@@ -164,7 +137,7 @@ test("Agent creation stores its API key separately, grants exact access, and sav
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   assert.equal(await page.getByRole("link", { name: "Backends", exact: true }).count(), 0);
   assert.deepEqual(await optionValues(page.getByLabel("Provider", { exact: true })), [
     { value: "openai", text: "OpenAI" },
@@ -183,12 +156,7 @@ test("Agent creation stores its API key separately, grants exact access, and sav
     { value: "codex_pat", text: "Service Accounts" },
     { value: "credential_source", text: "ChatGPT OAuth (Experimental)" },
   ]);
-  assert.equal(await page.getByLabel("Credential storage").inputValue(), "source");
-  const apiKey = page.getByLabel("API key", { exact: true });
-  await apiKey.waitFor();
-  assert.equal(await apiKey.getAttribute("type"), "password");
-  assert.equal(await apiKey.evaluate((node: HTMLInputElement) => node.required), true);
-  await page.getByLabel("Credential storage").selectOption("secret");
+  assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
   const apiKeySecret = page.getByLabel("API key Secret", { exact: true });
   await apiKeySecret.waitFor();
   assert.equal(await apiKeySecret.evaluate((node) => node.tagName), "INPUT");
@@ -216,127 +184,16 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   }
   // Textareas preserve literal markup as content and normalize browser newlines to LF.
   const customIdentity = "# Identity\r\n<em>Workspace author</em>\r\n";
-  await page.getByText("Advanced settings", { exact: true }).click();
+  await openCreateTab(page, "workspace");
   await page.getByLabel("IDENTITY.md", { exact: true }).fill(customIdentity);
   await page.getByLabel("USER.md", { exact: true }).fill("");
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Console-created Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
-  await page.getByRole("button", { name: "Configure Slack" }).click();
-  const createChannelDialog = page.getByRole("dialog", { name: /^(Configure|Edit) Slack$/ });
-  await createChannelDialog.getByLabel("Direct-message policy").selectOption("disabled");
-  await createChannelDialog
-    .getByText("Choose existing Slack token Secrets or create them here before creating the Agent.")
-    .waitFor();
-  await createChannelDialog
-    .getByText(
-      "Channel settings and selected bindings are not persisted until you create the Agent. Secrets created from the modal are stored immediately in the Namespace.",
-    )
-    .waitFor();
-  assert.equal(await createChannelDialog.getByRole("link").count(), 0);
-  await selectSecret(createChannelDialog, "Slack app token", existingSlackAppSecret);
-  await createChannelDialog
-    .getByText("Secret selected. Apply channel settings, then Create Agent binds it.")
-    .waitFor();
-  // Separate applications must retain grants for every final selected Secret.
-  await createChannelDialog.getByRole("button", { name: "Apply channel settings" }).click();
-  await createChannelDialog.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  const nestedChannelIds = createChannelDialog.getByRole("combobox", {
-    name: "Channels",
-    exact: true,
-  });
-  await setSlackSelection(nestedChannelIds, "CNESTED123");
-  await openCreateSecretDialog(createChannelDialog, "Slack bot token");
-  const createSecretDialog = page.getByRole("dialog", {
-    name: "Create Slack bot token Secret",
-  });
-  await createSecretDialog
-    .getByRole("heading", { name: "Create Slack bot token Secret" })
-    .waitFor();
-  assert.equal(await createSecretDialog.getByLabel("Binding key").inputValue(), "SLACK_BOT_TOKEN");
-  assert.equal(await createSecretDialog.getByLabel("Binding key").getAttribute("readonly"), "");
-  // The fixed key reads as text, not as a field like Name (finding 2370).
-  const fieldChrome = (label: string, exact = false) =>
-    createSecretDialog.getByLabel(label, { exact }).evaluate((node) => {
-      const style = getComputedStyle(node);
-      return { border: style.borderTopColor, background: style.backgroundColor };
-    });
-  const [fixedKey, nameField] = [await fieldChrome("Binding key"), await fieldChrome("Name", true)];
-  assert.equal(fixedKey.border, "rgba(0, 0, 0, 0)");
-  assert.equal(fixedKey.background, "rgba(0, 0, 0, 0)");
-  assert.notEqual(nameField.border, fixedKey.border);
-  assert.equal(
-    await createSecretDialog.getByLabel("Name", { exact: true }).inputValue(),
-    "Console-created Agent Slack bot token",
-  );
-  assert.equal(
-    await isMaskedSecretValue(createSecretDialog.getByLabel("Value", { exact: true })),
-    true,
-  );
-  // Dismissing the topmost dialog discards its token, not the underlying Slack edits.
-  await createSecretDialog.getByLabel("Value", { exact: true }).fill("discarded-secret-value");
-  const secretWritesBeforeDismissal = secretPostRequests(requests, namespace.id).length;
-  const secretBounds = await createSecretDialog.boundingBox();
-  assert.ok(secretBounds);
-  await page.mouse.click(secretBounds.x / 2, secretBounds.y + 8);
-  await createSecretDialog.waitFor({ state: "hidden" });
-  assert.equal(await createChannelDialog.isVisible(), true);
-  assert.equal(await slackSelectionValue(nestedChannelIds), "CNESTED123");
-  assert.equal(await createChannelDialog.getByLabel("Slack bot token").inputValue(), "");
-  assert.equal(secretPostRequests(requests, namespace.id).length, secretWritesBeforeDismissal);
-  await setSlackSelection(nestedChannelIds, "");
-  await openCreateSecretDialog(createChannelDialog, "Slack bot token");
-  assert.equal(await createSecretDialog.getByLabel("Value", { exact: true }).inputValue(), "");
-  await createSecretDialog.getByLabel("Value", { exact: true }).fill(createdSlackBotSecretValue);
-  // The real Secret write must finish before its dialog can be dismissed.
-  const secretWrite = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/secrets`,
-    { method: "POST", afterServer: true, timeout: 0 },
-  );
-  const botSecretResponse = page.waitForResponse((response) => {
-    if (
-      response.url() !== `${fixture.origin}/namespaces/${namespace.id}/secrets` ||
-      response.request().method() !== "POST"
-    ) {
-      return false;
-    }
-    return response.request().postDataJSON()?.name === "Console-created Agent Slack bot token";
-  });
-  await createSecretDialog.getByRole("button", { name: "Create Secret" }).click();
-  await secretWrite.requested;
-  await page.mouse.click(secretBounds.x / 2, secretBounds.y + 8);
-  assert.equal(await createSecretDialog.isVisible(), true);
-  assert.equal(
-    await createSecretDialog.getByRole("button", { name: "Create Secret" }).isDisabled(),
-    true,
-  );
-  secretWrite.release();
-  const createdSlackBotSecret = (await (await botSecretResponse).json()).data;
-  await createChannelDialog
-    .getByText("Secret selected. Apply channel settings, then Create Agent binds it.")
-    .waitFor();
-  await createChannelDialog.getByRole("button", { name: "Apply channel settings" }).click();
-  await createChannelDialog.waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "Edit Slack" }).click();
-  // Replacing an earlier selection must not grant the superseded Secret to the Agent.
-  await selectSecret(createChannelDialog, "Slack app token", replacementSlackAppSecret);
-  await createChannelDialog.getByRole("button", { name: "Apply channel settings" }).click();
-  const stagedSecretBindings = {
-    SLACK_APP_TOKEN: {
-      source: replacementSlackAppSecret.ref,
-      delivery: { type: "env" },
-    },
-    SLACK_BOT_TOKEN: {
-      source: createdSlackBotSecret.ref,
-      delivery: { type: "env" },
-    },
-  };
-  await openAdvancedSettings(page);
   const stagedValues = JSON.parse(await page.getByLabel("Configuration JSON").inputValue());
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("A".repeat(200));
 
   const configurationResponse = page.waitForResponse(
@@ -348,13 +205,13 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   const configuration = await (await configurationResponse).json();
   const created = await createResponse.json();
   assert.equal(secretDriver.valueFor(secret), key);
-  assert.equal(secretDriver.calls.filter((call) => call.operation === "create").length, 4);
+  assert.equal(secretDriver.calls.filter((call) => call.operation === "create").length, 1);
   for (const payload of [secret, configuration, created]) {
     assert.equal(JSON.stringify(payload).includes(key), false);
   }
   assert.equal(configuration.data.kind, "agent");
   assert.deepEqual(configuration.data.values, stagedValues);
-  assert.deepEqual(configuration.data.secretBindings, stagedSecretBindings);
+  assert.deepEqual(configuration.data.secretBindings ?? {}, {});
   assert.equal(created.data.name, "A".repeat(200));
   assert.equal(created.data.namespaceId, namespace.id);
   assert.equal(created.data.configurationId, configuration.data.id);
@@ -365,9 +222,6 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   const createdPageText = await page.locator("body").textContent();
   assert.ok(createdPageText !== null);
   assert.equal(createdPageText.includes(key), false);
-  assert.equal(createdPageText.includes("never-visible-existing-slack-app-token"), false);
-  assert.equal(createdPageText.includes(createdSlackBotSecretValue), false);
-  assert.equal(createdPageText.includes("never-visible-replacement-slack-app-token"), false);
   assert.equal(created.data.activeRevisionId, undefined);
   const submittedWorkspace = submittedBody<CreateAgentBody>(
     agentPostRequests(requests, namespace.id)[0],
@@ -416,15 +270,13 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   const visibleConfiguration = await page.locator("body").textContent();
   assert.ok(visibleConfiguration !== null);
   assert.equal(visibleConfiguration.includes(key), false);
-  assert.equal(visibleConfiguration.includes("never-visible-existing-slack-app-token"), false);
-  assert.equal(visibleConfiguration.includes(createdSlackBotSecretValue), false);
 
   const savedConfiguration = await fixture.request(
     "GET",
     `/namespaces/${namespace.id}/configurations/${configuration.data.id}`,
   );
   assert.deepEqual(savedConfiguration.data.values, stagedValues);
-  assert.deepEqual(savedConfiguration.data.secretBindings, stagedSecretBindings);
+  assert.deepEqual(savedConfiguration.data.secretBindings ?? {}, {});
   const revisions = await fixture.request(
     "GET",
     `/namespaces/${namespace.id}/agents/${created.data.id}/revisions`,
@@ -435,21 +287,17 @@ test("Agent creation stores its API key separately, grants exact access, and sav
     nonAuthWriteRequests(requests).map((request) => [request.method, request.path]),
     [
       ["POST", `/namespaces/${namespace.id}/secrets`],
-      ["POST", `/namespaces/${namespace.id}/secrets`],
       // The preflight checks the pair before the form saves its Configuration.
       ["POST", `/namespaces/${namespace.id}/agents/validate`],
       ["POST", `/namespaces/${namespace.id}/configurations`],
       ["POST", `/namespaces/${namespace.id}/agents`],
       ["POST", `/namespaces/${namespace.id}/iam/roles`],
       ["POST", `/namespaces/${namespace.id}/iam/access-bindings`],
-      ["POST", `/namespaces/${namespace.id}/iam/access-bindings`],
-      ["POST", `/namespaces/${namespace.id}/iam/access-bindings`],
     ],
   );
   assert.deepEqual(configurationPostRequests(requests, namespace.id)[0]?.body, {
     kind: "agent",
     values: stagedValues,
-    secretBindings: stagedSecretBindings,
   });
 
   const roles = await fixture.request("GET", `/namespaces/${namespace.id}/iam/roles`);
@@ -462,22 +310,17 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   assert.ok(role);
   assert.deepEqual(role.permissions, [{ action: "operate", resourceKind: "secret" }]);
   assert.deepEqual(
-    bindings
-      .map(({ id, ...binding }) => {
-        assert.ok("resourceId" in binding, "the Secret grant must be scoped to one resource");
-        return binding;
-      })
-      .sort((a, b) => a.resourceId.localeCompare(b.resourceId)),
-    [secret.id, replacementSlackAppSecret.id, createdSlackBotSecret.id]
-      .sort()
-      .map((resourceId) => ({
+    bindings.map(({ id, ...binding }) => binding),
+    [
+      {
         namespaceId: namespace.id,
         subjectKind: "identity",
         subjectId: created.data.servicePrincipalId,
         roleId: role.id,
         resourceKind: "secret",
-        resourceId,
-      })),
+        resourceId: secret.id,
+      },
+    ],
   );
   assert.ok(audit.events.some((event) => event.resource.id === created.data.id));
   assert.equal(JSON.stringify(audit.events).includes(key), false);
@@ -514,7 +357,8 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   );
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText(REPOSITORY_CHOICES_CREATE_DENIED, { exact: true }).waitFor();
   await enterManualModel(page, "denied-agent-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Denied Agent");
@@ -547,7 +391,8 @@ test("Agent creation keeps loading and empty repository discovery safe for an or
   );
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText("Loading approved repositories…").waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   options.release();
@@ -569,7 +414,7 @@ test("Agent creation keeps loading and empty repository discovery safe for an or
   );
 });
 
-test("Dedicated repository Agent keeps its bindings through a Slack save that binds both tokens", async (t) => {
+test("Dedicated repository Agent saves its selected access without creating runtime credentials", async (t) => {
   const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId: string) => [
     {
       repositoryRef: "application",
@@ -585,21 +430,12 @@ test("Dedicated repository Agent keeps its bindings through a Slack save that bi
     "Dedicated model",
     "fixture-model-key",
   );
-  const slackAppSecret = await fixture.createSecret(
-    namespace.id,
-    "Repository Slack app",
-    "xapp-repository-fixture",
-  );
-  const slackBotSecret = await fixture.createSecret(
-    namespace.id,
-    "Repository Slack bot",
-    "xoxb-repository-fixture",
-  );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Dedicated repository Agent");
   assert.equal(await page.getByLabel("Execution mode").inputValue(), "dedicated");
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();
   // The intro names repository access where the Installation offers it (finding 2423).
   await page
@@ -617,50 +453,13 @@ test("Dedicated repository Agent keeps its bindings through a Slack save that bi
   assert.equal(agent.harnessAuth?.method, "api_key");
   assert.equal(agent.harnessAuth.source.namespaceId, namespace.id);
   assert.notEqual(agent.harnessAuth.source.id, modelSecret.id);
-  await page.getByRole("tab", { name: "Channels", exact: true }).click();
-  await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
-  await page.getByLabel("Direct-message policy").selectOption("disabled");
-  await setSlackSelection(
-    page.getByRole("combobox", { name: "Channels", exact: true }),
-    "CREPOSITORY123",
-  );
-  await page.getByLabel("Who can use the agent in these channels?").selectOption("everyone");
-  // Configuration save refuses Slack token references without Secret bindings (finding 2319).
-  const slackDialog = page.getByRole("dialog", { name: "Configure Slack" });
-  await selectSecret(slackDialog, "Slack app token", slackAppSecret);
-  await selectSecret(slackDialog, "Slack bot token", slackBotSecret);
-  const savedResponse = page.waitForResponse(
-    (result) =>
-      result.url().endsWith(`/configurations/${agent.configurationId}`) &&
-      result.request().method() === "PATCH",
-  );
-  await page.getByRole("button", { name: "Save configuration", exact: true }).click();
-  assert.equal((await savedResponse).status(), 200);
-  const saved = await fixture.request(
-    "GET",
-    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
-  );
-  assert.equal(saved.data.values.channels.slack.enabled, true);
-  assert.deepEqual(saved.data.values.channels.slack.channels.CREPOSITORY123, {
-    requireMention: true,
-    users: ["*"],
-  });
-  assert.equal(Object.hasOwn(saved.data.values.channels.slack, "allowFrom"), false);
-  assert.equal(saved.data.values.plugins.entries.codex.enabled, true);
-  assert.deepEqual(
-    [
-      saved.data.secretBindings.SLACK_APP_TOKEN.source,
-      saved.data.secretBindings.SLACK_BOT_TOKEN.source,
-    ],
-    [slackAppSecret.ref, slackBotSecret.ref],
-  );
   const sameAgent = await fixture.request("GET", `/namespaces/${namespace.id}/agents/${agent.id}`);
   assert.deepEqual(
     repositoryAccessSelections(sameAgent.data.repositoryAccess),
     repositoryAccessSelections(agent.repositoryAccess),
   );
 
-  // Runtime credentials are generated by deployment, never by a Slack save.
+  // Runtime credentials are generated by deployment, not draft creation.
   assert.equal(
     pathRequests(
       requests,
@@ -691,12 +490,13 @@ test("Agent creation distinguishes unavailable repository choices from denied Ag
   const optionsResponse = unavailablePage.waitForResponse((response) =>
     response.url().endsWith("/agents/repository-options"),
   );
-  await unavailablePage.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(unavailablePage);
   // No Repo Driver is a fixed state: discovery answers no options and says why (finding 2387).
   const options = await optionsResponse;
   assert.equal(options.status(), 200);
   const optionsBody = await options.json();
   assert.deepEqual([optionsBody.data, optionsBody.meta.notConfigured], [[], true]);
+  await openCreateTab(unavailablePage, "repositories");
   await unavailablePage.getByText(REPOSITORY_ACCESS_NOT_CONFIGURED, { exact: false }).waitFor();
   assert.match(
     await unavailablePage
@@ -757,8 +557,9 @@ test("Agent creation distinguishes unavailable repository choices from denied Ag
     route.fulfill({ status: 503, contentType: "application/json", body: "{}" }),
   );
   await login(deniedPage, deniedFixture, `/console/agents/new?namespace=${deniedNamespace.id}`);
-  await deniedPage.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(deniedPage);
   const repositoryDenial = deniedPage.getByText(REPOSITORY_CHOICES_CREATE_DENIED, { exact: true });
+  await openCreateTab(deniedPage, "repositories");
   await repositoryDenial.waitFor();
   // A refusal is a danger alert, not a quiet hint (finding 2006).
   assert.deepEqual(await statusTone(repositoryDenial), {
@@ -794,7 +595,8 @@ test("Agent creation blocks a repository-options Namespace conflict before any w
   );
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText("This Namespace no longer accepts new Agents.").waitFor();
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
   await page
@@ -850,13 +652,32 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
   const optionsResponse = page.waitForResponse((response) =>
     response.url().endsWith("/agents/repository-options"),
   );
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   const options = await optionsResponse;
   assert.equal(options.status(), 503);
   assert.equal((await options.json()).error.code, "DEPENDENCY_UNAVAILABLE");
   await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Authorization unavailable Agent");
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
+  // The Repositories tab holds the failure and its retry. On Basics, the action row gives the
+  // reason, describes Create Agent with it, and opens that tab.
+  const block = page.locator("#create-agent-repository-block");
+  assert.match(await block.innerText(), /^Repository choices prevent Create Agent\. /);
+  assert.equal(
+    await page
+      .getByRole("button", {
+        name: "Create Agent",
+        description: /^Repository choices prevent Create Agent\. /,
+      })
+      .count(),
+    1,
+  );
+  await block.getByRole("button", { name: "Open Repositories", exact: true }).click();
+  assert.equal(
+    await page.locator("#create-tab-repositories").getAttribute("aria-selected"),
+    "true",
+  );
+  await page.getByRole("button", { name: "Retry repository choices", exact: true }).waitFor();
   await page
     .locator("#create-agent-form")
     .evaluate((form: HTMLFormElement) => form.requestSubmit());
@@ -867,6 +688,7 @@ test("Agent creation blocks selective Agent-create IAM unavailability even when 
   await page.getByRole("button", { name: "Retry repository choices", exact: true }).click();
   await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
   await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
+  assert.equal(await block.isVisible(), false);
 });
 
 for (const failure of [
@@ -917,7 +739,7 @@ for (const failure of [
             });
     await page.route(path, failDiscovery);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
     await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
     await page.getByLabel("Agent name").fill("Discovery retry Agent");
     await page.locator('.repository-options[aria-busy="false"]').waitFor({ state: "attached" });
@@ -952,7 +774,8 @@ test("Agent repository selection enforces the 16-item limit without narrow viewp
   const { page } = await newPage(t, fixture);
   await page.setViewportSize({ width: 360, height: 800 });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
 
   await page.locator("#repository-default-git-read").check();
@@ -994,10 +817,12 @@ test("Agent creation recovers from stale authoritative admission without replaci
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
   await repositoryCheckbox(page, "example/application").click();
   await page.locator("#repository-default-git-read").check();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Recovered Repository Agent");
@@ -1026,6 +851,7 @@ test("Agent creation recovers from stale authoritative admission without replaci
       /Repository-scoped Agent creation returned a known rejection.*Configuration .* remains saved/,
     )
     .waitFor();
+  await openCreateTab(page, "repositories");
   assert.equal(
     await page.getByRole("button", { name: "Remove example/application" }).isDisabled(),
     true,
@@ -1188,10 +1014,12 @@ test("Agent creation does not expose recovery actions after an unknown admission
     await route.continue();
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText("Select repositories for this Agent.", { exact: false }).waitFor();
   await repositoryCheckbox(page, "example/application").click();
   await page.locator("#repository-default-git-read").check();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Unknown Outcome Agent");
@@ -1213,6 +1041,7 @@ test("Agent creation does not expose recovery actions after an unknown admission
     await page.getByRole("button", { name: "Start a new draft", includeHidden: true }).isDisabled(),
     true,
   );
+  await openCreateTab(page, "repositories");
   assert.equal(
     await page.getByRole("button", { name: "Remove example/application" }).isDisabled(),
     true,
@@ -1241,9 +1070,11 @@ test("Agent repository recovery with empty current policy requires an explicit n
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();
   await page.locator("#repository-default-git-read").check();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   const modelSecret = await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
   await page.getByLabel("Agent name").fill("Repository policy removed");
@@ -1288,8 +1119,10 @@ test("Agent repository recovery with empty current policy requires an explicit n
   assert.equal(agentPostRequests(requests, namespace.id).length, 1);
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Start a new draft" }).click();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText(/No approved repositories are available/).waitFor();
+  await openCreateTab(page, "basics");
   await selectSecret(page, "API key Secret", modelSecret);
   // The Create Agent form has no Save changes control; Create Agent applies the binding.
   await page.getByText("Secret selected. Create Agent binds it.", { exact: true }).waitFor();
@@ -1378,7 +1211,7 @@ async function routeProvisionedRevision(
   });
 }
 
-test("Dedicated Agent creation opens deployment details after provisioning with masked new Secrets", async (t) => {
+test("Dedicated Agent creation opens deployment details after provisioning with a saved model Secret", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Provisioned create", { ready: true });
@@ -1390,7 +1223,6 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
   let allowProvisioningSuccess = false;
   let provisioningReads = 0;
   let provisionBody: ProvisionAgentBody | undefined;
-  const savedSecrets = new Map<string, SecretWire>();
   await routeInstallationProvisioning(page, fixture);
   await page.route(`**/namespaces/${namespace.id}/agents/repository-options`, (route) =>
     route.fulfill({
@@ -1454,14 +1286,10 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
       await route.fallback();
       return;
     }
-    const body: CreateSecretBody = request.postDataJSON();
-    // Secrets use the real API; only provisioning and deployment progression are simulated.
+    // The model Secret uses the real API; provisioning and deployment progression are simulated.
     const response = await route.fetch();
     const saved: SecretWire = (await response.json()).data;
-    savedSecrets.set(body.name, saved);
-    if (!body.name.endsWith("Slack app token") && !body.name.endsWith("Slack bot token")) {
-      agent.harnessAuth = { method: "api_key", source: saved.ref };
-    }
+    agent.harnessAuth = { method: "api_key", source: saved.ref };
     await route.fulfill({ response });
   });
   await page.route(`**/namespaces/${namespace.id}/agents/provision`, async (route, request) => {
@@ -1532,9 +1360,10 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByLabel("Preset template").selectOption(workspacePreset.data.id);
+  await page.getByLabel("Preset", { exact: true }).selectOption(workspacePreset.data.id);
   await page.getByRole("button", { name: "Use Preset" }).click();
   await page.getByLabel("Agent name", { exact: true }).waitFor();
+  await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/application").click();
   await page.locator(".repository-profile-group .repository-customize summary").click();
   await page.locator("#repository-default-issues").uncheck();
@@ -1545,47 +1374,10 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
     "# Provision preset\n",
   );
   assert.equal(await page.getByLabel("USER.md", { exact: true }).inputValue(), "Provision user");
+  await openCreateTab(page, "workspace");
   await page.getByLabel("AGENTS.md", { exact: true }).fill("# Provision edited\n");
+  await openCreateTab(page, "configuration");
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
-  await page.getByRole("button", { name: "Configure Slack" }).click();
-  const channelDialog = page.getByRole("dialog", { name: "Configure Slack" });
-  await channelDialog.getByLabel("Direct-message policy").selectOption("disabled");
-  await channelDialog
-    .getByText("Choose existing Slack token Secrets or create them here before creating the Agent.")
-    .waitFor();
-  await openCreateSecretDialog(channelDialog, "Slack app token");
-  const appSecretDialog = page.getByRole("dialog", { name: "Create Slack app token Secret" });
-  await appSecretDialog.getByLabel("Value", { exact: true }).fill("slack-app-secret");
-  await appSecretDialog.getByRole("button", { name: "Create Secret" }).click();
-  await appSecretDialog.waitFor({ state: "hidden" });
-  await openCreateSecretDialog(channelDialog, "Slack bot token");
-  const botSecretDialog = page.getByRole("dialog", { name: "Create Slack bot token Secret" });
-  await botSecretDialog.getByLabel("Value", { exact: true }).fill("slack-bot-secret");
-  await botSecretDialog.getByRole("button", { name: "Create Secret" }).click();
-  await botSecretDialog.waitFor({ state: "hidden" });
-  await channelDialog
-    .getByLabel("Who can use the agent in these channels?")
-    .selectOption("everyone");
-  await channelDialog.getByRole("button", { name: "Apply channel settings" }).click();
-  await channelDialog
-    .getByText("Enter at least one Slack channel ID for these access settings.")
-    .waitFor();
-  await setSlackSelection(
-    channelDialog.getByRole("combobox", { name: "Channels", exact: true }),
-    "C0123456789",
-  );
-  await channelDialog
-    .getByLabel("Who can use the agent in these channels?")
-    .selectOption("selected");
-  await channelDialog.getByRole("button", { name: "Apply channel settings" }).click();
-  await channelDialog
-    .getByText("Choose specific people or select Everyone in these channels.")
-    .waitFor();
-  await channelDialog
-    .getByLabel("Who can use the agent in these channels?")
-    .selectOption("everyone");
-  await channelDialog.getByRole("button", { name: "Apply channel settings" }).click();
-
   const provisionResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/provision` &&
@@ -1600,6 +1392,7 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
       const admission: AgentProvisioningResponse = await accepted.json();
       assert.equal(admission.data.provisioning.requestId, provisionBody?.requestId);
       assert.notEqual(admission.data.provisioning.requestId, admission.meta.requestId);
+      await openCreateTab(page, "basics");
       assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), true);
       allowProvisioningSuccess = true;
     },
@@ -1645,38 +1438,11 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
   });
   assert.equal(provisionBody.workspaceDefaultsId, WORKSPACE_DEFAULTS_ID);
   assert.deepEqual(provisionBody.harnessAuth, agent.harnessAuth);
-  assert.deepEqual(slackConfiguration(provisionBody.configuration.values), {
-    enabled: true,
-    mode: "socket",
-    appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
-    botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
-    channels: { C0123456789: { requireMention: true, users: ["*"] } },
-    dmPolicy: "disabled",
-    groupPolicy: "allowlist",
-    replyToModeByChatType: { channel: "all" },
-  });
-  assert.deepEqual(provisionBody.configuration, {
-    kind: "agent",
-    values: provisionBody.configuration.values,
-    secretBindings: {
-      SLACK_APP_TOKEN: {
-        source: savedSecretReference(savedSecrets, "Provisioned Agent Slack app token"),
-        delivery: { type: "env" },
-      },
-      SLACK_BOT_TOKEN: {
-        source: savedSecretReference(savedSecrets, "Provisioned Agent Slack bot token"),
-        delivery: { type: "env" },
-      },
-    },
-  });
+  assert.deepEqual(provisionBody.configuration, { kind: "agent", values });
   assert.equal(Object.hasOwn(provisionBody, "secrets"), false);
   assert.deepEqual(
     secretPostRequests(requests, namespace.id).map((request) => request.body),
-    [
-      { name: "Provisioned Agent model credential", value: "model-secret-value" },
-      { name: "Provisioned Agent Slack app token", value: "slack-app-secret" },
-      { name: "Provisioned Agent Slack bot token", value: "slack-bot-secret" },
-    ],
+    [{ name: "Provisioned Agent model credential", value: "model-secret-value" }],
   );
   assert.equal(agentProvisionPostRequests(requests, namespace.id).length, 1);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
@@ -1703,8 +1469,10 @@ test("Dedicated Agent creation keeps provisioning when optional repository disco
     }),
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
+  await openCreateTab(page, "repositories");
   await page.getByText(REPOSITORY_ACCESS_NOT_CONFIGURED, { exact: false }).waitFor();
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("Model-only Agent");
   await enterManualModel(page, "model-only-test-key", "gpt-5.1");
   const admission = page.waitForResponse(
@@ -1745,16 +1513,6 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Unsupported provision", { ready: true });
-  const slackAppSecret = await fixture.createSecret(
-    namespace.id,
-    "Unsupported Slack app",
-    "xapp-unsupported-fixture",
-  );
-  const slackBotSecret = await fixture.createSecret(
-    namespace.id,
-    "Unsupported Slack bot",
-    "xoxb-unsupported-fixture",
-  );
   const values = nativeValues("unsupported-provision", {
     harnessId: "codex",
     providerModel: "gpt-5.1",
@@ -1765,8 +1523,7 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
-  await page.getByLabel("Credential storage", { exact: true }).selectOption("secret");
+  await useDefaultPreset(page);
   await page.getByText("This installation creates draft Agents for later deployment.").waitFor();
   await assert.rejects(
     page
@@ -1779,20 +1536,6 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
   await createModelCredentialSecret(page, "unsupported-model-key");
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
-  await page.getByRole("button", { name: "Configure Slack" }).click();
-  const channelDialog = page.getByRole("dialog", { name: "Configure Slack" });
-  await channelDialog.getByLabel("Direct-message policy").selectOption("disabled");
-  await setSlackSelection(
-    channelDialog.getByRole("combobox", { name: "Channels", exact: true }),
-    "CUNSUPPORTED123",
-  );
-  await channelDialog
-    .getByLabel("Who can use the agent in these channels?")
-    .selectOption("everyone");
-  // Create Agent refuses Slack token references without Secret bindings (finding 2319).
-  await selectSecret(channelDialog, "Slack app token", slackAppSecret);
-  await selectSecret(channelDialog, "Slack bot token", slackBotSecret);
-  await channelDialog.getByRole("button", { name: "Apply channel settings" }).click();
   const createdAgent: AgentWire = await createAgentThroughForm(page, fixture, namespace.id);
   // Navigation follows the model Secret grant; the Agent POST alone does not finish creation.
   await page.waitForURL((url) => url.pathname.startsWith("/console/agents/agt_"));
@@ -1801,24 +1544,13 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
   const configurationWrites = configurationPostRequests(requests, namespace.id);
   assert.equal(configurationWrites.length, 1);
   const configuration = submittedBody<CreateConfigurationBody>(configurationWrites[0]);
-  assert.deepEqual(slackConfiguration(configuration.values).channels, {
-    CUNSUPPORTED123: { requireMention: true, users: ["*"] },
-  });
-  assert.deepEqual(
-    [
-      configuration.secretBindings?.SLACK_APP_TOKEN?.source,
-      configuration.secretBindings?.SLACK_BOT_TOKEN?.source,
-    ],
-    [slackAppSecret.ref, slackBotSecret.ref],
-  );
-  // The model Secret and both Slack Secrets.
-  assert.equal(accessBindingPostRequests(requests, namespace.id).length, 3);
-  // The preflight checked the same bindings, so an unbound token is refused before any save.
+  assert.deepEqual(configuration.values, values);
+  assert.equal(configuration.secretBindings, undefined);
+  assert.equal(accessBindingPostRequests(requests, namespace.id).length, 1);
   const [preflight] = pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/validate`);
   assert.deepEqual(
-    (preflight?.body as { configuration?: { secretBindings?: unknown } })?.configuration
-      ?.secretBindings,
-    configuration.secretBindings,
+    (preflight?.body as { configuration?: { values?: unknown } })?.configuration?.values,
+    values,
   );
   assert.deepEqual(
     agentPostRequests(requests, namespace.id).map((request) => request.body),
@@ -1834,9 +1566,49 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
       },
     ],
   );
-  // Read the created draft through the real API, then verify both access choices
-  // survive a new page load rather than only remaining in the create form.
-  await page.goto(detailUrl(fixture, namespace.id, createdAgent.id, "draft", "channels").href);
+});
+
+test("Slack Source-backed access settings reject invalid DM senders and persist policy changes", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Slack access policies",
+  );
+  const app = (await enroll("Slack access app", "xapp")).source;
+  const bot = (await enroll("Slack access bot")).source;
+  const values = nativeValues("slack-access", {
+    harnessId: "codex",
+    channels: {
+      slack: {
+        enabled: true,
+        mode: "socket",
+        appToken: { source: "env", provider: "default", id: "SLACK_APP_TOKEN" },
+        botToken: { source: "env", provider: "default", id: "SLACK_BOT_TOKEN" },
+        channels: { CUNSUPPORTED123: { requireMention: true, users: ["*"] } },
+        dmPolicy: "disabled",
+        groupPolicy: "allowlist",
+        replyToModeByChatType: { channel: "all" },
+      },
+    },
+  });
+  const createdAgent = await fixture.createAgent(namespace.id, "Slack access Agent", values, {
+    executionMode: "dedicated",
+    secretBindings: {
+      SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
+      SLACK_BOT_TOKEN: { source: bot.ref, delivery: { type: "env" } },
+    },
+  });
+  const { page } = await newPage(t, fixture);
+  const requests = apiRequests(page, fixture.origin);
+  // This case tests exact-ID access persistence, not external directory discovery. Refuse
+  // incidental directory lookups without exporting or sending the enrolled bot credential.
+  await page.route(`**/namespaces/${namespace.id}/channel-directory/lookup`, (route) =>
+    route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Directory unavailable.")),
+  );
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, createdAgent.id, "draft", "channels"),
+  );
   await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
   let savedDialog = page.getByRole("dialog", { name: "Edit Slack" });
   const everyone = savedDialog.getByLabel("Who can use the agent in these channels?");
@@ -1952,7 +1724,7 @@ test("Dedicated Agent creation uses regular create when provisioning is unsuppor
   }
 });
 
-test("Dedicated Agent creation reuses separately saved Secret references after provisioning failure", async (t) => {
+test("Dedicated Agent creation reuses its saved model Secret reference after provisioning failure", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Provision retry", { ready: true });
@@ -1974,7 +1746,6 @@ test("Dedicated Agent creation reuses separately saved Secret references after p
   const revisionId = "rev_00000000-0000-4000-8000-00000000babe";
   const createdAt = new Date().toISOString();
   const bodies: ProvisionAgentBody[] = [];
-  const savedSecrets = new Map<string, SecretWire>();
   const agent: AgentWire = {
     id: agentId,
     namespaceId: namespace.id,
@@ -2004,14 +1775,10 @@ test("Dedicated Agent creation reuses separately saved Secret references after p
       await route.fallback();
       return;
     }
-    const body: CreateSecretBody = request.postDataJSON();
-    // Keep Secret persistence real while simulating an uncertain provisioning response.
+    // Keep model Secret persistence real while simulating an uncertain provisioning response.
     const response = await route.fetch();
     const saved: SecretWire = (await response.json()).data;
-    savedSecrets.set(body.name, saved);
-    if (!body.name.endsWith("Slack app token") && !body.name.endsWith("Slack bot token")) {
-      agent.harnessAuth = { method: "codex_pat", source: saved.ref };
-    }
+    agent.harnessAuth = { method: "codex_pat", source: saved.ref };
     await route.fulfill({ response });
   });
   await page.route(`**/namespaces/${namespace.id}/agents/provision`, async (route, request) => {
@@ -2081,33 +1848,12 @@ test("Dedicated Agent creation reuses separately saved Secret references after p
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name").fill(agent.name);
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
-  await page.getByRole("button", { name: "Configure Slack" }).click();
-  const channelDialog = page.getByRole("dialog", { name: "Configure Slack" });
-  await channelDialog.getByLabel("Direct-message policy").selectOption("disabled");
-  await openCreateSecretDialog(channelDialog, "Slack app token");
-  const appSecretDialog = page.getByRole("dialog", { name: "Create Slack app token Secret" });
-  await appSecretDialog.getByLabel("Value", { exact: true }).fill("retry-slack-app-secret");
-  await appSecretDialog.getByRole("button", { name: "Create Secret" }).click();
-  await appSecretDialog.waitFor({ state: "hidden" });
-  await openCreateSecretDialog(channelDialog, "Slack bot token");
-  const botSecretDialog = page.getByRole("dialog", { name: "Create Slack bot token Secret" });
-  await botSecretDialog.getByLabel("Value", { exact: true }).fill("retry-slack-bot-secret");
-  await botSecretDialog.getByRole("button", { name: "Create Secret" }).click();
-  await botSecretDialog.waitFor({ state: "hidden" });
-  await setSlackSelection(
-    channelDialog.getByRole("combobox", { name: "Channels", exact: true }),
-    "CRETRY123",
-  );
-  await channelDialog
-    .getByLabel("Who can use the agent in these channels?")
-    .selectOption("everyone");
-  await channelDialog.getByRole("button", { name: "Apply channel settings" }).click();
   const firstProvisionResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/provision` &&
@@ -2118,9 +1864,12 @@ test("Dedicated Agent creation reuses separately saved Secret references after p
   await page
     .getByText("Outcome unknown. Retry resubmits the same request ID and saved references")
     .waitFor();
+  await openCreateTab(page, "basics");
   assert.equal(await page.getByLabel("Agent name").isDisabled(), true);
+  await openCreateTab(page, "configuration");
   assert.equal(await page.getByLabel("Configuration JSON").isDisabled(), true);
   assert.equal(await page.getByLabel("Harness", { exact: true }).inputValue(), "codex");
+  await openCreateTab(page, "basics");
   assert.equal(await page.getByLabel("Harness", { exact: true }).isDisabled(), true);
   const retryResponse = page.waitForResponse(
     (response) =>
@@ -2148,28 +1897,12 @@ test("Dedicated Agent creation reuses separately saved Secret references after p
   assert.equal(retry.requestId, first.requestId);
   assert.deepEqual(retry, first);
   assert.equal(first.name, agent.name);
-  assert.deepEqual(slackConfiguration(first.configuration.values).channels, {
-    CRETRY123: { requireMention: true, users: ["*"] },
-  });
   assert.deepEqual(first.harnessAuth, agent.harnessAuth);
   assert.equal(Object.hasOwn(first, "secrets"), false);
-  assert.deepEqual(first.configuration.secretBindings, {
-    SLACK_APP_TOKEN: {
-      source: savedSecretReference(savedSecrets, "Retried Agent Slack app token"),
-      delivery: { type: "env" },
-    },
-    SLACK_BOT_TOKEN: {
-      source: savedSecretReference(savedSecrets, "Retried Agent Slack bot token"),
-      delivery: { type: "env" },
-    },
-  });
+  assert.deepEqual(first.configuration, { kind: "agent", values });
   assert.deepEqual(
     secretPostRequests(requests, namespace.id).map((request) => request.body),
-    [
-      { name: "Retried Agent model credential", value: "model-secret-value" },
-      { name: "Retried Agent Slack app token", value: "retry-slack-app-secret" },
-      { name: "Retried Agent Slack bot token", value: "retry-slack-bot-secret" },
-    ],
+    [{ name: "Retried Agent model credential", value: "model-secret-value" }],
   );
 });
 
@@ -2202,7 +1935,7 @@ test("Agent creation explains a denied capability check instead of offering a re
   });
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   // A failed permission read is not a denial: the form says so above the form, not in the hint
   // under its fields, and offers that check again (findings 2092, 2110).
   await expectCreateAccess(page, {
@@ -2228,7 +1961,7 @@ test("Agent creation explains a denied capability check instead of offering a re
   status = 503;
   permissions = null;
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByText(/^Installation capabilities unavailable\. /).waitFor();
   await retry.waitFor();
   assert.equal(await harnessHint.textContent(), "Codex requires OpenAI and Dedicated execution.");
@@ -2244,7 +1977,7 @@ test("Execution mode locked by the Codex harness stays reachable with its hint",
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
   const harness = page.getByLabel("Harness", { exact: true });
   await harness.selectOption("codex");
@@ -2277,7 +2010,7 @@ test("Agent creation withholds Dedicated OpenClaw unless the Installation report
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByText("Checking installation capabilities…").waitFor({ state: "detached" });
   const mode = page.getByLabel("Execution mode");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
@@ -2315,9 +2048,11 @@ test("Agent creation withholds Dedicated OpenClaw unless the Installation report
   );
   // Slack is simply unavailable for Embedded Agents, not an error.
   const embeddedChannelNote = page.getByText(CHANNELS_NEED_DEDICATED);
+  await openCreateTab(page, "channels");
   await embeddedChannelNote.waitFor();
   assert.equal(await embeddedChannelNote.getAttribute("class"), "hint");
   // Codex keeps Dedicated execution; only native OpenClaw depends on the runtime.
+  await openCreateTab(page, "basics");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   // The select itself is unavailable with Codex (aria-disabled, finding 2945), so the option's own
   // state is read: Dedicated is not refused.
@@ -2371,12 +2106,13 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   const mode = page.getByLabel("Execution mode");
   const harness = page.getByLabel("Harness", { exact: true });
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON");
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Template initial credential");
   await createModelCredentialSecret(page, "template-edit-key");
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -2441,6 +2177,7 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   await openAdvancedSettings(page);
   await configuration.fill(edited);
   const modelInput = page.getByLabel("Model ID", { exact: true });
+  await openCreateTab(page, "basics");
   await modelInput.fill("gpt-4.1-updated");
   await modelInput.press("Tab");
   const assertCustomTransport = async () => {
@@ -2500,7 +2237,9 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
     remoteWorkspaceRoot: "/workspace/custom-agent",
   });
   retained.plugins.entries.codex = customCodex;
+  await openCreateTab(page, "configuration");
   await configuration.fill(JSON.stringify(retained));
+  await openCreateTab(page, "basics");
   await modelInput.fill("gpt-4.1-codex-updated");
   await modelInput.press("Tab");
   assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins.entries.codex, customCodex);
@@ -2513,10 +2252,12 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   assert.equal(await nextModel.inputValue(), "gpt-4.1-codex-updated");
   assert.deepEqual(JSON.parse(await configuration.inputValue()).plugins.entries.codex, customCodex);
   page.once("dialog", (dialog) => dialog.accept());
+  await openCreateTab(page, "configuration");
   await page.getByRole("button", { name: "Reset template" }).click();
   const resetTemplate = JSON.parse(await configuration.inputValue());
   assert.equal(resetTemplate.agents.defaults.model, "codex/gpt-4.1-codex-updated");
   assert.ok(resetTemplate.plugins.entries.codex);
+  await openCreateTab(page, "basics");
   await nextModel.fill("gpt-reset-model");
   await nextModel.press("Tab");
   assert.deepEqual(
@@ -2549,7 +2290,7 @@ test("Agent creation preserves unrelated edited JSON across model changes and re
   await page.getByLabel("Agent name").fill("Discarded draft");
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Start over" }).click();
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   assert.equal(await page.getByLabel("Agent name").inputValue(), "");
   assert.equal(JSON.parse(await configuration.inputValue()).agents?.defaults?.model, undefined);
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).inputValue(), "");
@@ -2562,7 +2303,7 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await enterManualModel(page, "fallback-openai-key", "gpt-5.1");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   await openAdvancedSettings(page);
@@ -2573,6 +2314,7 @@ test("Agent creation blocks an incompatible fallback after changing provider unt
     fallbacks: ["openai/gpt-4.1"],
   };
   await configuration.fill(JSON.stringify(values));
+  await openCreateTab(page, "basics");
   await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).inputValue(), "");
   await page.getByLabel("Agent name").fill("Anthropic fallback credential");
@@ -2628,7 +2370,7 @@ test("Agent creation saves native models for dedicated and embedded harnesses", 
   ] as const) {
     await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
     await page.getByRole("heading", { name: "Create Agent" }).waitFor();
-    await page.getByRole("button", { name: "Start with default Preset" }).click();
+    await useDefaultPreset(page);
     await page.getByLabel("Harness", { exact: true }).selectOption(harness);
     if (harness === "openclaw" && mode === "dedicated") {
       await page.locator(".launch-runtime:not([open]) > summary").click();
@@ -2696,14 +2438,32 @@ test("Create Agent offers browser chat only on an enabled installation and submi
     args: [...fixture.browserArgs, "--host-resolver-rules=MAP console.example.test 127.0.0.1"],
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+  await page.locator("#create-agent-form").waitFor();
   await waitForCreateFormReads(page);
   const toggle = page.getByRole("checkbox", { name: "Enable browser chat" });
   assert.equal(await toggle.isChecked(), false);
   assert.equal(await toggle.isEnabled(), true);
   await page.getByLabel("Agent name", { exact: true }).fill("Native admin test");
   await enterManualModel(page, "synthetic-model-key");
-  await toggle.check();
+
+  // The checkbox must leave the draft alone even when Create Agent can submit it.
+  const create = page.getByRole("button", { name: "Create Agent", exact: true });
+  await waitForEnabled(create);
+  const createClicks = await create.evaluateHandle((button) => {
+    const count = { value: 0 };
+    button.addEventListener("click", () => count.value++);
+    return count;
+  });
+  await toggle.press("Enter");
+  assert.equal(
+    await createClicks.evaluate((count) => count.value),
+    0,
+    "Enter on Enable browser chat activated Create Agent",
+  );
+  assert.equal(await toggle.isChecked(), false);
+
+  await toggle.press("Space");
+  assert.equal(await toggle.isChecked(), true);
   await toggle.uncheck();
   await toggle.check();
   // This browser fixture has no durable provisioning queue. Exercise the real API's
@@ -2711,6 +2471,8 @@ test("Create Agent offers browser chat only on an enabled installation and submi
   const response = await submitCreateAgent(page, fixture, namespace.id, {
     path: "agents/provision",
   });
+  assert.equal(await createClicks.evaluate((count) => count.value), 1);
+  await createClicks.dispose();
   assert.equal(response.request().postDataJSON().nativeAdmin, true);
   assert.equal(response.status(), 503);
   assert.equal(await toggle.isChecked(), true, "a refused create retains the opt-in");

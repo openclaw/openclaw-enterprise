@@ -241,7 +241,8 @@ test("an Agent's page leads with ← Agents and keeps its ID and Namespace under
 
 test("Copy Agent ID gives manual copy instructions when clipboard writes are unavailable", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Header clipboard");
-  const agent = await fixture.createAgent(namespace.id, "Copy test", nativeValues("copy"));
+  const agentName = "Clipboard";
+  const agent = await fixture.createAgent(namespace.id, agentName, nativeValues("copy"));
   const { page } = await newPage(t, fixture, {
     browser,
     context: { viewport: { width: 390, height: 844 } },
@@ -250,6 +251,7 @@ test("Copy Agent ID gives manual copy instructions when clipboard writes are una
   await page.getByRole("button", { name: "Deploy new version" }).waitFor();
   await page.locator("#namespace-selector:not(:disabled)").waitFor();
   const header = page.locator(".content .page-header");
+  const heading = header.getByRole("heading", { name: agentName, level: 1, exact: true });
   const copy = header.getByRole("button", { name: "Copy Agent ID" });
   const status = header.locator(".page-meta-id").getByRole("status", { includeHidden: true });
   const guidance = "Copy selection";
@@ -258,11 +260,9 @@ test("Copy Agent ID gives manual copy instructions when clipboard writes are una
     await page.evaluate(() => globalThis.document.getSelection()?.removeAllRanges());
     await copy.click();
   };
+  const selectedText = () => page.evaluate(() => globalThis.document.getSelection()?.toString());
   const assertManualCopy = async () => {
-    assert.equal(
-      await page.evaluate(() => globalThis.document.getSelection()?.toString()),
-      agent.id,
-    );
+    assert.equal(await selectedText(), agent.id);
     assert.equal(await status.textContent(), guidance);
     assert.ok(await status.isVisible(), "manual copy guidance is visible in the header");
   };
@@ -282,6 +282,32 @@ test("Copy Agent ID gives manual copy instructions when clipboard writes are una
               },
       });
     }, mode);
+
+  // Keep the pointer over Namespace while Enter triggers the clipboard fallback.
+  await page.setViewportSize({ width: 920, height: 900 });
+  await page.locator(settledView).waitFor();
+  const selector = header.getByRole("combobox", { name: "Namespace", exact: true });
+  const isOpen = () => selector.evaluate((node) => node.matches(":open"));
+  await useClipboard("missing");
+  await copy.focus();
+  await selector.hover();
+  await page.keyboard.press("Enter");
+  await status.filter({ hasText: guidance }).waitFor();
+
+  await page.mouse.down();
+  await page.mouse.up();
+  const openedWithoutMoving = await isOpen();
+  await page.keyboard.press("Escape");
+  assert.equal(await isOpen(), false);
+
+  // A fresh click distinguishes a missed target from an unavailable menu.
+  await selector.click();
+  assert.equal(await isOpen(), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await isOpen(), false);
+  assert.equal(await selector.inputValue(), namespace.id);
+  assert.equal(openedWithoutMoving, true, "the click still opens Namespace after copy fallback");
+  await page.setViewportSize({ width: 390, height: 844 });
 
   await useClipboard("write");
   await clickCopy();
@@ -304,21 +330,59 @@ test("Copy Agent ID gives manual copy instructions when clipboard writes are una
   assert.equal(copyWidth(fallback), copyWidth(before));
 
   // An older write can finish after the next click. It must leave the latest feedback alone.
-  const olderWrite = await page.evaluateHandle(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    Object.defineProperty(globalThis.navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: () => promise },
+  const deferWrite = () =>
+    page.evaluateHandle(() => {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      let written: string | undefined;
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText(text: string) {
+            written = text;
+            return promise;
+          },
+        },
+      });
+      return {
+        resolve,
+        reject: () => reject(new DOMException("", "NotAllowedError")),
+        written: () => written,
+      };
     });
-    return resolve;
-  });
+  const olderWrite = await deferWrite();
   await clickCopy();
   assert.equal(await status.textContent(), "", "the pending copy clears previous feedback");
   await useClipboard("deny");
   await clickCopy();
   await assertManualCopy();
-  await olderWrite.evaluate((resolve) => resolve());
+  await olderWrite.evaluate((write) => write.resolve());
   await olderWrite.dispose();
+  await assertManualCopy();
+
+  const startKeyboardCopy = async () => {
+    const write = await deferWrite();
+    await copy.press("Enter");
+    assert.equal(await write.evaluate((write) => write.written()), agent.id);
+    assert.equal(await status.textContent(), "", "the pending copy clears previous feedback");
+    return write;
+  };
+
+  // A late denial must leave text selected after the copy starts.
+  const delayed = await startKeyboardCopy();
+  await heading.dblclick();
+  assert.equal(await selectedText(), agentName);
+  await delayed.evaluate((write) => write.reject());
+  await delayed.dispose();
+  await status.filter({ hasText: /\S/ }).waitFor();
+  assert.equal(await selectedText(), agentName, "denial preserves the newer selection");
+  assert.equal(await status.textContent(), "Copy the ID manually");
+
+  // The ID can still be selected when the selection present at activation hasn't changed.
+  const unchanged = await startKeyboardCopy();
+  assert.equal(await selectedText(), agentName);
+  await unchanged.evaluate((write) => write.reject());
+  await unchanged.dispose();
+  await status.filter({ hasText: guidance }).waitFor();
   await assertManualCopy();
 });
 
@@ -387,7 +451,7 @@ test("a phone keeps the Agent header compact and the Namespace focus outline in 
   );
 });
 
-test("Create Agent leads with ← Agents and puts the Namespace under its title", async (t) => {
+test("Create Agent leads with ← Agents, the Namespace under its title, and its sections as tabs", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Header create");
   const { page } = await newPage(t, fixture, {
     browser,
@@ -395,44 +459,87 @@ test("Create Agent leads with ← Agents and puts the Namespace under its title"
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByRole("heading", { name: "Create Agent", level: 1 }).waitFor();
-  await page.getByRole("button", { name: "Start without Preset", exact: true }).waitFor();
+  await page.locator("#create-agent-form").waitFor();
   await page.locator("#namespace-selector:not(:disabled)").waitFor();
+  // The header keeps ← Agents, Refresh and the Namespace selector. The action row under the
+  // form does not name the Namespace again.
   const layout = await headerLayout(page);
-  t.diagnostic(JSON.stringify(layout));
   assert.deepEqual(
     Object.fromEntries(layout.controls.map((control) => [control.name, control.region])),
     { "← Agents": "header", Refresh: "actions", Namespace: "meta" },
   );
-  assert.equal(await page.getByRole("link", { name: "← Agents", exact: true }).count(), 1);
-  // The intro card's heading sits a step under the page title, not at its size (finding 2097).
-  const sizes = await page.evaluate(() => {
-    const size = (selector: string) => {
-      const element = globalThis.document.querySelector(selector);
-      if (!element) {
-        throw new Error(`Missing ${selector}`);
-      }
-      return globalThis.getComputedStyle(element).fontSize;
-    };
-    return { title: size(".page-header h1"), card: size(".launch-intro h2") };
+  const bar = page.locator("#create-agent-form ~ .form-actions");
+  assert.equal(await bar.getByText("Header create").count(), 0);
+  assert.deepEqual(
+    await bar
+      .getByRole("button")
+      .evaluateAll((nodes) =>
+        nodes
+          .filter((node) => !(node as HTMLElement).hidden)
+          .map((node) => node.textContent?.trim()),
+      ),
+    ["Cancel", "Start over", "Create Agent"],
+  );
+  // One tab per section, Basics first; its first field chooses the Preset, No Preset first.
+  assert.deepEqual(await page.getByRole("tab").allTextContents(), [
+    "Basics",
+    "Configuration",
+    "Plugins",
+    "Channels",
+    "Repositories",
+    "Workspace files",
+  ]);
+  assert.equal(
+    await page.getByRole("tab", { name: "Basics", exact: true }).getAttribute("aria-selected"),
+    "true",
+  );
+  const preset = page.getByLabel("Preset", { exact: true });
+  assert.equal(await preset.locator("option").first().textContent(), "No Preset");
+  // Each tab shows its own section alone. Left, Right, Home and End select the tab they reach.
+  const shown = () =>
+    page
+      .locator("[id^=create-panel-][role=tabpanel]:visible")
+      .evaluateAll((nodes) => nodes.map((node) => node.id));
+  const focused = () => page.evaluate(() => globalThis.document.activeElement?.id);
+  assert.deepEqual(await shown(), ["create-panel-basics"]);
+  await page.getByRole("tab", { name: "Basics", exact: true }).focus();
+  for (const [key, id] of [
+    ["ArrowRight", "configuration"],
+    ["End", "workspace"],
+    ["ArrowRight", "basics"],
+    ["ArrowLeft", "workspace"],
+    ["Home", "basics"],
+  ] as const) {
+    await page.keyboard.press(key);
+    assert.deepEqual(await shown(), [`create-panel-${id}`], key);
+    assert.equal(await focused(), `create-tab-${id}`, key);
+  }
+  // The Channels editor is outside the form, whose card does not show empty beside it.
+  await page.getByRole("tab", { name: "Channels", exact: true }).click();
+  await page.getByRole("button", { name: "Configure Slack", exact: true }).waitFor();
+  assert.equal(await page.locator("#create-agent-form").isVisible(), false);
+  // Create Agent selects the tab that holds the first field to correct, and focuses the field.
+  await page.locator('#create-agent-form .repository-options[aria-busy="false"]').waitFor({
+    state: "attached",
   });
-  assert.deepEqual(sizes, { title: "24px", card: "18px" });
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  await page.getByText("Agent name is required.", { exact: true }).waitFor();
+  assert.deepEqual(await shown(), ["create-panel-basics"]);
+  assert.equal(await focused(), "agent-name");
   // The intro promises nothing the Installation may not offer: repository access needs
   // repository settings (finding 2404).
-  assert.equal(
-    await page.locator(".launch-intro > p.muted").textContent(),
-    "Choose a model and give your Agent a place to work.",
+  assert.match(
+    (await page.locator(".content .muted").first().textContent()) ?? "",
+    /^Choose a model/,
   );
-  // Both start cards use the card padding at every width; the intro kept 24px on a phone while
-  // the Preset card narrowed to 16px (finding 2404).
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ width, height: 900 });
-    const paddings = await page.evaluate(() =>
-      [".launch-intro", ".launch-preset"].map(
-        (selector) =>
-          globalThis.getComputedStyle(globalThis.document.querySelector(selector)!).padding,
-      ),
-    );
-    assert.equal(paddings[0], paddings[1], `${width}: ${paddings.join(" vs ")}`);
+  if (process.env.OCC_TEST_CONSOLE_ARTIFACT_DIR) {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.screenshot({
+        path: `${process.env.OCC_TEST_CONSOLE_ARTIFACT_DIR}/create-agent-${width}.png`,
+        fullPage: true,
+      });
+    }
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 

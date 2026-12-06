@@ -5,12 +5,17 @@ export const PluginsApiKeySource = story("pluginsApiKeySource");
 
 export default { title: "Pages/Agent detail" };
 
+export const SelectImportedRelease = story("pluginImportAgent");
+
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
+export const NativeHeaderRefresh = story("nativeHeaderRefresh");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });
 export const EmptyDeployment = story("deploymentEmpty");
+export const ListedVersionAccess = story("listedVersionAccess", { openInNewTab: true });
+export const OlderVersionAccess = story("olderVersionAccess", { openInNewTab: true });
 export const DeploymentSnapshotUnavailable = story("deploymentSnapshotUnavailable");
 export const NewVersion = story("newVersion");
 export const NetworkProxyEmpty = {
@@ -37,25 +42,36 @@ export const NetworkProxyPermission = {
   ...story("networkProxyPermission"),
   name: "Gateway Channel Proxy Permission",
 };
-export const NetworkProxySecretLoading = {
-  ...story("networkProxySecretLoading"),
-  name: "Gateway Channel Proxy Secrets Loading",
+export const NetworkProxySourceLoading = {
+  ...story("networkProxySourceLoading"),
+  name: "Gateway Channel Proxy Sources Loading",
 };
-export const NetworkProxySecretError = {
-  ...story("networkProxySecretError"),
-  name: "Gateway Channel Proxy Secrets Error",
+export const NetworkProxySourceError = {
+  ...story("networkProxySourceError"),
+  name: "Gateway Channel Proxy Sources Error",
 };
 export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
+export const LimitedAgentOperator = story("limitedAgentOperator");
+export const RuntimeStatusOnly = story("agentRuntimeStatusOnly");
 export const HeaderActions = story("agentHeaderActions");
-export const EarlierFailedVersion = story("earlierFailedVersion");
+export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
 export const LongVersionHistory = story("longVersionHistory");
 export const RetainedHarnessHistory = story("retainedHarnessHistory");
 export const RetainedHarnessWithoutOverrides = story("retainedHarnessWithoutOverrides");
 export const FirstDeployment = story("draftAutomaticCredentials");
-export const ConfigurationEditor = { ...story("configurationEditor"), name: "Edit Configuration" };
+export const ConfigurationEditor = {
+  ...story("configurationEditor", {
+    openInNewTab: true,
+    instructions: "Open the preview in its own tab to check keyboard focus in a long draft.",
+  }),
+  name: "Edit Configuration",
+};
+export const GatewayConfigurationCredentialBinding = story("configurationGatewayCredentialBinding");
+export const GatewaySourceLoading = story("configurationGatewaySourceLoading");
+export const GatewaySourceDiscoveryDenied = story("configurationGatewaySourceDiscoveryDenied");
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");
@@ -93,13 +109,18 @@ export const SlackMcpAccountRecovery = {
 export const SlackMcpBoundAgentDiscovery = story("slackMcpBoundAgentDiscovery");
 export const SlackMcpSavedToolsUnavailable = story("slackMcpSavedToolsUnavailable");
 export const PluginAccountConsent = story("pluginAccountConsent");
+export const PluginAccountConsentMultipleClients = story("pluginAccountConsentMultipleClients");
 export const PluginAccountConsentNoClients = story("pluginAccountConsentNoClients");
 export const PluginAccountConsentClientsLoading = story("pluginAccountConsentClientsLoading");
 export const PluginAccountConsentClientsFailed = story("pluginAccountConsentClientsFailed");
 export const PluginAccountConsentStartFailed = story("pluginAccountConsentStartFailed");
 export const PluginAccountConsentStartDelayed = story("pluginAccountConsentStartDelayed");
 export const PluginAccountTemplateNeedsClient = story("pluginAccountTemplateNeedsClient");
+export const PluginsSetupFocus = story("pluginsSetupFocus");
 export const PluginsPrefetchReturn = story("pluginsPrefetchReturn");
+export const PluginsSearchWhileLoading = story("pluginsSearchWhileLoading");
+export const PluginsConfiguredWhileLoading = story("pluginsConfiguredWhileLoading");
+export const PluginsAvailableWhileLoading = story("pluginsAvailableWhileLoading");
 export const PluginsUpdateDenied = story("pluginsUpdateDenied");
 export const DraftReader = story("draftReader");
 export const DraftSourcesOperateDenied = story("draftSourcesOperateDenied");
@@ -109,12 +130,16 @@ export const PluginsCatalogConflict = story("pluginsCatalogConflict");
 export const PluginsDetailsConflict = story("pluginsDetailsConflict");
 export const PluginsAgentDeleting = story("pluginsAgentDeleting");
 export const PluginApproversInherited = story("pluginApproversInherited");
+export const SavedToolPolicyWhileLoading = story("savedToolPolicyWhileLoading", {
+  openInNewTab: true,
+});
 export const PluginApproversOverrides = story("pluginApproversOverrides");
 export const PluginApproversLookup = story("pluginApproversLookup");
 export const PluginApproversDirectoryUnavailable501 = story(
   "pluginApproversDirectoryUnavailable501",
 );
 export const PluginsAdmitted = story("pluginsAdmitted");
+export const NativeSlackSigningBinding = story("nativeSlackSigningBinding");
 export const InvalidConfiguration = {
   ...story("invalidConfiguration"),
   name: "Invalid Configuration JSON",
@@ -136,6 +161,7 @@ export const RepositoryAdmitted = {
   name: "Repository access in current version",
 };
 export const DeploymentPending = story("deploymentPending");
+export const DeploymentPendingTabs = story("deploymentPendingTabs", { openInNewTab: true });
 export const DeploymentDeferred = story("deploymentDeferred");
 export const DeploymentRetrying = story("deploymentRetrying");
 export const DeploymentRunning = story("deploymentRunning");
@@ -147,6 +173,10 @@ export const DeploymentCompletionFocus = {
 export const DeploymentRefreshFocus = {
   ...story("deploymentRefreshFocus", { openInNewTab: true }),
   name: "Refresh deployment focus when a newer version appears",
+};
+export const DeploymentReplacementFold = {
+  ...story("deploymentReplacementFold", { openInNewTab: true }),
+  name: "Fold deployment details while a newer version loads",
 };
 export const DeploymentCompletesRereadFails = story("deploymentCompletesRereadFails");
 export const DeploymentStatusReadRecovers = {
@@ -173,6 +203,7 @@ export const CredentialRejectedBindingEditor = story("credentialRejectedBindingE
 export const CredentialRejectedHiddenSecretUpdater = story("credentialRejectedHiddenSecretUpdater");
 export const DeploymentFailedLogsFromDraft = story("deploymentFailedLogsFromDraft");
 export const DeploymentModelProbeFailed = story("deploymentModelProbeFailed");
+export const DeploymentFailureFocus = story("deploymentFailureFocus", { openInNewTab: true });
 export const DeploymentFailsWhileWatching = story("deploymentFailsWhileWatching");
 export const DeploymentModelProbeRetried = story("deploymentModelProbeRetried");
 export const DeploymentModelProbeFailedReadOnly = story("deploymentModelProbeFailedReadOnly");
@@ -185,6 +216,9 @@ export const DeploymentFailedDeployAgainUnreadable = story("deploymentFailedDepl
 export const DeploymentFailedAdmissionUnavailable = story("deploymentFailedAdmissionUnavailable");
 export const DeploymentFailedCodexPolicy = story("deploymentFailedCodexPolicy");
 export const DeploymentFailedCodexRequirementsSize = story("deploymentFailedCodexRequirementsSize");
+export const DeploymentFailedGatewayCredentialDelivery = story(
+  "deploymentFailedGatewayCredentialDelivery",
+);
 export const DeploymentFailedStoredInconsistent = story("deploymentFailedStoredInconsistent");
 export const DeploymentModelProbeFailedDeployOnlyUnreadable = story(
   "deploymentModelProbeFailedDeployOnlyUnreadable",
@@ -193,6 +227,9 @@ export const DeploymentFailedAfterSelection = story("deploymentFailedAfterSelect
 export const DeploymentStopped = story("deploymentStopped");
 export const DeploymentSuperseded = story("deploymentSuperseded");
 export const DeploymentSucceeded = story("deploymentSucceeded", { openInNewTab: true });
+export const DeploymentRetiredOnRefocus = story("deploymentRetiredOnRefocus", {
+  openInNewTab: true,
+});
 export const DeploymentUnavailable = story("deploymentUnavailable");
 export const DiagnosticsSuccess = story("diagnosticsSuccess");
 export const DiagnosticsFast = story("diagnosticsFast");
@@ -304,6 +341,14 @@ export const RepositoryEditor = story("repositoryEditor");
 export const RepositoryCollaborator = story("repositoryCollaborator");
 export const RepositoryCollaboratorSaved = story("repositoryCollaboratorSaved");
 export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadOnly");
+export const StaleGitHubAccountClear = {
+  ...story("staleGitHubAccountClear"),
+  name: "Reload after a stale GitHub account Clear",
+};
+export const StaleRepositorySelection = {
+  ...story("staleRepositorySelection"),
+  name: "Reload after a stale repository selection Save",
+};
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");
 export const RepositoryEditorNotConfiguredMember = story("repositoryEditorNotConfiguredMember");
@@ -342,6 +387,7 @@ export const BootstrapContainerStatusAndLogs = story("runtimeBootstrapContainers
 
 export const PolicyDenials = story("policyDenials");
 export const PolicyRepositoryRecovery = story("policyRepositoryRecovery");
+export const PolicyRepositoryReset = story("policyRepositoryReset");
 export const PolicyRepositoryLimits = story("policyRepositoryLimits");
 export const PolicyRepositoryEditor = story("policyRepositoryEditor");
 export const PolicyRepositoryEditorConcurrent = story("policyRepositoryEditorConcurrent");
