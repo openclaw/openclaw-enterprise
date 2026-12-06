@@ -122,6 +122,8 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
 - `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver (`kubernetes` on Kubernetes Compute, `compose` on Docker Compute). Kubernetes control plane requires Kubernetes Compute. Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.
 - `OCC_DEVELOPMENT_CHANNEL_EGRESS` — Optional `0` (default) or `1` for Kubernetes-only `occ dev up`; enables managed channel egress proxy when set to `1`.
+- `OCC_DEVELOPMENT_CHART_REF` — Optional canonical `oci://<host>/<path>` reference or canonical absolute local path overriding the Helm chart for Kubernetes-only `occ dev up`.
+- `OCC_DEVELOPMENT_CHART_VERSION` — Optional `X.Y.Z` semver chart version for an `oci://` Helm chart in Kubernetes-only `occ dev up` (disallowed with local paths or implicit checkout charts).
 - `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty or `0` preserves ordinary startup; `1` is retired and rejected before effects, including with Kubernetes/OpenShell. Other values are invalid. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile). Gateway authentication remains enabled independently.
 - `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` — Retired; any presence, including an empty value, is rejected. Remove it from the environment; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_DATABASE_NAME` — Optional disposable `openclaw_k8s_` database for the Kubernetes control plane; see [development settings](../settings/development.md).
@@ -143,7 +145,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER` — Disposable loopback-only registry for digest-pinned selected images. Kubernetes-only supports its image pair and optional service images; Compose supports only the runtime, with a matching checkout label. Labels and platform are verified against the registry digests.
 - `OCC_DEVELOPMENT_POSTGRES_IMAGE` — Existing local PostgreSQL image for the Kubernetes-only profile; defaults to the pinned PostgreSQL 18.6 image.
 - `OCC_DEVELOPMENT_NODE_BASE_IMAGE` — Immutable Node 24 base used when building the Kubernetes-only OCE controller image.
-- `OCC_DEVELOPMENT_STATE_DIRECTORY` — Private Kubernetes profile state. When unset, the launching process's temporary directory plus `openclaw-development` (`TMPDIR` if that process set it, otherwise `/tmp` on Linux). Use the same value for cleanup.
+- `OCC_DEVELOPMENT_STATE_DIRECTORY` — Private Kubernetes profile state. Defaults to `<temp>/openclaw-development` in a checkout, or `${XDG_STATE_HOME}/openclaw-enterprise/dev` (`$HOME/.local/state/openclaw-enterprise/dev`) standalone. Use the same value for cleanup.
 - `OCC_DEVELOPMENT_COMPOSE_PROJECT` — Compose control-plane project's name; default: `openclaw-enterprise-development-kubernetes`. Kubernetes-only mode does not use Compose.
 - `OCC_DEVELOPMENT_KUBERNETES_NAMESPACE` — Kubernetes namespace that runs the control plane in the Kubernetes-only profile; default: `oce-system`.
 - `OCC_DEVELOPMENT_KUBERNETES_CLUSTER` — Disposable k3d cluster; default: a generated name beginning with `occ-dev-`.

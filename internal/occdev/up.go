@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -41,12 +42,11 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	sandboxDriver, controlPlane := profile.SandboxDriver, profile.ControlPlane
-	verificationMode := r.setting("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "workspace-write")
-	if verificationMode != "workspace-write" && verificationMode != "danger-full-access" {
-		return fmt.Errorf("invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE")
+	if opts.Repository == "" && controlPlane == "compose" {
+		return fmt.Errorf("OCC_DEVELOPMENT_CONTROL_PLANE=compose requires an OpenClaw Enterprise source checkout; default Kubernetes control plane works standalone")
 	}
-	if verificationMode == "danger-full-access" && sandboxDriver != "none" {
-		return fmt.Errorf("container-only Codex verification requires Sandbox Driver none")
+	if _, _, err := resolveCodexVerificationMode(r.env, opts.Repository, sandboxDriver); err != nil {
+		return err
 	}
 	if err := r.protectedEgressSelection(); err != nil {
 		return err
@@ -567,6 +567,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		fmt.Fprintf(r.opts.Out, "Browser console: %s/console/\nBrowser CA certificate: %s\n", state.BrowserOrigin, filepath.Join(directory, "browser-ca.crt"))
 	}
 	fmt.Fprintf(r.opts.Out, "OpenClaw Enterprise development stack is ready.\nContainer engine: %s\nControl plane: Compose\nCompute Driver: Kubernetes\nSandbox Driver: %s\nAPI URL: %s\nInstallation ID: %s\nService key file: %s\nKubeconfig: %s\nKubernetes context: k3d-%s\n\nCleanup:\n  %s\n", r.engine, sandboxDriver, apiURL, installation, state.KeyPath, filepath.Join(directory, "kubeconfig"), state.Cluster, kubernetesDownCommand(directory, sandboxDriver, opts.Repository))
+	if r.opts.OpenBrowser && state.BrowserOrigin != "" {
+		openBrowserURL(ctx, runtime.GOOS, r.env, state.BrowserOrigin+"/console/", r.opts.Out, r.opts.Err)
+	}
 	return nil
 }
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }

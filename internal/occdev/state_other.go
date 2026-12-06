@@ -13,4 +13,5 @@ func checkKubernetesPlatform() error {
 }
 
 func privateOwned(string, bool) error    { return checkKubernetesPlatform() }
+func ownedStateDir(string) error         { return checkKubernetesPlatform() }
 func lockState(string) (*os.File, error) { return nil, checkKubernetesPlatform() }

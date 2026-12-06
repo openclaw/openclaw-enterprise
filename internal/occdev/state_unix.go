@@ -22,6 +22,27 @@ func privateOwned(path string, directory bool) error {
 	return nil
 }
 
+func ownedStateDir(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("state directory must have a canonical parent without symlinks")
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("state directory parent is not a directory: %s", path)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("%s must be owned by the current user", path)
+	}
+	if err := checkStateAncestorMode(path, info); err != nil {
+		return err
+	}
+	return nil
+}
+
 // Keep a start and stop from operating on the same owned state concurrently.
 func lockState(directory string) (*os.File, error) {
 	file, err := os.Open(directory)

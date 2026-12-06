@@ -233,6 +233,16 @@ func developmentImageGCArgs() []string {
 const runtimeFirstBuildNote = "Building the runtime image. With no build cache, this can take several minutes; later builds reuse the cache."
 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
+	if r.opts.Repository == "" {
+		images, err := r.resolveDevelopmentImages()
+		if err != nil {
+			return "", err
+		}
+		if err := r.ensureStandaloneDevelopmentImage(ctx, "runtime", images.runtime); err != nil {
+			return "", err
+		}
+		return r.importDevelopmentImage(ctx, s, images.runtime)
+	}
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
 	if r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != "" {
 		r.progress("runtime-selected")
@@ -626,6 +636,13 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *developmentState, runtimeImage string, timeoutSeconds int) (string, error) {
 	if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] == "danger-full-access" {
 		fmt.Fprintln(r.opts.Out, "Workspace-write sandbox proof is not applicable and was not performed: danger-full-access was explicitly selected.")
+		return "", nil
+	}
+	if r.opts.Repository == "" {
+		if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] == "workspace-write" {
+			return "", fmt.Errorf("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=workspace-write requires an OpenClaw Enterprise source checkout with Node.js for host seccomp probing; unset it or set OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access for standalone mode")
+		}
+		fmt.Fprintln(r.opts.Out, "Standalone mode (no source checkout): skipping host Codex seccomp probe; workloads use RuntimeDefault seccomp.")
 		return "", nil
 	}
 	fmt.Fprintln(r.opts.Out, "Verifying the dedicated Codex sandbox on the owned k3d node...")
