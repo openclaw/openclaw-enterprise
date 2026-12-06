@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-06
+last_updated_session: authoring-run/2ea328e7-3819-4c4c-a30e-42f0f0aeac0f
 ---
 
 # Compose development startup
@@ -256,15 +256,23 @@ the endpoint, project, and cluster. `internal/occdev/state.go:stateDirectory`
 rejects `:` and `@` for new state directory paths (existing paths remain
 accepted for cleanup).
 
-Startup refuses existing resources. `internal/occdev/compose_config.go:resolveCompose`
-resolves inheritance, env files, interpolation, and absolute paths. `Up` reads
-and strips `x-openclaw-bootstrap-password`, claims exclusive `0700` state, runs
-`internal/occdev/bootstrap.go:prepareBootstrapCredentials`, and writes the Compose
-snapshot. `internal/occdev/compose.go:AnalyzeCompose` validates publications;
-`internal/occdev/up.go:validateResourceOwnership` rejects external or unscoped
-networks/volumes. `setKubernetesBridgeGateway` preserves an explicit gateway or
-picks the first usable subnet address. The provider validates the snapshot before
-creating resources. For `podman-compose`, startup enforces `x-podman.in_pod: false`
+Before creating state, `internal/occdev/up.go:ensureAbsent` checks project
+labels and the default volume and network names.
+`internal/occdev/compose_config.go:resolveCompose` resolves inheritance, env
+files, interpolation and absolute paths. `Up` reads and removes
+`x-openclaw-bootstrap-password` from the model. `setKubernetesBridgeGateway`
+keeps an explicit gateway or picks the first usable subnet address.
+
+`validateResourceOwnership` rejects external resources and names outside
+the project. It checks the rendered names against a fresh engine listing.
+Startup stops if a listing fails or an exact name is in use. Keep the project
+name exclusive through cleanup.
+
+After `internal/occdev/compose.go:AnalyzeCompose` validates publications,
+`Up` claims exclusive `0700` state, runs
+`internal/occdev/bootstrap.go:prepareBootstrapCredentials` and writes the
+Compose snapshot. The provider validates the snapshot before creating
+resources. For `podman-compose`, startup enforces `x-podman.in_pod: false`
 and `--in-pod=false` against untracked Pods.
 
 `internal/occdev/compose.go:prepareComposeBootstrapSQL` copies default SQL (`0644`)
@@ -428,6 +436,8 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 18:13: Describe the Compose volume and network checks before startup. (authoring-run/2ea328e7-3819-4c4c-a30e-42f0f0aeac0f - abe00c84a86920a5d915849024c8c2015f3b0bbb)
 
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.

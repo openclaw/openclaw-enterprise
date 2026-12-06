@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -618,6 +619,7 @@ func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s 
 	}
 	for _, kind := range []string{"volume", "network"} {
 		resources, _ := config[kind+"s"].(map[string]any)
+		keys := make([]string, 0, len(resources))
 		for key, item := range resources {
 			resource, _ := item.(map[string]any)
 			if external, exists := resource["external"]; exists && external != false {
@@ -630,9 +632,10 @@ func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s 
 			if name != s.ComposeProject+"_"+key {
 				return fmt.Errorf("Compose %s %s must use project-owned name %s_%s", kind, key, s.ComposeProject, key)
 			}
-			if _, err := r.output(ctx, r.engine, kind, "inspect", name); err == nil {
-				return fmt.Errorf("Compose resource already exists: %s", name)
-			}
+			keys = append(keys, key)
+		}
+		if err := r.checkComposeNames(ctx, s.ComposeProject, kind, keys...); err != nil {
+			return err
 		}
 	}
 	services, _ := config["services"].(map[string]any)
@@ -660,6 +663,7 @@ func escapeInterpolation(value any) any {
 	}
 	return value
 }
+
 func (r *runner) ensureAbsent(ctx context.Context, s *developmentState) error {
 	exists, err := r.clusterExists(ctx, s.Cluster)
 	if err != nil {
@@ -679,14 +683,33 @@ func (r *runner) ensureAbsent(ctx context.Context, s *developmentState) error {
 			}
 		}
 	}
-	// Unlabelled resources with the names Compose would adopt also belong to someone else.
-	for _, resource := range []struct{ kind, name string }{{"volume", "occ_postgres_data"}, {"volume", "occ_configuration_data"}, {"network", "development"}} {
-		if _, err := r.output(ctx, r.engine, resource.kind, "inspect", s.ComposeProject+"_"+resource.name); err == nil {
-			return fmt.Errorf("Compose resource already exists: %s_%s", s.ComposeProject, resource.name)
+	if err := r.checkComposeNames(ctx, s.ComposeProject, "volume", "occ_postgres_data", "occ_configuration_data"); err != nil {
+		return err
+	}
+	return r.checkComposeNames(ctx, s.ComposeProject, "network", "development")
+}
+
+// A failed inspect can mean either absence or denied access. Require a
+// successful listing and match exact names, including unlabelled resources
+// that Compose could adopt. The engine filter can also return neighbors.
+func (r *runner) checkComposeNames(ctx context.Context, project, kind string, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	prefix := project + "_"
+	data, err := r.output(ctx, r.engine, kind, "ls", "--filter", "name="+prefix, "--format", "{{.Name}}")
+	if err != nil {
+		return fmt.Errorf("cannot check %s names for Compose project %s: %w", kind, project, err)
+	}
+	names := strings.Fields(string(data))
+	for _, key := range keys {
+		if slices.Contains(names, prefix+key) {
+			return fmt.Errorf("Compose resource already exists: %s", prefix+key)
 		}
 	}
 	return nil
 }
+
 func (r *runner) waitCompleted(ctx context.Context, s *developmentState, service string, timeout time.Duration) error {
 	return poll(ctx, timeout, func(ctx context.Context) (bool, error) {
 		id, err := r.composeServiceID(ctx, s, service)

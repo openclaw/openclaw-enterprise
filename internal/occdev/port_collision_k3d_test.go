@@ -79,6 +79,53 @@ func TestComposeKubernetesStartupLetsAnEnvFileMoveTheDefaultAPIPort(t *testing.T
 	}
 }
 
+func TestComposeKubernetesStartupChecksProjectResources(t *testing.T) {
+	for _, tc := range []struct{ name, kind, reply, want string }{
+		{"failed network listing", "network", "echo demo_neighbor; exit 7", "cannot check network names for Compose project demo"},
+		{"default volume", "volume", "echo demo_occ_postgres_data", "Compose resource already exists: demo_occ_postgres_data"},
+		{"additional volume", "volume", "echo demo_audit", "Compose resource already exists: demo_audit"},
+		{"neighbor", "volume", "echo demo_audit_backup", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := shellQuote(tc.kind + " ls --filter name=demo_ --format {{.Name}}")
+			commands := composeAPIPortCollisionFixture(t, "", "4000", "6443", map[string]string{
+				"docker": list + ") " + tc.reply + " ;;\n",
+			})
+			t.Setenv("OCC_DEVELOPMENT_COMPOSE_PROJECT", "demo")
+			repository := os.Getenv("OCC_TEST_REPOSITORY")
+			// Only the rendered model names this volume. The default data volume is
+			// absent from this model and must still be checked before startup.
+			model := `{"services":{"postgres":{"volumes":["audit:/audit"]}},"volumes":{"audit":{}}}`
+			if err := os.WriteFile(filepath.Join(repository, "compose.native-admin.yaml"), []byte(model), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := Up(context.Background(), Options{Repository: repository})
+			if tc.want == "" {
+				// The fixture rejects the saved configuration at the provider. Reaching
+				// that point proves a neighboring name did not block startup.
+				if err == nil || !strings.Contains(err.Error(), "container engine cannot consume the resolved Compose configuration") {
+					t.Fatalf("expected startup past the resource checks, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			if strings.Contains(err.Error(), "demo_neighbor") {
+				t.Fatal("partial engine output appeared in the startup error")
+			}
+			if _, err := os.Stat(os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected startup state: %v", err)
+			}
+			for _, command := range commands() {
+				if strings.HasPrefix(command, "docker compose ") && command != "docker compose version" {
+					t.Fatal("admission reached Compose setup or rollback")
+				}
+			}
+		})
+	}
+}
+
 // Inspect both outputs at the first provider call. The bootstrap password
 // has already left the Compose model by the time the engine reads it.
 func TestComposeKubernetesStartupSelectsEnvironmentFiles(t *testing.T) {
@@ -207,7 +254,7 @@ func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kuberne
 "version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker Engine - Community"}}' ;;
 "info"|"compose version"|"info --format "*) ;;
 "ps --all --quiet --filter "*|"volume ls --quiet --filter "*|"network ls --quiet --filter "*) ;;
-"volume inspect "*|"network inspect "*) exit 1 ;;
+"volume ls --filter name="*|"network ls --filter name="*) ;;
 `,
 		"k3d":     `"cluster list -o json") echo '[]' ;;`,
 		"kubectl": "",
