@@ -154,6 +154,12 @@ export interface SandboxNamespaceContext {
   readonly signal: AbortSignal;
 }
 
+export interface SandboxActivationContext extends SandboxNamespaceContext {
+  readonly revision: Readonly<AgentRevision>;
+  /** Managed stock Box requires this check immediately before issuing a new release. */
+  readonly authorizeStagedRelease?: () => Promise<void>;
+}
+
 export interface SandboxHarnessContext extends SandboxNamespaceContext {
   readonly revision: Readonly<AgentRevision>;
   readonly requirements: HarnessWorkloadRequirements;
@@ -347,9 +353,7 @@ export interface SandboxDriver extends Driver {
     projections: readonly CredentialProjection[],
   ): Promise<void>;
   /** Start the prepared Harness during authorized revision activation. */
-  activateStagedHarness?(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
-  ): Promise<void>;
+  activateStagedHarness?(context: SandboxActivationContext): Promise<void>;
   provisionHarness?(context: SandboxHarnessContext): Promise<SandboxResourceRef>;
   /**
    * Returns the provider-owned transport for the exact provisioned Harness. When present,

@@ -78,7 +78,7 @@ export async function stagedStockFixture(issuer?: {
     ? await issuer.registerSource(context.namespace)
     : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
-  const grant = { agentId, sourceId, profile: "openai-responses" } as const;
+  const grant = { agentId, sourceId } as const;
   const options = selection();
   const stagedOptions = {
     ...options,

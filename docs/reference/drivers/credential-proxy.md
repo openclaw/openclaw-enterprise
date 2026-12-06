@@ -7,8 +7,15 @@ kind: reference/driver
 **Interface contents**
 
 - [Properties](#properties)
+  - [`id`](#property-id)
+  - [`implementation`](#property-implementation)
+  - [`capability`](#property-capability)
 - [Methods](#methods)
-- [Historical protected egress](#historical-protected-egress)
+  - [`deployProxy`](#method-deployproxy)
+  - [`configureDeployment`](#method-configuredeployment)
+  - [`getDeploymentStatus`](#method-getdeploymentstatus)
+  - [`removeDeployment`](#method-removedeployment)
+  - [`notifyCredentialUpdated`](#method-notifycredentialupdated)
 
 ## Overview
 
@@ -29,14 +36,14 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
 
-| Property                                     | Requirement | Value and meaning                                    |
-| -------------------------------------------- | ----------- | ---------------------------------------------------- |
-| `id`, `implementation`                       | Required    | Identify the selected Driver and its implementation. |
-| <a id="property-capability"></a>`capability` | Required    | `credential_proxy`; native managed delivery.         |
+| Property                                                                           | Requirement | Value and meaning                                    |
+| ---------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------- |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation` | Required    | Identify the selected Driver and its implementation. |
+| <a id="property-capability"></a>`capability`                                       | Required    | `credential_proxy`; native managed delivery.         |
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
-Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
+Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders model and direct API routes with `binary: "/**"`, which every process in the Sandbox matches. The [stock Strands Box launcher](strands-box.md#use-a-managed-model-source) requires a whole-Agent grant for a static model Source or Codex device login. GitHub repository access requires separate approval.
 
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
@@ -144,16 +151,15 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-- If deployment remains unready, inspect the exact target, policy, binding, and
-  expected credential version. Do not treat desired configuration as receipt.
-- If update delivery fails after commit, retry the committed version through the
-  [Source API](../credential-sources.md#retry-credential-delivery).
+| Symptom                                             | Check                                                                           | Recovery and expected result                                                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Deployment stays unready.                           | Compare the target, policy, binding and expected version with the serving copy. | Correct the mismatch. Wait for the Proxy to confirm the expected version.                                             |
+| Delivery failed after TokenService saved an update. | Check the committed Source version.                                             | [Retry delivery](../credential-sources.md#retry-credential-delivery). Verify that the Proxy serves the saved version. |
 
 ## Implementations
 
-The bundled OpenShell Sandbox supplies native managed delivery. Its
-[Sandbox reference](openshell-sandbox.md) and the [Source lifecycle flow](../../flows/credential-source-lifecycle.md)
-state the current scope and evidence limits.
+- [OpenShell Sandbox](openshell-sandbox.md) supplies native managed delivery.
+- [Stock Strands Box](strands-box.md#use-a-managed-model-source) requires explicit Agent grants.
 
 ## Related
 

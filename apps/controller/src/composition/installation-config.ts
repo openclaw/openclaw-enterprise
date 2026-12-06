@@ -346,7 +346,7 @@ export interface InstallationRuntimeDrivers {
         readonly kind: "strands-box";
         readonly sandbox: StrandsBoxSandboxDriver;
         readonly proxy: StrandsBoxCredentialProxyDriver;
-        readonly grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
+        readonly grant: NonNullable<StrandsBoxSandboxDriver["agentModelGrant"]>;
       };
   readonly openShellTokenServiceBackend?: Backend<OpenShellGateway>;
   readonly namespaceLifecycleBindings?: readonly NamespaceLifecycleBinding[];
@@ -1522,7 +1522,7 @@ async function composeInstallationConfiguration(
         },
       );
       if (credentialProxy) {
-        const grant = driver.agentResponsesGrant;
+        const grant = driver.agentModelGrant;
         if (!grant) {
           throw new Error("drivers.credential_proxy is incompatible with the selected Sandbox.");
         }

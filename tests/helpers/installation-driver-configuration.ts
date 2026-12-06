@@ -166,7 +166,6 @@ export function createStrandsCredentialProxyInstallationConfiguration() {
               namespace,
               agentGrants: [
                 {
-                  profile: "openai-responses",
                   agentId: "agt_11111111-1111-4111-8111-111111111111",
                   sourceId: "cs_11111111-1111-4111-8111-111111111111",
                 },

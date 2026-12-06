@@ -37,11 +37,12 @@ Keep ordinary Slack user and channel IDs in Configuration.
 
 Retire the public resource after the last caller moves.
 
-- [ ] **Dedicated models.** Require a Credential Proxy. Plain Kubernetes
+- [ ] **Dedicated models.** Require a Credential Proxy in production. Plain Kubernetes
       Codex still uses a direct key. [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-      covers managed stock Strands Box. Its default receiver still needs a
-      replacement. Verify startup, denial and renewal. Refuse unsupported placements
-      before deployment.
+      covers the managed stock Strands Box launcher. Verify startup, denial,
+      renewal and retirement. The [Strands plan](20261118-strands-box.md)
+      tracks the separate dedicated-key decision and the development exception
+      for the default receiver. Refuse unsupported placements before deployment.
 - [ ] **Retirement.** Once no caller needs a public Secret, settle affected
       revisions and remove obsolete values through their original Driver. Confirm
       deletion before dropping ownership records. Retain enough state to retry if
