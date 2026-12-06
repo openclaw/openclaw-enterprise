@@ -1979,6 +1979,9 @@ select:not([multiple])[size="1"] {
     background-image: none;
   }
 }
+.agent-access-badge {
+  margin-bottom: var(--space-4);
+}
 .agent-toolbar-actions {
   display: flex;
   align-items: center;
@@ -4918,6 +4921,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
 }
 
+/* Native fieldsets disable all credential enrollment controls without disabling Remove. */
+.credential-binding-controls {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .harness-auth-fields {
   border: 0;
   border-top: 1px solid var(--line);

@@ -18,6 +18,13 @@ Resource-command flags override connection settings. See the [CLI reference](../
 - `OCC_TIMEOUT_SECONDS` — OCC request or installation handoff timeout in whole seconds; default: `30`.
 - `XDG_STATE_HOME` — Absolute local state root for generated installation recovery inputs; defaults to `$HOME/.local/state`. Keep it outside the checkout.
 
+For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-stack):
+
+- `OCC_VERSION` selects the release tag. `--version` takes precedence.
+- `OCC_INSTALL_DIR` selects the binary directory when you omit `--bin-dir`. The fallback is `XDG_BIN_HOME`, then `$HOME/.local/bin`.
+- `OCC_INSTALL_RELEASES_URL` selects the source for both the CLI and its checksum. Use a trusted release host.
+- `OCC_INSTALL_KUBECTL_BASE_URL`, `OCC_INSTALL_K3D_BASE_URL`, and `OCC_INSTALL_HELM_BASE_URL` select tool mirrors. Downloaded tools must match the installer’s pinned checksums.
+
 ## Controller and authentication
 
 See the [production settings](../settings/production.md) or
@@ -58,7 +65,8 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CA_SOURCES`, `OCC_DATABASE_CA_SOURCE` — Chart-set labels (value, Secret and key) that the OIDC CA startup checks print in their errors instead of mount paths. Helm sets them with OIDC CA values; not operator inputs.
 - `OCC_CHART_OPENSHELL_AUDIT` — Chart-set flag (`true`) on the API, worker, and initialization Job (`jobs.yaml`) when audit and Gateway routing are enabled and `controlPlaneAudit.openShellExporterSecret` is set. Enables the private OTLP receiver, startup check, and OpenShell Sandbox enrollment in `legacy` mode; not an operator input. See [OpenShell network decisions](../../guides/topics/openshell-audit.md).
 - `OCC_CHART_RUNTIME_AUDIT` — Chart-set service identity and ports for the private runtime audit listener when audit and Gateway routing are enabled; not an operator input. See [production settings](../settings/production.md#control-plane-audit).
-- `OCC_CHART_GATEWAY_ROUTING` — Chart-set private Gateway identity and hostnames. Startup refuses conflicting bundled Kubernetes Compute routing; not an operator input. See [production settings](../settings/production.md).
+- `OCC_CHART_GATEWAY_ROUTING` — Helm supplies the routing mode and listener settings to the check Job, API and worker. Omit routing from the Installation. See [production settings](../settings/production.md).
+- `OCC_CHART_OPENSHELL_OPERATOR_DIR` — Helm sets the shared [OpenShell operator certificate directory](../backends.md#openshell-gateway) for startup checks. It is empty when `backend.openshell.operatorSecretName` is unset.
 - `OCC_CHART_STRANDS_BOX_WORKER_READINESS` — Helm sets `enabled` when both `strandsBox.workerReadiness` and `gatewayRouting.enabled` are true. Otherwise it sets `disabled` and startup refuses the bundled [Strands Box Driver](../drivers/strands-box.md).
 
 ## PostgreSQL and migrations

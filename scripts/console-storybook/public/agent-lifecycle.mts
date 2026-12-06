@@ -29,6 +29,7 @@ type StoredAgent = {
   plugins?: unknown;
   pluginApprovers?: unknown;
   repositoryAccess?: unknown;
+  repositoryAssignmentVersion?: string;
   configurationReadError?: unknown;
 };
 export type StoredDeployment = Omit<
@@ -99,6 +100,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   candidateSelected?: boolean;
   agentId?: string;
   agentName?: string;
+  agentExecutionMode?: "embedded";
   deleting?: boolean;
   stopped?: boolean;
   deployed?: boolean;
@@ -121,6 +123,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentPlugins?: AgentWire["plugins"];
   agentPluginApprovers?: AgentWire["pluginApprovers"];
   repositoryAccess?: AgentWire["repositoryAccess"];
+  repositoryAssignmentVersion?: string;
   workspaceFiles?: Readonly<Record<string, string>>;
   pluginCapabilities?: { driver: unknown };
   policyState?: string;
@@ -147,6 +150,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   latestDeploymentReadStatus?: number;
   latestDeploymentReadDelay?: number;
   revisionPageSize?: number;
+  hideAgentRevisions?: boolean;
   cleanupCompletes?: boolean;
 };
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -263,7 +267,7 @@ export function createAgentLifecycle(
     status: scenario.deleting ? "deleting" : "active",
     desiredRuntimeState: scenario.stopped ? "stopped" : scenario.deployed ? "running" : "stopped",
     configurationId: config.id,
-    executionMode: "dedicated",
+    executionMode: scenario.agentExecutionMode ?? "dedicated",
     gatewayManagedMode: true,
     ...(scenario.agentNetworkProxy === undefined
       ? {}
@@ -285,6 +289,9 @@ export function createAgentLifecycle(
     ...(scenario.repositoryAccess
       ? { repositoryAccess: structuredClone(scenario.repositoryAccess) }
       : {}),
+    ...(scenario.repositoryAssignmentVersion === undefined
+      ? {}
+      : { repositoryAssignmentVersion: scenario.repositoryAssignmentVersion }),
   };
   for (const [name, content] of Object.entries(scenario.workspaceFiles ?? {})) {
     files.set(`${agent.id}/${name}`, content);
@@ -711,7 +718,7 @@ export function createAgentLifecycle(
       const limit = Number(url.searchParams.get("limit") ?? scenario.revisionPageSize ?? 50);
       const cursor = url.searchParams.get("cursor");
       const before = cursor ? Number(cursor.slice("v1.".length)) : Infinity;
-      const remaining = [...revisions.values()]
+      const remaining = (scenario.hideAgentRevisions ? [] : [...revisions.values()])
         .filter((item) => item.agentId === id && item.revision < before)
         .sort((left, right) => right.revision - left.revision);
       const page = remaining.slice(0, limit);
@@ -765,7 +772,7 @@ export function createAgentLifecycle(
           },
         });
       }
-      return response(revision);
+      return scenario.hideAgentRevisions ? error(403, "FORBIDDEN") : response(revision);
     }
     if (
       suffix.startsWith("/deployments/") &&
@@ -776,6 +783,9 @@ export function createAgentLifecycle(
       const deployment = deployments.get(suffix.split("/")[2] ?? "");
       if (!deployment || deployment.agentId !== id) {
         return error(404, "NOT_FOUND", "The requested platform resource was not found.");
+      }
+      if (scenario.hideAgentRevisions) {
+        return error(403, "FORBIDDEN");
       }
       if (scenario.cleanupCompletes && deployment.cleanup) {
         deployment.cleanupReads = (deployment.cleanupReads ?? 0) + 1;

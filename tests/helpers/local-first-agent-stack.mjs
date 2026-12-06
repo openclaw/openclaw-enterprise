@@ -661,18 +661,8 @@ export async function localFirstAgentStack(
     context.after(() => rm(policyFile, { force: true }));
     startupArguments.push("--sandbox-network-policy-file", policyFile);
     if (nativeModelGrant) {
-      const { OPEN_SHELL_CODEX_BINARIES } =
-        await import("../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts");
       const ceilingFile = `${directory}-network-policy-ceiling.json`;
-      const codexGrants = OPEN_SHELL_CODEX_BINARIES.flatMap((binary, architecture) =>
-        ["api.openai.com", "auth.openai.com", "chatgpt.com"].map((host) => ({
-          id: `codex-${architecture}-${host.split(".")[0]}`,
-          binary,
-          host,
-          ports: [{ from: 443, to: 443 }],
-        })),
-      );
-      await writeFile(ceilingFile, JSON.stringify({ grants: [nativeModelGrant, ...codexGrants] }), {
+      await writeFile(ceilingFile, JSON.stringify({ grants: [nativeModelGrant] }), {
         mode: 0o600,
         flag: "wx",
       });

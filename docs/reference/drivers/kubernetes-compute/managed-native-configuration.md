@@ -2,6 +2,10 @@
 
 This page is part of the [Kubernetes storage and credentials](storage-and-credentials.md) reference.
 
+[Public channel callbacks](../channel.md#callback-ingress) require
+managed mode. Those Gateways always start from the read-only revision snapshot.
+The following copy rules apply to other Gateways.
+
 With [Gateway managed mode](../../agent-native-admin.md#gateway-managed-mode) off,
 Kubernetes gives the Gateway a writable copy of its native configuration.
 With managed mode on, Kubernetes creates that copy only when the deployment uses

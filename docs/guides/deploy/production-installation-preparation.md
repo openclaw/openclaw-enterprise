@@ -326,7 +326,7 @@ It exports settings only on success. Rendering cannot verify Secret existence or
       (.controlPlane.nodeSelector | length > 0) and
       (.api.clients | length > 0) and .gatewayRouting.enabled == true and
       .gatewayRouting.gatewayClassName != "" and
-      .gatewayRouting.apiKeySecretName != "" and (.agentNativeAdmin.enabled == true or
+      .gatewayRouting.private.apiKeySecretName != "" and (.agentNativeAdmin.enabled == true or
       .auth.google.enabled == true or
       .auth.oidc.enabled == true)' \
       "$OCC_INPUT_DIRECTORY/values.yaml" >/dev/null &&
@@ -458,17 +458,13 @@ candidate chart and concurrent rollouts. Use the reviewed API and webhook CIDRs.
 Resolve failed or unknown checks before installing.
 
 Complete [Configure private routing](workspace-routing.md#configure-private-routing):
-create `occ-private-gateway-key` and match the Helm and Installation routing
-settings. Validate and render changed inputs. Configure each
-Agent's authentication during [Agent deployment](production-agents.md#configure-the-agent-runtime).
-
-With chart-managed routing and Kubernetes Compute, startup checks the Installation's
-`drivers.compute.configuration.gatewayRouting` settings. Its `gatewayName`,
-`gatewayNamespace`, `envoyNamespace`, and effective `hostname` must match the
-chart's private Gateway. A mismatch reports
-`CHART_LISTENER_MISMATCH`. Correct the profile input and rerender, or align the
-manual Installation and Helm values, before retrying. Leave `hostname` unset in
-both files to use the generated Service DNS name.
+create `occ-private-gateway-key` and set `gatewayRouting.private.apiKeySecretName`
+in Helm. Omit the entire `drivers.compute.configuration.gatewayRouting` block
+from the Installation. Match `network.gatewayPort` to Helm's
+`gatewayRouting.tenantGatewayPort`. Leave `gatewayRouting.private.hostname`
+unset for Service DNS in a single cluster. Two clusters require an explicit name.
+Validate and render changed inputs. Configure each Agent's authentication
+during [Agent deployment](production-agents.md#configure-the-agent-runtime).
 
 For direct Helm or `--bootstrap-credentials=existing`, create the Secret only if
 needed with validated keys.

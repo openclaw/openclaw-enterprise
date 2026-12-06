@@ -374,11 +374,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if err := r.writeKubeconfigs(ctx, state); err != nil {
 			return err
 		}
-		if sandboxDriver == "openshell" {
-			// OCC TokenService needs its Kubernetes private store before the Compose API starts.
-			if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
-				return err
-			}
+		// OCC TokenService needs its Kubernetes private store before the Compose API starts.
+		if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
+			return err
 		}
 		if err := r.attachDevelopmentImageRegistry(ctx, state); err != nil {
 			return errors.Join(err, r.detachDevelopmentImageRegistry(ctx))
@@ -485,7 +483,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	if routing != nil {
-		if err := configureDevelopmentRouting(state, routing.trustedProxyCIDRs, routing.endpoint); err != nil {
+		if err := configureDevelopmentRouting(state, routing.trustedProxyCIDRs, routing); err != nil {
 			return err
 		}
 	}

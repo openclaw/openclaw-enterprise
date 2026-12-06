@@ -151,8 +151,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if err := writeInstallation(state, "runtime@"+profileTestDigest, assets, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := developmentRoutingEndpoint{gatewayNamespace: state.PlatformNamespace, hostname: developmentRoutingHostname(state)}
-	if err := configureDevelopmentRouting(state, []string{"10.42.0.0/24"}, endpoint); err != nil {
+	if err := configureDevelopmentRouting(state, []string{"10.42.0.0/24"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
@@ -175,7 +174,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 		}
 	}
 	// Default Gateway authentication must not opt into static-inference authority.
-	if strings.Contains(text, "credential_proxy:") || strings.Contains(text, "insecureTransport:") ||
+	if strings.Contains(text, "insecureTransport:") ||
 		!strings.Contains(text, "mode: mtls") || !strings.Contains(text, "rootCertificatePath: /etc/openclaw/openshell/ca.crt") {
 		t.Fatal("expected authenticated Gateway without static inference")
 	}
@@ -186,10 +185,15 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 
 	var installation struct {
 		Drivers struct {
+			CredentialProxy struct {
+				ID             string `yaml:"id"`
+				Implementation string `yaml:"implementation"`
+			} `yaml:"credential_proxy"`
 			TokenService struct {
 				ID string `yaml:"id"`
 			} `yaml:"token_service"`
 			Sandbox struct {
+				ID            string `yaml:"id"`
 				Configuration struct {
 					StartupDelayMs *int `yaml:"startupDelayMs"`
 					Gateway        struct {
@@ -225,6 +229,10 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if installation.Drivers.TokenService.ID != "occ" || strings.Contains(text, "credential_gateway:") {
 		t.Fatal("the local OpenShell profile must use OCC TokenService for Source enrollment")
 	}
+	proxy := installation.Drivers.CredentialProxy
+	if proxy.ID != installation.Drivers.Sandbox.ID || proxy.Implementation != "openshell" {
+		t.Fatalf("expected the local profile to select the bundled OpenShell Credential Proxy: %+v", proxy)
+	}
 	// Only OpenShell supervisors may use the tenant callback egress rule.
 	if len(sandbox.Gateway.NetworkPolicyResources) == 0 || !reflect.DeepEqual(
 		sandbox.Gateway.NetworkPolicyResources[0].Spec.PodSelector.MatchLabels,
@@ -243,11 +251,8 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	}) {
 		t.Fatalf("unexpected provider Harness peer: %#v", compute.Network.ProviderHarness)
 	}
-	// OpenShell resolves policy hosts without search domains, so the route that
-	// the workspace node uses must carry the Envoy Service's fully qualified name.
-	if compute.GatewayRouting["hostname"] != developmentGatewayServiceName("oce-system")+".envoy-gateway-system.svc.cluster.local" ||
-		compute.GatewayRouting["gatewayNamespace"] != "oce-system" {
-		t.Fatalf("unexpected Gateway routing: %#v", compute.GatewayRouting)
+	if compute.GatewayRouting != nil {
+		t.Fatalf("Helm supplies routing outside the Installation: %#v", compute.GatewayRouting)
 	}
 	if !reflect.DeepEqual(compute.Network.GatewayTrustedProxyCidrs, []string{"10.42.0.0/24"}) {
 		t.Fatalf("unexpected trusted proxies: %v", compute.Network.GatewayTrustedProxyCidrs)
@@ -1143,9 +1148,11 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatal("default OpenShell must project its administrative client identity")
 			}
 			if test.routing {
-				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"}
+				private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 				if test.sandboxDriver == "openshell" {
-					gatewayRouting["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					// OpenShell resolves policy hosts without search domains.
+					private["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
 				}
 				if !reflect.DeepEqual(values["gatewayRouting"], gatewayRouting) {
 					t.Fatalf("private Agent routing must remain enabled: %#v", values["gatewayRouting"])

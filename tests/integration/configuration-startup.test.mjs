@@ -139,7 +139,7 @@ test("startup pairs the native Credential Proxy and refuses legacy proxy configu
   assert.equal(owner.require("credential_proxy").id, runtime.sandboxDriver.id);
   await assert.rejects(
     load({ ...configuration, drivers: { ...configuration.drivers, credential_proxy: null } }),
-    /legacy drivers\.credential_proxy startup setting is retired/,
+    /drivers\.credential_proxy must be one object/,
   );
   await assert.rejects(
     load({ ...configuration, repository: { openShell: {} } }),
@@ -789,6 +789,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
+  delete configuration.drivers.credential_proxy;
   configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
     "openshell.ai/openclaw-workspace": "true",
   };
@@ -813,10 +814,17 @@ test("closed Installation observes only its operator-bound Namespace, including 
   const id = "ns_closed_binding_test";
   const name = kubernetesNamespaceName(id);
   const uid = "19fc773a-b474-499e-9406-ba18ee701689";
-  compute.gatewayRouting = gatewayRouting;
   delete compute.network.gatewayClients;
   const environment = {
     OCC_CONFIG_PATH: await fixture(t, configuration),
+    OCC_CHART_GATEWAY_ROUTING: JSON.stringify({
+      enabled: true,
+      ...gatewayRouting,
+      tenantGatewayPort: compute.network.gatewayPort,
+      endpointPort: 443,
+      envoyHttpsTargetPort: 10443,
+      public: { domains: [], externalPort: 443 },
+    }),
     OCC_PREPROVISIONED_NAMESPACE: JSON.stringify({ namespaceId: id, uid }),
   };
   const drivers = await loadInstallationConfiguration({
@@ -840,6 +848,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
       },
     }),
   });
+  assert.equal(drivers.credentialDeliveryRegistration, undefined);
   const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
   const ns = {
     apiVersion: "v1",

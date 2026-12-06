@@ -40,17 +40,19 @@ export const NetworkProxyPermission = {
   ...story("networkProxyPermission"),
   name: "Gateway Channel Proxy Permission",
 };
-export const NetworkProxySecretLoading = {
-  ...story("networkProxySecretLoading"),
-  name: "Gateway Channel Proxy Secrets Loading",
+export const NetworkProxySourceLoading = {
+  ...story("networkProxySourceLoading"),
+  name: "Gateway Channel Proxy Sources Loading",
 };
-export const NetworkProxySecretError = {
-  ...story("networkProxySecretError"),
-  name: "Gateway Channel Proxy Secrets Error",
+export const NetworkProxySourceError = {
+  ...story("networkProxySourceError"),
+  name: "Gateway Channel Proxy Sources Error",
 };
 export const FailedFirstVersion = story("failedFirstVersion");
 export const EditCurrentConfiguration = story("editCurrentConfiguration");
 export const CurrentConfigurationReader = story("currentConfigurationReader");
+export const LimitedAgentOperator = story("limitedAgentOperator");
+export const RuntimeStatusOnly = story("agentRuntimeStatusOnly");
 export const HeaderActions = story("agentHeaderActions");
 export const EarlierFailedVersion = story("earlierFailedVersion", { openInNewTab: true });
 export const EarlierSupersededVersion = story("earlierSupersededVersion");
@@ -65,6 +67,9 @@ export const ConfigurationEditor = {
   }),
   name: "Edit Configuration",
 };
+export const GatewayConfigurationCredentialBinding = story("configurationGatewayCredentialBinding");
+export const GatewaySourceLoading = story("configurationGatewaySourceLoading");
+export const GatewaySourceDiscoveryDenied = story("configurationGatewaySourceDiscoveryDenied");
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");
@@ -332,6 +337,10 @@ export const RepositoryEditor = story("repositoryEditor");
 export const RepositoryCollaborator = story("repositoryCollaborator");
 export const RepositoryCollaboratorSaved = story("repositoryCollaboratorSaved");
 export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadOnly");
+export const StaleGitHubAccountClear = {
+  ...story("staleGitHubAccountClear"),
+  name: "Reload after a stale GitHub account Clear",
+};
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");
 export const RepositoryEditorNotConfiguredMember = story("repositoryEditorNotConfiguredMember");

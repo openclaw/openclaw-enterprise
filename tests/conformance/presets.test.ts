@@ -17,6 +17,7 @@ import { registerTopologyLaunchCases } from "./topology-launch-cases.ts";
 
 const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
 const otherNamespaceId = "ns_00000000-0000-4000-8000-000000000002";
+const sourceId = "cs_00000000-0000-4000-8000-000000000001";
 const secretId = "sec_00000000-0000-4000-8000-000000000001";
 
 function record(value: unknown): Record<string, unknown> {
@@ -187,7 +188,7 @@ test("preset workspace files render editable seed text and enforce create-time l
 test("runtime placeholders, SecretRefs, escaped tokens, and unrelated template syntax remain literal", () => {
   const template = {
     variables: {
-      id: { type: "string", default: secretId },
+      id: { type: "string", default: sourceId },
       text: { type: "string", default: "{{ vars.missing }}" },
     },
     configuration: {
@@ -199,7 +200,7 @@ test("runtime placeholders, SecretRefs, escaped tokens, and unrelated template s
         secret: { source: "env", provider: "default", id: "TOKEN" },
       },
       secretBindings: {
-        BOT_TOKEN: { source: { kind: "secret", namespaceId, id: "{{ vars.id }}" } },
+        BOT_TOKEN: { source: { kind: "credential_source", namespaceId, id: "{{ vars.id }}" } },
       },
     },
   } satisfies PresetDraftTemplate;
@@ -211,7 +212,9 @@ test("runtime placeholders, SecretRefs, escaped tokens, and unrelated template s
       defaultText: "{{ vars.missing }}",
       secret: { source: "env", provider: "default", id: "TOKEN" },
     },
-    secretBindings: { BOT_TOKEN: { source: { kind: "secret", namespaceId, id: secretId } } },
+    secretBindings: {
+      BOT_TOKEN: { source: { kind: "credential_source", namespaceId, id: sourceId } },
+    },
   });
 });
 
@@ -392,7 +395,7 @@ test("preset admission preserves credential structure and literal and default sc
     variables: {
       mode: { type: "string" },
       enabled: { type: "boolean" },
-      secret: { type: "string", default: secretId },
+      secret: { type: "string", default: sourceId },
     },
     agent: {
       executionMode: "{{ vars.mode }}",
@@ -402,7 +405,7 @@ test("preset admission preserves credential structure and literal and default sc
     },
     configuration: {
       secretBindings: {
-        BOT_TOKEN: { source: { kind: "secret", namespaceId, id: "{{ vars.secret }}" } },
+        BOT_TOKEN: { source: { kind: "credential_source", namespaceId, id: "{{ vars.secret }}" } },
       },
     },
   } satisfies PresetDraftTemplate;
@@ -441,7 +444,9 @@ test("preset admission preserves credential structure and literal and default sc
     const valid = {
       agent: { plugins: { [key]: { enabled: true, toolDefaults: { approval: "all_actions" } } } },
       configuration: {
-        secretBindings: { [key]: { source: { kind: "secret", namespaceId, id: secretId } } },
+        secretBindings: {
+          [key]: { source: { kind: "credential_source", namespaceId, id: sourceId } },
+        },
       },
     };
     assert.deepEqual(normalizePresetTemplate(valid, namespaceId), valid);
@@ -450,21 +455,28 @@ test("preset admission preserves credential structure and literal and default sc
         normalizePresetTemplate(
           {
             configuration: {
-              secretBindings: { [key]: { source: { kind: "secret", namespaceId, id: "junk" } } },
+              secretBindings: {
+                [key]: { source: { kind: "credential_source", namespaceId, id: "junk" } },
+              },
             },
           },
           namespaceId,
         ),
       PresetValidationError,
-      `invalid Secret reference under ${key}`,
+      `invalid Credential Source reference under ${key}`,
     );
   }
 
   const bindings = record(presetTemplateDefaults(template).configuration?.secretBindings);
   const token = record(bindings.BOT_TOKEN);
-  assert.equal(record(token.source).id, secretId);
+  assert.equal(record(token.source).id, sourceId);
   for (const invalid of [
     { agent: { configurationId: "forbidden" } },
+    {
+      configuration: {
+        secretBindings: { TOKEN: { source: { kind: "secret", namespaceId, id: secretId } } },
+      },
+    },
     {
       agent: {
         harnessAuth: {
@@ -497,14 +509,7 @@ test("preset admission preserves credential structure and literal and default sc
       variables: { secret: { type: "string", default: "not-a-secret-id" } },
       configuration: {
         secretBindings: {
-          TOKEN: { source: { kind: "secret", namespaceId, id: "{{ vars.secret }}" } },
-        },
-      },
-    },
-    {
-      configuration: {
-        secretBindings: {
-          TOKEN: { source: { kind: "secret", namespaceId, id: secretId }, raw: "credential" },
+          TOKEN: { source: { kind: "credential_source", namespaceId, id: "{{ vars.secret }}" } },
         },
       },
     },
@@ -512,7 +517,17 @@ test("preset admission preserves credential structure and literal and default sc
       configuration: {
         secretBindings: {
           TOKEN: {
-            source: { kind: "secret", namespaceId, id: secretId },
+            source: { kind: "credential_source", namespaceId, id: sourceId },
+            raw: "credential",
+          },
+        },
+      },
+    },
+    {
+      configuration: {
+        secretBindings: {
+          TOKEN: {
+            source: { kind: "credential_source", namespaceId, id: sourceId },
             delivery: { type: "file" },
           },
         },
@@ -521,7 +536,7 @@ test("preset admission preserves credential structure and literal and default sc
   ]) {
     assert.throws(() => normalizePresetTemplate(invalid, namespaceId), PresetValidationError);
   }
-  const binding = { source: { kind: "secret", namespaceId, id: secretId } };
+  const binding = { source: { kind: "credential_source", namespaceId, id: sourceId } };
   const managedPat = {
     method: "codex_pat",
     source: { kind: "service_account", namespaceId, id: secretId.replace("sec_", "sa_") },

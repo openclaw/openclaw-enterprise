@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-04 09:05"
-last_updated_session: "authoring-run/51513e81-f845-439f-94a1-b24357e173eb"
+updated: 2026-12-04
+last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
 ---
 
 # Compose development startup
@@ -340,10 +340,11 @@ Configuration, and Secret Drivers, native IAM, OpenClaw and curated Codex
 catalogs, default Presets (without OpenShell), transport Secret prefix, Gateway
 storage class, and 4 GiB Gateway / 6 GiB Harness memory limits.
 
-With OpenShell, `Up` creates `oce-installation-secrets` for the OCC TokenService
-custody marker after kubeconfig and before API startup (failure aborts; cluster
-deletion removes it), installing operator workspace mode
-([OpenShell provisioning](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane)).
+`internal/occdev/up.go:Up` writes the kubeconfig, then creates
+`oce-installation-secrets` for the OCC TokenService custody marker before API
+startup. Creation failure aborts startup. Deleting the owned cluster removes the
+Namespace. With OpenShell, `Up` also installs the Gateway in
+[operator workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected
 services before `--no-build` startup, assigning `0600` browser TLS files to the
@@ -431,6 +432,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.
