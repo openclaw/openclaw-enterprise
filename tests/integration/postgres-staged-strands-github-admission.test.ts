@@ -1220,7 +1220,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     };
     const skills = projected.nativeConfiguration.skills;
     assert.equal(skills?.entries?.github?.enabled, false);
-    const restSkill = "/usr/local/lib/oce/skills/github-repository-rest";
+    // Box's Shell cannot open image paths, so the catalog names the Pod's home copy.
+    const restSkill = "/home/node/.oce/skills/github-repository-rest";
     assert.equal(skills?.load?.extraDirs?.includes(restSkill) ?? false, api);
     assert.equal(skills?.entries?.["github-repository-rest"]?.enabled !== false, api);
 

@@ -6,7 +6,11 @@ import {
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
+import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
+
+// Box's Shell names a path under the operator home (/home/node) as ~/...
+const SHELL_SKILLS = BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "~");
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.
@@ -392,7 +396,7 @@ export function compileStockRoutes(
       `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
     );
     policies.push(
-      '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
+      `@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == ${JSON.stringify(SHELL_SKILLS)} || context.input.path like ${JSON.stringify(`${SHELL_SKILLS}/*`)} };`,
     );
   } else if (hasDirectApi) {
     policies.push(

@@ -389,6 +389,8 @@ import {
   withoutNetworkProfile,
 } from "./resources/network.ts";
 import {
+  BOX_SKILLS_DIRECTORY,
+  copyImageSkills,
   includeDirectCredentialSkill,
   includeRepositoryRestSkill,
   REPOSITORY_CLIENT_BIN,
@@ -725,6 +727,8 @@ interface GatewayConfigurationSnapshot {
   readonly workspace: unknown;
   readonly nativeWorkerProfile?: string;
   readonly nativeWorkerNodeId?: string;
+  /** The skill list names the Box Pod's skills copy, so the Gateway Pod makes it too. */
+  readonly boxSkills?: true;
 }
 
 interface GatewaySecretEnvironmentProjection {
@@ -14726,6 +14730,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       asRecord(nativeConfiguration.secrets),
       (setting, requirement) => new GatewaySettingFailure(setting, requirement),
     );
+    const extraDirs = asRecord(asRecord(revision.configuration.skills)?.load)?.extraDirs;
     return {
       name: this.gatewaySnapshotName(revision),
       revision: revision.revision,
@@ -14738,6 +14743,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }),
       ...(harnessNamespace === undefined ? {} : { harnessNamespace }),
       usesGatewayPasswordEnv,
+      ...(Array.isArray(extraDirs) &&
+      extraDirs.some((dir) => typeof dir === "string" && dir.startsWith(`${BOX_SKILLS_DIRECTORY}/`))
+        ? { boxSkills: true as const }
+        : {}),
       usesWritableNativeAdminConfig: this.usesWritableNativeAdminConfig(nativeConfiguration),
       annotations: {
         "openclaw.dev/configuration-id": revision.configurationId,
@@ -14900,6 +14909,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       repositoryRole !== "gateway"
         ? revision.configuration
         : repositoryNativeConfiguration(revision.configuration);
+    // Box's Shell cannot open image paths, so a Box Harness reads the Pod's copy.
+    const skillsDirectory =
+      revision.credentialDeployment?.driver.implementation === "strands-box"
+        ? BOX_SKILLS_DIRECTORY
+        : undefined;
     if (isNativeStagedRepositoryRevision(revision)) {
       const injection = revision.credentialDeployment?.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
@@ -14928,6 +14942,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
+        skillsDirectory,
       );
     } else if (
       revision.harness.id === "codex" &&
@@ -14936,7 +14951,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.repositoryCredentials !== undefined &&
       revision.repositoryCredentials.authorization === undefined
     ) {
-      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration);
+      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration, skillsDirectory);
     }
     // Dedicated OpenClaw tools on OpenShell reach direct credentials only through the packaged reader.
     const deployment = revision.credentialDeployment;
@@ -18929,6 +18944,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           ),
         ]
       : [];
+    if (role === "gateway" && configuration?.boxSkills === true && privateHome) {
+      // OpenClaw drops a skill directory that is missing here, so copy what the Box Pod copies.
+      (initContainers[0]!.args as string[])[0] += `\n${copyImageSkills(
+        BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "/runtime-state/home"),
+      )}`;
+    }
     if (configuration !== undefined) {
       volumes.push({
         name: CONFIGURATION_VOLUME,
