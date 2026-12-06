@@ -1583,6 +1583,78 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.deepEqual(agent.repositoryAccess.repositories, []);
   await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
+  await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
+    const { page, requests } = await openRepositoryCreate(t, setup);
+    const name = page.getByLabel("Agent name", { exact: true });
+    await openCreateTab(page, "basics");
+    await name.fill("Site editor");
+    await openCreateTab(page, "repositories");
+    const account = page.getByLabel("GitHub account and Client");
+    await account.selectOption("0");
+    const assign = page.getByLabel(/Assign this account to the Agent/);
+    await assign.check();
+    const site = repositoryCheckbox(page, "acme/site");
+    await site.check();
+    const save = page.getByRole("button", { name: "Save Agent draft" });
+
+    // Refuse the real Agent POST only after the Configuration has been saved.
+    const configs = `/namespaces/${namespaceId}/configurations`;
+    const url = fixture.origin + agents;
+    const held = await holdRequests(t, page, url, { method: "POST", once: true });
+    const refused = responseTo(page, "POST", url);
+    const [config] = await Promise.all([
+      responseTo(page, "POST", fixture.origin + configs),
+      save.click(),
+    ]);
+    assert.equal(config.status(), 201);
+    const configurationId = resource(record(await config.json()).data).id;
+    await held.requested;
+    const denial = restrict(fixture.policy, "create", "agent", { namespaceId });
+    try {
+      held.release();
+      assert.equal((await refused).status(), 403);
+    } finally {
+      liftRestriction(fixture.policy, denial);
+    }
+    await page.getByRole("button", { name: "Reload repository choices" }).click();
+    await page.getByText(/Repository choices reloaded/).waitFor();
+    await openCreateTab(page, "repositories");
+    await page.getByRole("button", { name: "Remove acme/site" }).click();
+    assert.equal(await save.isDisabled(), true);
+    assert.equal(await assign.isVisible(), false);
+    assert.equal(await account.inputValue(), "0");
+    const reason = await accessibleDescription(save);
+    assert.match(reason, /Choose at least one approved repository.*Start a new draft/);
+    assert.equal(await page.getByText(reason, { exact: true }).isVisible(), true);
+    await save.press("Enter");
+    assert.ok(await hasFocus(save));
+    await openCreateTab(page, "basics");
+    await page
+      .locator("#create-agent-form")
+      .evaluate((form: HTMLFormElement) => form.requestSubmit());
+    assert.ok(await hasFocus(page.locator(".repository-selection")));
+    await settlePageRequests(page);
+    assert.equal(pathRequests(requests, "POST", agents).length, 1);
+
+    await site.check();
+    await waitForEnabled(save);
+    assert.equal(await accessibleDescription(save), "");
+    const retry = responseTo(page, "POST", url);
+    await save.press("Enter");
+    const saved = await retry;
+    assert.equal(saved.status(), 201);
+    const draft = record(record(await saved.json()).data);
+    assert.equal(draft.name, "Site editor");
+    assert.equal(draft.configurationId, configurationId);
+    const rows = items(record(draft.repositoryAccess).repositories);
+    assert.deepEqual(
+      rows.map((row) => record(row).repositoryRef),
+      ["73"],
+    );
+    assert.equal(pathRequests(requests, "POST", configs).length, 1);
+    assert.equal(pathRequests(requests, "POST", agents).length, 2);
+  });
+
   await t.test("a stale GitHub Clear offers Reload draft on the first refused Save", async () => {
     const agentPath = agents + "/" + agent.id;
     const agentUrl = fixture.origin + agentPath;

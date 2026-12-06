@@ -2423,10 +2423,7 @@ function renderAgentForm(
   let channelEnrollmentPending = false;
   let createPending = false;
   let outcomeUnknown = false;
-  let rejectedAgentAttempt:
-    | { kind: "ordinary" }
-    | { kind: "repository-scoped"; repositoryPolicy: "current" | "reloading" | "reload-required" }
-    | undefined;
+  let repositoryRetry: "reload-required" | "reloading" | "current" | undefined;
   let savedSecret = draft.savedSecret;
   let savedConfiguration = draft.savedConfiguration;
   let savedAgent: SavedAgent | undefined;
@@ -2500,20 +2497,36 @@ function renderAgentForm(
   const retryCapabilityDiscovery = button("Retry capability check", () => {
     void loadInstallationCapabilities();
   });
-  const recoveryMessage = element("p", { className: "muted" });
-  const requireRepositoryReload = () => {
-    rejectedAgentAttempt = { kind: "repository-scoped", repositoryPolicy: "reload-required" };
-  };
-  const repositoryRetryLocked = () =>
-    rejectedAgentAttempt?.kind === "repository-scoped" &&
-    rejectedAgentAttempt.repositoryPolicy !== "current";
-  const requiresRepositories = () => rejectedAgentAttempt?.kind === "repository-scoped";
+  const recoveryMessage = element("p", { id: "create-recovery-message", className: "muted" });
+  const requiresRepositories = () => repositoryRetry !== undefined;
+  const repositoryRetryLocked = () => requiresRepositories() && repositoryRetry !== "current";
+  function setRepositoryRetry(next: typeof repositoryRetry) {
+    // A second rejection or reload supersedes the earlier reload confirmation.
+    if (repositoryRetry === "current") {
+      showSavedStatus();
+    }
+    repositoryRetry = next;
+  }
+  function repositoryRecoveryHint(configurationId: string) {
+    if (repositoryRetry === "reloading") {
+      return "Reloading repository choices…";
+    }
+    if (repositoryRetry === "reload-required") {
+      return `Repository-scoped Agent creation returned a known rejection. Configuration ${configurationId} remains saved. Reload repository choices to retry, or start a new draft.`;
+    }
+    if (repositories.missingRequiredSelection()) {
+      return "Choose at least one approved repository on the Repositories tab to retry. To continue without one, select Start a new draft.";
+    }
+    return repositories.scoped()
+      ? "Review the selected GitHub repositories against the current limits before retrying."
+      : "Check the access level for each selected repository before retrying.";
+  }
   const reloadRepositories = button("Reload repository choices", async () => {
-    if (rejectedAgentAttempt?.kind !== "repository-scoped" || !savedConfiguration) {
+    if (!requiresRepositories() || !savedConfiguration) {
       return;
     }
     pending = true;
-    rejectedAgentAttempt = { kind: "repository-scoped", repositoryPolicy: "reloading" };
+    setRepositoryRetry("reloading");
     updateControls();
     feedback.textContent = "";
     try {
@@ -2523,26 +2536,19 @@ function renderAgentForm(
         case "expired":
           return;
         case "success":
-          rejectedAgentAttempt = { kind: "repository-scoped", repositoryPolicy: "current" };
-          recovery.hidden = false;
-          recoveryMessage.textContent = repositories.scoped()
-            ? "Review the retained GitHub selections against the current limits before retrying."
-            : "Select at least one current repository and an authorization level to retry this Agent. To continue without repository access, start a new draft; the saved Configuration will remain available.";
-          savedStatus.textContent = `Repository choices reloaded. Configuration ${savedConfiguration.id} remains saved and will be reused if you retry Agent creation.`;
+          repositoryRetry = "current";
+          savedStatus.textContent = `Repository choices reloaded. Retrying uses the saved Configuration ${savedConfiguration.id}.`;
           return;
         case "denied":
-          requireRepositoryReload();
-          recovery.hidden = false;
+          repositoryRetry = "reload-required";
           feedback.textContent = `Repository choices could not be reloaded because Agent creation is denied. Configuration ${savedConfiguration.id} remains saved. Retry the reload or start a new draft.`;
           return;
         case "conflict":
-          requireRepositoryReload();
-          recovery.hidden = false;
+          repositoryRetry = "reload-required";
           feedback.textContent = `Repository choices could not be reloaded because this Namespace no longer accepts new Agents. Configuration ${savedConfiguration.id} remains saved. Start a new draft only after the Namespace can accept Agents again.`;
           return;
         case "unavailable":
-          requireRepositoryReload();
-          recovery.hidden = false;
+          repositoryRetry = "reload-required";
           feedback.textContent = `Repository choices could not be reloaded. Configuration ${savedConfiguration.id} remains saved. Retry the reload or start a new draft.`;
           return;
       }
@@ -2779,7 +2785,7 @@ function renderAgentForm(
       },
       // New-Agent repository choices authorize Agent create: read them once an answer allows it,
       // never to learn the answer (finding 2909).
-      { held: namespacePermissions?.agents?.create !== true },
+      { held: namespacePermissions?.agents?.create !== true, requiresRepositories },
     )).section,
   );
   const pluginsPanel = element("div", {}, pluginFields.section);
@@ -3018,7 +3024,7 @@ function renderAgentForm(
       !outcomeUnknown &&
       !requestAdmitted &&
       !provisioningAttempt &&
-      rejectedAgentAttempt?.kind !== "repository-scoped"
+      !requiresRepositories()
     ) {
       context.setDraftCapture(captureDraft, unsavedDraft);
     }
@@ -3659,6 +3665,12 @@ function renderAgentForm(
     if (modeNativelyDisabled) {
       mode.disabled = true;
     }
+    const needsRepositoryRecovery =
+      !savedAgent && (repositoryRetryLocked() || repositories.missingRequiredSelection());
+    recovery.hidden = Boolean(savedAgent) || !requiresRepositories();
+    if (!recovery.hidden && savedConfiguration) {
+      setText(recoveryMessage, repositoryRecoveryHint(savedConfiguration.id));
+    }
     if (capabilitiesSettled()) {
       let nextStatus = "";
       if (!savedAgent && namespaceRefusesAgents()) {
@@ -3670,6 +3682,9 @@ function renderAgentForm(
       } else if (!modeUnavailable && notReady && !savedCredentialSource && usesManagedStatic()) {
         nextStatus =
           "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
+      } else if (needsRepositoryRecovery) {
+        // The recovery panel gives the next step instead of promising a save or deployment.
+        nextStatus = "";
       } else if (!modeUnavailable && repositories.scoped()) {
         if (!repositories.hasValidSelection()) {
           nextStatus = repositories.draftSelectionHint();
@@ -3945,12 +3960,15 @@ function renderAgentForm(
     if (
       !savedAgent &&
       capabilitiesSettled() &&
-      (namespaceRefusesAgents() || (!selectedModeUnavailable() && provisioningWaitsForNamespace()))
+      (namespaceRefusesAgents() ||
+        (!needsRepositoryRecovery && !selectedModeUnavailable() && provisioningWaitsForNamespace()))
     ) {
       submitReason = capabilityStatus;
     } else if (capabilityDiscoveryDenied && !capabilitiesUnreadable && !accessStatus.hidden) {
       // The refused Installation read's block above the form says why Create waits (finding 2092).
       submitReason = accessStatus;
+    } else if (needsRepositoryRecovery) {
+      submitReason = repositoryBlock.hidden ? recoveryMessage : repositoryBlock;
     } else if (!savedAgent && repositories.scoped() && !repositories.hasValidSelection()) {
       submitReason = capabilityStatus;
     } else if (!repositoryBlock.hidden) {
@@ -3978,7 +3996,7 @@ function renderAgentForm(
     submit.hidden = credentialGrantRefused;
     submit.textContent = savedAgent
       ? "Retry credential access"
-      : repositories.scoped()
+      : repositories.usesDraftAction()
         ? "Save Agent draft"
         : "Create Agent";
     submit.setAttribute("aria-busy", createPending ? "true" : "false");
@@ -4554,7 +4572,7 @@ function renderAgentForm(
       return;
     }
     const bindings = configurationSecretBindings;
-    if (!savedAgent && !repositories.validate({ required: requiresRepositories() })) {
+    if (!savedAgent && !repositories.validate()) {
       revealField(repositories.section);
       repositories.section.focus();
       return;
@@ -5088,20 +5106,9 @@ function renderAgentForm(
                       : undefined) ?? createRefusal(cause, mutationStarted),
                   );
       if (!savedAgent && savedConfiguration && knownRejection) {
-        if (repositoryBindings.length) {
-          requireRepositoryReload();
-        } else {
-          rejectedAgentAttempt = { kind: "ordinary" };
-        }
-        if (rejectedAgentAttempt?.kind === "repository-scoped") {
-          recoveryMessage.textContent = `Repository-scoped Agent creation returned a known rejection. Configuration ${savedConfiguration.id} remains saved. Reload current repository choices to refresh policy before retrying, or start a new draft. Starting a new draft does not delete this Configuration.`;
-          recovery.hidden = false;
-        } else {
-          recovery.hidden = true;
-        }
-      } else if (outcomeUnknown) {
-        rejectedAgentAttempt = undefined;
-        recovery.hidden = true;
+        setRepositoryRetry(repositoryBindings.length ? "reload-required" : undefined);
+      } else if (outcomeUnknown || savedAgent) {
+        repositoryRetry = undefined;
       }
       // A plugin refusal's own fixes edit the Configuration or move the Agent, and this form can
       // no longer edit the Configuration it saved. Name the fix that works here (finding 1863).

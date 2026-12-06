@@ -1130,6 +1130,34 @@ export const createAgentFormScenarios = {
   },
 } satisfies Record<string, CreateAgentScenario>;
 
+const repositoryPreset = {
+  modelCredentialSourcePresets: ["openai"],
+  initialCredentialSources: [previewModelSources[0]],
+  presetAgent: {
+    harnessAuth: { method: "credential_source", sourceId: previewModelSources[0].id },
+  },
+} satisfies Partial<CreateAgentScenario>;
+
+const useRepositoryPreset: StoryAction[] = [
+  { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
+  { selector: "#preset-variable-name", value: "Research assistant" },
+  { selector: "#preset-variable-model", value: "codex/gpt-5.6-sol" },
+  click("Use Preset"),
+];
+
+const selectAssignedSite: StoryAction[] = [
+  { selector: "#github-installation", value: "0" },
+  { selector: 'input[data-repository-ref="7101"]', click: true },
+];
+
+const rejectFirstAgentSave = {
+  path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents",
+  method: "POST",
+  status: 409,
+  code: "RESOURCE_CONFLICT",
+  once: true,
+};
+
 const gitClientPreview = {
   group: "Pages/Create Agent",
   path: create,
@@ -2009,11 +2037,7 @@ export const createAgentProvisioningScenarios = {
     path: create,
     modelCredentialSourcePresets: ["openai"],
     oauthCatalog: "discovery-agent",
-    actions: [
-      ...managedStaticForm.slice(0, -1),
-      { selector: "#github-installation", value: "0" },
-      { selector: 'input[data-repository-ref="7101"]', click: true },
-    ],
+    actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
       "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
   },
@@ -2021,11 +2045,7 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "GitHub repository access",
     path: create,
-    modelCredentialSourcePresets: ["openai"],
-    initialCredentialSources: [previewModelSources[0]],
-    presetAgent: {
-      harnessAuth: { method: "credential_source", sourceId: previewModelSources[0].id },
-    },
+    ...repositoryPreset,
     oauthCatalog: "ready",
     repositoryDescriptionsPending: false,
     repositoryOptions: ["application", "tooling"].map((name) => ({
@@ -2039,10 +2059,7 @@ export const createAgentProvisioningScenarios = {
       allowedProfiles: ["github-repository"],
     })),
     actions: [
-      { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
-      { selector: "#preset-variable-name", value: "Research assistant" },
-      { selector: "#preset-variable-model", value: "codex/gpt-5.6-sol" },
-      click("Use Preset"),
+      ...useRepositoryPreset,
       { selector: 'input[data-repository-ref="application"]', click: true },
       { selector: 'input[data-repository-ref="tooling"]', click: true },
     ],
@@ -2310,6 +2327,29 @@ export const createAgentProvisioningScenarios = {
     description:
       "A generic dependency failure cannot establish authorization. The form blocks creation and offers retry.",
   },
+  createAssignedGitHubRecovery: {
+    group: "Pages/Create Agent",
+    name: "Retry after removing the last GitHub repository",
+    path: create,
+    ...repositoryPreset,
+    oauthCatalog: "discovery-agent",
+    rules: [rejectFirstAgentSave],
+    actions: [
+      ...useRepositoryPreset,
+      ...selectAssignedSite,
+      { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
+      click("Save Agent draft"),
+      click("Reload repository choices"),
+      { selector: 'button[aria-label="Remove acme/site"]', click: true },
+    ],
+    description:
+      "The simulated API saved the Configuration and refused the first Agent save. The preview reloaded the choices and removed the only repository, acme/site.",
+    steps: [
+      "Tab to Save Agent draft. Check that it explains why you need a repository to retry.",
+      "Select Undo. Check that acme/site returns with Read-only Git, then save the draft using the same Configuration.",
+      "Reset the story and select Start a new draft to assign just the account. The original Configuration remains saved.",
+    ],
+  },
   createRepositoriesRecovery: {
     group: "Pages/Create Agent",
     name: "Reselect repositories after rejection",
@@ -2317,13 +2357,9 @@ export const createAgentProvisioningScenarios = {
     unsupportedProvisioning: true,
     rules: [
       {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents",
-        method: "POST",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
+        ...rejectFirstAgentSave,
         message:
           "The selected Compute Driver cannot deliver repository credentials to this Harness topology.",
-        once: true,
       },
     ],
     actions: [
