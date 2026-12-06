@@ -45,8 +45,36 @@ export interface ResolvedOidcLoginConfiguration extends Omit<OidcLoginConfigurat
   readonly enrollment?: ResolvedOidcEnrollmentPolicy | undefined;
 }
 
-export const OIDC_DEFAULT_DISPLAY_NAME = "single sign-on";
+export interface ConfiguredOidcProvider<C = OidcLoginConfiguration> {
+  readonly key?: string;
+  readonly route: string;
+  readonly config: C;
+}
 
+export const OIDC_DEFAULT_DISPLAY_NAME = "single sign-on";
+export const MAX_OIDC_PROVIDERS = 8;
+export const OIDC_PROVIDER_KEY_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+// Printable text: no control, format, separator-other or unassigned characters.
+export const OIDC_DISPLAY_NAME_PATTERN = /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u;
+
+export function oidcDisplayNamesMatch(left: string, right: string): boolean {
+  return new RegExp(`^${left.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "iu").test(right);
+}
+
+const requiredSuffixes = [
+  "ISSUER",
+  "AUTHORIZATION_URL",
+  "TOKEN_URL",
+  "JWKS_URL",
+  "CLIENT_ID",
+  "CLIENT_SECRET",
+] as const;
+const optionalSuffixes = ["TOKEN_AUTH", "DISPLAY_NAME", "ENROLLMENT"] as const;
+const namedProviderSuffixes = [
+  ...requiredSuffixes,
+  ...optionalSuffixes,
+  "LEGACY_CALLBACK",
+] as const;
 const requiredVariables = [
   "OCC_AUTH_OIDC_ISSUER",
   "OCC_AUTH_OIDC_AUTHORIZATION_URL",
@@ -60,15 +88,18 @@ const optionalVariables = [
   "OCC_AUTH_OIDC_DISPLAY_NAME",
   "OCC_AUTH_OIDC_ENROLLMENT",
 ] as const;
+const legacyVariables = [...requiredVariables, ...optionalVariables] as const;
+const legacyVariableSet = new Set<string>(legacyVariables);
 
 const dnsName =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-// Printable text: no control, format, separator-other or unassigned characters.
-const displayNamePattern = /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u;
 
 // An `https:` URL on the default port with a DNS host and no userinfo, query or fragment.
 // Returns the parsed URL, or undefined.
 function endpointURL(value: string): URL | undefined {
+  if (/\p{C}/u.test(value)) {
+    return undefined;
+  }
   // WHATWG URL parsing repairs tabs, escapes, empty userinfo, and backslashes in an
   // authority. Refuse those spellings before selecting a confidential destination.
   const authority = /^https:\/\/([^/?#]+)(?:\/|$)/i.exec(value)?.[1];
@@ -106,9 +137,7 @@ function endpointURL(value: string): URL | undefined {
 export function oidcLoginConfiguration(
   environment: Readonly<Record<string, string | undefined>>,
 ): OidcLoginConfiguration | undefined {
-  if (
-    [...requiredVariables, ...optionalVariables].every((name) => environment[name] === undefined)
-  ) {
+  if (legacyVariables.every((name) => environment[name] === undefined)) {
     return undefined;
   }
   const values = Object.fromEntries(
@@ -118,6 +147,11 @@ export function oidcLoginConfiguration(
     throw new Error(
       "OIDC sign-in requires issuer, authorization URL, token URL, JWKS URL, client ID and client secret.",
     );
+  }
+  for (const variable of ["OCC_AUTH_OIDC_CLIENT_ID", "OCC_AUTH_OIDC_CLIENT_SECRET"] as const) {
+    if (/\p{C}/u.test(values[variable])) {
+      throw new Error(`${variable} must not contain control characters.`);
+    }
   }
   const issuer = endpointURL(values.OCC_AUTH_OIDC_ISSUER);
   // `iss` is compared with the configured string, so an explicit port (even `:443`, which the
@@ -146,7 +180,7 @@ export function oidcLoginConfiguration(
     throw new Error("OCC_AUTH_OIDC_TOKEN_AUTH must be client_secret_post or client_secret_basic.");
   }
   const displayName = environment.OCC_AUTH_OIDC_DISPLAY_NAME?.trim() || OIDC_DEFAULT_DISPLAY_NAME;
-  if (!displayNamePattern.test(displayName)) {
+  if (!OIDC_DISPLAY_NAME_PATTERN.test(displayName)) {
     throw new Error("OCC_AUTH_OIDC_DISPLAY_NAME must be 1 to 40 printable characters.");
   }
   return {
@@ -167,6 +201,163 @@ export function oidcLoginConfiguration(
     tokenAuth,
     displayName,
   };
+}
+
+export function normalizeOidcProviders<C extends OidcLoginConfiguration>(
+  oidc?: C,
+  oidcProviders?: readonly ConfiguredOidcProvider<C>[],
+): readonly ConfiguredOidcProvider<C>[] {
+  if (oidc !== undefined && oidcProviders !== undefined) {
+    throw new Error("Legacy oidc and oidcProviders options cannot be combined.");
+  }
+  if (oidcProviders !== undefined) {
+    return oidcProviders;
+  }
+  return oidc === undefined ? [] : [{ route: "oidc", config: oidc }];
+}
+
+export function validateOidcProviders<C extends OidcLoginConfiguration>(
+  providers: readonly ConfiguredOidcProvider<C>[],
+  options?: { readonly googleEnabled?: boolean },
+): readonly ConfiguredOidcProvider<C>[] {
+  if (providers.length > MAX_OIDC_PROVIDERS) {
+    throw new Error(`At most ${MAX_OIDC_PROVIDERS} OIDC sign-in providers may be configured.`);
+  }
+  const hasNamed = providers.some((provider) => provider.key !== undefined);
+  const hasUnnamed = providers.some((provider) => provider.key === undefined);
+  if (hasNamed && hasUnnamed) {
+    throw new Error("Unnamed and named OIDC sign-in providers cannot be combined.");
+  }
+  const seenKeys = new Set<string>();
+  const seenRoutes = new Set<string>();
+  const seenProviderIds = new Set<string>();
+  const seenLabels: string[] = options?.googleEnabled === true ? ["Google"] : [];
+  for (const provider of providers) {
+    if (provider.key !== undefined) {
+      if (!OIDC_PROVIDER_KEY_PATTERN.test(provider.key)) {
+        throw new Error(`Invalid OIDC provider key "${provider.key}".`);
+      }
+      if (seenKeys.has(provider.key)) {
+        throw new Error(`Duplicate OIDC provider key "${provider.key}".`);
+      }
+      seenKeys.add(provider.key);
+      if (provider.route !== "oidc" && provider.route !== `oidc/${provider.key}`) {
+        throw new Error(
+          `OIDC provider "${provider.key}" must use route "oidc" or "oidc/${provider.key}".`,
+        );
+      }
+    } else if (provider.route !== "oidc") {
+      throw new Error('Unnamed OIDC provider must use route "oidc".');
+    }
+    if (seenRoutes.has(provider.route)) {
+      throw new Error(`Duplicate OIDC provider route "${provider.route}".`);
+    }
+    seenRoutes.add(provider.route);
+    const providerId = oidcProviderId(provider.config);
+    if (seenProviderIds.has(providerId)) {
+      throw new Error("OIDC sign-in providers must use distinct issuer and client ID pairs.");
+    }
+    seenProviderIds.add(providerId);
+    const label = provider.config.displayName;
+    if (!OIDC_DISPLAY_NAME_PATTERN.test(label) || label.trim() !== label) {
+      throw new Error("OIDC displayName must be 1 to 40 printable characters.");
+    }
+    if (seenLabels.some((existing) => oidcDisplayNamesMatch(existing, label))) {
+      throw new Error(`Duplicate OIDC sign-in button label "${label}".`);
+    }
+    seenLabels.push(label);
+  }
+  return providers;
+}
+
+export function oidcLoginConfigurations(
+  environment: Readonly<Record<string, string | undefined>>,
+): readonly ConfiguredOidcProvider[] {
+  const definedOidcVars = Object.keys(environment).filter(
+    (name) => name.startsWith("OCC_AUTH_OIDC_") && environment[name] !== undefined,
+  );
+  if (environment.OCC_AUTH_OIDC_PROVIDERS !== undefined) {
+    const rawKeys = environment.OCC_AUTH_OIDC_PROVIDERS;
+    if (rawKeys.length === 0) {
+      throw new Error("OCC_AUTH_OIDC_PROVIDERS must list at least one provider key.");
+    }
+    const keys = rawKeys.split(",");
+    if (keys.length > MAX_OIDC_PROVIDERS) {
+      throw new Error(`OCC_AUTH_OIDC_PROVIDERS allows at most ${MAX_OIDC_PROVIDERS} providers.`);
+    }
+    const seenKeys = new Set<string>();
+    for (const key of keys) {
+      if (!OIDC_PROVIDER_KEY_PATTERN.test(key)) {
+        throw new Error(
+          `OCC_AUTH_OIDC_PROVIDERS contains an invalid provider key: ${JSON.stringify(key)}.`,
+        );
+      }
+      if (seenKeys.has(key)) {
+        throw new Error(`OCC_AUTH_OIDC_PROVIDERS contains duplicate provider key "${key}".`);
+      }
+      seenKeys.add(key);
+    }
+    if (legacyVariables.some((name) => environment[name] !== undefined)) {
+      throw new Error(
+        "Legacy OCC_AUTH_OIDC_* variables cannot be combined with OCC_AUTH_OIDC_PROVIDERS.",
+      );
+    }
+    const allowedVars = new Set<string>(["OCC_AUTH_OIDC_PROVIDERS"]);
+    const providers: ConfiguredOidcProvider[] = [];
+    for (const key of keys) {
+      const prefix = `OCC_AUTH_OIDC_${key.replaceAll("-", "_").toUpperCase()}_`;
+      for (const suffix of namedProviderSuffixes) {
+        allowedVars.add(`${prefix}${suffix}`);
+      }
+      const scoped: Record<string, string | undefined> = {};
+      for (const suffix of [...requiredSuffixes, ...optionalSuffixes]) {
+        const value = environment[`${prefix}${suffix}`];
+        if (value !== undefined) {
+          scoped[`OCC_AUTH_OIDC_${suffix}`] = value;
+        }
+      }
+      const rawDisplayName = environment[`${prefix}DISPLAY_NAME`];
+      if (rawDisplayName === undefined) {
+        scoped.OCC_AUTH_OIDC_DISPLAY_NAME = key;
+      } else {
+        const trimmedDisplayName = rawDisplayName.trim();
+        if (
+          trimmedDisplayName.length === 0 ||
+          !OIDC_DISPLAY_NAME_PATTERN.test(trimmedDisplayName)
+        ) {
+          throw new Error(`${prefix}DISPLAY_NAME must be 1 to 40 printable characters.`);
+        }
+        scoped.OCC_AUTH_OIDC_DISPLAY_NAME = trimmedDisplayName;
+      }
+      const rawLegacyCallback = environment[`${prefix}LEGACY_CALLBACK`];
+      let route = `oidc/${key}`;
+      if (rawLegacyCallback !== undefined) {
+        if (rawLegacyCallback === "true") {
+          route = "oidc";
+        } else if (rawLegacyCallback !== "false") {
+          throw new Error(`${prefix}LEGACY_CALLBACK must be true or false.`);
+        }
+      }
+      const config = oidcLoginConfiguration(scoped);
+      if (config === undefined) {
+        throw new Error(
+          "OIDC sign-in requires issuer, authorization URL, token URL, JWKS URL, client ID and client secret.",
+        );
+      }
+      providers.push({ key, route, config });
+    }
+    const unexpected = definedOidcVars.filter((name) => !allowedVars.has(name)).sort();
+    if (unexpected.length > 0) {
+      throw new Error(`Unexpected OIDC environment variable: ${unexpected[0]}.`);
+    }
+    return validateOidcProviders(providers);
+  }
+  const unexpected = definedOidcVars.filter((name) => !legacyVariableSet.has(name)).sort();
+  if (unexpected.length > 0) {
+    throw new Error(`Unexpected OIDC environment variable: ${unexpected[0]}.`);
+  }
+  const config = oidcLoginConfiguration(environment);
+  return config === undefined ? [] : validateOidcProviders([{ route: "oidc", config }]);
 }
 
 /**

@@ -1,8 +1,8 @@
 # Enable OIDC sign-in
 
-Generic OpenID Connect (OIDC) lets people sign in through one configured identity
-provider (IdP). For an existing OCE account, attach the person's exact IdP identity
-explicitly. To create new accounts at first login, configure
+Generic OpenID Connect (OIDC) lets people sign in through one or more configured
+identity providers (IdPs). For an existing OCE account, attach the person's exact IdP
+identity explicitly. To create new accounts at first login, configure
 [OIDC enrollment](../../reference/authentication/team-enrollment.md) with an
 admission rule and initial access. Neither path links accounts by email.
 For existing direct GitHub installations, follow the [upgrade procedure](oidc-upgrade.md).
@@ -12,7 +12,8 @@ It uses the same guarded
 as Google: exact `Origin` checks, PKCE (`S256`), one-use state, the
 `__Host-` browser-binding cookie, the shared admission limits, eight-hour sessions, and
 the `attemptId`, login receipt and one-use result exchange. You can enable OIDC alone or
-together with Google. One issuer is supported per Installation.
+together with Google, using either one top-level provider or up to eight named providers
+under `auth.oidc.providers.<key>`.
 
 ## Requirements
 
@@ -125,6 +126,20 @@ Enable it with the same stopped maintenance as
 anyone who can reach the Console can read the label and the IdP's authorization URL, as
 they could by starting a sign-in; neither is secret, but choose a label you are content to
 publish.
+
+## Multiple OIDC providers
+
+To offer up to eight IdPs, configure `auth.oidc.providers.<key>` instead of the
+top-level single-provider fields (`auth.oidc.enabled: true` and any shared
+`caSecretName`/`caSecretKey` stay under `auth.oidc`). Each provider requires its own
+dedicated `secretName`, a distinct `(issuer, clientId)` pair, and a distinct
+case-insensitive label (including against `"Google"` when Google sign-in is enabled).
+Register `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<key>/callback` on each IdP
+client, or set `legacyCallback: true` on at most one migrated provider to retain
+`/api/auth/providers/oidc/callback`. Attach subjects to a named provider with
+`POST /api/auth/accounts/:userId/providers/oidc/:providerKey`. See
+[OIDC controller settings](../../reference/settings/oidc.md#multiple-oidc-providers)
+and [single-to-multi-provider upgrade](oidc-upgrade.md#upgrade-from-single-provider-to-multiple-oidc-providers).
 
 ## Trust a private IdP CA
 

@@ -18,6 +18,41 @@ for setup.
 profile uses `controlPlane.oidc.enrollment`. Absence requires explicit identity
 attachment and disables automatic account creation.
 
+## Multiple OIDC providers
+
+Configure up to eight named OIDC providers under `auth.oidc.providers.<key>`
+(installation profile `controlPlane.oidc.providers.<key>`), where each `<key>`
+matches `^[a-z][a-z0-9-]{0,31}$`. Named providers require `auth.oidc.enabled: true`
+and are mutually exclusive with the top-level single-provider fields above
+(`issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl`, non-default `secretName`,
+`clientIdKey`, `clientSecretKey`, `tokenAuth`, `displayName`, and `enrollment`).
+`auth.oidc.caSecretName` and `auth.oidc.caSecretKey` remain shared API-wide under
+`auth.oidc`.
+
+Each provider entry accepts:
+
+| Helm value (`auth.oidc.providers.<key>.*`)          | Behavior                                                                                                               |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl` | Required. Same `https:` port 443 DNS-host rules as single-provider OIDC; each URL's host can differ.                   |
+| `secretName`                                        | Required (no chart default). Dedicated Secret distinct from every other provider, Google, CA, and chart Secret.        |
+| `clientIdKey`, `clientSecretKey`                    | Optional Secret keys; default to `client-id` and `client-secret` and must differ.                                      |
+| `tokenAuth`                                         | Optional: `client_secret_post` (default, not rendered) or `client_secret_basic`. Explicit empty values are rejected.   |
+| `displayName`                                       | Optional Console label, 1–40 printable characters (blank or whitespace-only values are rejected); defaults to `<key>`. |
+| `enrollment`                                        | Optional per-provider [OIDC enrollment policy](../authentication/team-enrollment.md).                                  |
+| `legacyCallback`                                    | Optional boolean; at most one provider may set `true` to keep `/api/auth/providers/oidc/callback` during migration.    |
+
+Effective Console button labels must be distinct under Unicode simple case folding
+across all configured OIDC providers and `"Google"` when `auth.google.enabled` is
+`true`. Each configured provider must also use a distinct `(issuer, clientId)` pair.
+
+In multi-provider mode, the chart renders `OCC_AUTH_OIDC_PROVIDERS` with the sorted
+comma-separated provider keys, plus per-provider variables prefixed with
+`OCC_AUTH_OIDC_<KEY>_` (where `<KEY>` uppercases the key and replaces `-` with `_`):
+`ISSUER`, `AUTHORIZATION_URL`, `TOKEN_URL`, `JWKS_URL`, `CLIENT_ID`, `CLIENT_SECRET`,
+and optional `TOKEN_AUTH`, `DISPLAY_NAME`, `ENROLLMENT`, and `LEGACY_CALLBACK`
+(`"true"`). Flat `OCC_AUTH_OIDC_*` provider variables cannot be combined with
+`OCC_AUTH_OIDC_PROVIDERS`.
+
 The operator selects each endpoint independently. The API sends the client secret only to the
 configured token URL, fetches keys only from the configured JWKS URL, and refuses HTTP redirects.
 The browser visits the configured authorization URL; the API does not fetch it. The issuer still
