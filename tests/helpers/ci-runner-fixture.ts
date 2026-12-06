@@ -285,9 +285,9 @@ export function lifecycleReady(path: string) {
 
 type ProcReader = (path: string, encoding: "utf8") => string;
 
-function readProcFile(path: string, read: ProcReader) {
+function allowProcessExit<T>(read: () => T) {
   try {
-    return read(path, "utf8");
+    return read();
   } catch (error) {
     if (
       error instanceof Error &&
@@ -300,50 +300,87 @@ function readProcFile(path: string, read: ProcReader) {
   }
 }
 
+function invalidStat(pid: number) {
+  return `Invalid process group or start time in /proc/${pid}/stat`;
+}
+
 function observeProcStat(pid: number, read: ProcReader) {
   const path = `/proc/${pid}/stat`;
-  const text = readProcFile(path, read);
-  if (text === undefined) {
-    return undefined;
-  }
-
-  const invalid = `Invalid process group or start time in ${path}`;
+  const text = read(path, "utf8");
+  const invalid = invalidStat(pid);
   assert.ok(text.startsWith(`${pid} (`), invalid);
   // The process name can contain spaces and parentheses.
   const fields = text.slice(text.lastIndexOf(")") + 1);
 
-  // Linux can lose the task after sampling its state. In that case do_task_stat
-  // prints default parent, group and session IDs. Require the full record through
-  // field 52 so a short read cannot masquerade as this transition.
-  if (/^ [RSDTtXZPI] 0 -1 -1(?: -?\d+){15} \d+(?: -?\d+){30,}\n$/u.test(fields)) {
+  // Keep parent, group and start time (fields 4, 5 and 22) from one observation.
+  // Require each trailing delimiter so a short read cannot change an identity.
+  const identity = /^ ([a-zA-Z]) (\d+) (0|[1-9]\d*) \d+ (?:-?\d+ ){15}(\d+) /u.exec(fields);
+  if (!identity) {
+    // Linux can lose the task after sampling its state. Only recognize the
+    // default parent, group and session IDs in a full record through field 52.
+    assert.ok(/^ [RSDTtXZPI] 0 -1 -1(?: -?\d+){15} \d+(?: -?\d+){30,}\n$/u.test(fields), invalid);
     return "reaping" as const;
   }
 
-  // Fields 3, 5 and 22 are the state, process group and start time. Require a
-  // delimiter after each identity field so a short read cannot change its value.
-  const identity = /^ ([a-zA-Z]) \d+ ([1-9]\d*) \d+ (?:-?\d+ ){15}(\d+) /u.exec(fields);
-  const state = identity?.[1];
-  const pgid = Number(identity?.[2]);
-  const start = identity?.[3];
+  const [, state, parent, group, start] = identity;
+  const ppid = Number(parent);
+  const pgid = Number(group);
+  assert.ok(ppid <= 0x7fffffff, `Invalid parent PID in ${path}`);
   assert.ok(state && start && pgid <= 0x7fffffff, invalid);
-  return { state, pgid, start };
+  return { state, ppid, pgid, start };
 }
 
-export function readProcStat(pid: number, read: ProcReader = readFileSync) {
-  const first = observeProcStat(pid, read);
-  const stat = first === "reaping" ? observeProcStat(pid, read) : first;
-  assert.ok(stat !== "reaping", `Invalid process group or start time in /proc/${pid}/stat`);
+function observeTarget(pid: number, read: ProcReader) {
+  const stat = observeProcStat(pid, read);
+  assert.ok(stat === "reaping" || stat.pgid > 0, invalidStat(pid));
   return stat;
 }
 
-// Teardown must never retry a numeric PID that could now belong to another task.
-export function procStat(pid: number, read: ProcReader = readFileSync) {
+// Admission needs a live process on the first read, even if a retry might succeed.
+function liveStat(stat: ReturnType<typeof observeProcStat>) {
+  assert.ok(
+    stat !== "reaping" && /^[RSDTtPI]$/u.test(stat.state),
+    "expected a live fixture process",
+  );
+  return stat;
+}
+
+export function readyProcess(pid: number, read: ProcReader = readFileSync) {
+  const { ppid, pgid, start } = liveStat(observeTarget(pid, read));
+  return { pid, ppid, pgid, start };
+}
+
+// Our group can be unmapped (zero) in this PID namespace. Only compare it to target groups.
+export function readObserverGroup(read: ProcReader = readFileSync) {
+  return liveStat(observeProcStat(process.pid, read)).pgid;
+}
+
+export function readProcStat(pid: number, read: ProcReader = readFileSync) {
+  return allowProcessExit(() => {
+    const first = observeTarget(pid, read);
+    const stat = first === "reaping" ? observeTarget(pid, read) : first;
+    assert.ok(stat !== "reaping", invalidStat(pid));
+    return stat;
+  });
+}
+
+function tryStat(observe: typeof observeProcStat, pid: number, read: ProcReader) {
   try {
-    const stat = observeProcStat(pid, read);
+    const stat = observe(pid, read);
     return stat === "reaping" ? undefined : stat;
   } catch {
     return undefined;
   }
+}
+
+// A cleanup command can inherit an unmapped group and still have a readable exit state.
+export function readProcessState(pid: number, read: ProcReader = readFileSync) {
+  return tryStat(observeProcStat, pid, read)?.state;
+}
+
+// Teardown must never retry a numeric PID that could now belong to another task.
+export function procStat(pid: number, read: ProcReader = readFileSync) {
+  return tryStat(observeTarget, pid, read);
 }
 
 function hasExited(state: string) {
@@ -400,7 +437,7 @@ export function unkilled(pids: readonly number[], pgid: number, read: ProcReader
     if (!stat || stat.pgid !== pgid || hasExited(stat.state)) {
       return false;
     }
-    const status = readProcFile(`/proc/${pid}/status`, read);
+    const status = allowProcessExit(() => read(`/proc/${pid}/status`, "utf8"));
     if (status === undefined) {
       return false;
     }

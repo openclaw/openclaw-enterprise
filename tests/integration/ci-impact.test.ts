@@ -588,8 +588,7 @@ async function commitAndMerge(
 // `moveMain`, when given, commits to the base branch after the pull request
 // branched, then merges onto that newer base. The event keeps the older
 // base.sha, as GitHub's pull_request payload does when main moves after a push.
-// `cliVerify` runs every --verify-mode command line of expect, expectReason and
-// expectTests as its own selector process (see f.verify).
+// With cliVerify, each --verify-mode check runs in its own selector process.
 async function fixture(
   t: TestContext,
   change: Change,

@@ -16,7 +16,7 @@ import {
 import {
   createRunnerFixture as fixture,
   laneArgs,
-  procStat,
+  readObserverGroup,
   runnerEnv,
   runRunnerSync,
   writeJson,
@@ -583,9 +583,7 @@ test("failed checkout builds", async () => {
       const bin = join(root, "bin");
       const output = join(root, "memory.log");
       await mkdir(bin);
-      const stat = procStat(process.pid);
-      assert(stat, "Expected the sampler parent in /proc");
-      const { pgid } = stat;
+      const pgid = readObserverGroup();
       // Fix the process inventory, but resolve the real executable through /proc.
       // The second PID represents a process that exited after ps sampled it.
       await writeFile(

@@ -13,7 +13,11 @@ import {
   heldClock,
   killRecordedProcessGroupMembers,
   laneArgs,
+  procStat,
+  readObserverGroup,
+  readProcessState,
   readProcStat,
+  readyProcess,
   runnerArtifactPaths,
   runnerEnv,
   runRunnerAsync,
@@ -104,9 +108,7 @@ function readProcessReceipt(path: string) {
   assert.ok(isProcessId(grandchild));
   assert.ok(file === undefined || isProcessId(file));
   assert.ok(grandchildPgid === undefined || grandchildPgid === runner);
-  const self = readProcStat(process.pid);
-  assert.ok(self, "expected to observe the test runner process group");
-  assert.notEqual(pgid, self.pgid);
+  assert.notEqual(pgid, readObserverGroup());
   return { runner, pgid: runner, grandchild, file, grandchildPgid };
 }
 
@@ -167,7 +169,8 @@ test("run records timeout cancellation without leaking child output", async (t) 
 
 test("cleanup assertions distinguish process exit from failed /proc reads", () => {
   // Supply just the kernel records so either read can fail independently of process timing.
-  const tail = `42${" 0".repeat(15)} 123 0`; // Fields 6–23, including start time 123.
+  const afterSession = `${" 0".repeat(15)} 123 0`; // Fields 7–23, including start time 123.
+  const tail = `42${afterSession}`;
   const live = `43 (worker ) name) S 1 42 ${tail}`;
   type RecordOrError = string | Error;
   function reader(stat: RecordOrError | RecordOrError[], status: RecordOrError = "ShdPnd:\t0\n") {
@@ -186,12 +189,41 @@ test("cleanup assertions distinguish process exit from failed /proc reads", () =
     return unkilled([43], 42, reader(stat, status));
   }
 
+  // The observer can report an unmapped group. The same PID and bytes must
+  // still fail every target check, even when the target is the test PID.
+  const unmapped = (path: string) => {
+    assert.equal(path, `/proc/${process.pid}/stat`);
+    return `${process.pid} (observer) S 0 0 0${afterSession}`;
+  };
+  assert.equal(
+    readObserverGroup(() => `${process.pid} (observer) S 1 42 ${tail}`),
+    42,
+  );
+  assert.equal(readObserverGroup(unmapped), 0);
+  assert.throws(() => readObserverGroup((path) => unmapped(path).slice(0, -2)), /Invalid process/u);
+  assert.throws(() => readyProcess(process.pid, unmapped), /Invalid process group/u);
+  assert.throws(() => readProcStat(process.pid, unmapped), /Invalid process group/u);
+  assert.equal(procStat(process.pid, unmapped), undefined);
+
   const detached = { pid: 43, start: "123" };
+  assert.deepEqual(readyProcess(43, reader([live])), { ...detached, ppid: 1, pgid: 42 });
+  const invalidParent = `43 (worker) S 2147483648 42 ${tail}`;
+  assert.throws(() => readyProcess(43, reader(invalidParent)), /parent PID/u);
+  // Admission requires a known live state. Merely ruling out Z and X is insufficient.
+  assert.throws(() => readyProcess(43, reader(live.replace(" S ", " Q "))), /expected a live/u);
   assert.deepEqual(survivors(live), [43]);
   const io = Object.assign(new Error("read failed"), { code: "EIO" });
   assert.throws(() => survivors(io), io);
   assert.throws(() => survivors(live, io), io);
   assert.throws(() => detachedProcessLive(detached, "assert", reader(io)), io);
+  assert.throws(() => readyProcess(43, reader(io)), io);
+
+  // A cleanup command can still answer kill(pid, 0) as a zombie in an unmapped group.
+  const zombie = `43 (worker) Z 1 0 0${afterSession}`;
+  assert.equal(readProcessState(43, reader(zombie)), "Z");
+  assert.equal(readProcessState(43, reader(zombie.replace(" Z ", " S "))), "S");
+  assert.equal(readProcessState(43, reader(zombie.slice(0, -2))), undefined);
+  assert.equal(readProcessState(43, reader(io)), undefined);
 
   // Reaping can race a stat read even after Linux sampled a live state. Only
   // the next observation can establish exit or identify a replacement process.
@@ -199,14 +231,18 @@ test("cleanup assertions distinguish process exit from failed /proc reads", () =
   const replacement = live.replace(" 123 ", " 456 ");
   assert.deepEqual(readProcStat(43, reader([reaping, replacement])), {
     state: "S",
+    ppid: 1,
     pgid: 42,
     start: "456",
   });
   assert.equal(detachedProcessLive(detached, "assert", reader([reaping, live])), true);
   assert.equal(detachedProcessLive(detached, "assert", reader([reaping, replacement])), false);
-  const observations = [reaping, live];
-  assert.equal(detachedProcessLive(detached, "teardown", reader(observations)), false);
-  assert.deepEqual(observations, [live]);
+  const admission = [reaping, live];
+  assert.throws(() => readyProcess(43, reader(admission)), /expected a live fixture process/u);
+  assert.deepEqual(admission, [live]);
+  const teardown = [reaping, live];
+  assert.equal(detachedProcessLive(detached, "teardown", reader(teardown)), false);
+  assert.deepEqual(teardown, [live]);
   assert.throws(() => readProcStat(43, reader([reaping, io])), io);
   assert.throws(() => readProcStat(43, reader([reaping, reaping])), /Invalid process group/u);
   for (const invalid of [
@@ -222,6 +258,7 @@ test("cleanup assertions distinguish process exit from failed /proc reads", () =
 
   for (const code of ["ENOENT", "ESRCH"]) {
     const gone = Object.assign(new Error(code), { code });
+    assert.throws(() => readyProcess(43, reader(gone)), gone);
     assert.deepEqual(survivors(gone), []);
     assert.deepEqual(unkilled([43], 42, reader([reaping, gone])), []);
     assert.deepEqual(survivors(live, gone), []);

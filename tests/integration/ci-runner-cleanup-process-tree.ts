@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { procStat } from "../helpers/ci-runner-fixture.ts";
+import { readProcessState } from "../helpers/ci-runner-fixture.ts";
 
 interface CleanupProcessTree {
   commandPath: string;
@@ -33,7 +33,7 @@ function running(pid: number): boolean {
     throw error;
   }
   // A zombie still answers kill(pid, 0), but it has exited.
-  return procStat(pid)?.state !== "Z";
+  return readProcessState(pid) !== "Z";
 }
 
 async function ownedCommand(pid: number, marker: string): Promise<boolean> {

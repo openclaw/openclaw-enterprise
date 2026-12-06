@@ -12,7 +12,9 @@ import {
   laneArgs,
   lifecycleReady,
   procStat,
+  readObserverGroup,
   readProcStat,
+  readyProcess,
   runnerEnv,
   runRunnerAsync,
   runRunnerSync,
@@ -408,18 +410,6 @@ async function startLifecycleFixture(
   };
 }
 
-// A process can keep its start time and group when a supervisor adopts it. Read
-// the parent from the same /proc observation, before the test disrupts the tree.
-function readyProcess(pid: number): DetachedProcess {
-  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  // Skip the parenthesized name. Require the start time's trailing delimiter
-  // so a short read cannot supply an identity.
-  const fields = stat.slice(stat.lastIndexOf(")") + 1);
-  const match = /^ [RSDTtPI] (\d+) (\d+) (?:-?\d+ ){16}(\d+) /u.exec(fields);
-  assert.ok(stat.startsWith(`${pid} (`) && match?.[3], "expected a live fixture process");
-  return { pid, ppid: Number(match[1]), pgid: Number(match[2]), start: match[3] };
-}
-
 function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedProcess) {
   const body = records[0];
   const anchor = records.at(-3);
@@ -428,7 +418,7 @@ function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedPro
   assert.ok(body && anchor && phase && coordinator, "expected a full test group");
   assert.notEqual(body.pid, anchor.pid, "expected a test body below the detached group owner");
   assert.deepEqual(coordinator, spawned, "expected the spawned lifecycle coordinator");
-  const testRunner = readyProcess(process.pid);
+  const observerGroup = readObserverGroup();
   const seen = new Set([process.pid]);
   for (const [index, record] of records.entries()) {
     assert.ok(!seen.has(record.pid), "expected distinct fixture processes");
@@ -436,7 +426,8 @@ function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedPro
     assert.equal(record.ppid, records[index + 1]?.pid ?? process.pid, "broken fixture parent link");
     const group: number = record === phase || record === coordinator ? record.pid : anchor.pid;
     assert.equal(record.pgid, group, "expected separate test, phase and coordinator groups");
-    assert.notEqual(group, testRunner.pgid);
+    assert.notEqual(group, observerGroup);
+    // A process can keep its start time and group when a supervisor adopts it.
     assert.deepEqual(
       readyProcess(record.pid),
       record,
