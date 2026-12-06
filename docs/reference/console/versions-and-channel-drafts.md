@@ -36,6 +36,9 @@ OpenClaw; OCC neither validates host credentials nor generates metadata for that
 binding, but API permissions and topology checks still apply. **Selected for service** shows `activeRevisionId`, a selected pointer, not serving health.
 **Viewing version** chooses the draft or a saved version without deploying it.
 **Load older versions** adds the next page and keeps the viewed version.
+If a version from a link appears with **Read denied**, the Console has identified
+the version but has not read its settings. Choose **Refresh** at the top of the
+page to check again after your access changes.
 **Deployment** contains the newest readable deployment activity, the viewed
 version's record, and diagnostics. These panels keep polling across tabs.
 Pending work, startup warnings, and incomplete cleanup also show an attention

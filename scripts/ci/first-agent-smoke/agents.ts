@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -8,6 +9,7 @@ import { defaultAgentModel } from "../../../apps/controller/src/console/agents/s
 import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import { mountsGatewayRevision } from "../../first-agent-model.ts";
+import { record } from "../records.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -412,7 +414,7 @@ async function gatewayTimingFields(
 }
 
 async function gatewayTimingOutput(
-  sample: GatewayTimingSample,
+  sample: { stack: Pick<KubernetesAccess, "context" | "kubeconfig">; deadline: number },
   args: string[],
   maxBytes: number,
 ): Promise<string | undefined> {
@@ -466,6 +468,87 @@ async function gatewayTimingOutput(
       stop();
     }
   }).catch(() => undefined);
+}
+
+export async function sampleGatewayEndpoints(
+  stack: Pick<KubernetesAccess, "context" | "kubeconfig">,
+  namespace: string,
+  agentId: string,
+) {
+  try {
+    const service = `gateway-${idHash(agentId)}`;
+    if (!validTimingTarget(namespace, service)) {
+      return "state=unknown";
+    }
+    const label = "kubernetes.io/service-name";
+    // Read the API list directly so kubectl cannot flatten away pagination metadata.
+    const path = `/apis/discovery.k8s.io/v1/namespaces/${namespace}/endpointslices`;
+    const selector = encodeURIComponent(`${label}=${service}`);
+    const output = await gatewayTimingOutput(
+      { stack, deadline: performance.now() + gatewayTimingBudgetMs },
+      ["get", "--raw", `${path}?labelSelector=${selector}`],
+      64 * 1024,
+    );
+    if (!output) {
+      return "state=unknown";
+    }
+    const list = record(JSON.parse(output));
+    const metadata = record(list.metadata);
+    assert.equal(list.apiVersion, "discovery.k8s.io/v1");
+    assert.equal(list.kind, "EndpointSliceList");
+    assert.ok(metadata.continue === undefined || metadata.continue === "");
+    assert.ok(metadata.remainingItemCount === undefined || metadata.remainingItemCount === 0);
+    assert.ok(Array.isArray(list.items));
+    const names = new Set<string>();
+    let endpoints = 0;
+    let readyNonTerminating = 0;
+    let readyUnset = 0;
+    let terminating = 0;
+    let terminatingUnset = 0;
+    for (const item of list.items) {
+      const slice = record(item);
+      assert.ok(slice.kind === undefined || slice.kind === "EndpointSlice");
+      assert.ok(slice.apiVersion === undefined || slice.apiVersion === list.apiVersion);
+      const meta = record(slice.metadata);
+      assert.equal(meta.namespace, namespace);
+      assert.equal(record(meta.labels)[label], service);
+      assert.ok(typeof meta.name === "string" && validTimingTarget(namespace, meta.name));
+      assert.ok(!names.has(meta.name));
+      names.add(meta.name);
+      assert.ok(slice.addressType === "IPv4" || slice.addressType === "IPv6");
+      const family: 4 | 6 = slice.addressType === "IPv4" ? 4 : 6;
+      // Kubernetes can serialize an empty slice's endpoints as null.
+      const entries = slice.endpoints === null ? [] : slice.endpoints;
+      assert.ok(Array.isArray(entries));
+      for (const entry of entries) {
+        const endpoint = record(entry);
+        const addresses = endpoint.addresses;
+        assert.ok(Array.isArray(addresses) && addresses.length > 0);
+        assert.ok(
+          addresses.every((address) => typeof address === "string" && isIP(address) === family),
+        );
+        const { ready, terminating: ending } = record(
+          endpoint.conditions === undefined ? {} : endpoint.conditions,
+        );
+        assert.ok(ready == null || typeof ready === "boolean");
+        assert.ok(ending == null || typeof ending === "boolean");
+        endpoints++;
+        // Keep the unset counts visible even when applying the discovery/v1 defaults.
+        readyNonTerminating += Number(ready !== false && ending !== true);
+        readyUnset += Number(ready == null);
+        terminating += Number(ending === true);
+        terminatingUnset += Number(ending == null);
+      }
+    }
+    return (
+      `state=listed slices=${names.size} endpoints=${endpoints} ` +
+      `readyNonTerminating=${readyNonTerminating} readyUnset=${readyUnset} ` +
+      `terminating=${terminating} terminatingUnset=${terminatingUnset}`
+    );
+  } catch {
+    // Never report partial counts, Kubernetes objects or parser errors.
+    return "state=unknown";
+  }
 }
 
 async function gatewayConfigMapCreatedAt(
@@ -843,7 +926,11 @@ async function logGatewayDeploymentOffsets(
       ["gatewayConfigMapToDeploymentCreationMs", before],
       ["gatewayDeploymentToReplicaSetCreationMs", after],
     ]);
-    if (context === "channel-proxy-move-deploy-a") {
+    if (
+      context === "channel-proxy-initial-deploy-a" ||
+      context === "channel-proxy-move-deploy-a" ||
+      context === "channel-proxy-clear-deploy-a"
+    ) {
       await logWorkerTimings(sample, context, agentId, revisionId);
     }
   }
@@ -1875,10 +1962,13 @@ export async function readCodexWorkspaceFile(
   stack: Pick<SmokeStack, "api" | "namespaceId">,
   agent: Pick<SmokeAgent, "id">,
   content: string,
+  onStatus?: (status: number) => void,
 ): Promise<"confirmed" | "unconfirmed" | "mismatch" | "malformed"> {
   let file: unknown;
   try {
-    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id));
+    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id), undefined, {
+      onStatus,
+    });
   } catch (error) {
     return error instanceof MalformedSuccessfulApiReplyError ? "malformed" : "unconfirmed";
   }

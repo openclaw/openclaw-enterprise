@@ -448,6 +448,10 @@ export const PresetVariableNavigation = story("presetVariableNavigation");
 export const RepositoryNavigationOutage = story("createRepositoryNavigationOutage");
 
 export const DefaultPresetLoading = story("createDefaultPresetLoading");
+export const DefaultPresetFocus = {
+  ...story("createDefaultPresetFocus", { openInNewTab: true }),
+  name: "Focus while the default Preset loads",
+};
 export const DefaultPresetDenied = story("createDefaultPresetDenied");
 
 export const ExistingFallbackPrimary = {

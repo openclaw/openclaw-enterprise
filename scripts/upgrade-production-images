@@ -3093,6 +3093,12 @@ dispatch_prefix() {
 read_dispatch_response() {
   jq -cser 'select(length == 1) | .[0] | select(.id | type == "string" and length > 0) | '"$2" "$1"
 }
+read_deployment_status() {
+  jq -ser --arg namespace "$1" --arg agent "$2" --arg deployment "$3" '
+    select(length == 1) | .[0] |
+    select(.namespaceId == $namespace and .agentId == $agent and .deploymentId == $deployment) |
+    .status | select(IN("queued", "running", "succeeded", "failed"))'
+}
 if [[ -n "$dispatch_journal" ]]; then
   dispatch_snapshot=$(dispatch_state snapshot "$targets")
   while IFS= read -r target; do
@@ -3733,10 +3739,7 @@ if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
   confirmed_deployment_status() {
     local namespace_id=$1 agent_id=$2 revision=$3
     "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$revision" </dev/null |
-      jq -ser --arg namespace "$namespace_id" --arg agent "$agent_id" --arg revision "$revision" '
-        select(length == 1) | .[0] |
-        select(.namespaceId == $namespace and .agentId == $agent and .deploymentId == $revision) |
-        .status | select(. == "queued" or . == "running" or . == "succeeded" or . == "failed")'
+      read_deployment_status "$namespace_id" "$agent_id" "$revision"
   }
 
   # Reconcile every existing attempt before starting any additional sends.
@@ -3885,7 +3888,7 @@ poll_deployment_status() (
   trap 'rm -f "$snapshot"' EXIT
   "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$deployment_id" \
     >"$snapshot" || return
-  status=$(jq -ser 'select(length == 1) | .[0].status | select(IN("queued","running","succeeded","failed"))' "$snapshot") ||
+  status=$(read_deployment_status "$namespace_id" "$agent_id" "$deployment_id" <"$snapshot") ||
     die "OCC returned an invalid deployment status for $deployment_id."
   [[ ! -d "$destination" ]] || die "deployment status destination is a directory: $destination"
   mv -f "$snapshot" "$destination" || return

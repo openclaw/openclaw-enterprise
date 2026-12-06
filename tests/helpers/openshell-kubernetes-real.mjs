@@ -20,6 +20,7 @@ import {
   withinDiagnosticDeadline,
 } from "./kubernetes-real.ts";
 import { readCodexPolicyThread } from "./codex-policy-thread-evidence.ts";
+import { diagnosticQuery } from "./openshell-worker-diagnostics.ts";
 import { runGatewayInstallation } from "./openshell-installation.ts";
 
 import { parseJson, record } from "./egress-observation-values.ts";
@@ -227,6 +228,60 @@ export class OpenShellDeploymentFailedError extends Error {
     );
     this.code = reason;
   }
+}
+
+/**
+ * @param {Parameters<typeof waitForOpenShellRevisionActivation>[0]} waitFor
+ * @param {{
+ *   description: string,
+ *   pool: import("pg").Pool,
+ *   namespaceId: string,
+ *   agentId: string,
+ *   revisionId: string,
+ *   events: readonly Readonly<Record<string, unknown>>[],
+ * }} options
+ */
+export function waitForOpenShellWorkerCompletion(waitFor, options) {
+  const { description, pool, namespaceId, agentId, revisionId, events } = options;
+  const workId = `agent_revision:${revisionId}:reconcile`;
+  const activated = (code) => code === "REVISION_ACTIVATED" || code === "REVISION_ALREADY_ACTIVE";
+  const completion = () =>
+    events.find(
+      (event) =>
+        event.event === "worker.completed" &&
+        event.namespaceId === namespaceId &&
+        event.agentId === agentId &&
+        event.revisionId === revisionId &&
+        event.workId === workId &&
+        event.outcome === "success" &&
+        activated(event.code),
+    );
+
+  // The pointer can appear before work finishes. Even the last retry can emit
+  // "retry", so only the original committed row can establish terminal failure.
+  let committed = false;
+  return waitFor(description, async () => {
+    const event = completion();
+    if (event || committed) {
+      return event;
+    }
+    const result = await diagnosticQuery(
+      pool,
+      `SELECT state, reason_code FROM occ.controller_work
+       WHERE namespace_id = $1 AND agent_id = $2 AND revision_id = $3
+         AND idempotency_key = $4 AND state IN ('failed_permanent', 'succeeded')`,
+      [namespaceId, agentId, revisionId, workId],
+    ).catch(() => undefined);
+    const row = result?.rows[0];
+    if (row) {
+      if (row.state !== "succeeded" || !activated(row.reason_code)) {
+        throw new OpenShellDeploymentFailedError(revisionId, row.reason_code);
+      }
+      committed = true;
+    }
+    // The event may arrive during the read. A successful row alone is insufficient.
+    return completion();
+  });
 }
 
 export function waitForOpenShellRevisionActivation(

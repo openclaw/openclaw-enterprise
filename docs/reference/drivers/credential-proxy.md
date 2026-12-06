@@ -43,7 +43,7 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
-Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
+Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. Sandbox enforces the full network policy and Proxy enforces each binding's request limits. OpenShell requires a `binary` and renders direct routes and repository Git routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) accepts Agent grants for OpenAI Responses and, when opted in, GitHub repository access.
 
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
@@ -120,12 +120,14 @@ Compute prepares an idle Sandbox and calls `deployProxy`. It reports the actual
 target to the Worker, which binds Source resolvers to the admitted credential
 bindings and calls `configureDeployment`. Compute receives only the returned
 projections and checks `getDeploymentStatus` before the Worker releases the Agent.
-For OCC custody, the Proxy resolves the
-Source to initialize or update existing delivery copies. For native OpenShell
-custody, it attaches the authoritative Provider. TokenService commits a
-replacement before notification; a failed delivery retries the committed value
-without minting another token. Removal or withdrawal detaches the exact binding;
-TokenService retains Source custody until Source deletion.
+
+For OCC custody, the Proxy resolves the Source to create or update delivery
+copies. For native OpenShell custody, it attaches the authoritative Provider.
+TokenService saves a replacement before it notifies the Proxy. Retrying
+delivery uses the current stored credential without requesting another rotation.
+
+Removal or withdrawal detaches the binding. TokenService retains custody until
+Source deletion.
 
 OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
 configuration change when the Driver identity and implementation match. If a new
@@ -134,10 +136,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService, a compatible Sandbox, and an explicit
-[`drivers.credential_proxy` implementation](selection.md#select-a-credential-proxy).
-Bundled OpenShell can serve both capabilities from one registration and shares
-the configured OpenShell Backend across them.
+For managed delivery, select TokenService and a compatible Sandbox. Set
+`id` and `implementation` in [`drivers.credential_proxy`](selection.md#select-a-credential-proxy).
+OpenShell can use one registration or two. Both configurations share the
+same Sandbox and Gateway.
 
 ## Limits
 
@@ -150,16 +152,20 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-| Symptom                             | Check                                                                      | Recovery and expected result                                                                                                  |
-| ----------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Deployment remains unready          | Inspect the exact target, policy, binding and expected credential version. | Resolve the mismatch and confirm readiness with `getDeploymentStatus`. Desired configuration alone cannot confirm delivery.   |
-| Update delivery failed after commit | Check the current committed version.                                       | Retry that version through the [Source API](../credential-sources.md#retry-credential-delivery) and check each Source result. |
+| Symptom                                   | Check                                                                                  | Recovery and expected result                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment stays unready                  | Compare the target, policy, bindings and credential versions with the expected values. | Correct the mismatch. Confirm readiness with `getDeploymentStatus`.                                                                      |
+| Delivery failed after OCC saved an update | Check each Source result and the Agent’s access.                                       | Fix the cause and [retry delivery to the Agent](../credential-sources.md#retry-credential-delivery). Expect `succeeded` for each Source. |
+
+A delivery retry uses the current stored credential and can affect other
+Agents bound to the Source. Check each result even when the API returns HTTP 200.
 
 ## Implementations
 
-The bundled OpenShell Sandbox supplies native managed delivery. Its
-[Sandbox reference](openshell-sandbox.md) and the [Source lifecycle flow](../../flows/credential-source-lifecycle.md)
-state the current scope and evidence limits.
+- [OpenShell](openshell-sandbox.md) attaches Providers for admitted HTTP and
+  managed MCP requests. See the [Source lifecycle](../../flows/credential-source-lifecycle.md).
+- [Stock Strands Box](strands-box.md#use-a-managed-openai-source) uses OCC
+  TokenService and whole-Agent grants. See [launcher startup and renewal](../../flows/strands-box-companion.md#managed-source-startup).
 
 ## Related
 

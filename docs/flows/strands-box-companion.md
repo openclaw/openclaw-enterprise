@@ -61,18 +61,14 @@ On both listeners, the supervisor closes a connection if its TLS handshake has n
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
-(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
-both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
-Kubernetes supplies the provider key to the trusted launcher, which passes it to
-Box. The Agent and its children run inside Box in the same container. They must
-be unable to read the key from either process. The workspace node connects to
-the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
-to OpenAI.
+uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
+Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
+The Agent and its children run inside Box in the same container. They must be
+unable to read the key from either process. The workspace node connects to the
+Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
 
-Before building, verify the matching
-[Box distribution](https://github.com/strands-agents/box/releases/tag/v0.3.3)
-and extracted binaries against these SHA-256 digests.
+Verify the [Linux archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted binaries before building.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -138,18 +134,23 @@ Keep the validating policy and Deny binding active throughout.
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
 
-Box starts the workload in private Linux namespaces. The launcher replaces
-present sensitive procfs entries with empty mounts. Startup checks the masks
-and enforced profiles. No application sandbox is required. The listener waits
-up to 180 seconds for its pinned certificate receipt. A mismatch prevents
-Box from starting. The launcher then has 60 seconds to connect over the
-private socket for Harness frames. Loss of supervision ends the
-workload. If the [stock launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
-receives `SIGTERM` or `SIGINT` during the version check, it stops the probe
-and waits for it to exit. If it is waiting for the control socket, it cancels
-the connection. In both cases it exits without launching Box. After launch,
-it forwards shutdown to Box.
-The key remains a startup snapshot.
+Box uses private Linux namespaces. The launcher masks sensitive procfs entries
+with empty mounts. Startup checks masks and profile enforcement. No application
+sandbox is required. The model key stays fixed after startup.
+
+The [supervisor](../../deploy/runtime/strands-box/outer.mjs) registers `SIGTERM`
+and `SIGINT` handlers before [waiting for the launcher](../../deploy/runtime/strands-box/stock-launch-transport.mjs).
+It allows 180 seconds for the pinned certificate receipt. A mismatch blocks
+launch. The launcher then has 60 seconds to connect to the private Harness socket.
+
+During either wait, these signals cancel receipt polling or
+close the listener and clear its timer. The supervisor closes any accepted
+socket and exits with status 0 without starting the Harness.
+
+On either signal, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
+stops the version probe and awaits its exit, or cancels its connection attempt.
+In either case it skips Box startup. After launch it forwards shutdown to Box.
+Loss of supervision ends the workload.
 
 ### Managed Source startup
 
@@ -196,13 +197,16 @@ for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
 until a later pass verifies the replacement against custody before reporting `ready`.
 An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
 
-After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-reads `-refresh` on each rotating token lookup. Git and draft requests share
-per-Source state. After rotation, expiry or a missing or malformed projection
-returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
-but cannot order unseen versions or revoke cached tokens. Each rotating answer carries
-an `expires_at` at most 30 seconds ahead, never past the token's expiry. Box's next request
-after that asks again and picks up a renewal only if it has reached the Pod.
+[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) closes the socket if
+buffered bytes plus the incoming chunk exceed 64 KiB. It checks before splitting
+lines and decoding UTF-8. Initial and refreshed tokens must contain 1–4096
+printable ASCII characters without spaces and must not start with `strands_box_`.
+
+Each rotating lookup reads `-refresh`. Git and draft requests share Source state.
+After rotation, expired, missing or malformed projections return `REAUTH_REQUIRED`.
+The daemon rejects superseded versions but cannot order unseen versions or revoke
+cached tokens. It caps `expires_at` at 30 seconds or token expiry, whichever comes
+first. Box can pick up a projected replacement on its next lookup.
 
 ## Kubernetes startup convergence
 
@@ -265,7 +269,16 @@ Configure branch and repository rules at the Git host.
 
 ## Debugging and Verification
 
-Run `node --test tests/conformance/strands-box-transport.test.ts` for channel limits, proxy handling and shutdown. When startup stalls, check for a refused native handshake, a failed child, or missing projected files. An HTTP 401 on the native listener indicates missing or invalid transport credentials. Inspect revision and Pod status without logging bearer headers or Secret values.
+Check transport, cancellation and framing.
+
+```sh
+node --test tests/conformance/strands-box-transport.test.ts \
+  tests/conformance/strands-box-runtime-guards.test.ts
+```
+
+For stalled startup, check the native handshake, child exit and projected files.
+HTTP 401 on the native listener indicates invalid or missing transport credentials.
+Inspect revision and Pod status. Keep bearer headers and Secret values out of logs.
 
 ## Related docs
 
@@ -279,5 +292,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 ## Changelog
 
 - 2026-12-06 10:49: Document unbind after the first upgrade (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)
+- 2026-12-06 01:22: Explain startup cancellation and credential limits (authoring-run/44368e55-3c0c-4437-b2bc-ff8b1448e9e0 - db47e03a14009e9f130e3c21e6282731c7176f23)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

@@ -6,6 +6,7 @@ import type {
   SandboxFacet,
 } from "@openclaw-enterprise/contracts";
 import type { PlatformUnitOfWork } from "@openclaw-enterprise/occ";
+import { clientRepositoryAssignment } from "./agents.ts";
 import type { ResourceHandlers } from "./types.ts";
 
 const recommendationLimiter = new RuntimeLogLimiter();
@@ -123,7 +124,10 @@ export const sandboxPolicyHandlers = {
       );
       return updated;
     });
-    reply.send({ data: agent, meta: { requestId: request.id } });
+    reply.send({
+      data: { ...agent, ...clientRepositoryAssignment(agent.repositoryAccess) },
+      meta: { requestId: request.id },
+    });
   },
   async updateAgentSandboxPolicy({
     controller,

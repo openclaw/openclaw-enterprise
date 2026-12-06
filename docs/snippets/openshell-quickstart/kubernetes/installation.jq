@@ -19,8 +19,22 @@
       "drivers": {
         "sandbox": "openshell-sandbox"
       }
+    },
+    {
+      "id": "github-primary",
+      "type": "github",
+      "configuration": {},
+      "drivers": {
+        "repo": "repository-credentials"
+      }
     }
   ],
+  "repository": {
+    "id": "repository-credentials",
+    "configuration": {
+      "sessionDurationSeconds": 600
+    }
+  },
   "presets": {
     "includeDefaults": true
   },

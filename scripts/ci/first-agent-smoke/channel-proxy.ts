@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { connect, createServer, isIP, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
 
@@ -28,12 +29,14 @@ import {
   type SmokeStep,
 } from "./process.ts";
 import { kubectl, modelEvents, wireField, type SmokeStack } from "./setup.ts";
+import type { observeChannelProxyWorkspaceReads } from "./workspace-reads.ts";
 
 interface Observation {
   authority: string;
   authenticated: boolean;
   forwarded: boolean;
 }
+type ProxyCertificate = { key: string; cert: string };
 interface ControlledProxy {
   url: string;
   address: string;
@@ -43,7 +46,7 @@ interface ControlledProxy {
   active: () => number;
   reject: () => void;
   recover: () => void;
-  replaceCertificate: (material: { key: string; cert: string }) => void;
+  replaceCertificate: (material: ProxyCertificate) => void;
   close: () => Promise<void>;
   unref: () => void;
 }
@@ -55,18 +58,13 @@ async function bridgeAddress(stack: SmokeStack): Promise<string> {
   return value as string;
 }
 
-async function proxyServer(
-  address: string,
-  tls?: { key: string; cert: string },
-): Promise<ControlledProxy> {
+async function proxyServer(address: string, tls?: ProxyCertificate): Promise<ControlledProxy> {
   const authorization = `Basic ${Buffer.from(`smoke:${randomBytes(24).toString("hex")}`).toString("base64")}`;
   const expected = Buffer.from(authorization);
   const observations: Observation[] = [];
   const sockets = new Set<Socket>();
   let accepting = true;
   const handle = (socket: Socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
     socket.on("error", () => socket.destroy());
     socket.setTimeout(15_000, () => socket.destroy());
     let buffered = Buffer.alloc(0);
@@ -122,16 +120,21 @@ async function proxyServer(
     socket.on("data", receive);
   };
   const server = tls ? createTlsServer(tls, handle) : createServer(handle);
+  // Track TCP connections before a TLS client can stall the handshake and delay cleanup.
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
   server.on("tlsClientError", () => {});
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "0.0.0.0", resolve);
+    server.listen(0, address, resolve);
   });
   const bound = server.address();
   assert.ok(bound && typeof bound !== "string");
   return {
-    url: `${tls ? "https" : "http"}://${address}:${bound.port}`,
-    address,
+    url: `${tls ? "https" : "http"}://${bound.address}:${bound.port}`,
+    address: bound.address,
     port: bound.port,
     authorization,
     observations,
@@ -162,6 +165,33 @@ async function proxyServer(
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+export async function startChannelProxies(
+  address: string,
+  material: ProxyCertificate,
+  wrong: ProxyCertificate,
+): Promise<[ControlledProxy, ControlledProxy, ControlledProxy]> {
+  assert.ok(
+    address !== "0.0.0.0" &&
+      Object.values(networkInterfaces()).some((entries) =>
+        entries?.some((entry) => entry.family === "IPv4" && entry.address === address),
+      ),
+    "the owned k3d bridge needs a local IPv4 gateway",
+  );
+  const started: ControlledProxy[] = [];
+  const open = async (tls?: ProxyCertificate) => {
+    const proxy = await proxyServer(address, tls);
+    started.push(proxy);
+    assert.equal(proxy.address, address, "channel proxy bound outside the k3d bridge");
+    return proxy;
+  };
+  try {
+    return [await open(), await open(material), await open(wrong)];
+  } catch (error) {
+    await Promise.all(started.map((proxy) => proxy.close()));
+    throw error;
+  }
 }
 
 interface Installation {
@@ -800,7 +830,7 @@ export async function proveControlledChannelProxy(
   stack: SmokeStack,
   admissions: [CodexAdmission, CodexAdmission],
   modelDirectory: string,
-  smokeStep: SmokeStep,
+  { step: smokeStep, move }: ReturnType<typeof observeChannelProxyWorkspaceReads>,
 ) {
   const [address, ca] = await Promise.all([
     bridgeAddress(stack),
@@ -831,12 +861,8 @@ export async function proveControlledChannelProxy(
       subjectAltName: `IP:${address}`,
     }),
   ]);
-  const [http, https, bad] = await Promise.all([
-    proxyServer(address),
-    proxyServer(address, material),
-    proxyServer(address, wrong),
-  ]);
-  const proxies = [http, https, bad];
+  const proxies = await startChannelProxies(address, material, wrong);
+  const [http, https, bad] = proxies;
   const gatewayNamespaces = new Map<string, string>();
   let scenarioError: unknown;
   let scenarioFailed = false;
@@ -1023,7 +1049,7 @@ export async function proveControlledChannelProxy(
       "editing the Agent replaced its running Gateway before redeploy",
     );
     await assertForwardedConnect(stack, unchangedGateway, http);
-    const movedDeployment = await smokeStep("channel-proxy-move-deploy", () =>
+    const movedDeployment = await move(unchangedGateway.namespace, () =>
       deploy(a, "channel-proxy-move-deploy-a"),
     );
     assert.notEqual(

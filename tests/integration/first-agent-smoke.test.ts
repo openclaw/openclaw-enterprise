@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn } from "node:timers/promises";
+import { connect as connectTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 
 import { GATEWAY_STOP_TIMEOUT_MS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
@@ -24,15 +28,17 @@ import {
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
+import { startChannelProxies } from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
   type ChannelProxyDeployment,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { withEnvironment } from "../helpers/environment.ts";
 import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
-import { within } from "../helpers/wait-for.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
@@ -205,6 +211,50 @@ test("smoke timing records overlapping proxy readiness on one elapsed timeline",
       { phase: "controlled-channel-proxy", parent: null, startMs: 0, endMs: 60, status: "ok" },
     ],
   });
+});
+
+test("channel proxies bind only the advertised IPv4 address and refuse a wildcard", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "channel-proxies-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const tls = await selfSigned(directory);
+  const start = async (address: string) => {
+    const proxies = await startChannelProxies(address, tls, tls);
+    for (const proxy of proxies) {
+      t.after(proxy.close);
+    }
+    return proxies;
+  };
+
+  const host = "127.0.0.1";
+  const proxies = await start(host);
+  for (const proxy of proxies) {
+    assert.equal(proxy.address, host);
+    const secure = proxy !== proxies[0];
+    assert.equal(proxy.url, `${secure ? "https" : "http"}://${host}:${proxy.port}`);
+    const socket = secure
+      ? connectTls({ host, port: proxy.port, ca: tls.cert })
+      : connect(proxy.port, host);
+    try {
+      socket.write("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n");
+      assert.match(await within(text(socket), "receive proxy refusal", 3_000), /^HTTP\/1\.1 407 /);
+    } finally {
+      socket.destroy();
+    }
+  }
+  await assert.rejects(start("0.0.0.0"), /local IPv4 gateway/);
+
+  const https = proxies[1];
+  await waitUntil("previous CONNECT to close", () => https.active() === 0);
+  const pending = connect(https.port, host);
+  try {
+    await once(pending, "connect");
+    await waitUntil("pending TLS handshake", () => https.active() === 1);
+    const closed = once(pending, "close");
+    https.reject();
+    await within(closed, "disconnect before TLS handshake");
+  } finally {
+    pending.destroy();
+  }
 });
 
 test("channel proxy readiness waits for both branches before handoff or failure", async () => {
@@ -854,6 +904,28 @@ esac
     fields:
       "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
   };
+  // Supply a readable node and a slower pass for another revision. Only the move
+  // reads the node log, and each deployment must report its own preparation.
+  const comparison = {
+    ...splitTiming,
+    items: [withOwners(owner), nodePod],
+    harnessFields: [
+      "revisionToHarnessPodCreationMs=13875",
+      "revisionToHarnessPodLatestReadyMs=23875",
+    ],
+    replicaSet: controlledReplicaSet,
+    ownerRead: { stdout: ownerOutput },
+    deployment: measuredDeployment,
+  };
+  const preparation = {
+    stdout:
+      workerPass({
+        revisionId: initialRevision,
+        workId: `agent_revision:${initialRevision}:reconcile`,
+        channelPrepareMs: 9000,
+      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400 }),
+    fields: "channelPrepareMs=1600 channelWaitInstalledMs=1400",
+  };
   const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
     [
       "replacement Deployment at the same time",
@@ -1046,6 +1118,24 @@ esac
       label: "exact controlling ReplicaSet splits the selected Pod's configuration gap",
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: replicaSetOutput + "\t" },
+    },
+    {
+      ...comparison,
+      label: "initial A samples preparation when adding the channel proxy",
+      context: "channel-proxy-initial-deploy-a",
+      worker: preparation,
+    },
+    {
+      ...comparison,
+      label: "clearing A's proxy still samples preparation",
+      context: "channel-proxy-clear-deploy-a",
+      worker: preparation,
+    },
+    { ...comparison, label: "initial B skips logs", context: "channel-proxy-initial-deploy-b" },
+    {
+      ...comparison,
+      label: "TLS control skips logs",
+      context: "channel-proxy-tls-control-deploy-a",
     },
     {
       ...splitTiming,
@@ -1581,8 +1671,8 @@ esac
   ].join('{"\\t"}');
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
   const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
+  assert.equal(actual.shift(), listPods);
   for (const { label, snapshot, replicaSet, ownerRead, deployment, worker, node } of observations) {
-    assert.equal(actual.shift(), listPods, label);
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
     if (snapshot !== undefined) {
@@ -1626,8 +1716,11 @@ esac
         );
       }
     }
+    // The next observation (or the final refusal) starts with a Pod list.
+    // Attribute any intervening log read to the case that issued it.
+    assert.equal(actual.shift(), listPods, label);
   }
-  assert.deepEqual(actual, [listPods]);
+  assert.deepEqual(actual, []);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {

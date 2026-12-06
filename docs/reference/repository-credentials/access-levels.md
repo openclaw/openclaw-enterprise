@@ -195,8 +195,11 @@ list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
 TokenService holds the installation token. Credential Proxy injects it only
-on the Agent's admitted Git and pull request creation requests. Read-only permits
-Git discovery, clone, and fetch. Read/write also permits push.
+on the Agent's admitted Git and pull request creation requests. On OpenShell,
+any process in the Sandbox can send the Git requests: each Git route names `/**`,
+not a list of Git executables. A revision deployed earlier keeps its executables
+until the next deployment. Read-only permits Git discovery, clone, and fetch.
+Read/write also permits push.
 
 Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
