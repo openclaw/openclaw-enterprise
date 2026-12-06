@@ -11,6 +11,7 @@ import { selfSigned, signedLeaf } from "../../../tests/helpers/certificates.ts";
 import {
   agentPods,
   chatTurn,
+  checkCodexWorkspaceFile,
   deployAgentRevision,
   idHash,
   readyGateway,
@@ -1109,11 +1110,20 @@ export async function proveControlledChannelProxy(
     const movedGateway = await movedDeployment.readGateway();
     await assertForwardedConnect(stack, movedGateway, https);
 
+    const workspaceEdit = `<!-- First Agent Smoke before clearing proxy ${randomUUID()} -->\n`;
+    log("Saving and checking Agent A's USER.md before clearing its proxy");
+    await checkCodexWorkspaceFile(stack, a.agent, workspaceEdit, { write: true });
+
     await stack.api("PATCH", base, { networkProxy: null });
     const aSocketsBeforeClear = await socketCount("A");
     const proxiesBeforeClear = proxyCounts(proxies);
     const directDeployment = await smokeStep("channel-proxy-clear-deploy", () =>
       deploy(a, "channel-proxy-clear-deploy-a"),
+    );
+    assert.notEqual(
+      directDeployment.revisionId,
+      movedDeployment.revisionId,
+      "clearing Agent A's proxy did not create a new revision",
     );
     await waitSocket("A", aSocketsBeforeClear);
     assert.deepEqual(
@@ -1132,6 +1142,8 @@ export async function proveControlledChannelProxy(
       proxiesBeforeClear,
       "cleared selection contacted an upstream proxy during the direct CONNECT check",
     );
+    log("Checking Agent A's saved USER.md after clearing its proxy");
+    await checkCodexWorkspaceFile(stack, a.agent, workspaceEdit);
 
     const badCredential = await grantSource(stack, a, bad.authorization, "a-bad-cert");
     await stack.api("PATCH", base, {
