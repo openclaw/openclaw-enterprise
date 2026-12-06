@@ -8,6 +8,7 @@
 - [Workload identity](#workload-identity)
 - [Runtime](#runtime)
 - [Private routing](#private-routing)
+- [Guarded stock Box tenant](#guarded-stock-box-tenant)
 - [Experimental execution cluster](#experimental-execution-cluster)
 - [Example](#example)
 
@@ -190,6 +191,56 @@ for deployment and authentication requirements.
 | `gatewayRouting.public`               | object  | Optional               | Omit for private access alone.                                                                                                                                      |
 | `gatewayRouting.public.domains`       | array   | Required with `public` | Use `[]` for private access alone. See [domain rules](../../gateway-routing.md#public-domains).                                                                     |
 | `gatewayRouting.public.externalPort`  | integer | Optional               | Advertised public HTTPS port, `1`–`65535`. Defaults to `443`.                                                                                                       |
+
+## Guarded stock Box tenant
+
+The optional `stockTenantAdmission` setting applies to one existing,
+OCE-managed Namespace with a stock Box launcher on Kubernetes 1.36. Use the
+bundled Kubernetes Compute, Configuration, and Secret Drivers with identical
+cluster authentication. Use the canonical managed Namespace name and the live
+UID. Select the same name in the Sandbox Driver's
+`kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
+routing. Adopted and preprovisioned Namespaces are ineligible. Keep
+Installation-private Secrets in a separate Namespace.
+
+```yaml
+stockTenantAdmission:
+  namespaceId: ns_01234567-89ab-4cde-8f01-23456789abcd
+  namespaceName: <canonical Kubernetes Namespace name>
+  namespaceUid: <live Kubernetes Namespace UID>
+  policyVersion: v1.36
+```
+
+Create an empty Namespace with Restricted enforcement. Commission it only after
+you confirm that it has no workload Pods or controllers that can recreate them.
+Existing Pods do not pass through admission again when you install a policy.
+
+Keep Restricted until you independently supply and verify the Kubernetes 1.36
+Deny guard and workload-writer permissions specified in the
+[guarded stock Box RFC](https://github.com/openclaw/openclaw-enterprise/pull/8106).
+Verify that the guard protects every Pod throughout the Baseline interval.
+Restricted audit and warn report violations. Use the RuntimeClass exemption
+procedure only for the Restricted setup.
+
+Stop the API, workers, and any older OCE writer that can reconcile this
+Namespace before changing the labels. Keep `enforce`, `audit`, and `warn` at
+`restricted`. Set `enforce-version`, `audit-version`, and `warn-version` to
+`v1.36`. Verify all three versions on the expected UID while enforcement is
+still Restricted. Confirm that the tenant is empty and the guard is active.
+Then change only `enforce` to `baseline`. Verify the six labels, the live UID,
+and the guard before starting the bound API and workers.
+
+Compute checks policy and ownership before preparing
+the tenant, and leaves the Namespace metadata to the operator. A missing,
+replaced, or changed Namespace blocks access. Other managed Namespaces use
+Restricted enforcement.
+
+To remove the binding, stop the tenant's workloads and remove their material
+while the guard is active. Stop the API and workers, restore Restricted on the
+same UID, and verify enforcement before removing `stockTenantAdmission`.
+Restart the API and workers with the ordinary configuration. Namespace deletion
+is available after unbinding. Keep the guard active until you have prevented a
+return to Baseline.
 
 ## Experimental execution cluster
 

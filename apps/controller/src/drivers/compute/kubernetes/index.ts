@@ -592,6 +592,12 @@ function scratchVolume(value: unknown): KubernetesScratchVolume {
 }
 
 export interface KubernetesComputeDriverOptions {
+  readonly stockTenantAdmission?: {
+    readonly namespaceId: string;
+    readonly namespaceName: string;
+    readonly namespaceUid: string;
+    readonly policyVersion: "v1.36";
+  };
   readonly authentication:
     | { readonly mode: "inCluster" }
     | { readonly mode: "kubeconfig"; readonly kubeconfigPath: string; readonly context: string };
@@ -2834,7 +2840,7 @@ export class PreprovisionedKubernetesNamespace {
         return Object.freeze({ name: metadata.name, spec: structuredClone(policy.spec) });
       }),
     );
-    this.gateway = sha256Hex(`${routing.gatewayNamespace}/${routing.gatewayName}`, 12);
+    this.gateway = gatewayMembership(routing);
     Object.freeze(this);
   }
 
@@ -2874,10 +2880,78 @@ export class PreprovisionedKubernetesNamespace {
   }
 }
 
+function gatewayMembership(routing: KubernetesGatewayRoutingOptions): string {
+  return sha256Hex(`${routing.gatewayNamespace}/${routing.gatewayName}`, 12);
+}
+
+/** The commissioned identity shared by Compute and the tenant storage Drivers. */
+export class StockKubernetesNamespace {
+  private readonly pin: NonNullable<KubernetesComputeDriverOptions["stockTenantAdmission"]>;
+  private readonly gateway: string;
+
+  private constructor(
+    pin: NonNullable<KubernetesComputeDriverOptions["stockTenantAdmission"]>,
+    routing: KubernetesGatewayRoutingOptions,
+  ) {
+    this.pin = Object.freeze({ ...pin });
+    this.gateway = gatewayMembership(routing);
+    Object.freeze(this);
+  }
+
+  static from(options: KubernetesComputeDriverOptions): StockKubernetesNamespace | undefined {
+    if (!options.stockTenantAdmission) {
+      return undefined;
+    }
+    if (!options.gatewayRouting) {
+      throw new ConfigurationFailure("Stock tenant admission requires Gateway routing.");
+    }
+    return new StockKubernetesNamespace(options.stockTenantAdmission, options.gatewayRouting);
+  }
+
+  matches(namespaceId: string, name: string): boolean {
+    return namespaceId === this.pin.namespaceId || name === this.pin.namespaceName;
+  }
+
+  verify(
+    namespaceId: string,
+    namespace: { metadata?: V1ObjectMeta; status?: { phase?: unknown } },
+    external = false,
+  ): { readonly name: string; readonly external: boolean } {
+    const { pin } = this;
+    const { metadata } = namespace;
+    const labels = metadata?.labels ?? {};
+    if (
+      external ||
+      namespaceId !== pin.namespaceId ||
+      metadata?.name !== pin.namespaceName ||
+      metadata.uid !== pin.namespaceUid ||
+      metadata.deletionTimestamp !== undefined ||
+      namespace.status?.phase !== "Active" ||
+      metadata.annotations?.["openclaw.dev/namespace-lifecycle"] !== undefined ||
+      labels["kubernetes.io/metadata.name"] !== pin.namespaceName ||
+      labels["openclaw.dev/gateway-namespace"] !== pin.namespaceId ||
+      labels[GATEWAY_MEMBERSHIP_LABEL] !== this.gateway ||
+      ["enforce", "audit", "warn"].some((mode) => {
+        const label = `pod-security.kubernetes.io/${mode}`;
+        return (
+          labels[label] !== (mode === "enforce" ? "baseline" : "restricted") ||
+          labels[`${label}-version`] !== pin.policyVersion
+        );
+      })
+    ) {
+      throw new OwnershipFailure(
+        "Stock tenant identity, lifecycle, Gateway membership or Pod Security does not match the Installation.",
+      );
+    }
+    return verifiedKubernetesNamespace(metadata, namespaceId);
+  }
+}
+
 /** Resolve the exact-owned storage target: shared tenant or two-cluster control namespace. */
 export async function resolveKubernetesControlNamespace(
   client: CoreV1Api,
   namespaceId: string,
+  stockNamespace?: StockKubernetesNamespace,
 ): Promise<{ readonly name: string }> {
   const discovered = await client.listNamespace({
     labelSelector: `openclaw.dev/gateway-namespace=${namespaceId}`,
@@ -2905,6 +2979,12 @@ export async function resolveKubernetesControlNamespace(
   }
   if (observed.status?.phase !== "Active" || metadata.deletionTimestamp !== undefined) {
     throw new DependencyUnavailableError("Control-plane storage namespace is unavailable.");
+  }
+  if (stockNamespace?.matches(namespaceId, name)) {
+    stockNamespace.verify(namespaceId, observed);
+    // Discovery and the named read must both identify the commissioned Namespace.
+    // Its lifecycle guard must also protect the interval before the namespaced operation.
+    stockNamespace.verify(namespaceId, await client.readNamespace({ name }));
   }
   return { name };
 }
@@ -3775,6 +3855,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
     required: ["authentication", "images", "resources", "network", "servicePrincipalCredentials"],
     additionalProperties: false,
     properties: {
+      stockTenantAdmission: {
+        type: "object",
+        additionalProperties: false,
+        required: ["namespaceId", "namespaceName", "namespaceUid", "policyVersion"],
+        properties: {
+          namespaceId: { type: "string", pattern: "^ns_[a-zA-Z0-9_-]{1,60}$" },
+          namespaceName: { type: "string" },
+          namespaceUid: { type: "string", pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
+          policyVersion: { const: "v1.36" },
+        },
+      },
       authentication: kubernetesAuthenticationSchema(),
       executionCluster: {
         type: "object",
@@ -3968,6 +4059,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private readonly sandboxDriver: SandboxDriver | undefined;
   private readonly nativeHarness: KubernetesHarnessRuntime<ManagedKubernetesObject>;
   private readonly selectedHarness: HarnessRuntime<ManagedKubernetesObject>;
+  private readonly stockNamespace: StockKubernetesNamespace | undefined;
   private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
   private readonly preparedRepositoryIngress: boolean;
   private readonly credentialDeliveryRegistration: SelectedDriverRegistration | undefined;
@@ -4007,6 +4099,18 @@ export class KubernetesComputeDriver implements ComputeDriver {
     try {
       const options = configuration;
       validateKubernetesAuthentication(options.authentication, "/authentication");
+      const pin = options.stockTenantAdmission;
+      if (
+        pin !== undefined &&
+        (options.executionCluster !== undefined ||
+          options.gatewayRouting === undefined ||
+          pin.namespaceName !== kubernetesNamespaceName(pin.namespaceId))
+      ) {
+        throw configurationConstraintFailure(
+          "Stock tenant admission requires one cluster, Gateway routing and the canonical managed Namespace name.",
+          "/stockTenantAdmission",
+        );
+      }
       if (
         asRecord(options.images) === undefined ||
         typeof options.images.requireImmutableDigest !== "boolean"
@@ -4664,7 +4768,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
         );
       }
     }
+    if (selection.preprovisionedNamespace && options.stockTenantAdmission) {
+      throw new ConfigurationFailure("Stock tenant admission requires a managed Namespace.");
+    }
     this.preprovisionedNamespace = selection.preprovisionedNamespace;
+    this.stockNamespace = StockKubernetesNamespace.from(this.options);
     if (this.preprovisionedNamespace && options.executionCluster) {
       throw new ConfigurationFailure(
         "A preprovisioned Namespace requires single-cluster Kubernetes execution.",
@@ -4727,6 +4835,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
       const observedVersion = kubernetesVersion(
         (await reachable(() => clients.version.getCode())).gitVersion,
       );
+      if (this.options.stockTenantAdmission) {
+        this.verifyStockClusterVersion(observedVersion);
+        // Keep the ordinary split-layout preflight below as well.
+        await this.resolveNamespace(this.options.stockTenantAdmission.namespaceId);
+      }
       if (this.preprovisionedNamespace) {
         const binding = this.preprovisionedNamespace;
         await this.request(() => binding.read(clients.core, binding.namespaceId));
@@ -6268,7 +6381,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
           `Existing Kubernetes namespace ${name.name} was not explicitly selected.`,
         );
       }
-      if (!externallyManaged && !this.preprovisionedNamespace) {
+      // The operator owns all six PSA labels on the pinned object. Even omitting
+      // these keys in an apply by our old field manager can prune them. Never
+      // apply the Namespace at all while bound; verify it and reconcile its contents.
+      if (
+        !externallyManaged &&
+        !this.preprovisionedNamespace &&
+        namespace.id !== this.options.stockTenantAdmission?.namespaceId
+      ) {
         const desired = this.manifest("v1", "Namespace", name.name, ownership);
         desired.metadata.labels = {
           ...desired.metadata.labels,
@@ -6312,6 +6432,10 @@ export class KubernetesComputeDriver implements ComputeDriver {
       await withTenantAccessHint(() => this.prepareNamespaceInfrastructure(ownership, name));
       if (!(await this.ensureGatewayNamespace(ownership))) {
         return result;
+      }
+      if (namespace.id === this.options.stockTenantAdmission?.namespaceId) {
+        // Don't report readiness from the pre-reconcile observation after a change.
+        await this.resolveNamespace(namespace.id);
       }
       return { ...result, namespaceReady: true };
     } catch (error) {
@@ -6520,15 +6644,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  private assertNamespaceDeletionAllowed(namespace: Readonly<Namespace>): void {
+    const pin = this.options.stockTenantAdmission;
+    if (
+      pin &&
+      (namespace.id === pin.namespaceId || namespace.existingNamespace === pin.namespaceName)
+    ) {
+      throw new OwnershipFailure(
+        "Stop and clean up workloads, restore Restricted and remove the stock tenant binding before Namespace deletion.",
+      );
+    }
+    if (this.preprovisionedNamespace) {
+      throw new OwnershipFailure(
+        "The operator retains the preprovisioned Namespace and owns its teardown.",
+      );
+    }
+  }
+
   async checkNamespaceDeletion(namespace: Readonly<Namespace>, signal: AbortSignal) {
     signal.throwIfAborted();
     const result = { namespaceId: namespace.id, deletionAllowed: false };
     try {
-      if (this.preprovisionedNamespace) {
-        throw new OwnershipFailure(
-          "The operator retains the preprovisioned Namespace and owns its teardown.",
-        );
-      }
+      this.assertNamespaceDeletionAllowed(namespace);
       const { name, external } = await this.resolveNamespace(
         namespace.id,
         namespace.existingNamespace,
@@ -6574,11 +6711,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const result = { namespaceId: namespace.id, namespaceDeleted: false };
     try {
       const clients = await this.clients("execution");
-      if (this.preprovisionedNamespace) {
-        throw new OwnershipFailure(
-          "The operator retains the preprovisioned Namespace and owns its teardown.",
-        );
-      }
+      this.assertNamespaceDeletionAllowed(namespace);
       const { name, external } = await this.resolveNamespace(
         namespace.id,
         namespace.existingNamespace,
@@ -10684,13 +10817,26 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
   }
 
+  private verifyStockClusterVersion(version: ReturnType<typeof kubernetesVersion>): void {
+    if (
+      `v${version.parts[0]}.${version.parts[1]}` !==
+      this.options.stockTenantAdmission?.policyVersion
+    ) {
+      throw new OwnershipFailure("Stock tenant admission requires Kubernetes v1.36.");
+    }
+  }
+
   private async resolveNamespace(
     namespaceId: string,
     selection?: string,
     requireActiveManagedNamespace = false,
   ): Promise<{ readonly name: KubernetesNamespaceAddress; readonly external: boolean }> {
     const binding = this.preprovisionedNamespace;
+    const pin = this.options.stockTenantAdmission;
     if (selection !== undefined) {
+      if (pin && (namespaceId === pin.namespaceId || selection === pin.namespaceName)) {
+        throw new OwnershipFailure("Stock tenant admission cannot adopt an external Namespace.");
+      }
       if (binding) {
         throw new OwnershipFailure(
           "Tenant-selected placement is disabled for a preprovisioned Namespace.",
@@ -10704,7 +10850,28 @@ export class KubernetesComputeDriver implements ComputeDriver {
       : await this.request(() =>
           resolveKubernetesNamespace(clients.core, namespaceId, requireActiveManagedNamespace),
         );
-    return { ...resolved, name: { name: resolved.name, plane: "execution" } };
+    const name = { name: resolved.name, plane: "execution" } as const;
+    if (pin && (namespaceId === pin.namespaceId || resolved.name === pin.namespaceName)) {
+      if (
+        namespaceId !== pin.namespaceId ||
+        resolved.name !== pin.namespaceName ||
+        resolved.external
+      ) {
+        throw new OwnershipFailure("Stock tenant placement does not match the managed Namespace.");
+      }
+      const version = kubernetesVersion(
+        (await this.request(() => clients.version.getCode())).gitVersion,
+      );
+      this.verifyStockClusterVersion(version);
+      // Normal discovery falls back to an uncreated canonical name. A stock
+      // binding is only valid for the live object commissioned by the operator.
+      const observed = await this.getNamespace(name);
+      if (!observed) {
+        throw new OwnershipFailure("The pinned stock tenant Namespace is missing.");
+      }
+      this.verifyNamespaceOwnership(observed, { namespaceId }, false);
+    }
+    return { ...resolved, name };
   }
 
   private validRuntimeCredentialInput(
@@ -14394,7 +14561,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       this.preprovisionedNamespace.verify(namespace);
       return;
     }
-    const observed = verifiedKubernetesNamespace(namespace.metadata, ownership.namespaceId);
+    const observed = this.stockNamespace?.matches(ownership.namespaceId, namespace.metadata.name)
+      ? this.stockNamespace.verify(ownership.namespaceId, namespace, external)
+      : verifiedKubernetesNamespace(namespace.metadata, ownership.namespaceId);
     if (observed.external !== external) {
       throw new OwnershipFailure(
         `Refusing changed Kubernetes Namespace ownership for ${namespace.metadata.name}.`,
@@ -15336,10 +15505,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       return {};
     }
     return {
-      [GATEWAY_MEMBERSHIP_LABEL]: sha256Hex(
-        `${routing.gatewayNamespace}/${routing.gatewayName}`,
-        12,
-      ),
+      [GATEWAY_MEMBERSHIP_LABEL]: gatewayMembership(routing),
     };
   }
 

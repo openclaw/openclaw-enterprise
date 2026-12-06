@@ -59,6 +59,7 @@ import { readFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
 import { isAbsolute, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type {
   Backend,
   ComputeDriver,
@@ -97,6 +98,7 @@ import {
 import {
   KubernetesComputeDriver,
   PreprovisionedKubernetesNamespace,
+  StockKubernetesNamespace,
   type KubernetesComputeDriverOptions,
 } from "../drivers/compute/kubernetes/index.ts";
 import {
@@ -1349,6 +1351,38 @@ async function composeInstallationConfiguration(
     "occ/kubernetes-secret",
     KubernetesSecretDriver,
   );
+  const stockTenant = compute.configuration.stockTenantAdmission;
+  if (
+    stockTenant !== undefined &&
+    (!kubernetesCompute ||
+      configurationPackage !== undefined ||
+      !launcher ||
+      options.createSandboxDriver !== undefined ||
+      launcher.namespace !== asRecord(stockTenant)?.namespaceName ||
+      !isDeepStrictEqual(
+        compute.configuration.authentication,
+        configured.configuration.authentication,
+      ) ||
+      !isDeepStrictEqual(
+        compute.configuration.authentication,
+        secret.configuration.authentication,
+      ) ||
+      environment.OCC_PREPROVISIONED_NAMESPACE !== undefined)
+  ) {
+    throw new Error(
+      "Stock tenant admission requires the bundled Kubernetes Drivers with the same cluster settings and the matching stock Box launcher namespace.",
+    );
+  }
+  if (
+    stockTenant !== undefined &&
+    (environment.OCC_INSTALLATION_SECRET_NAMESPACE ?? "oce-installation-secrets") ===
+      launcher?.namespace
+  ) {
+    throw new Error("Installation Secrets require a namespace outside the stock Box tenant.");
+  }
+  const stockNamespace = StockKubernetesNamespace.from(
+    compute.configuration as unknown as KubernetesComputeDriverOptions,
+  );
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;
   let preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
   if (namespaceBinding !== undefined) {
@@ -1483,6 +1517,7 @@ async function composeInstallationConfiguration(
       id: secret.id,
       implementation: secret.implementation,
       preprovisionedNamespace,
+      stockNamespace,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
     },
   );
@@ -1700,7 +1735,12 @@ async function composeInstallationConfiguration(
     configurationPackage === undefined
       ? new KubernetesConfigurationDriver(
           configured.configuration as unknown as KubernetesConfigurationDriverOptions,
-          { id: configured.id, implementation: configured.implementation, preprovisionedNamespace },
+          {
+            id: configured.id,
+            implementation: configured.implementation,
+            preprovisionedNamespace,
+            stockNamespace,
+          },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
   const channelOptions = (compute.configuration as unknown as KubernetesComputeDriverOptions)
