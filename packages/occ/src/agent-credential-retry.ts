@@ -2,7 +2,6 @@ import {
   credentialSourceMatchesSnapshot,
   revisionCredentialSourceSnapshot,
   type AuditEvent,
-  type CredentialProxyDriver,
   type CredentialSourceReference,
   type PushAgentCredentialsBody,
   type PushAgentCredentialsResponse,
@@ -21,6 +20,7 @@ import {
   ResourceStateConflictError,
   ScopeViolationError,
 } from "./errors.ts";
+import type { InstalledDriver } from "./installed-driver.ts";
 import { lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 export type AgentCredentialPushResult = PushAgentCredentialsResponse["data"]["results"][number];
@@ -43,7 +43,7 @@ interface RetryDependencies {
     ControllerAuthority,
     "authorize" | "authorizeAgentPrincipal" | "holdAuthority"
   >;
-  readonly proxy: () => CredentialProxyDriver;
+  readonly proxyOwner: () => InstalledDriver;
   readonly tokenService: (instanceId: string) => TokenServiceDriver;
   readonly timeoutMs: number;
 }
@@ -65,7 +65,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
       throw new ScopeViolationError("The exact Agent identity is missing.");
     }
 
-    const { sources, proxyDriverId } = await dependencies.transactions.transact(async (state) => {
+    const { sources, deployment } = await dependencies.transactions.transact(async (state) => {
       await dependencies.authority.holdAuthority(state);
       await dependencies.authority.authorize(principalId, "operate", {
         kind: "agent",
@@ -139,7 +139,7 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
       }
       // External delivery cannot roll back with PostgreSQL. Record the authorized attempt before it starts.
       await state.audit.append(selected.length === 0 ? audit.empty() : audit.started());
-      return { sources: selected, proxyDriverId: deployment?.proxyDriverId };
+      return { sources: selected, deployment };
     });
 
     const results: AgentCredentialPushResult[] = [];
@@ -147,8 +147,14 @@ export function createAgentCredentialRetry(dependencies: RetryDependencies) {
       let outcome: AgentCredentialPushResult["outcome"] = "succeeded";
       let resolutionFailed = false;
       try {
-        const proxy = dependencies.proxy();
-        if (proxy.id !== proxyDriverId || proxy.notifyCredentialUpdated === undefined) {
+        const owner = dependencies.proxyOwner();
+        const proxy = owner.require("credential_proxy");
+        if (
+          proxy.id !== deployment?.proxyDriverId ||
+          owner.ref.id !== deployment?.driver.id ||
+          owner.ref.implementation !== deployment.driver.implementation ||
+          proxy.notifyCredentialUpdated === undefined
+        ) {
           throw new DependencyUnavailableError(
             "The deployed Credential Proxy cannot retry delivery.",
           );

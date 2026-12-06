@@ -8,8 +8,8 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { OccLogger } from "../../apps/controller/src/logging.ts";
@@ -67,7 +67,10 @@ export async function createFixture(
   let runtime: Awaited<ReturnType<typeof loadInstallationFile>> = undefined;
   if (native) {
     const configuration = buildSandboxInstallation();
-    Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+    Object.assign(configuration.drivers, {
+      credential_proxy: { id: configuration.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    });
     if (ceiling !== undefined) {
       Reflect.deleteProperty(configuration.drivers.compute.configuration.network, "gatewayClients");
       Object.assign(configuration.drivers.compute.configuration, { gatewayRouting });
@@ -102,7 +105,7 @@ export async function createFixture(
   const fixture = await createConsoleAppFixture(t, {
     ...(runtime
       ? {
-          ...installationControllerOptions(runtime.installation),
+          ...installationControllerOptions(runtime),
           namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
           credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
         }

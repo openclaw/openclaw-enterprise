@@ -17,8 +17,8 @@ import {
   managedCliInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -37,8 +37,8 @@ import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {
   createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellKubernetesFixture,
-  waitForOpenShellRevisionActivation,
 } from "./openshell-kubernetes-real.mjs";
+import { observeOptionalActivation } from "./openshell-optional-activation.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -61,7 +61,10 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
+export async function verifyOpenShellOptionalPluginWithdrawal(
+  t: TestContext,
+  reportAt: "read" | "cleanup" = "read",
+): Promise<void> {
   assert.ok(
     databaseUrl,
     "The native withdrawal scenario requires a migrated disposable PostgreSQL database.",
@@ -95,6 +98,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const resources: {
     tenantNamespace?: string;
     worker?: ReturnType<typeof createControllerWorker>;
+    finishActivation?: () => void;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
@@ -114,6 +118,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       "--ignore-not-found=true",
       "--wait=false",
     );
+    if (!t.signal.aborted) {
+      resources.finishActivation?.();
+    }
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -236,7 +243,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   assert.ok(delivery);
   const native = new OpenClawController(controller.installation, {
     state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     // Pin issuer metadata independently of the request. The controlled response
     // supports the public test client used with the synthetic grant below.
     oauthIssuer: fixtureOAuthIssuer(
@@ -298,7 +305,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Imported fixture server",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [{ method: "POST", host: peerUrl.hostname, port: 443, path: peerUrl.pathname }],
     },
     201,
@@ -320,7 +327,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     {
       namespaceId: namespace.id,
       displayName: "Slack MCP",
-      mode: "static_bearer",
+      mode: "static",
       destinations: [
         {
           method: "POST",
@@ -374,6 +381,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       issuer: googleSlot.issuer,
       displayName: "Google fixture client",
       clientId: randomUUID(),
+      allowedTokenUrls: [googleSlot.tokenEndpoint],
       tokenEndpointAuthMethod: "none",
     },
     201,
@@ -384,11 +392,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       namespaceId: namespace.id,
       name: "Google",
       connectionTemplateId: googleTemplate.id,
+      credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         ownerPrincipalId: principal.id,
         version: googleTemplate.current.version,
-        oauthClientId: client.id,
       },
       grant: {
         accessToken: randomUUID(),
@@ -481,15 +489,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   );
   const service = new GrpcOpenShellGatewayClient({ endpoint: forward.url });
   t.after(() => service.close());
+  // Keep the existing five attempts and bind the observation to this Worker's budget.
+  const maxAttempts = 5;
+  const activation = observeOptionalActivation({
+    namespaceId: admitted.namespaceId,
+    agentId: admitted.agentId,
+    revisionId: admitted.id,
+    maxAttempts,
+  });
   const worker = createControllerWorker({
     pool: new pg.Pool({ connectionString: databaseUrl }),
     drivers: runtime,
     pollIntervalMs: 100,
-    emit() {},
+    maxAttempts,
+    emit: activation.emit,
   });
   resources.worker = worker;
   await worker.start();
-  await waitForOpenShellRevisionActivation(
+  await activation.wait(
     (description, read) => waitFor(description, read, { timeoutMs: 180_000, intervalMs: 500 }),
     {
       request: async (method, path) => {
@@ -510,6 +527,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       revisionId: revision.id,
       reportDeploymentStatusOnTimeout: true,
     },
+    reportAt === "cleanup"
+      ? (report) => {
+          resources.finishActivation = report;
+        }
+      : undefined,
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
   const target = runtime.sandboxDriver.harnessResource({

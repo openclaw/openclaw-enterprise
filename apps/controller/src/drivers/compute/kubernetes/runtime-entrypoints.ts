@@ -1,9 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import {
-  MANAGED_PLUGIN_CREDENTIAL_HELPER,
-  managedCredentialEnvironment,
-} from "../../sandbox/openshell-plugin-runtime.ts";
+import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
@@ -311,8 +308,7 @@ function serveHeldRuntimeFailureToTransportPeer(check, code, cause) {
 }
 `;
 
-// Reserve every bundled credential alias even when no package is selected. Independent
-// attachments may supply an issued placeholder; ordinary environment values must not.
+// Reserve bundled credential names even when no package is selected.
 const managedPluginCredentialEnvironments = JSON.parse(
   readFileSync(new URL("../../../../plugins/marketplace.json", import.meta.url), "utf8"),
 ).plugins.flatMap(({ name }: { name: string }) => {
@@ -2409,7 +2405,10 @@ function probeExitFailure({ error, status, signal }) {
 // retries briefly, then the event reports only the error code as cleanupError
 // and the probe result stands: a failed cleanup must not lose it (finding 2610).
 // Generated code stays compact: the Gateway program is near the exec limit.
-const OPENCLAW_AUTH_PROBE_HELPERS = String.raw`
+// Only embedded Gateways probe the model in the Gateway process. Keep the exact
+// program used by dedicated Gateway fingerprints and provider-owned workers.
+const createProbeDirectory = 'fs.mkdtempSync(temporary + "/openclaw-auth-probe-")';
+const openClawAuthProbeHelpers = (embedded: boolean) => String.raw`
 ${AUTH_PROBE_FAILURE_HELPER}
 function probeOpenClawAuthenticationFailure() {
   const fs = require("node:fs");
@@ -2529,7 +2528,16 @@ function runOpenClawAuthenticationProbe(fs, capMs, cleanup) {
   stage("prepare");
   const { spawnSync } = require("node:child_process");
   const temporary = (process.env.TMPDIR || "/tmp").replace(/\/+$/, "");
-  const directory = fs.mkdtempSync(temporary + "/openclaw-auth-probe-");
+  ${
+    embedded
+      ? `let directory;
+  try {
+    directory = ${createProbeDirectory};
+  } catch {
+    return probeFailure("WRAPPER_ERROR");
+  }`
+      : `const directory = ${createProbeDirectory};`
+  }
   try {
     const model = process.env.OPENCLAW_HARNESS_MODEL;
     const provider = process.env.OPENCLAW_HARNESS_PROVIDER;
@@ -2649,7 +2657,7 @@ function publishAgentPluginSkillPath() {
 
 `;
 
-export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false);
+export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false, "embedded");
 
 type GatewayWorkspaceNodeProfile =
   | {
@@ -2749,8 +2757,9 @@ function requireInspectedFileTransferPolicy(fileConfig, workspaceNodeId, remoteR
 
 export function gatewayRuntimeEntrypoint(
   managedMode: boolean,
-  workspaceNodeProfile?: GatewayWorkspaceNodeProfile,
+  profile?: GatewayWorkspaceNodeProfile | "embedded",
 ): string {
+  const workspaceNodeProfile = profile === "embedded" ? undefined : profile;
   if (
     workspaceNodeProfile !== undefined &&
     (!managedMode ||
@@ -2828,7 +2837,7 @@ ${pluginRuntimeHelpers(true, true, inspected)}
 ${MANAGED_INSTALL_HELPERS}
 ${GATEWAY_TOOL_POLICY_RUNTIME}
 ${WORKSPACE_ASSET_HELPERS}
-${OPENCLAW_AUTH_PROBE_HELPERS}
+${openClawAuthProbeHelpers(profile === "embedded")}
 ${startupPhaseHelper("gateway")}
 ${openClawStateMigrationHelper("Gateway", "restart the Pod", { releaseExitedState: true })}
 ${OPENCLAW_CONFIG_ISSUE_HELPER}
@@ -4518,6 +4527,8 @@ const OPENSHELL_PAT_RECOVERY = String.raw`
 const EXPLICIT_PROXY_PROBE_ENVIRONMENT =
   ', "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"';
 
+export const CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT = "OPENCLAW_SHELL_DIRECT_PLACEHOLDERS";
+
 // Nested Codex children use their own plugin lifecycle. Keep standalone commands
 // stable while omitting the unused native installer from the bounded supervisor.
 // Zero provider retry budgets do not disable native connection waiting. Protected
@@ -4533,6 +4544,8 @@ function agentRuntimeEntrypoint({
   accountHttps = false,
   explicitProxy = false,
   nativeGit = false,
+  directCredentialShellEnv = false,
+  holdProbeDirectoryFailure = false,
 } = {}): string {
   const processFailed = patRecovery ? "!cleanExit" : "result.status !== 0 || result.error";
   let httpsArguments = "";
@@ -4541,6 +4554,20 @@ function agentRuntimeEntrypoint({
   } else if (accountHttps) {
     httpsArguments = nativeHttpsProviderArguments("chatgptAuthTokens");
   }
+  // Provider-owned Sandbox commands and saved repository comparison inputs retain their bytes.
+  const allocateDirectory = String.raw`mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-")`;
+  const removeDirectory = "rmSync(directory, { recursive: true, force: true });";
+  const probeDirectoryAllocation = holdProbeDirectoryFailure
+    ? `  let directory;
+  try {
+    directory = ${allocateDirectory};`
+    : `  const directory = ${allocateDirectory};
+  try {`;
+  const probeDirectoryCleanup = holdProbeDirectoryFailure
+    ? `    if (directory !== undefined) {
+      ${removeDirectory}
+    }`
+    : `    ${removeDirectory}`;
   return String.raw`
 const { createHash } = require("node:crypto");
 const { mkdirSync, mkdtempSync, rmSync } = require("node:fs");
@@ -4691,7 +4718,11 @@ function codexChildEnvironment() {
   if (providerManagedPat) {
     delete environment.CODEX_ACCESS_TOKEN;
   }
-  delete environment.OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS;
+  delete environment.OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS;${
+    directCredentialShellEnv
+      ? `\n  delete environment.${CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT};`
+      : ""
+  }
   return environment;
 }
 // Codex gives hook commands its own environment; shell_environment_policy shapes only
@@ -4702,7 +4733,55 @@ function shellNodeCaArguments() {
   return ca
     ? ["-c", "shell_environment_policy.set.NODE_EXTRA_CA_CERTS=" + JSON.stringify(ca)]
     : ["-c", 'shell_environment_policy.exclude=["NODE_EXTRA_CA_CERTS"]'];
-}
+}${
+    directCredentialShellEnv
+      ? String.raw`
+// Codex 0.164.0 strips KEY, SECRET, and TOKEN names from shell tools only when
+// shell_environment_policy.ignore_default_excludes=false is set, which this launch does not set.
+// Explicitly set the admitted direct credential placeholders validated by the supervisor so
+// shell tools receive them under either default.
+function shellDirectPlaceholderArguments() {
+  const raw = process.env.${CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT};
+  if (raw === undefined) return [];
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Invalid direct credential shell environment configuration.");
+  }
+  const args = [];
+  for (const name of Object.keys(parsed).sort()) {
+    const value = parsed[name];
+    if (
+      !/^[A-Z][A-Z0-9_]{0,127}$/.test(name) ||
+      name === "OPENAI_API_KEY" ||
+      name === "CODEX_ACCESS_TOKEN" ||
+      name === "GITHUB_TOKEN" ||
+      name === "PATH" ||
+      name === "HTTP_PROXY" ||
+      name === "HTTPS_PROXY" ||
+      name === "ALL_PROXY" ||
+      name === "NO_PROXY" ||
+      name === "HOME" ||
+      name === "SHELL" ||
+      name === "ENV" ||
+      name === "BASH_ENV" ||
+      name === "IFS" ||
+      name === "APP_TOKEN_SHA" ||
+      name === "EXPERIMENTAL_LINUX_SUPPORT" ||
+      /^(?:OPENCLAW_|CODEX_|OCE_|CREDSD_|GIT_|GH_|LD_|DYLD_|NODE_|OCC_|KUBERNETES_|OPENAI_|PYTHON|SSL_|TLS_|NPM_|PNPM_|OTEL_)/.test(
+        name,
+      ) ||
+      typeof value !== "string" ||
+      !/^openshell:resolve:env:(?:v[0-9]+|s[0-9a-f]{64})_[A-Z][A-Z0-9_]*$/.test(value) ||
+      process.env[name] !== value
+    ) {
+      throw new Error("Invalid direct credential shell environment entry.");
+    }
+    args.push("-c", "shell_environment_policy.set." + name + "=" + JSON.stringify(value));
+  }
+  return args;
+}`
+      : ""
+  }
 // Codex reports provider HTTP rejections as "status 401 Unauthorized" or
 // "unexpected status 403 Forbidden"; transport failures carry no status.
 function codexAuthenticationRejected(message) {
@@ -4903,8 +4982,7 @@ function probeCodexAuthentication(timeout) {
     signal: ["SIGKILL", "SIGTERM", "SIGINT"].includes(result?.signal) ? result.signal : null,
   });
   const temporaryDirectory = process.env.TMPDIR || "/tmp";
-  const directory = mkdtempSync(temporaryDirectory.replace(/\/+$/u, "") + "/codex-auth-probe-");
-  try {
+${probeDirectoryAllocation}
     const selectedModel = process.env.OPENCLAW_HARNESS_MODEL;
     if (typeof selectedModel !== "string" || !/^(openai|codex)\/.+/.test(selectedModel)) return finish("UNAVAILABLE");
     const modelId = selectedModel.slice(selectedModel.indexOf("/") + 1);
@@ -5047,7 +5125,7 @@ ${
   } catch {
     return finish(probeFailure("WRAPPER_ERROR"));
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+${probeDirectoryCleanup}
   }
 }
 
@@ -5155,7 +5233,7 @@ ${boxHttps || accountHttps ? "    ...httpsProviderArguments,\n" : ""}    // Pres
     "shell_environment_policy.experimental_use_profile=false",
     "-c",
     "shell_environment_policy.set.PATH=" + JSON.stringify(process.env.PATH ?? ""),
-    ...shellNodeCaArguments(),
+    ...shellNodeCaArguments(),${directCredentialShellEnv ? "\n    ...shellDirectPlaceholderArguments()," : ""}
     ...(loginMode === "chatgptAuthTokens" || providerManagedPat ? ["-c", "cli_auth_credentials_store=file"] : []),
 ${disableUnboundedConnectionRetries ? '    "--disable", "unbounded_connection_retries",\n' : ""}    "app-server",
 ];
@@ -5246,7 +5324,10 @@ export const AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint();
 export const PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ protected: true });
 // Compute owns these mutable Pod/process launches. Provider-owned immutable
 // Sandbox commands keep their existing bytes and provider readiness contract.
-export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({ computeOwned: true });
+export const COMPUTE_AGENT_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
+  computeOwned: true,
+  holdProbeDirectoryFailure: true,
+});
 export const COMPUTE_PROTECTED_CODEX_RUNTIME_ENTRYPOINT = agentRuntimeEntrypoint({
   computeOwned: true,
   protected: true,
@@ -5928,13 +6009,21 @@ export const PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   protectedProviderCodexArguments,
 );
 export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
-  nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
+  nodeProgramArguments(
+    agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
+  ),
 );
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   nodeProgramArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
   ),
 );
+export const LEGACY_COMPUTE_CODEX_ENTRYPOINTS = Object.freeze({
+  harnessEntrypoint: agentRuntimeEntrypoint({ computeOwned: true }),
+  harnessWithNodeEntrypoint: agentWithNodeEntrypoint(
+    nodeProgramArguments(agentRuntimeEntrypoint({ withNode: true, computeOwned: true })),
+  ),
+});
 
 let patEntrypoint: string | undefined;
 const explicitProxyLaunches = new Map<string, string>();
@@ -5960,6 +6049,11 @@ export interface CodexLaunch {
    * egress is transparent, and its admitted commands keep their bytes.
    */
   readonly explicitProxy?: boolean;
+  /**
+   * Forward supervisor-validated direct credential placeholders through Codex's
+   * shell_environment_policy.set so KEY, SECRET, and TOKEN placeholders reach shell tools.
+   */
+  readonly directCredentialShellEnv?: boolean;
 }
 
 export function codexLaunchEntrypoint(
@@ -5972,13 +6066,20 @@ export function codexLaunchEntrypoint(
     strandsBox,
     explicitProxy,
     nativeGit,
+    directCredentialShellEnv,
   }: CodexLaunch = { providerOwned: false, protected: false },
 ): string {
+  const directShell = Boolean(directCredentialShellEnv);
   if (nativeGit) {
     if (!providerOwned || !protectedLaunch || openShellProgram !== "ordinary") {
       throw new Error("A repository network policy requires a protected OpenShell Codex launch.");
     }
-    const child = agentRuntimeEntrypoint({ protected: true, withNode: !!withNode, nativeGit });
+    const child = agentRuntimeEntrypoint({
+      protected: true,
+      withNode: !!withNode,
+      nativeGit,
+      directCredentialShellEnv: directShell,
+    });
     return withNode ? compactWorkspaceNodeLaunch(child) : child;
   }
   if (!providerOwned) {
@@ -6008,6 +6109,14 @@ export function codexLaunchEntrypoint(
     return program;
   }
   if (!protectedLaunch && openShellProgram === "pat") {
+    if (directShell) {
+      const child = agentRuntimeEntrypoint({
+        withNode: Boolean(withNode),
+        patRecovery: true,
+        directCredentialShellEnv: true,
+      });
+      return withNode ? compactWorkspaceNodeLaunch(child) : child;
+    }
     if (withNode) {
       return (compactPatLaunch ??= compactWorkspaceNodeLaunch(
         agentRuntimeEntrypoint({ withNode: true, patRecovery: true }),
@@ -6020,6 +6129,7 @@ export function codexLaunchEntrypoint(
       protected: protectedLaunch,
       withNode: Boolean(withNode),
       accountHttps: true,
+      directCredentialShellEnv: directShell,
     });
     if (!withNode) {
       return child;
@@ -6030,9 +6140,24 @@ export function codexLaunchEntrypoint(
     if (strandsBox && !protectedLaunch) {
       return agentRuntimeEntrypoint({ boxHttps: true });
     }
+    if (directShell) {
+      return agentRuntimeEntrypoint({
+        protected: protectedLaunch,
+        directCredentialShellEnv: true,
+      });
+    }
     return protectedLaunch ? PROTECTED_CODEX_RUNTIME_ENTRYPOINT : AGENT_RUNTIME_ENTRYPOINT;
   }
   if (workspaceSetup && openShellProgram !== undefined) {
+    if (directShell) {
+      return compactWorkspaceNodeLaunch(
+        agentRuntimeEntrypoint({
+          withNode: true,
+          protected: protectedLaunch,
+          directCredentialShellEnv: true,
+        }),
+      );
+    }
     if (protectedLaunch) {
       return (compactProtectedLaunch ??= compactWorkspaceNodeLaunch(protectedProviderCodexChild));
     }
@@ -6041,6 +6166,15 @@ export function codexLaunchEntrypoint(
   if (strandsBox) {
     const args = protectedLaunch ? protectedProviderCodexArguments : providerCodexArguments;
     return agentWithNodeEntrypoint(args, true);
+  }
+  if (directShell) {
+    return compactWorkspaceNodeLaunch(
+      agentRuntimeEntrypoint({
+        withNode: true,
+        protected: protectedLaunch,
+        directCredentialShellEnv: true,
+      }),
+    );
   }
   return protectedLaunch ? PROTECTED_CODEX_WITH_NODE_ENTRYPOINT : AGENT_WITH_NODE_ENTRYPOINT;
 }
@@ -6063,7 +6197,7 @@ ${EXITED_OPENCLAW_STATE_RELEASE}
 // Codex Harness does, so the revision fails with that code instead of waiting for a
 // node that never connects.
 ${SUPERVISOR_HELD_FAILURE_HELPER}
-${OPENCLAW_AUTH_PROBE_HELPERS}
+${openClawAuthProbeHelpers(false)}
 
 const inferenceConfig = process.env.OPENCLAW_NATIVE_INFERENCE_CONFIG;
 const state = process.env.OPENCLAW_NODE_STATE_DIR;
@@ -6090,24 +6224,19 @@ const outdatedNodeDatabases = outdatedOpenClawDatabases(state);
 let nodeStateCurrent = outdatedNodeDatabases.length === 0 && !openClawMaintenancePending(state);
 
 const installs = managedPluginInstallations();
-const boundCredentialEnv = process.env[${JSON.stringify(managedCredentialEnvironment)}];
-const boundMarker = boundCredentialEnv === undefined ? undefined : process.env[boundCredentialEnv];
-if (boundCredentialEnv !== undefined && (
-  !installs.some(({ kind, credential }) => kind === "cli" && credential?.delivery?.env === boundCredentialEnv) ||
-  (boundMarker !== undefined && !isManagedPluginPlaceholder(boundCredentialEnv, boundMarker, "cli"))
-)) throw new Error("The selected account requires its issued credential placeholder.");
-// The credential adapter recognizes issued markers. A withdrawn attachment supplies no
-// marker after restart; unrelated raw environment values are never treated as credentials.
+// Rebuild CLI tool data from the selected release and the supervisor's current
+// projections. A withdrawn account has no projection on the next launch.
+delete process.env.OPENCLAW_WORKER_TOOL_DATA;
+const execution = JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
+delete process.env.OPENCLAW_NODE_WORKER_EXECUTION;
+if (execution.toolData) delete execution.toolData.cliCredentialPlaceholders;
+const cliPlaceholders = {};
 const credentialEnvironments = [
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
   ...installs.flatMap(({ kind, release, imported, mcp }) => imported
     ? [{ env: mcp.delivery.env, kind }]
     : Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
 ];
-for (const { env, kind } of credentialEnvironments) {
-  if (!isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
-}
-
 const pluginBins = [];
 const mcpServers = {};
 for (const install of installs) {
@@ -6116,7 +6245,20 @@ for (const install of installs) {
     const pluginBin = join(release.runtimeDirectory, "bin");
     const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];
     verifiedPluginFile(join(pluginBin, release.executable), release.artifacts[architecture]?.binarySha256);
-    pluginBins.push(pluginBin);
+    const env = install.credential?.delivery.env;
+    if (env && Object.hasOwn(managedPluginCredentialAliases, env)) {
+      const marker = process.env[env];
+      if (!isManagedPluginPlaceholder(env, marker, "cli")) {
+        throw new Error("The selected account requires its issued credential placeholder.");
+      }
+      const commands = join(install.root, "commands");
+      require("node:fs").accessSync(join(commands, release.executable), require("node:fs").constants.X_OK);
+      pluginBins.push(commands);
+      cliPlaceholders[env] = { providerKey: managedPluginCredentialAliases[env], placeholder: marker };
+    } else {
+      // A separate direct grant can still supply its placeholder when explicitly invoked.
+      pluginBins.push(pluginBin);
+    }
   }
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.
   if (!install.mcp) continue;
@@ -6141,6 +6283,13 @@ for (const install of installs) {
       toolFilter: { include: toolNames },
     }),
   };
+}
+
+for (const { env, kind } of credentialEnvironments) {
+  if (kind === "cli" || !isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
+}
+if (Object.keys(cliPlaceholders).length > 0) {
+  execution.toolData = { ...execution.toolData, cliCredentialPlaceholders: JSON.stringify(cliPlaceholders) };
 }
 
 function nativeWorkerReady() {
@@ -6225,8 +6374,10 @@ const nodeEnv = {
 };
 if (pluginBins.length > 0) {
   // Only verified installation directories can satisfy the Agent's tool lookup configuration.
-  const execution = JSON.parse(nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
-  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({ ...execution, pathPrepend: pluginBins });
+  execution.pathPrepend = pluginBins;
+}
+if (Object.keys(execution).length > 0) {
+  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(execution);
 }
 const gatewayCa = process.env.OPENCLAW_NODE_CA_PEM || (
   process.env.OPENCLAW_NODE_CA_PATH

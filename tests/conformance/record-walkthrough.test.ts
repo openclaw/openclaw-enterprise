@@ -132,14 +132,38 @@ test("a key take exports a review copy and preserves the original action timing"
   });
   assert.equal(await readFile(outputPath, "utf8"), "raw recording fixture");
   assert.equal(await readFile(reviewPath, "utf8"), "review recording fixture");
+  await assertReviewCues(directory, ["Space"]);
+});
+
+async function assertReviewCues(directory: string, expected: readonly string[]) {
   const calls = await commandCalls(join(directory, "ffmpeg.log"));
   const reviewCommand = calls.find((call) => call.endsWith(".mp4"));
   assert.ok(reviewCommand, "FFmpeg received a review export");
   assert.match(reviewCommand, /pad=iw:ih\+48:0:0:/u);
   assert.deepEqual(
     [...reviewCommand.matchAll(/:text=([^:]+):/gu)].map((match) => match[1]),
-    ["Space"],
+    expected,
   );
+}
+
+test("a key take records navigation keys in order in the timing file and review strip", async (t) => {
+  const { directory, page, pressed, outputPath, timingPath } = await prepareRecording(t);
+  await provideEncoder(directory);
+  const keys = ["End", "Home", "PageUp", "PageDown"] as const;
+
+  await recordWalkthrough(page, {
+    outputPath,
+    ready: noOperation,
+    steps: keys.map((key) => ({ action: pressKey(page, key), verify: noOperation })),
+  });
+
+  assert.deepEqual(pressed, keys);
+  const timing: { steps: { key?: string }[] } = JSON.parse(await readFile(timingPath, "utf8"));
+  assert.deepEqual(
+    timing.steps.map((step) => step.key),
+    keys,
+  );
+  await assertReviewCues(directory, keys);
 });
 
 test("a take without selected keys uses the original WebM without FFmpeg", async (t) => {
@@ -161,10 +185,10 @@ test("a take without selected keys uses the original WebM without FFmpeg", async
 
 test("invalid cues and missing FFmpeg are rejected before any scenario callback", async (t) => {
   const { recordings, page, pressed, outputPath } = await prepareRecording(t);
-  for (const invalidKey of ["a", "Control+Enter", "constructor"]) {
+  for (const invalidKey of ["a", "Control+Enter", "constructor", "End ", "End:label"]) {
     assert.throws(
       () => pressKey(page, invalidKey as Parameters<typeof pressKey>[1]),
-      /Use Enter, Space, Tab, Escape, or an arrow key/u,
+      /for a key cue/u,
     );
   }
   const options = {

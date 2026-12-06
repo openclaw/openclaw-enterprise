@@ -89,7 +89,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     secretCallerPermissions?: { update?: boolean; delete?: boolean };
     secretConsumers?: {
       agents: readonly string[];
-      configurations: readonly string[];
       credentialSources: readonly string[];
       provisioningRequests: readonly string[];
       unreadable: number;
@@ -317,10 +316,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     {
       id: "sa_demo",
       name: "Research service",
-      credential: {
-        kind: "access_token",
-        sourceId: "cs_00000000-0000-4000-8000-000000000010",
-      },
+      credentialSourceId: "cs_00000000-0000-4000-8000-000000000010",
       backendId: "chatgpt-demo",
       status: "active",
       createdAt,
@@ -487,6 +483,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/api/auth/sign-out" && method === "POST") {
       signedIn = false;
       return response({});
+    }
+    if (
+      scenario.oauthCatalog === "discovery-loading" &&
+      path === "/credential-clients/github-app/preview"
+    ) {
+      return new Promise<Response>(() => {});
     }
     const templateResponse = templates(path, method, body, url.searchParams);
     if (templateResponse) {
@@ -708,6 +710,42 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           /^agents\/[^/]+\/repository-options$/.test(resource)) &&
         method === "GET"
       ) {
+        if (scenario.oauthCatalog === "discovery-agent") {
+          const githubInstallations = [
+            {
+              githubAppClientId: "ccr_00000000-0000-4000-8000-000000000008",
+              clientName: "Release automation",
+              githubInstallationId: "67890",
+              accountLogin: "acme",
+            },
+          ];
+          const choices = url.searchParams.has("githubInstallationId")
+            ? [
+                {
+                  repositoryRef: "7101",
+                  displayName: "Website",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/site",
+                    access: "write",
+                    review: "a".repeat(64),
+                  },
+                },
+                {
+                  repositoryRef: "7102",
+                  displayName: "acme/docs",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/docs",
+                    access: "write",
+                    apiLimits: { pull_requests: "write" },
+                    review: "b".repeat(64),
+                  },
+                },
+              ]
+            : [];
+          return response(choices, 200, undefined, { githubInstallations });
+        }
         const options = scenario.repositoryOptions ?? [
           {
             repositoryRef: "application",
@@ -832,37 +870,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             );
           }
           const input = Object(body) as Record<string, unknown>;
-          if (
-            input.type === "openai" &&
-            scenario.credentialSourceTypes?.some(({ type }) => type === input.type)
-          ) {
-            const refs = Object(input.secrets) as Record<string, unknown>;
-            const key = Object(refs.api_key) as Partial<SecretReference>;
-            const secret = typeof key.id === "string" ? secrets.get(key.id) : undefined;
-            if (
-              typeof input.name !== "string" ||
-              "secret" in input ||
-              key.kind !== "secret" ||
-              key.namespaceId !== namespaceId ||
-              !secret
-            ) {
-              return error(400, "INVALID_REQUEST", "Choose a model Secret in this Namespace.");
-            }
-            const id = nextId("cs");
-            const saved: StoredCredentialSource = {
-              id,
-              namespaceId,
-              name: input.name,
-              type: input.type,
-              ownerCapability: "credential_gateway",
-              config: {},
-              secrets: { api_key: secret.ref },
-              state: "ready",
-              ref: { kind: "credential_source", namespaceId, id },
-            };
-            credentialSources.set(id, saved);
-            return response(saved, 201);
-          }
           const material = input.secret;
           if (
             input.type !== "static" ||
@@ -1640,7 +1647,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             consumers: structuredClone(
               scenario.secretConsumers ?? {
                 agents: [],
-                configurations: [],
                 credentialSources: [],
                 provisioningRequests: [],
                 unreadable: 0,
@@ -1661,12 +1667,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             consumers &&
             (consumers.unreadable ||
               consumers.truncated ||
-              [
-                consumers.agents,
-                consumers.configurations,
-                consumers.credentialSources,
-                consumers.provisioningRequests,
-              ].some((ids) => ids.length))
+              [consumers.agents, consumers.credentialSources, consumers.provisioningRequests].some(
+                (ids) => ids.length,
+              ))
           ) {
             return response(undefined, 409, "RESOURCE_CONFLICT");
           }
