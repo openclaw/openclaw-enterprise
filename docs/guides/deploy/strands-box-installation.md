@@ -8,14 +8,14 @@ Start at Restricted. Before switching to Baseline, verify that only the trusted
 `box-workload` launcher can unmask outer `/proc`. It must restore masks before
 Agent startup.
 
-Before rollout, rehearse this configuration on an isolated cluster. Require
+Rehearse on an isolated cluster before rollout. Require
 [guard loss and writer checks](../integrations/build-strands-box-companion.md#verify-eks-admission-through-maintenance),
 a saved Agent with synthetic credentials and a verified return to Restricted.
 Keep ordinary enrollment closed until qualification passes.
 
-Before installation identify every serving API server. Require trusted
+Before installation, identify every serving API server and require trusted
 [EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html)
-for each. Delivery can fail. Missing evidence blocks cutover.
+from each. Missing events block cutover.
 
 ## 1. Prepare AWS and node infrastructure
 
@@ -45,7 +45,7 @@ for each. Delivery can fail. Missing evidence blocks cutover.
   a Worker alone is insufficient. Without this fence, stay at bootstrap.
 
 Match controller, chart, OCC, Gateway and [companion](../integrations/build-strands-box-companion.md).
-Build from the pinned Gateway. Pin images by digest.
+Build from the pinned Gateway. Use image digests.
 
 ## 2. Bootstrap with Pod Security Restricted
 
@@ -61,9 +61,10 @@ Set `OCC_INPUT_DIRECTORY` to a fresh private directory under an operator-owned
 0700 parent. Use `umask 077` and the pinned kubeconfig and context throughout.
 Never print protected files or enable tracing.
 
-In the [site JSON](installation-profiles.md), add `stockBox` and replace
-`channels` as shown. Set `runtime.nodeSelector` to Linux, the companion
-architecture and protected pool label. Keep Gateway placement separate.
+In [site JSON](installation-profiles.md), add `stockBox` and replace `channels`.
+Set `runtime.nodeSelector` to Linux, the companion architecture and a protected
+pool label outside the RuntimeClass selector. Reusing a selector key can block
+the wrong-pool probe before policy evaluation. Keep Gateway placement separate.
 
 ```json
 {
