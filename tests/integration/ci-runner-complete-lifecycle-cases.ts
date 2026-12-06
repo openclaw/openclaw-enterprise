@@ -966,7 +966,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
       type Scenario = [
         name: string,
         buildArgs: (fixture: Fixture) => string[],
-        condition?: "existing" | "missing file" | "missing parent" | "duplicate",
+        condition?: "existing" | "missing file" | "missing parent" | "duplicate" | "two files",
       ];
       const file = "tests/integration/lifecycle.test.mjs";
       const registeredName = "owned lifecycle resource is usable";
@@ -990,6 +990,7 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
           "legacy state/result alias",
           ({ args, state }) => [...args, "--state", state, "--results", `${state}.lifecycle-owner`],
         ],
+        ["duplicate file", selected("--file", "tests/integration/second.test.ts"), "two files"],
         ["name without file", ({ args }) => [...args, "--test-name", "resource"]],
         ["missing name value", selected("--test-name")],
         ["name followed by option", ({ args }) => [...args, "--test-name", "--file", file]],
@@ -1017,7 +1018,11 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
       ];
       for (const [label, buildArgs, condition] of scenarios) {
         await t.test(label, async (t) => {
-          const fixture = await lifecycleFixture(t);
+          // Register both files so silently selecting either one would start preparation.
+          const fixture = await lifecycleFixture(
+            t,
+            condition === "two files" ? { schedule: "serial" } : {},
+          );
           const sentinel = "state belongs to an earlier owner\n";
           if (condition === "existing") {
             await mkdir(fixture.attempt);
@@ -1037,6 +1042,8 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
           if (condition === "duplicate") {
             // Reject during parsing, before preparation or creation of an owned attempt.
             assert.match(result.stderr, /--test-name may only be specified once/);
+          } else if (condition === "two files") {
+            assert.match(result.stderr, /--file may only be specified once/);
           }
           if (condition === "existing") {
             assert.equal(await readFile(fixture.state, "utf8"), sentinel);
