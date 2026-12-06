@@ -206,8 +206,9 @@ For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
 
-Without OpenShell, startup verifies pinned cert-manager and Envoy manifests,
-waits for k3s Gateway API CRDs, then installs Envoy before rollback on failure.
+Without OpenShell, startup verifies the pinned Envoy manifest, waits for k3s
+Gateway API CRDs, installs Envoy before rollback on failure, and mints local
+gateway TLS in Go.
 `internal/occdev/gateway_k3d.go:waitDevelopmentCRDEstablished` polls each CRD
 until `Established`, a non-transient `kubectl` error, cancellation, or timeout,
 retrying transient `kubectl get crd` errors (reporting the last error on

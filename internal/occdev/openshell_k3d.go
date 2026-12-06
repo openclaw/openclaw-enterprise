@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openclaw/openclaw-enterprise/internal/devtls"
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 )
 
@@ -895,11 +896,32 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 		if err := r.writeAndApply(ctx, state, "gateway-api-key", gatewaySecret); err != nil {
 			return err
 		}
+		explicitHostname := developmentRoutingHostname(state)
+		effectiveHostname := explicitHostname
+		if effectiveHostname == "" {
+			effectiveHostname = developmentGatewayServiceName(namespace) + "." + developmentEnvoyNamespace + ".svc"
+		}
+		var extraLeaves []devtls.Leaf
+		if state.SignIn == developmentSignInKeycloak {
+			extraLeaves = append(extraLeaves, devtls.Leaf{
+				Prefix:    "keycloak",
+				Hostnames: []string{developmentKeycloakHost(state.Cluster)},
+			})
+		}
+		if err := r.ensureDevelopmentGatewayTLS(ctx, state, namespace, effectiveHostname, extraLeaves...); err != nil {
+			return err
+		}
 
-		private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+		private := map[string]any{
+			"apiKeySecretName": "occ-private-gateway-key",
+			"tlsMode":          "existingSecret",
+			"tlsSecretName":    developmentGatewayTLSSecretName,
+			"caSecretName":     developmentGatewayCASecretName,
+			"caSecretKey":      developmentGatewayCASecretKey,
+		}
 		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
-		if hostname := developmentRoutingHostname(state); hostname != "" {
-			private["hostname"] = hostname
+		if explicitHostname != "" {
+			private["hostname"] = explicitHostname
 		}
 	}
 	valuesData, err := json.Marshal(values)

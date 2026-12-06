@@ -148,7 +148,7 @@ export OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell
 ```
 
 The CLI creates one k3d cluster with pinned OpenShell `v0.1.11`, Agent Sandbox,
-cert-manager, and Envoy Gateway assets. PostgreSQL, the central OpenShell Gateway,
+and Envoy Gateway assets, minting local gateway TLS in Go. PostgreSQL, the central OpenShell Gateway,
 and OCE run in `oce-system`; Agent Sandbox runs in `agent-sandbox-system`.
 Tenant Workspaces, Sandboxes, and Agent Pods use OCC-owned `oce-*` Namespaces.
 Startup exposes loopback, waits for Namespace/Workspace readiness,

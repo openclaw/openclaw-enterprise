@@ -46,6 +46,7 @@ import {
   checkRemoteNodeCidrs,
   registerExecutionGatewayHostnameCase,
   registerExecutionPortAndDnsCase,
+  registerExistingSecretGatewayTlsCase,
   registerExternalGatewayTrustCase,
   registerProductionGatewayHostnameCase,
   registerProductionGatewayNameCase,
@@ -314,6 +315,72 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
     renderProductionChart({}, { strings: { "controlPlaneAudit.enabled": "false" } }),
     /controlPlaneAudit\.enabled must be a boolean/,
   );
+  // controlPlaneAudit.tlsMode: existingSecret omits cert-manager objects while retaining Service, NetworkPolicy, and Secret mounts.
+  const existingAudit = await resources(
+    (
+      await renderProductionChart({
+        ...gatewayRoutingValues,
+        "gatewayRouting.private.tlsMode": "existingSecret",
+        "gatewayRouting.private.tlsSecretName": "occ-private-gateway-tls",
+        "gatewayRouting.private.caSecretName": "occ-private-gateway-ca",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
+        "controlPlaneAudit.enabled": "true",
+        "controlPlaneAudit.tlsMode": "existingSecret",
+      })
+    ).stdout,
+  );
+  assert.deepEqual(
+    existingAudit.filter(({ apiVersion }) => apiVersion?.startsWith("cert-manager.io/")),
+    [],
+  );
+  assert.ok(findResource(existingAudit, "Service", "openclaw-enterprise-runtime-audit"));
+  assert.ok(
+    findResource(existingAudit, "NetworkPolicy", "openclaw-enterprise-runtime-audit-ingress"),
+  );
+  const existingAuditApi = findResource(existingAudit, "Deployment", "openclaw-enterprise-api");
+  const existingAuditWorker = findResource(
+    existingAudit,
+    "Deployment",
+    "openclaw-enterprise-worker",
+  );
+  assert.equal(
+    existingAuditApi.spec.template.spec.volumes.find(({ name }) => name === "runtime-audit-tls")
+      ?.secret?.secretName,
+    "openclaw-enterprise-runtime-audit-tls",
+  );
+  assert.deepEqual(
+    existingAuditWorker.spec.template.spec.volumes.find(({ name }) => name === "runtime-audit-ca")
+      ?.secret,
+    {
+      secretName: "openclaw-enterprise-runtime-audit-root",
+      defaultMode: 288,
+      items: [{ key: "tls.crt", path: "ca.crt" }],
+    },
+  );
+  // Empty string falls back to cert-manager default.
+  const emptyModeAudit = await resources(
+    (
+      await renderProductionChart(
+        { ...gatewayRoutingValues, "controlPlaneAudit.enabled": "true" },
+        { strings: { "controlPlaneAudit.tlsMode": "" } },
+      )
+    ).stdout,
+  );
+  assert.ok(findResource(emptyModeAudit, "Certificate", "openclaw-enterprise-runtime-audit-tls"));
+  await assert.rejects(
+    renderProductionChart({
+      ...gatewayRoutingValues,
+      "controlPlaneAudit.enabled": "true",
+      "controlPlaneAudit.tlsMode": "bogus",
+    }),
+    /controlPlaneAudit\.tlsMode must be cert-manager or existingSecret/,
+  );
+  for (const nonString of ["true", "123"]) {
+    await assert.rejects(
+      renderProductionChart({ "controlPlaneAudit.tlsMode": nonString }),
+      /controlPlaneAudit\.tlsMode must be a string/,
+    );
+  }
 });
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {
@@ -3363,6 +3430,10 @@ test(
 registerExternalGatewayTrustCase({
   externalGatewayRoutingValues,
   serviceName: gatewayServiceName("openclaw-system", "oce-agent-gateways"),
+  rootSecret: rootSecretName("openclaw-system", "oce-agent-gateways"),
+});
+
+registerExistingSecretGatewayTlsCase({
   rootSecret: rootSecretName("openclaw-system", "oce-agent-gateways"),
 });
 

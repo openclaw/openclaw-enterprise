@@ -237,10 +237,10 @@ requires separate setup and qualification.
 With `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, the Kubernetes lifecycle starts PostgreSQL, migration, bootstrap,
 the API, and the worker in Compose. It installs the central Gateway in
 `openshell-system` and exposes its fixed NodePort only to the owned container
-network. Before starting the API and worker, the launcher installs pinned
-cert-manager and Envoy Gateway controllers, renders only the Helm-owned private
-routing resources, and copies the generated public CA and a dedicated service
-key into the private state directory. The Installation uses the k3d node name
+network. Before starting the API and worker, the launcher installs pinned Envoy
+Gateway, mints gateway TLS in Go (applying TLS and CA Secrets, writing the
+public CA and service key), and renders Helm routing with `tlsMode: existingSecret`.
+The Installation uses the k3d node name
 and Envoy HTTPS NodePort. After Compose starts, the launcher reapplies Envoy
 ingress with the controller, Kubernetes worker, and k3d node `/32` addresses.
 In both modes, the worker reconciles the bootstrap Namespace through Compute.
