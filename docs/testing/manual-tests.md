@@ -93,7 +93,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   Enroll a ready shared Git Source for both approved private repositories with `contents: write` and `pull_requests: write`. Use `ALLOWED_REPOSITORY_REF` for the exact disposable write target and `DENIED_REPOSITORY_REF` for its Read-only sibling in this lane. Supply the GitHub observer input directory as `PR_OBSERVER_APP_INPUT_DIR`. Its private `registry.json` must identify only the disposable repository, and its `private-key.pem` stays on the test host.
 
-  The observer creates one throwaway branch and file change. The Agent receives only a request to open a draft PR with the specified title, body, head and base. The test checks a fresh allowed OpenShell request and the exact PR and link on GitHub. It stops the Agent, closes the owned PR, and removes the branch after verifying its commit.
+  The observer prepares a separate branch and file change for each turn. The same Agent opens the first draft with `curl`. The second turn receives only the goal, title, body, head and base. Check a fresh allowed OpenShell request and the exact draft on GitHub for each turn. The second reply must include the draft link.
+
+  A lost reply can leave the Agent running. Before remote cleanup, the test stops the Agent and checks that it has no active revision, its original Sandbox has stopped and the GitHub Provider is detached. If any check is uncertain, retain the recorded branches and drafts.
+
+  Reconcile each attempted branch independently. Require confirmed branch creation and the exact prepared commit. If the Agent never tried to publish, there must be no pull request. After an attempt, even one with a lost reply, require a single matching draft. Keep the branch if the draft is missing, ambiguous or changed. The test checks the draft again before closing it and uses a commit lease when deleting the branch. A final read cannot prevent a simultaneous edit, so reserve the fixtures through cleanup.
 
   ```sh
   node scripts/ci/run-tests.ts run openshell-token-service-pull-request-agent --lifecycle complete \
