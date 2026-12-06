@@ -396,6 +396,7 @@ import {
   REPOSITORY_CLIENT_BIN,
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
+  withoutBundledSkills,
 } from "./repository-native-configuration.ts";
 import {
   githubPullRequestCreationRequest,
@@ -14914,6 +14915,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.credentialDeployment?.driver.implementation === "strands-box"
         ? BOX_SKILLS_DIRECTORY
         : undefined;
+    if (skillsDirectory !== undefined) {
+      nativeConfiguration = withoutBundledSkills(nativeConfiguration);
+    }
     if (isNativeStagedRepositoryRevision(revision)) {
       const injection = revision.credentialDeployment?.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",

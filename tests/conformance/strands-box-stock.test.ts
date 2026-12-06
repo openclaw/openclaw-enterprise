@@ -32,6 +32,7 @@ import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drive
 import {
   BOX_SKILLS_DIRECTORY,
   includeRepositoryRestSkill,
+  withoutBundledSkills,
 } from "../../apps/controller/src/drivers/compute/kubernetes/repository-native-configuration.ts";
 import {
   supportsStockPolicy,
@@ -1184,6 +1185,24 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
     }),
     false,
   );
+});
+
+test("a Box Gateway lists no bundled skills but keeps OCE's skills and a user's own list", async () => {
+  // Box's Shell cannot read the image's bundled skills, and most run programs Box refuses.
+  const { fixture } = await stagedStockFixture();
+  const document = [...fixture.objects.values()].find(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.ok(document);
+  assert.deepEqual(JSON.parse(document.data["openclaw.json"]).skills?.allowBundled, []);
+  // The empty list hides only bundled sources: the GitHub skill's directory stays listed.
+  const repository = includeRepositoryRestSkill(codexConfiguration(), BOX_SKILLS_DIRECTORY);
+  assert.deepEqual(withoutBundledSkills(repository).skills, {
+    ...(repository.skills as object),
+    allowBundled: [],
+  });
+  const own = { ...repository, skills: { ...(repository.skills as object), allowBundled: ["x"] } };
+  assert.equal(withoutBundledSkills(own), own);
 });
 
 test("stock-credsd never restores a superseded token across Git and draft lookups", async (t) => {

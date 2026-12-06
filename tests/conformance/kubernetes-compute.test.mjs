@@ -1397,6 +1397,8 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       );
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
+      // Only a Box revision hides the bundled skills.
+      assert.equal(baseConfig.skills.allowBundled, undefined);
       // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
       if (publicationAllowed) {
         assert.deepEqual(baseConfig.agents.defaults.skills, [
