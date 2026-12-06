@@ -3,6 +3,7 @@ import type {
   CredentialDeploymentTarget,
   CredentialProjection,
 } from "../../credential-deployment.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { RepositoryWorkerRestartDisposition } from "../compute/index.ts";
 import type { Driver } from "../index.ts";
 import type {
@@ -348,7 +349,8 @@ export interface SandboxDriver extends Driver {
   ): Promise<void>;
   /** Start the prepared Harness during authorized revision activation. */
   activateStagedHarness?(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
   ): Promise<void>;
   provisionHarness?(context: SandboxHarnessContext): Promise<SandboxResourceRef>;
   /**
