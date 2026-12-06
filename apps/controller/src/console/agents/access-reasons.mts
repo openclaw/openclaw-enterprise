@@ -77,10 +77,7 @@ export const CONFIGURATION_UPDATE_DENIED = notIncluded(
 
 // Each version is a separate AgentRevision with its own read grant, so a reader who deploys
 // still needs read on each new version, granted after it exists (docs/guides/topics/iam.md).
-export const VERSION_READ_DENIED = notIncluded(
-  "this version, so its configuration and deployment outcome are hidden",
-  "AgentRevision read on it",
-);
+export const VERSION_READ_DENIED = `Choose Refresh at the top of the page to try again. If access is still denied, ${ASK_INSTALLATION_ADMINISTRATOR} to check AgentRevision read on this version.`;
 export const NEW_VERSIONS_READ = `Each new version needs its own AgentRevision read: ${ASK_INSTALLATION_ADMINISTRATOR} to grant it after each deployment.`;
 // A version link names a version the page cannot list. A reader granted read per version gets
 // the same answer for an unknown version as for one they may not read, so the text says either

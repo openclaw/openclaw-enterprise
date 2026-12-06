@@ -163,7 +163,9 @@ visible until **Credentials** opens. Repeat signed in.
    refresh action sends a deployment request. Repeat at phone width. This is
    simulated presentation proof; no notice does not establish healthy Git access.
 3. Open **Pages / Agent detail / Long version history**. Load older pages. The
-   viewed version stays selected; the last page returns focus to its picker.
+   viewed version stays selected. If focus stays on **Load older versions**, the
+   last page returns focus to **Viewing version**. Follow the story steps to
+   check that you can also move focus while a page loads.
 4. Open **Components / Native admin / Available**. **Open Agent UI** opens the
    selected version's interface directly in a new tab. Review the target and
    Gateway managed-mode warning. Check stopped, unsupported, denied, and failed
