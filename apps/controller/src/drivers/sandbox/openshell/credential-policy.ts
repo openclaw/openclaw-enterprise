@@ -577,7 +577,7 @@ export function compileOpenShellCredentialPolicy(
       if (!onModel && openShellNetworkRouteMayOverlap(defaultNetworks, route)) {
         if ("binding" in route && route.binding.consumer.kind === "credential_source") {
           throw new OpenShellSandboxConfigurationFailure(
-            `An Installation default network rule already reaches a destination that the direct credential Source bound to ${route.binding.projection.environment} approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`,
+            `An Installation default network rule already reaches a destination that the direct credential Source bound to ${route.binding.projection.environment} approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.`,
           );
         }
         credentialPolicyFailure();

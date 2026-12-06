@@ -5114,7 +5114,7 @@ test(
           409,
         );
         const reachedByDefault = (environment: string) =>
-          `An Installation default network rule already reaches a destination that the direct credential Source bound to ${environment} approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`;
+          `An Installation default network rule already reaches a destination that the direct credential Source bound to ${environment} approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.`;
         assert.equal(shadowedByDefault.error.message, reachedByDefault("BASELINE_TOKEN"));
         // A wildcard default rule reaches every host under it.
         const wildcardSource = await directSourceFor(

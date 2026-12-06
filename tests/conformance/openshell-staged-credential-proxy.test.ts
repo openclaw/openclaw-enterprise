@@ -5613,7 +5613,7 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
       () => compileOpenShellCredentialPolicy(policyWith([daily]), defaultRule(host, 443)),
       {
         message:
-          "An Installation default network rule already reaches a destination that the direct credential Source bound to REPORTS_TOKEN approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.",
+          "An Installation default network rule already reaches a destination that the direct credential Source bound to REPORTS_TOKEN approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.",
       },
     );
   }
