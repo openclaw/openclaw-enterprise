@@ -22,6 +22,7 @@ import { createGitHubDiscovery } from "../../apps/controller/src/connections/git
 import {
   KubernetesSecretDriver,
   SecretBackendUnavailableError,
+  SecretOwnershipError,
 } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { createGitHubAppSourceIssuer } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
@@ -109,7 +110,7 @@ test("secret-driver-startup requires one bundled SecretDriver selection and vali
   });
 });
 
-test("TokenService startup keeps marker ownership with the selected private Secret Driver", async (t) => {
+test("TokenService startup checks the identity marker in the selected Secret Driver", async (t) => {
   const core = new FakeSecretCoreV1Api();
   const state = new InMemoryPlatformState();
   const createdAt = new Date().toISOString();
@@ -266,10 +267,27 @@ test("TokenService startup keeps marker ownership with the selected private Secr
   // A new private owner can establish its own marker, but live source custody
   // still prevents selecting a replacement TokenService instance.
   await assert.rejects(start("secret-b"), /still has registrations/);
+  // Kubernetes can start deleting a value while the catalog still shows a ready Source.
+  const previous = [...core.secrets].find(([, value]) =>
+    value.metadata.annotations?.["openclaw.dev/private-secret-id"]?.includes(
+      JSON.stringify(source.id),
+    ),
+  );
+  assert.ok(previous);
+  previous[1].metadata.deletionTimestamp = new Date();
+  await assert.rejects(
+    owner.resolveCredential(sourceInstance, AbortSignal.timeout(5_000)),
+    /being deleted/,
+  );
+
+  // Once the backend object disappears, retirement must not create a replacement.
   await state.transact(({ credentialSources }) =>
     credentialSources.markCredentialSourceDeleting(namespaceId, source.id),
   );
+  core.secrets.delete(previous[0]);
+  const creates = core.calls.createNamespacedSecret;
   await owner.removeSource(sourceInstance, AbortSignal.timeout(5_000));
+  assert.equal(core.calls.createNamespacedSecret, creates);
 
   const replacement = await start("secret-b");
   assert.notEqual(replacement.currentTokenServiceInstanceId(), initialInstance);
@@ -278,12 +296,15 @@ test("TokenService startup keeps marker ownership with the selected private Secr
     replacement.currentTokenServiceInstanceId(),
   );
   assert.equal(core.secrets.size, 2);
-  assert.deepEqual(
-    [...core.secrets.values()]
-      .map((secret) => secret.metadata.annotations?.["openclaw.dev/secret-driver-id"])
-      .sort(),
-    ["secret-a", "secret-b"],
-  );
+  const ownerKey = "openclaw.dev/secret-driver-id";
+  const markers = [...core.secrets.values()].map((secret) => secret.metadata.annotations);
+  assert.deepEqual(markers.map((marker) => marker?.[ownerKey]).sort(), ["secret-a", "secret-b"]);
+
+  // A restart must refuse a marker at the right address if its live owner changed.
+  const marker = markers.find((entry) => entry?.[ownerKey] === "secret-b");
+  assert.ok(marker);
+  marker[ownerKey] = "secret-a";
+  await assert.rejects(start("secret-b", "worker"), SecretOwnershipError);
 });
 
 async function githubOwner(gh: GitHubFixture) {
@@ -301,7 +322,7 @@ async function githubOwner(gh: GitHubFixture) {
   const owner = new OCCTokenServiceDriver(
     "occ",
     installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     state,
     undefined,

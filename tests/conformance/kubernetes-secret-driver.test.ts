@@ -136,13 +136,6 @@ for (const layout of ["shared", "adopted", "split"] as const) {
     stored.metadata.labels["operator.example/retained"] = "true";
     stored.metadata.annotations["operator.example/retained"] = "true";
     await driver.update(secret, "rotated-value");
-    assert.equal(await driver.withValue(secret, async (value) => value), "rotated-value");
-    await assert.rejects(
-      driver.withValue({ ...secret, backendRef: { ...backendRef, uid: "foreign" } }, async () =>
-        assert.fail("foreign Secret must not be used"),
-      ),
-      SecretOwnershipError,
-    );
     const updated = requireStoredSecret(client, `${namespace}/${backendRef.name}`);
     assert.equal(updated.metadata.uid, backendRef.uid);
     assert.equal(updated.metadata.labels["operator.example/retained"], "true");
@@ -150,19 +143,6 @@ for (const layout of ["shared", "adopted", "split"] as const) {
     assert.ok(updated.data.value !== undefined);
     assert.equal(Buffer.from(updated.data.value, "base64").toString("utf8"), "rotated-value");
     assert.deepEqual(await driver.resolve(secret), backendRef);
-    // The callback receives the exact stored UTF-8 text, including a leading byte-order mark.
-    updated.data.value = Buffer.from("\uFEFFrotated-value").toString("base64");
-    assert.equal(await driver.withValue(secret, async (value) => value), "\uFEFFrotated-value");
-
-    // A corrupt backend value must not reach the consumer even when ownership matches.
-    for (const malformed of ["%%%", "/w=="]) {
-      updated.data.value = malformed;
-      await assert.rejects(
-        driver.withValue(secret, async () => assert.fail("invalid value must not be used")),
-        SecretBackendUnavailableError,
-      );
-    }
-    updated.data.value = Buffer.from("rotated-value").toString("base64");
 
     const deleted = { ...secret, backendRef: { ...backendRef, uid: updated.metadata.uid } };
     await driver.delete(deleted);
@@ -170,13 +150,27 @@ for (const layout of ["shared", "adopted", "split"] as const) {
       uid: updated.metadata.uid,
       resourceVersion: updated.metadata.resourceVersion,
     });
-    await assert.rejects(
-      driver.withValue(secret, async () => assert.fail("deleted Secret must not be used")),
-      SecretBackendUnavailableError,
-    );
+    await assert.rejects(driver.resolve(secret), SecretBackendUnavailableError);
     await driver.delete(deleted);
   });
 }
+
+test("kubernetes-secret-driver refuses a replacement at the address of an accepted delete", async () => {
+  const { client, namespace, driver, backendRef, secret } = await storedSecret();
+  const address = `${namespace}/${backendRef.name}`;
+  const replacement = structuredClone(requireStoredSecret(client, address));
+  replacement.metadata.uid = randomUUID();
+  const deleteOriginal = client.deleteNamespacedSecret.bind(client);
+  // Model an independent Kubernetes writer creating a new object before the Driver's readback.
+  client.deleteNamespacedSecret = async (request) => {
+    const deleted = await deleteOriginal(request);
+    client.secrets.set(address, replacement);
+    return deleted;
+  };
+  await assert.rejects(driver.delete(secret), SecretOwnershipError);
+  assert.equal(requireStoredSecret(client, address).metadata.uid, replacement.metadata.uid);
+  assert.equal(client.deletes.length, 1);
+});
 
 test("kubernetes-secret-driver fails closed on missing placement, invalid values, and foreign backends", async () => {
   const scenarios: {
@@ -184,7 +178,6 @@ test("kubernetes-secret-driver fails closed on missing placement, invalid values
     mutateStored?: (stored: StoredSecret) => void;
     mutateRecord?: (record: Secret) => Secret;
     mutateBackendRef?: (backendRef: SecretBackendRef) => SecretBackendRef;
-    deleteChecksDriver?: boolean;
   }[] = [
     {
       name: "foreign namespace label",
@@ -202,8 +195,6 @@ test("kubernetes-secret-driver fails closed on missing placement, invalid values
     {
       name: "record owned by another Secret Driver",
       mutateRecord: (record) => ({ ...record, driverId: "secret-other-driver" }),
-      // delete does not compare the record's driverId: OCC picks the driver by it.
-      deleteChecksDriver: false,
     },
     {
       name: "foreign driver annotation",
@@ -243,16 +234,9 @@ test("kubernetes-secret-driver fails closed on missing placement, invalid values
     };
     const secret = scenario.mutateRecord?.(record) ?? record;
     await assert.rejects(driver.resolve(secret), SecretOwnershipError, scenario.name);
-    await assert.rejects(
-      driver.withValue(secret, async () => assert.fail("foreign Secret must not be used")),
-      SecretOwnershipError,
-      scenario.name,
-    );
-    if (scenario.deleteChecksDriver !== false) {
-      await assert.rejects(driver.delete(secret), SecretOwnershipError, scenario.name);
-      assert.equal(client.calls.deleteNamespacedSecret, 0, scenario.name);
-      assert.equal(client.secrets.size, 1, scenario.name);
-    }
+    await assert.rejects(driver.delete(secret), SecretOwnershipError, scenario.name);
+    assert.equal(client.calls.deleteNamespacedSecret, 0, scenario.name);
+    assert.equal(client.secrets.size, 1, scenario.name);
   }
 
   const { client, driver, identity } = namespacedDriver();
@@ -295,9 +279,8 @@ test("kubernetes-secret-driver fails closed on missing placement, invalid values
     backendRef,
     createdAt: new Date().toISOString(),
   };
-  // Updates and conditional writes refuse what a create refuses, and write nothing.
+  // Updates refuse invalid values before writing.
   await assert.rejects(driver.update(secret, ""), SecretValidationError);
-  await assert.rejects(driver.compareAndSwap(secret, "", "safe-value"), SecretValidationError);
   // A record without a name or a backend reference is refused before it is used.
   await assert.rejects(driver.update({ ...secret, name: "" }, "safe-value"), SecretValidationError);
   await assert.rejects(driver.delete({ ...secret, name: "" }), SecretValidationError);
@@ -307,7 +290,10 @@ test("kubernetes-secret-driver fails closed on missing placement, invalid values
     SecretValidationError,
   );
   assert.equal(client.calls.replaceNamespacedSecret, 0);
-  assert.equal(await driver.withValue(secret, async (value) => value), largest);
+  assert.equal(
+    requireStoredSecret(client, `${backendRef.namespaceName}/${backendRef.name}`).data.value,
+    Buffer.from(largest).toString("base64"),
+  );
 
   // Each create gets a fresh backend name, so a failed create's cleanup can only find its own.
   const again = await driver.create(identity, "safe-value");
@@ -347,10 +333,13 @@ test("kubernetes-secret-driver refuses unknown options and implementations", () 
 });
 
 test("kubernetes-secret-driver rejects malformed or oversized stored values on transient use", async () => {
-  const { client, namespace, driver, backendRef, secret } = await storedSecret({
-    value: "safe-value",
-  });
-  const stored = requireStoredSecret(client, `${namespace}/${backendRef.name}`);
+  const { client, driver } = namespacedDriver();
+  const ref = { installationId: `ins_${randomUUID()}`, id: "fixture-grant" };
+  const original = "\uFEFFrotated-value";
+  await driver.create(ref, original);
+  assert.equal(await driver.withValue(ref, async (value) => value), original);
+  const [stored] = client.secrets.values();
+  assert.ok(stored);
 
   for (const encoded of [
     "",
@@ -364,54 +353,29 @@ test("kubernetes-secret-driver rejects malformed or oversized stored values on t
   ]) {
     stored.data.value = encoded;
     await assert.rejects(
-      driver.withValue(secret, async () => assert.fail("invalid value must not be used")),
+      driver.withValue(ref, async () => assert.fail("invalid value must not be used")),
       SecretBackendUnavailableError,
     );
   }
 });
 
-test("kubernetes-secret-driver conditional writes preserve concurrent changes and Secret identity", async () => {
-  const { client, namespace, driver, backendRef, secret } = await storedSecret({
-    name: "agent-login",
-    value: "pending-login",
-  });
-  const key = `${namespace}/${backendRef.name}`;
-
-  assert.equal(await driver.compareAndSwap(secret, "other-login", "polling-login"), false);
-  assert.equal(requireStoredSecret(client, key).metadata.resourceVersion, "1");
-  await assert.rejects(
-    driver.compareAndSwap(
-      { ...secret, backendRef: { ...backendRef, uid: "foreign-uid" } },
-      "pending-login",
-      "polling-login",
-    ),
-    SecretOwnershipError,
-  );
-
-  // Two pollers observe the same value. Kubernetes resourceVersion admits only one claim.
-  const results = await Promise.all([
-    driver.compareAndSwap(secret, "pending-login", "first-poller"),
-    driver.compareAndSwap(secret, "pending-login", "second-poller"),
-  ]);
-  assert.deepEqual([...results].sort(), [false, true]);
-  const winner = results[0] ? "first-poller" : "second-poller";
-  assert.equal(await driver.withValue(secret, async (value) => value), winner);
-  assert.equal(requireStoredSecret(client, key).metadata.resourceVersion, "2");
-});
-
 test("private custody admits one replacement of an observed credential", async () => {
-  const { driver } = namespacedDriver();
-  const store = driver.privateSecrets;
+  const { client, driver } = namespacedDriver();
   const ref = { installationId: `ins_${randomUUID()}`, id: "fixture-grant" };
-  await store.create(ref, "current");
-  assert.equal(await store.compareAndSwap(ref, "stale", "refused"), false);
+  await driver.create(ref, "current");
+  await assert.rejects(driver.compareAndSwap(ref, "", "refused"), SecretValidationError);
+  assert.equal(await driver.compareAndSwap(ref, "stale", "refused"), false);
+  assert.equal(client.calls.replaceNamespacedSecret, 0);
   // Both writes start from the same value. The Driver supplies Kubernetes' version precondition.
   const results = await Promise.all([
-    store.compareAndSwap(ref, "current", "first"),
-    store.compareAndSwap(ref, "current", "second"),
+    driver.compareAndSwap(ref, "current", "first"),
+    driver.compareAndSwap(ref, "current", "second"),
   ]);
   assert.deepEqual([...results].sort(), [false, true]);
-  assert.equal(await store.withValue(ref, async (value) => value), results[0] ? "first" : "second");
+  assert.equal(
+    await driver.withValue(ref, async (value) => value),
+    results[0] ? "first" : "second",
+  );
 });
 
 test("kubernetes-secret-driver delete reports inaccessible backends instead of idempotent success", async (t) => {

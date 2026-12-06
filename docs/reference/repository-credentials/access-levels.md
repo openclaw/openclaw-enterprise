@@ -44,6 +44,22 @@ A Source grants no additional
 Agent access. See [assignment](../../guides/repository-credentials.md#assign-repositories)
 and [withdrawal](../credential-sources/withdrawal.md).
 
+### Reading private issues and pull requests
+
+On OpenShell with OCC TokenService and a Console-managed App account, both
+Read and Write can read issues and pull requests on the selected repositories
+when the App grants both Issues and Pull requests read (or write). Each GET
+family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
+and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
+`/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
+headers. It adds no write operations; existing issue and pull request creation
+keep their own checks.
+
+Review the selection and deploy a new revision. A running Agent cannot gain
+these reads by renewing its token. Box and configured registries retain their
+current routes. Stock OpenShell does not yet require TLS on inspected read
+routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
+
 ### Optional Installation limit across Clients
 
 By default there is no additional limit. An Installation administrator can
@@ -255,11 +271,6 @@ particular command is available. The [prepared native profile](prepared-native-g
 operations; `git-and-draft-pr` also permits one draft PR for the approved head and base. The
 worker requests only the provider permissions needed for that selected transport.
 
-The separately selected [development token authority](development-token.md) retains the token's
-own GitHub permissions. Its profile controls forwarded REST write routes, and its configured
-allowlist bounds Git pushes. GraphQL is denied unless explicitly enabled for an eligible token;
-when enabled it remains read-only and is unavailable to `git-read`.
-
 The Console starts with Contributor as the Agent default. Added repositories
 inherit it until customized by expanding their card. Turning off issue management
 selects `git-write`; each repository must permit its resulting profile.
@@ -297,8 +308,7 @@ A lost response does not authorize repeating a push or draft creation.
 Use ordinary `git clone` and `git fetch` on approved repositories. Write
 grants permit `git push`. The prepared native sender limits pushes to its
 approved ref. With a prepared draft grant, use
-`oce-github pr-create --draft` with the approved head and base. The explicit development-token
-profile can also use `gh api` for permitted REST routes; it does not establish production GitHub
-App behavior.
+`oce-github pr-create --draft` with the approved head and base. For a Source
+that permits [pull request creation](#pull-request-creation), use `gh api`.
 
 For Agent setup, use the [repository access guide](../../guides/repository-credentials.md#create-and-deploy-an-agent).

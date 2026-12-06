@@ -25,13 +25,10 @@ node --test tests/integration/repository-credentials-git.test.ts \
   tests/integration/repository-credentials-service-loss.test.ts
 ```
 
-The source Git tests require a `node:24-bookworm` image and `gh` **2.103.2**
-at `/usr/bin/gh`. Override these with `REPOSITORY_CREDENTIALS_NODE_IMAGE` and
-`REPOSITORY_CREDENTIALS_GH_BINARY`. Missing prerequisites fail the tests. The
-fixtures use a controlled provider and verified TLS; they do not prove live GitHub
-access. The `gh` workflow requires the [combined qualification image](#qualify-emitted-artifacts)
-because push-policy sessions require installed client hooks. Prepared token renewal
-is exercised by the worker Token Service suites.
+The source Git tests require a local `node:24-bookworm` image. To use another
+compatible image, set `REPOSITORY_CREDENTIALS_NODE_IMAGE`. The tests use real
+Git, TLS and the prepared broker with controlled Worker and provider replies.
+They do not prove live GitHub access. The Worker suites cover token renewal.
 
 The source boundary check also runs in `pnpm check:workspace`. Changes to its
 privileged allowlists require security review of the authority, caller, scope,
@@ -107,27 +104,25 @@ REPOSITORY_CREDENTIALS_APP_ROOT="$PWD/.build/repository-credentials/client/dist"
 This verifies the emitted service and client without workspace source or runtime
 `node_modules`, including hooks reached through relative symlinks after package
 relocation. The router run uses the generated hook launchers for native Git checks.
-To test those artifacts together, build both images as described in
-the [operator guide](../guides/repository-credentials/standalone-service.md#container-images),
-then run:
+Build both images and test them together.
 
 ```sh
+pnpm credentials:image
+pnpm credentials:client-image
 docker build --builder default --load --pull=false \
   --build-arg SERVICE_IMAGE=repository-credentials:local \
   --build-arg CLIENT_IMAGE=repository-credentials-client:local \
   -f tests/fixtures/repository-credentials/Dockerfile.qualification \
   -t repository-credentials-qualification:test .
 REPOSITORY_CREDENTIALS_TEST_IMAGE=repository-credentials-qualification:test \
-  node --test tests/integration/repository-credentials-container.test.ts \
-    tests/integration/repository-credentials-gh.test.ts
+  node --test tests/integration/repository-credentials-container.test.ts
 ```
 
-The combined suite runs the emitted service/client cases, native Git paths, pinned
-`gh` REST actions (including pull requests), and common-backend conformance against
-controlled peers. It mounts only tests from the workspace and uses controlled
-credentials. The client uses its installed hooks. No GitHub credentials are required.
-The Compose check only renders the configuration; it does not start the services.
-An unset image selector skips the container cases.
+The combined image runs the emitted Git client and service against controlled
+peers. Separate cases exercise the shared service with a test Backend. The
+container mounts only the tests from the workspace. It needs no GitHub
+credentials. Without the image selector, the container cases skip. The host
+still checks the Compose configuration without starting those services.
 
 ## Check the runtime image's private material volume
 
@@ -152,16 +147,16 @@ REPOSITORY_CREDENTIALS_CLIENT_IMAGE=repository-credentials-client:local \
   node --test tests/integration/repository-credentials-isolation.test.ts
 ```
 
-The test checks credential custody and Git/`gh` access through separate running
-containers against a controlled provider. It does not prove network confinement
-or live GitHub access. Supplying neither selector skips the test; supplying only
-one fails it. Record both image IDs and the cleanup result.
+The test runs the service and client in separate containers. It checks Git
+access and session isolation against a controlled Worker and GitHub endpoint.
+It does not prove network confinement or live GitHub access.
+With neither selector set, the test skips. With only one set, it fails. Record both image IDs and the cleanup result.
 
 ## Verify prepared native Git
 
 Run `node --test tests/integration/repository-native-cutover.test.ts` for controller
-selection, real Unix control requests, prepared receipt binding, development-token
-rejection and v1 recovery. This uses the in-memory State adapter and no provider.
+selection, real Unix control requests, prepared receipt binding and v1 recovery.
+This uses the in-memory State adapter and no provider.
 PostgreSQL custody, old signing receiver rejection, stock images, native Git and
 protected runtime behavior require separate integration evidence.
 
@@ -337,29 +332,6 @@ not prove credential disposal or a live Agent workflow. See the
 [qualification test](../../tests/integration/production-image-real-qualification.test.ts)
 for fixture setup and expected probe exchanges.
 
-## Run an authorized live smoke
-
-Use an explicitly selected [development-token sender](../reference/repository-credentials/development-token.md)
-with valid DNS and TLS on port 443, its private control socket and public CA, pinned clients,
-and a disposable repository authorized for temporary branch, pull request, issue and comment
-writes. Configure exactly `pushRefAllowlist: ["refs/heads/credential-smoke/*"]`:
-
-```sh
-REPOSITORY_CREDENTIALS_LIVE=1 \
-REPOSITORY_CREDENTIALS_LIVE_AUTHORIZED=1 \
-REPOSITORY_CREDENTIALS_LIVE_CONTROL_SOCKET=/run/credential-service/control.sock \
-REPOSITORY_CREDENTIALS_LIVE_CA=/run/credential-service/public-ca.pem \
-  node --test tests/integration/repository-credentials-live.test.ts
-```
-
-This exercises a real provider through the development-token sender, not OCC Agent
-admission or a model. The static token stays in the sender. The test
-creates unique resources and attempts cleanup with a timeout. Ambiguous or incomplete
-cleanup fails the test: reconcile the reported run marker and repository manually.
-A closed session is not disposed until its active and pending credential
-obligations are resolved. An unset selector skips the test; selecting it without
-required authorization or inputs fails.
-
 ## Qualify an installed Agent against GitHub
 
 The former direct `repository-credentials-installed` lane has been removed.
@@ -387,7 +359,8 @@ and live provider results establish different things; do not substitute one for
 another. Historical results apply to the artifacts that produced them.
 
 The native package excludes App signing and token issuance. Its detached package
-checks cover prepared configuration and explicit development-token clients.
+checks cover prepared configuration, session admission and draft receipt
+readback with controlled Worker and GitHub replies.
 The prepared native workflow is verified in
 `tests/integration/postgres-prepared-repository-git-broker.test.ts`, including
 exact-ref enforcement, draft creation, response loss and no replay. That suite

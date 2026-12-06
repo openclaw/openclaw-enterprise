@@ -97,14 +97,15 @@ the only approval. OCC renders each Template destination (`host:443`) as an HTTP
 addition for that host loses port 443, whatever its executable, so that port carries only the
 HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
 the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
-make it exact or remove it. OpenShell also rejects IPv4 literals and path overlaps between bindings,
-emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
+make it exact or remove it. Deployment refuses, naming the binding's environment variable,
+overlapping direct paths on one host and port, a Template host and port already reached by an
+Installation default rule (unless an admitted model route shares them), or the Workspace route
+host and port (kept for node enrollment). OpenShell also rejects IPv4 literals, emits `HEAD`
+`deny_rules` when `GET` is allowed without `HEAD`, and keeps
 `repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
 for a direct host keeps working and can be removed. The OpenShell compile accepts
 `binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
-routes with it. OCC does not check a Template host against the
-Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
-Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
+routes with it. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
 Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone

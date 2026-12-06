@@ -568,10 +568,10 @@ test(
                     "console-secrets",
                     async (agent, step) => {
                       await step(
-                        "console Secret lifecycle, Agent references and Namespace deletion blockers",
+                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
-                          await browser.verifySecrets(agent);
+                          await browser.verifyCredentialSource(agent);
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
                       );
@@ -637,9 +637,9 @@ test(
                         },
                       );
                       await step(
-                        "embedded configured-provider Secret and real model turn",
+                        "embedded configured-provider Source and real model turn",
                         async () => {
-                          // Keep the admitted model and Secret, changing only the logical provider.
+                          // Keep the admitted model and Source, changing only the logical provider.
                           const values = structuredClone(agent.configuration.values);
                           const selected = values.agents.defaults.model;
                           const primary =

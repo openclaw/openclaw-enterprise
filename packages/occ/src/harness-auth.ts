@@ -215,7 +215,12 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
         namespaceId: agent.namespaceId,
         id: binding.sourceId,
       });
-      return credentialSourceHarnessAuthSnapshot(state, agent.namespaceId, binding);
+      return credentialSourceHarnessAuthSnapshot(
+        state,
+        agent.namespaceId,
+        binding,
+        agent.executionMode,
+      );
     }
     return serviceAccountHarnessAuthSnapshot(state, agent.namespaceId, agent.backendId, binding);
   }
@@ -224,6 +229,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     state: PlatformUnitOfWork,
     namespaceId: string,
     binding: Extract<HarnessAuthBinding, { readonly method: "credential_source" }>,
+    executionMode?: HarnessExecutionMode,
   ): Promise<HarnessAuthSnapshot> {
     const source = await state.credentialSources.lockCredentialSource(
       namespaceId,
@@ -233,6 +239,11 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
       throw new ScopeViolationError("The selected Harness requires a ready TokenService Source.");
     }
     dependencies.ownedTokenServiceDriver(source.tokenServiceInstanceId);
+    if (executionMode === "embedded" && source.type !== "static") {
+      throw new ResourceStateConflictError(
+        "Embedded OpenClaw requires a static TokenService Source.",
+      );
+    }
     if (
       source.type !== "static" &&
       (source.type !== "oauth2-refresh-token" || source.consent.kind !== "builtin_codex")
@@ -256,7 +267,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
     binding: Extract<HarnessAuthBinding, { readonly source: ServiceAccountReference }>,
   ): Promise<HarnessAuthSnapshot> {
     const account = await state.serviceAccounts.lockServiceAccount(namespaceId, binding.source.id);
-    if (account?.credential?.kind !== "access_token") {
+    if (account?.credentialSourceId === undefined) {
       throw missingAccessTokenError();
     }
     throw new ResourceStateConflictError(
@@ -326,11 +337,7 @@ export function createHarnessAuthOperations(dependencies: HarnessAuthDependencie
             "A staged credential deployment requires a selected Credential Proxy.",
           );
         }
-        if (dependencies.selectedCredentialDeliveryOwner().require("sandbox") !== sandbox) {
-          throw new ResourceStateConflictError(
-            "A staged credential deployment requires its selected Sandbox owner.",
-          );
-        }
+        dependencies.selectedCredentialDeliveryOwner();
       } else {
         throw new ResourceStateConflictError("Harness credentials require a TokenService Source.");
       }
