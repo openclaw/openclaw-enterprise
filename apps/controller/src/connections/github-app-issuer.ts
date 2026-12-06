@@ -33,8 +33,11 @@ export const refusedMintRetryMs = 60_000;
 
 /** GitHub refused (4xx) or throttled the mint, so retrying before `retryAfterMs` cannot help. */
 export class GitHubTokenRefusedError extends Error {
-  constructor(readonly retryAfterMs: number) {
+  readonly retryAfterMs: number;
+
+  constructor(retryAfterMs: number) {
     super("GitHub did not issue a usable installation token.");
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
