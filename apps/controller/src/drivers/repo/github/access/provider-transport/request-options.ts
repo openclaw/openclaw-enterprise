@@ -1,13 +1,6 @@
 import type { GitHubAppInstallationScope } from "@openclaw-enterprise/contracts";
 
-import {
-  createRepositorySlugPattern,
-  isGitHubRepositoryPermissions,
-  parseGitHubNumericId,
-  validateGitHubFiniteInstallationScope,
-  validateGitHubRepositoryGrant,
-  type GitHubAppRepositorySelection,
-} from "../repository-grant.ts";
+import { parseGitHubNumericId, validateGitHubRepositoryGrant } from "../repository-grant.ts";
 import type { RequestOptions } from "node:https";
 import { isGitHubWireCredential } from "../wire-credential.ts";
 import type { GitHubPreparationAdmission } from "../prepared-contracts.ts";
@@ -26,20 +19,17 @@ type GitHubIssuanceScope = Readonly<{
 }> &
   (
     | Readonly<{ kind: "inherited" }>
-    | (Readonly<{
+    | Readonly<{
         kind: "selected";
         permissions: Readonly<Record<string, string>>;
-      }> &
-        (
-          | { readonly repositoryIds: readonly number[] }
-          | { readonly repositoryNames: readonly string[] }
-        ))
+        repositoryIds: readonly number[];
+      }>
   );
 type IssuanceProjection =
   | Readonly<{ kind: "inherited" }>
   | Readonly<{
       kind: "selected";
-      repositories: readonly Readonly<{ id?: number; name: string }>[];
+      repositories: readonly Readonly<{ id: number; name: string }>[];
       permissions: Readonly<Record<string, string>>;
     }>;
 const requestBodies = new WeakMap<ProviderScope, string>();
@@ -111,40 +101,6 @@ export function prepareProviderScope(
   return prepareScope(origin, scope, projectIssuanceScope(scope));
 }
 
-export function prepareGitHubAppProviderScope(
-  origin: string,
-  scope: GitHubAppRepositorySelection,
-): ProviderScope {
-  if (scope.repositories.every(({ repositoryId }) => repositoryId !== undefined)) {
-    validateGitHubFiniteInstallationScope(scope);
-    return prepareScope(origin, scope, projectFiniteScope(scope));
-  }
-
-  const slugPattern = createRepositorySlugPattern();
-  const names = scope.repositories.map(({ repository }) => repository.toLowerCase());
-  const [owner] = names[0]?.split("/") ?? [];
-  numericId(scope.appId);
-  if (
-    names.length < 1 ||
-    names.length > 16 ||
-    new Set(names).size !== names.length ||
-    names.some((name) => !slugPattern.test(name) || !name.startsWith(owner + "/")) ||
-    !isGitHubRepositoryPermissions(scope.permissions)
-  ) {
-    throw new Error("invalid-provider-scope");
-  }
-  return prepareScope(origin, scope, {
-    kind: "selected",
-    repositories: scope.repositories
-      .map(({ repository, repositoryId }) => ({
-        name: repository.toLowerCase(),
-        ...(repositoryId === undefined ? {} : { id: numericId(repositoryId) }),
-      }))
-      .sort((left, right) => left.name.localeCompare(right.name, "en")),
-    permissions: canonicalPermissions(scope.permissions),
-  });
-}
-
 function prepareScope(
   origin: string,
   scope: Pick<GitHubAppInstallationScope, "appId" | "installationId">,
@@ -165,39 +121,20 @@ function prepareScope(
       : Object.freeze({
           ...target,
           kind: "selected",
-          ...(projection.repositories.some(({ id }) => id === undefined)
-            ? {
-                repositoryNames: Object.freeze(
-                  projection.repositories.map(({ name }) => name.slice(name.indexOf("/") + 1)),
-                ),
-              }
-            : {
-                repositoryIds: Object.freeze(
-                  projection.repositories.map(({ id }) => {
-                    if (id === undefined) {
-                      throw new Error("invalid-provider-scope");
-                    }
-                    return id;
-                  }),
-                ),
-              }),
+          repositoryIds: Object.freeze(projection.repositories.map(({ id }) => id)),
           permissions: projection.permissions,
         });
   if (projection.kind === "selected") {
     projection.repositories.forEach(Object.freeze);
     Object.freeze(projection.repositories);
   }
-  // GitHub accepts unqualified names on first enrollment. The response must
-  // prove the exact owner/repository entries before TokenService can save the token.
   const prepared = Object.freeze({ ...projection, issuance }) as ProviderScope;
   requestBodies.set(
     prepared,
     issuance.kind === "inherited"
       ? "{}"
       : JSON.stringify({
-          ...("repositoryNames" in issuance
-            ? { repositories: issuance.repositoryNames }
-            : { repository_ids: issuance.repositoryIds }),
+          repository_ids: issuance.repositoryIds,
           permissions: issuance.permissions,
         }),
   );

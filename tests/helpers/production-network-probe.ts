@@ -63,6 +63,22 @@ export async function createProductionNetworkProbe({
     new URL("../fixtures/kubernetes/production-network-probe.mts", import.meta.url),
     "utf8",
   );
+  // Probe containers run with a 96Mi memory limit. Serialize kubectl exec calls
+  // targeting the same Pod (for example shared positive-control probes) so
+  // concurrent scenarios across distinct source Pods never stack multiple Node
+  // processes inside one container.
+  const podLocks = new Map<string, Promise<void>>();
+
+  function withPodLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = podLocks.get(key) ?? Promise.resolve();
+    const run = previous.then(operation, operation);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    podLocks.set(key, tail);
+    return run;
+  }
 
   async function probe(
     source: string,
@@ -84,17 +100,18 @@ export async function createProductionNetworkProbe({
         ];
       }),
     );
-    return readResults(
-      await kubectl(
+    const podName = source.toLowerCase();
+    const stdout = await withPodLock(`${from.namespace}/${podName}`, () =>
+      kubectl(
         "exec",
         "--namespace",
         from.namespace,
-        source.toLowerCase(),
+        podName,
         "--",
         ...inlineProbeCommand(probeSource, JSON.stringify(selected)),
       ),
-      names,
     );
+    return readResults(stdout, names);
   }
 
   async function controls(

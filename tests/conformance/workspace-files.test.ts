@@ -18,7 +18,7 @@ import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { listen } from "../helpers/listen.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import {
   createTenantReaderFixture,

@@ -103,7 +103,7 @@ export const deployAcceptedVersionUnreadable = (version: string) =>
 export const unreadableCurrentVersion = (newer: boolean) =>
   newer ? "A newer version you cannot read" : "A version you cannot read";
 
-// A rejected model credential is fixed in the Agent's Credentials, which needs Agent update and
+// Changing the authentication source in Credentials needs Agent update and
 // the grants each Agent update also checks. A Secret-backed credential can also be replaced in
 // place, which needs Secret update on that Secret. A caller whose permission answer denies the
 // Agent update is told which grant it lacks, which grants do what, and who grants them, rather
@@ -129,7 +129,7 @@ export interface CredentialFixAccess {
 const credentialFixGrants = ({ secretBacked, gap, deploy }: CredentialFixAccess, then: string) => {
   const choose = `another credential needs ${CREDENTIAL_CHOICE_NEEDS[gap]}.`;
   const fix = secretBacked
-    ? `Replacing its Secret's value needs Secret update on that Secret; choosing ${choose}`
+    ? `Replacing the credential in its Secret needs Secret update on that Secret. Choosing ${choose}`
     : `Choosing ${choose}`;
   const operate = secretBacked ? " and Secret operate on that Secret" : "";
   const deploying =
@@ -140,15 +140,17 @@ const credentialFixGrants = ({ secretBacked, gap, deploy }: CredentialFixAccess,
         : `Then ${then}, which needs Agent deploy on this Agent${operate}.`;
   return `${fix} ${deploying} ${ASK} for whichever of these grants your access does not include.`;
 };
-export const MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED = `The model provider rejected this version's credential (HTTP 401 or 403). Choose a valid authentication source in Credentials. ${AGENT_DEPLOY_DENIED}`;
+const VERSION_AUTH_FAILURE = "Model authentication failed when this version started.";
+export const PREVIOUS_DEPLOYMENT_AUTH_FAILURE =
+  "Model authentication failed during a previous deployment";
+export const MODEL_CREDENTIAL_REJECTED_DEPLOY_DENIED = `${VERSION_AUTH_FAILURE} Check the authentication source in Credentials. ${AGENT_DEPLOY_DENIED}`;
 export const modelCredentialRejectedAsk = (access: CredentialFixAccess) =>
-  `The model provider rejected this version's credential (HTTP 401 or 403). ${credentialFixGrants(access, "deploy a new version")}`;
+  `${VERSION_AUTH_FAILURE} ${credentialFixGrants(access, "deploy a new version")}`;
 export const modelCredentialRejectedReadOnly = (access: CredentialFixAccess) =>
-  `The last deployment's model credential was rejected. ${credentialFixGrants(access, "deploy again")}`;
+  `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. ${credentialFixGrants(access, "deploy again")}`;
 // The Agent no longer binds the credential the failed version was deployed with, so the recorded
-// failure asks for nothing more, of any reader: the next deployment uses the new one (D752).
-export const MODEL_CREDENTIAL_REJECTED_REPLACED =
-  "The model provider rejected this version's credential (HTTP 401 or 403). The Agent now uses a different credential, which the next deployment uses.";
+// failure asks for nothing more, of any reader: the draft's authentication settings have changed (D752).
+export const MODEL_CREDENTIAL_REJECTED_REPLACED = `${VERSION_AUTH_FAILURE} The draft's authentication settings have since changed.`;
 
 // A Secret field with nothing to choose for a caller who can neither create nor read a Secret.
 export const NO_SECRETS_CREATE_DENIED = `No Secrets you can read in this Namespace. ${SECRET_CREATE_DENIED} Using an existing Secret requires Secret read and operate on it.`;

@@ -18,7 +18,11 @@ import {
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 
-import { ScopeViolationError, SecretBindingValidationError } from "./errors.ts";
+import {
+  ResourceStateConflictError,
+  ScopeViolationError,
+  SecretBindingValidationError,
+} from "./errors.ts";
 import type { AgentProvisioningRecord } from "./ports/agent-provisioning.ts";
 import { controllerWorkLeaseActive, type ControllerWork } from "./controller-work.ts";
 
@@ -320,7 +324,9 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
   } catch (error) {
     // A stored plan that no longer validates is not the caller's invalid request.
     if (error instanceof SecretBindingValidationError) {
-      throw new ScopeViolationError("The accepted provisioning plan is no longer valid.");
+      throw new ResourceStateConflictError(
+        "The accepted Configuration bindings are no longer valid. Select Credential Sources instead. Submit a new Agent provisioning request.",
+      );
     }
     throw error;
   }
@@ -328,13 +334,21 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
   if (!validExecutionMode(executionMode)) {
     throw new ScopeViolationError("The provisioning execution mode is invalid.");
   }
+  let networkProxy: Readonly<AgentNetworkProxy> | undefined;
+  if (plan?.networkProxy !== undefined) {
+    try {
+      networkProxy = normalizeAgentNetworkProxy(plan.networkProxy);
+    } catch {
+      throw new ResourceStateConflictError(
+        "The accepted provisioning plan's Network proxy is no longer valid. Submit a new Agent provisioning request.",
+      );
+    }
+  }
   return {
     configuration,
     harnessAuth: normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null),
     executionMode,
     gatewayManagedMode: normalizeGatewayManagedMode(plan?.gatewayManagedMode, true),
-    ...(plan?.networkProxy === undefined
-      ? {}
-      : { networkProxy: normalizeAgentNetworkProxy(plan.networkProxy) }),
+    ...(networkProxy === undefined ? {} : { networkProxy }),
   };
 }

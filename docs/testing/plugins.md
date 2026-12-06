@@ -10,6 +10,47 @@ last_verified: "2026-11-04"
 
 Run Agent plugin tests for API, Driver, persistence, and runtime behavior from the repository root. The [plugin reference](../reference/agent-plugins.md) describes supported behavior.
 
+## Verify Google Workspace delivery
+
+Use a disposable Installation and test mailbox. Repeat with each TokenService
+Driver. Record the commit, image digests, actual OpenClaw, OpenShell and
+`gog` versions and the selected owner. Keep mail, account identifiers,
+placeholders and credentials out of evidence.
+
+1. Follow [Dedicated OpenClaw setup](../guides/topics/openclaw-plugins.md#select-a-plugin-and-account)
+   with a GET-only Gmail messages subtree and a separate model Source. Use the native
+   OpenShell Credential Proxy. Check that no Plugin middleware is registered.
+2. Compare the admitted requests with the loaded policy and Provider. In a
+   real Agent turn, list one ID and read it with `gmail.users.messages.get`.
+   Request only `fields=id` on the read. Compare IDs inside the worker and
+   return only whether they match. Check that discovery on the
+   same host has no binding. A successful public response cannot prove the
+   absence of an Authorization header.
+3. In an isolated run with synthetic credentials and a controlled HTTPS receiver,
+   confirm an authorized request carries a credential and discovery carries none.
+   Record only presence and counts. Block all external delivery. Verify the
+   Sandbox denies HEAD, a write and a path outside the subtree (such as a
+   thread read) before they reach the receiver. Never send a write to Google.
+4. Withdraw the account. Verify that credentialed list access stops and the
+   model remains usable. Stop the Agent and remove the disposable resources.
+
+### Recorded Gmail checks
+
+[OCC](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401015972)
+and [OpenShell](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7401321424)
+each passed on local controller `d8b5637b77924b3b1351430d783ff6eb23a316d0`.
+The Linux amd64 worker ran OpenClaw 2026.11.10 and `gog` 0.46.0 with
+OpenShell 0.1.11. Each Agent listed one message and read it by ID with
+`fields=id`. OpenShell blocked a thread read. After withdrawal, the model
+and discovery still worked and OpenShell blocked the list. OCC removed its
+delivery copy. OpenShell kept its Source Provider.
+
+The [isolated receiver](https://github.com/openclaw/openclaw-enterprise/issues/8123#issuecomment-7400449326)
+saw no credential on either discovery host. OpenShell blocked the test POST
+before forwarding it. Neither live run attempted a write or fetched an
+attachment. The [messages subtree](../reference/drivers/openclaw-plugin.md#google-workspace-requests)
+allows attachment reads.
+
 ## Local and integration suites
 
 | Coverage                 | Command                                                                                                                                                                          |
@@ -32,6 +73,24 @@ node --test tests/integration/kubernetes-plugin-status-real.test.ts
 
 This checks status transport and restart behavior with controlled producers. It does not prove native plugin compatibility.
 
+## Imported plugins on dedicated OpenClaw
+
+Use a dedicated Kubernetes OpenClaw Agent with the OpenShell Sandbox for hosted
+MCP. [Import a package](../guides/topics/plugins-configure.md#import-a-plugin-for-a-dedicated-openclaw-agent)
+and record the release digest, Agent revision and runtime image digest.
+
+- For skills, check a supporting file from a fresh turn. Restart and repeat
+  without the upload archive. Verify a new release changes the result only after
+  a new deployment. A workspace skill with the same name can take precedence.
+- For a hosted server, enable one harmless tool and leave another disabled.
+  Check the provider's request count. The selected tool must reach the server,
+  and the disabled tool must produce zero requests. Withdraw the Source, restart
+  the worker and check again. Repeat both paths for a mixed release.
+
+The [delivery plan](../../specs/plans/20261105-dedicated-openclaw-plugin-import.md#verification)
+distinguishes earlier runs with patched Gateways from this runtime. A Console
+preview or saved release is insufficient evidence of deployment.
+
 ## Native startup metadata reads
 
 After credential authorization under the [contribution policy](../../CONTRIBUTING.md), inject `CODEX_ACCESS_TOKEN` without printing it. Set `OCC_TEST_KUBERNETES_AGENT_IMAGE` to an available immutable image containing Codex `0.164.0`, and start Docker.
@@ -39,7 +98,7 @@ After credential authorization under the [contribution policy](../../CONTRIBUTIN
 ```sh
 OCC_TEST_CODEX_STARTUP_READS_REAL=1 node --test \
   --test-name-pattern='native Codex app-server' \
-  tests/integration/codex-plugin-startup-reads-real.test.mjs
+  tests/integration/codex-plugin-startup-reads-real.test.ts
 ```
 
 The test removes its container. It checks the authenticated metadata protocol, not a model turn or connector call.

@@ -19,8 +19,22 @@
       "drivers": {
         "sandbox": "openshell-sandbox"
       }
+    },
+    {
+      "id": "github-primary",
+      "type": "github",
+      "configuration": {},
+      "drivers": {
+        "repo": "repository-credentials"
+      }
     }
   ],
+  "repository": {
+    "id": "repository-credentials",
+    "configuration": {
+      "sessionDurationSeconds": 600
+    }
+  },
   "presets": {
     "includeDefaults": true
   },
@@ -112,12 +126,6 @@
             "port": 8080
           }
         },
-        "gatewayRouting": {
-          "gatewayName": "oce-agent-gateways",
-          "gatewayNamespace": "oce-system",
-          "envoyNamespace": "envoy-gateway-system",
-          "hostname": $hostname
-        },
         "servicePrincipalCredentials": {
           "mode": "disabled"
         },
@@ -156,10 +164,10 @@
               "kind": "NetworkPolicy",
               "metadata": {
                 "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
+                  "helm.sh/chart": "openshell-workspace-0.1.11",
                   "app.kubernetes.io/name": "openshell-workspace",
                   "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
+                  "app.kubernetes.io/version": "0.1.11",
                   "app.kubernetes.io/managed-by": "Helm"
                 },
                 "name": "openshell-workspace-sandbox-ssh"
@@ -205,10 +213,10 @@
               "kind": "ServiceAccount",
               "metadata": {
                 "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
+                  "helm.sh/chart": "openshell-workspace-0.1.11",
                   "app.kubernetes.io/name": "openshell-workspace",
                   "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
+                  "app.kubernetes.io/version": "0.1.11",
                   "app.kubernetes.io/managed-by": "Helm"
                 },
                 "name": "openshell-sandbox"
@@ -219,10 +227,10 @@
               "kind": "Role",
               "metadata": {
                 "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
+                  "helm.sh/chart": "openshell-workspace-0.1.11",
                   "app.kubernetes.io/name": "openshell-workspace",
                   "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
+                  "app.kubernetes.io/version": "0.1.11",
                   "app.kubernetes.io/managed-by": "Helm"
                 },
                 "name": "openshell-workspace-sandbox"
@@ -329,10 +337,10 @@
               "kind": "RoleBinding",
               "metadata": {
                 "labels": {
-                  "helm.sh/chart": "openshell-workspace-0.1.9",
+                  "helm.sh/chart": "openshell-workspace-0.1.11",
                   "app.kubernetes.io/name": "openshell-workspace",
                   "app.kubernetes.io/instance": "openshell-workspace",
-                  "app.kubernetes.io/version": "0.1.9",
+                  "app.kubernetes.io/version": "0.1.11",
                   "app.kubernetes.io/managed-by": "Helm"
                 },
                 "name": "openshell-workspace-sandbox"
@@ -423,9 +431,6 @@
             "runAsUser": "10001",
             "runAsGroup": "10001"
           },
-          "codexArtifactRuleNames": [
-            "codex-plugin-artifacts"
-          ],
           "networkPolicies": [
             {
               "name": "codex-plugin-artifacts",
@@ -498,6 +503,10 @@
         },
         "sandboxNamePrefix": "os"
       }
+    },
+    "credential_proxy": {
+      "id": "openshell-sandbox",
+      "implementation": "openshell"
     },
     "token_service": {
       "id": "occ",

@@ -6,6 +6,19 @@ checks, and recovery after a failed or rejected save.
 
 ## Discover and select repositories
 
+With [Console-managed GitHub access](../../guides/repository-credentials.md#assign-repositories),
+an Installation administrator assigns the Client and GitHub account first.
+An Agent editor can then choose repositories within the Namespace assignments.
+Choose the same access for all selected repositories. For Write, they must
+also agree on pull request creation. See [GitHub access levels](../repository-credentials/access-levels.md#console-managed-access).
+If a name or permission changes, refresh and review the selection before deployment.
+Clear checks the assignment version you last read. If the assignment or repository choice
+changes before Clear completes, Clear is refused. If the assignment changes during
+save preparation and you still have permission to save, the request returns
+`409 RESOURCE_CONFLICT`, even when an administrator reassigns the same account.
+Select **Reload draft**, review the current assignment and approved choices, then
+decide what to save or clear.
+
 Leave repositories unselected for a model-only Agent, including when a Git
 Credential Proxy is configured. Selected repositories require approved access
 and their configured enforcement.
@@ -29,7 +42,7 @@ then sort alphabetically.
 If there are no approved repositories or a search has no matches, ask your
 Namespace operator about missing repositories.
 
-**Default repository access** starts at **Contributor** for code pushes, PRs,
+For configured Git, **Default repository access** starts at **Contributor** for code pushes, PRs,
 and issue management. Choose **Read-only**, or customize Contributor to turn off
 issue management. Added repositories inherit the default; expand a repository card
 to choose a custom level or **Use Agent default** to restore inheritance. Custom choices stay
@@ -37,7 +50,7 @@ fixed when the default changes, even if they matched it. Invalid combinations st
 visible and must be repaired or removed before saving. Overrides never widen silently.
 
 The server resolves selections against current Namespace policy on save and
-deployment. Push and PR permissions remain bundled; see
+deployment. For configured Git, see
 [access levels](../repository-credentials/access-levels.md) for token permissions,
 merges, and the API contract. Edit saved drafts in **Open draft** >
 **Repositories**; saved versions stay unchanged. Save or cancel edits before
