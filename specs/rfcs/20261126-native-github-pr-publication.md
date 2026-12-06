@@ -8,7 +8,7 @@ author: stevenlee-oai
 
 - **ID:** RFC-20261126-native-github-pr-publication
 - **Created:** 2026-11-26
-- **Last updated:** 2026-11-26
+- **Last updated:** 2026-12-06
 - **Related:** [Credential Design 1.0](20261124-credential-design-1-0/index.md), [repository network policy](20261119-repository-network-policy.md)
 
 ## Summary
@@ -27,11 +27,11 @@ We considered three ways to authorize GitHub API requests:
 
 1. **Pull-based credentials with OCC authorization (WIP).** On first use, Credential Proxy requests a credential from OCC. OCC checks the execution, recipient, and grant before releasing it to the Proxy. Even when the Proxy has a cached credential, it requests a fresh OCC decision before forwarding each operation. This could support authorization against request details, if the contract carries them, but puts OCC in the request path and needs a cold-cache authorization and delivery contract. See the [credential pull discussion](0023-egress-proxy-credential-lifecycle/git-credential-pull.md).
 2. **OpenShell GraphQL inspection (WIP for this workflow).** Let the Agent use `gh pr create` and have OpenShell inspect `POST /graphql`. OpenShell's [GraphQL policy](https://docs.nvidia.com/openshell/dev/how-it-works/policies/schema#graphql-rules) can restrict operation types and top-level fields. Allowing a PR mutation is not enough to authorize its repository IDs or input variables, or the other queries made by `gh`. This approach needs Repo policy integration and qualification of those checks before it can protect a shared token.
-3. **Explicit REST allowlist for `gh api` (proposed).** OCC admits `/usr/local/bin/gh` for exactly `POST api.github.com:443/repos/{owner}/{repo}/pulls`. OpenShell enforces that rule without a request-time OCC call. The Agent uses `gh api --method POST repos/OWNER/REPO/pulls --input pr.json`; `gh pr create` and GraphQL are outside this proposal. This reuses the existing Source and Provider, but cannot inspect the REST body, so publication is withheld unless the Agent can read every repository covered by the shared token.
+3. **Explicit REST allowlist for `gh api` (proposed).** OCC admits every process in the Sandbox (`/**`) for exactly `POST api.github.com:443/repos/{owner}/{repo}/pulls`. OpenShell enforces that rule without a request-time OCC call. The Agent uses `gh api --method POST repos/OWNER/REPO/pulls --input pr.json`; `gh pr create` and GraphQL are outside this proposal. This reuses the existing Source and Provider, but cannot inspect the REST body, so publication is withheld unless the Agent can read every repository covered by the shared token.
 
 ## Proposal
 
-At Agent deployment, compose publication with the existing repository policy. For each eligible target, the Repo Driver compiles one rule for the inspected `/usr/local/bin/gh` executable and exact `POST api.github.com:443/repos/{owner}/{repo}/pulls` path. Eligibility requires all of the following:
+At Agent deployment, compose publication with the existing repository policy. For each eligible target, the Repo Driver compiles one rule for every process in the Sandbox (`/**`) and the exact `POST api.github.com:443/repos/{owner}/{repo}/pulls` path. Eligibility requires all of the following:
 
 - The Agent has a Write grant for the target in the admitted revision.
 - The selected GitHub App Source has verified `pull_requests:write` permission. The Namespace repository policy must also allow creation on the target after applying its API limits. When `apiLimits` is absent, that policy uses the registered permission.
@@ -45,9 +45,15 @@ The Agent uses stock `gh api` for the REST operation and the managed Supervisor 
 
 For revisions using the shared Source, the Gateway makes one managed Repository skill available to Dedicated Codex and Dedicated OpenClaw only when the saved revision admits pull request creation. The skill guides the Agent to the approved `gh api` command and payload.
 
-Stock OpenShell can inject the installation token on matching plaintext HTTP on port 443. Its executable match also includes descendants of `/usr/local/bin/gh`. Both temporary exceptions are accepted for this exact publication route. `gh` uses verified HTTPS in the supported flow. Track removal against native TLS-only and socket-opening executable enforcement. Qualify the selected Proxy against the exact route before enabling it on that pair.
+Stock OpenShell can inject the installation token on matching plaintext HTTP on port 443. This temporary exception is accepted for this exact publication route. `gh` uses verified HTTPS in the supported flow. Track its removal against native TLS-only enforcement. Qualify the selected Proxy against the exact route before enabling it on that pair.
 
 GitHub interprets the request body. This operation also accepts an `issue` field that creates a pull request from an existing issue in the target repository, as it did in the earlier delivery path. Review that operation scope before enabling the route. The Source-wide Read check addresses private fork heads covered by the token.
+
+## Amendment: every process can create pull requests (2026-12-06)
+
+The route above was first bound to `/usr/local/bin/gh`. That binding is removed. Any process in the Sandbox can already run `gh`, and the executable match included its descendants, so the binding did not limit which code could create a pull request. The Sandbox is the credential boundary. New revisions render the route for every process (`/**`). The method, path, Write grant, `pull_requests:write`, Namespace API limits, and Source-wide Read coverage rules are unchanged.
+
+A revision admitted earlier with the `gh` rule keeps that rule. It deploys, renews, and withdraws as admitted until a new revision replaces it, and the new revision uses the `/**` form. A forward migration lets the PostgreSQL validator accept the `/**` form on OpenShell. The validator keeps accepting the retained `gh` form and still refuses any other single executable.
 
 ## Interface changes
 
@@ -63,5 +69,5 @@ Extend the Repo Driver's existing policy compilation to produce an eligible publ
 
 - After [shared Source subset admission](https://github.com/openclaw/openclaw-enterprise/pull/7346) is available, deploy two Agents sharing a finite Source for repositories A and B through the normal Agent workflow. With A Write and B Read, the first Agent's stock `gh api` creates a pull request in A. With only A Write, the second Agent can use admitted Git transport for A, but its publication request is denied before it reaches the origin.
 - A Read target or an effective permission below `pull_requests:write` grants no publication route. After normal Git withdrawal or Stop, the affected Agent has no publication route. A peer Agent can continue to use its authorized route on the same Source.
-- Verify the publication rule with the real Credential Proxy and the bundled `gh` binary. Exercise a wrong repository path, method, host, and a binary outside the accepted executable match. Record the selected pair's behavior for matching plaintext and descendants. A live GitHub publication check requires an authorized disposable repository and branches.
+- Verify the publication rule with the real Credential Proxy through the bundled `gh` binary and through a second program such as `curl`. Exercise a wrong repository path, method, and host. Record the selected pair's behavior for matching plaintext. A live GitHub publication check requires an authorized disposable repository and branches.
 - On Dedicated Codex and Dedicated OpenClaw, give an Agent with publication authority only the goal of opening a draft pull request. Verify each Agent discovers the managed skill and creates the draft in the authorized disposable repository through the admitted route. Verify one managed skill is visible with publication authority and zero publication skills are visible in the native Git-only catalog.
