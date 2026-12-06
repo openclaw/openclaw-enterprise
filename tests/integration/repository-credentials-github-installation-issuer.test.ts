@@ -452,23 +452,22 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
   ]);
 });
 
-test("scheduled renewal waits after a refused Source, retries a transient one and logs Source IDs", async (t) => {
+test("scheduled renewal logs each failed Source with its Namespace and Source IDs", async (t) => {
   const namespaceId = `ns_${randomUUID()}`;
-  const refused = `cs_${randomUUID()}`;
-  const transient = `cs_${randomUUID()}`;
-  const passes: string[][] = [];
+  const renewal = `cs_${randomUUID()}`;
+  const delivery = `cs_${randomUUID()}`;
+  let passes = 0;
   const secondPass = Promise.withResolvers<void>();
   const owner = Object.assign(Object.create(OCCTokenServiceDriver.prototype), {
-    maintainGitSources: async (_limit: number, _after?: string, deferred?: ReadonlySet<string>) => {
-      passes.push([...(deferred ?? [])]);
-      if (passes.length === 2) {
+    maintainGitSources: async () => {
+      if (++passes === 2) {
         secondPass.resolve();
       }
       const failures = [
-        { id: refused, namespaceId, delivery: false, refused: true },
-        { id: transient, namespaceId, delivery: false, refused: false },
-      ].filter(({ id }) => !deferred?.has(id));
-      return { cursor: undefined, failed: true, deliveryFailed: false, failures };
+        { id: renewal, namespaceId, delivery: false },
+        { id: delivery, namespaceId, delivery: true },
+      ];
+      return { cursor: undefined, failed: true, deliveryFailed: true, failures };
     },
     maintainOAuthSources: async () => ({
       cursor: undefined,
@@ -496,16 +495,17 @@ test("scheduled renewal waits after a refused Source, retries a transient one an
   await hooks[0]!();
   await secondPass.promise;
   await stop();
-  // The next scan (five seconds later) skips only the refused Source.
-  assert.deepEqual(passes.slice(0, 2), [[], [refused]]);
+  // Waiting after a refusal is the driver's decision; the loop logs what each scan reports.
   assert.deepEqual(
     logged
-      .filter(({ code }) => code === "GIT_SOURCE_RENEWAL_FAILED")
-      .map(({ namespaceId: ns, credentialSourceId }) => [ns, credentialSourceId]),
+      .filter(({ event }) => event === "git-source.maintenance-failed")
+      .slice(0, 4)
+      .map(({ code, namespaceId: ns, credentialSourceId }) => [code, ns, credentialSourceId]),
     [
-      [namespaceId, refused],
-      [namespaceId, transient],
-      [namespaceId, transient],
+      ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
+      ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
+      ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
+      ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
     ],
   );
 });

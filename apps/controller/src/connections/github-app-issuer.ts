@@ -27,9 +27,12 @@ const requestTimeoutMs = 10_000;
 const responseLimitBytes = 256 * 1024;
 const minimumValidityMs = 60_000;
 
-/** GitHub answered the mint with a 4xx: a permission or grant is gone, so retrying soon cannot help. */
+/** A refused grant waits a minute before the next mint, like a refused OAuth client. */
+export const refusedMintRetryMs = 60_000;
+
+/** GitHub answered the mint with a 4xx, so retrying before `retryAfterMs` cannot help. */
 export class GitHubTokenRefusedError extends Error {
-  constructor() {
+  constructor(readonly retryAfterMs: number) {
     super("GitHub did not issue a usable installation token.");
   }
 }
@@ -408,7 +411,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         await revoke(candidate, AbortSignal.timeout(3_000)).catch(() => false);
       }
       throw refused
-        ? new GitHubTokenRefusedError()
+        ? new GitHubTokenRefusedError(refusedMintRetryMs)
         : new Error("GitHub did not issue a usable installation token.");
     },
     revoke,

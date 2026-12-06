@@ -52,6 +52,7 @@ import {
 import {
   createGitHubAppSourceIssuer,
   GitHubTokenRefusedError,
+  refusedMintRetryMs,
   type GitHubAppIssuerOptions,
   type GitHubAppSourceIssuer,
   type GitHubSigningClient,
@@ -159,21 +160,11 @@ function sourceMaintenanceResult(
 ) {
   return {
     cursor: sources.length === limit ? sources.at(-1)?.id : undefined,
-    // Each failed Source by ID. A refusal (GitHub 4xx, a grant or scope that is gone)
-    // cannot clear on its own, unlike a network or 5xx failure.
+    // Each failed Source by ID, for the maintenance log.
     failures: sources.flatMap(({ id, namespaceId }, index) => {
       const outcome = outcomes[index];
       return outcome?.status === "rejected"
-        ? [
-            {
-              id,
-              namespaceId,
-              delivery: outcome.reason instanceof CredentialDeliveryFailedError,
-              refused:
-                outcome.reason instanceof GitHubTokenRefusedError ||
-                outcome.reason instanceof ResourceStateConflictError,
-            },
-          ]
+        ? [{ id, namespaceId, delivery: outcome.reason instanceof CredentialDeliveryFailedError }]
         : [];
     }),
     failed: outcomes.some(
@@ -232,6 +223,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   private readonly projectedDelivery: boolean;
   private readonly githubAppIssuer: GitHubAppSourceIssuer;
   private readonly renewingGitSources = new Map<string, Promise<boolean>>();
+  // Earliest next due mint per Source after GitHub refused or throttled one, or its scope was refused.
+  private readonly mintRetryAt = new Map<string, number>();
   private staticUpdateGuard?: StaticUpdateGuard;
   private readonly credentialProxy:
     Pick<CredentialProxyDriver, "notifyCredentialUpdated"> | undefined;
@@ -896,7 +889,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
   }
 
-  async maintainOAuthSources(limit: number, afterId?: string, deferred?: ReadonlySet<string>) {
+  async maintainOAuthSources(limit: number, afterId?: string) {
     const oauth = this.oauth;
     if (!oauth) {
       return { cursor: undefined, failed: false, deliveryFailed: false, failures: [] };
@@ -906,20 +899,18 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
     const outcomes = await Promise.allSettled(
       sources.map(({ id, namespaceId }) =>
-        deferred?.has(id)
-          ? undefined
-          : oauth.refresh(
-              this.oauthAccount({ kind: "credential_source", namespaceId, id }),
-              AbortSignal.timeout(30_000),
-              "due",
-            ),
+        oauth.refresh(
+          this.oauthAccount({ kind: "credential_source", namespaceId, id }),
+          AbortSignal.timeout(30_000),
+          "due",
+        ),
       ),
     );
     return sourceMaintenanceResult(sources, limit, outcomes);
   }
 
   /** Process one page independently of Agent deployments. */
-  async maintainGitSources(limit: number, afterId?: string, deferred?: ReadonlySet<string>) {
+  async maintainGitSources(limit: number, afterId?: string) {
     if (!this.githubApp) {
       return { cursor: undefined, failed: false, deliveryFailed: false, failures: [] };
     }
@@ -933,16 +924,14 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     );
     const outcomes = await Promise.allSettled(
       sources.map(({ id, namespaceId }) =>
-        deferred?.has(id)
-          ? undefined
-          : this.renewGitHubAppSource(
-              {
-                sourceRef: { kind: "credential_source", namespaceId, id },
-                tokenServiceInstanceId: this.tokenServiceInstanceId,
-              },
-              AbortSignal.timeout(30_000),
-              "due",
-            ),
+        this.renewGitHubAppSource(
+          {
+            sourceRef: { kind: "credential_source", namespaceId, id },
+            tokenServiceInstanceId: this.tokenServiceInstanceId,
+          },
+          AbortSignal.timeout(30_000),
+          "due",
+        ),
       ),
     );
     return sourceMaintenanceResult(sources, limit, outcomes);
@@ -984,7 +973,8 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
   ): Promise<boolean> {
     const ref = source.sourceRef;
     const stored = this.storageRef(ref);
-    const committed = await this.state.transact(async (view) => {
+    const waiting = mode === "due" && (this.mintRetryAt.get(ref.id) ?? 0) > Date.now();
+    const attempt = this.state.transact(async (view) => {
       const { namespaces, credentialClients, credentialSources } = view;
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (typeof this.githubApp === "function") {
@@ -1005,7 +995,15 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         }
         return undefined;
       }
-      await requireCurrentGitHubScope(view, this.githubApp, current, this.tokenServiceInstanceId);
+      try {
+        await requireCurrentGitHubScope(view, this.githubApp, current, this.tokenServiceInstanceId);
+      } catch (error) {
+        // A refused scope cannot deliver either: report it once per wait, not on every scan.
+        if (waiting && error instanceof ResourceStateConflictError) {
+          return undefined;
+        }
+        throw error;
+      }
       const projectedDelivery = this.projectedDelivery;
       const previous = await withComputeAbortSignal(signal, () =>
         this.store.withValue(stored, async (value) => decodeGitHubAppSourceCredential(value)),
@@ -1038,6 +1036,10 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           }
         }
       }
+      if (waiting) {
+        // Keep delivering a saved version; the next mint waits for GitHub.
+        return pending;
+      }
       const client = await credentialClients.find(current.credentialClientId);
       const signingKeyRef = this.approvedKey(client, current.namespaceId, current.scope);
       // Never replace the only record of a rejected grant before retirement.
@@ -1058,6 +1060,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           ),
         ),
       );
+      this.mintRetryAt.delete(ref.id);
       if (installationToken.disposition === "defer") {
         if (receipt && receipt.renewalLeadMs !== minimumGitHubAppRenewalLeadMs) {
           const deferred = JSON.stringify({
@@ -1099,6 +1102,19 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         minted: installationToken.disposition === "mint",
         rejected,
       };
+    });
+    const committed = await attempt.catch((error: unknown) => {
+      // A refusal cannot clear on its own, unlike a network or 5xx failure: wait before the next mint.
+      const wait =
+        error instanceof GitHubTokenRefusedError
+          ? error.retryAfterMs
+          : error instanceof ResourceStateConflictError
+            ? refusedMintRetryMs
+            : undefined;
+      if (wait !== undefined) {
+        this.mintRetryAt.set(ref.id, Date.now() + wait);
+      }
+      throw error;
     });
     if (committed && this.credentialProxy !== undefined) {
       const { version } = committed;
