@@ -13,9 +13,21 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type sandboxNetworkPolicy struct {
+	NetworkPolicies     []any
+	AllowPublicGitReads *bool
+}
+
+func (s *developmentState) setSandboxNetworkPolicy(policy *sandboxNetworkPolicy) {
+	if policy != nil {
+		s.SandboxNetworkPolicies = policy.NetworkPolicies
+		s.AllowPublicGitReads = policy.AllowPublicGitReads
+	}
+}
+
 // loadSandboxNetworkPolicies snapshots the file and asks the selected Driver to
 // validate the effective configuration before any development resources exist.
-func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver string) ([]any, error) {
+func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver string) (*sandboxNetworkPolicy, error) {
 	if r.opts.SandboxNetworkPolicyFile == "" {
 		return nil, nil
 	}
@@ -33,17 +45,26 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 		return nil, fmt.Errorf("Sandbox network policy file must be readable and at most 1 MiB")
 	}
 	var document struct {
-		NetworkPolicies []any `yaml:"networkPolicies"`
+		NetworkPolicies     []any     `yaml:"networkPolicies"`
+		AllowPublicGitReads yaml.Node `yaml:"allowPublicGitReads"`
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&document); err != nil {
 		return nil, fmt.Errorf("invalid Sandbox network policy file: %w", err)
 	}
-	if decoder.Decode(new(any)) != io.EOF || len(document.NetworkPolicies) == 0 {
-		return nil, fmt.Errorf("Sandbox network policy file requires one document with a nonempty networkPolicies list")
+	if decoder.Decode(new(any)) != io.EOF || document.NetworkPolicies == nil {
+		return nil, fmt.Errorf("Sandbox network policy file requires one document with a networkPolicies list")
 	}
-	state := &developmentState{SandboxNetworkPolicies: document.NetworkPolicies}
+	policy := &sandboxNetworkPolicy{NetworkPolicies: document.NetworkPolicies}
+	// Omission inherits the Driver default. Reject null instead of silently opting in.
+	if value := document.AllowPublicGitReads; value.Kind != 0 {
+		if value.ShortTag() != "!!bool" || value.Decode(&policy.AllowPublicGitReads) != nil {
+			return nil, fmt.Errorf("allowPublicGitReads must be true or false")
+		}
+	}
+	state := &developmentState{}
+	state.setSandboxNetworkPolicy(policy)
 	configuration := openShellInstallationConfiguration(state, nil, nil)["configuration"]
 	input, err := json.Marshal(configuration)
 	if err != nil {
@@ -55,7 +76,7 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 	if err != nil {
 		return nil, fmt.Errorf("Sandbox network policy validation failed: %s: %w", bytes.TrimSpace(output), err)
 	}
-	return document.NetworkPolicies, nil
+	return policy, nil
 }
 
 // A ceiling authorizes future requests; it never becomes a default network grant.

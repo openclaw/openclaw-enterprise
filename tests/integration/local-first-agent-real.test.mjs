@@ -1592,8 +1592,13 @@ test(
               rule.endpoints.map(({ host, ports }) => ({ host, ports })),
               [{ host: "example.com", ports: [443] }],
             );
-            assert.ok(sandbox.spec.policy.network_policies["source-control"]);
-            assert.ok(sandbox.spec.policy.network_policies["workspace-node-enrollment"]);
+            const policies = sandbox.spec.policy.network_policies;
+            // Only assert launcher defaults on the fresh stack this test owns.
+            if (process.env.OCC_DEVELOPMENT_STATE_DIRECTORY === undefined) {
+              assert.ok(policies["oce-public-git-reads"]);
+              assert.equal(Object.hasOwn(policies, "source-control"), false);
+            }
+            assert.ok(policies["workspace-node-enrollment"]);
           },
         });
       } else {

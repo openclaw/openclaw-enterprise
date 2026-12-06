@@ -12,10 +12,11 @@ OCC_DEVELOPMENT_SANDBOX_DRIVER=openshell \
 ./scripts/dev-up --sandbox-network-policy-file ./network-policy.yaml
 ```
 
-The file contains only `networkPolicies`, using the existing
+The file takes a `networkPolicies` list and an optional `allowPublicGitReads`
+boolean. Specify rules in the
 [OpenShell Driver shape](../../reference/drivers/openshell-sandbox.md#configuration).
 Replace the executable and host below with the resolved binary path inside the
-selected runtime image and an endpoint you intend to permit:
+selected runtime image and an endpoint you intend to permit.
 
 ```yaml
 networkPolicies:
@@ -29,15 +30,13 @@ networkPolicies:
 ```
 
 Startup rejects missing files, files larger than 1 MiB, multiple YAML documents,
-unknown fields, empty lists, invalid Driver settings, duplicate rule names, and
-collisions with generated or reserved names before creating resources. Node.js
+unknown fields, invalid Driver settings and duplicate rule names before creating resources. Node.js
 and the installed workspace dependencies are required for Driver validation.
 
 Supplied rules append to the generated rules. Model Credential Source profiles,
 workspace transport, filesystem/process policy, and Kubernetes NetworkPolicies
 retain their existing owners. These rules are Driver defaults. Per-Agent grants
-have a separate policy. The file passed to `--sandbox-network-policy-file`
-accepts only `networkPolicies`.
+have a separate policy.
 
 The parsed rules are saved in private `state.json` and rendered into
 `installation.yaml`, which supplies the same configuration to OCC API and worker.
@@ -50,6 +49,23 @@ Inspect current decisions using the Agent's existing Sandbox Logs view or
 [Agent logs](../topics/agent-logs.md) for permissions, retention, and follow limits,
 and the [startup flow](../../flows/openshell-sandbox-provisioning.md#0-create-the-development-control-plane)
 for implementation ownership.
+
+## Turn off public Git reads
+
+By default, new Agent revisions can clone and fetch public GitHub repositories
+over HTTPS. To omit this rule, pass the following YAML to
+`--sandbox-network-policy-file` at startup. Keep any other rules you need in the list.
+
+```yaml
+allowPublicGitReads: false
+networkPolicies: []
+```
+
+This choice leaves explicit network rules and
+[managed GitHub access](../repository-credentials.md#register-the-app) intact.
+Check for earlier rules that already permit GitHub traffic. If your file
+defines a conflicting rule, the Driver keeps it and omits the default.
+Explicitly requesting `allowPublicGitReads: true` with a conflict stops startup.
 
 ## Delegate per-Agent additions
 

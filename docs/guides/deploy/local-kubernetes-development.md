@@ -81,9 +81,8 @@ fails startup and rolls back the owned cluster. Ubuntu 24.04: see
 [troubleshooting](../operate/troubleshooting.md#local-codex-sandbox-check-fails).
 Recreate the installation after runtime, kernel, or image changes.
 
-To enable GitHub repository credentials during a fresh start, prepare the
-[approved local repository inputs](local-repository-credentials.md#prepare-the-approved-inputs)
-before running the launcher.
+Without OpenShell, [prepare GitHub credentials](local-repository-credentials.md#prepare-the-approved-inputs)
+before startup.
 
 ### Select another profile
 
@@ -140,6 +139,10 @@ If the K3s channel lookup fails or times out, follow
 [local image-lookup troubleshooting](../operate/troubleshooting.md#local-k3s-image-lookup-fails).
 
 ### Start the OpenShell fail-closed profile
+
+Agents can [read public GitHub repositories](local-sandbox-network-policy.md#turn-off-public-git-reads)
+by default. For private access or writes,
+[register a GitHub App](../repository-credentials.md#register-the-app) after startup.
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ
