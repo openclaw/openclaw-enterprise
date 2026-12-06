@@ -7633,6 +7633,7 @@ export class ControllerWorker {
       if (
         await this.continueExhaustedActiveRevision(claim, resolved.code, failureLogFields, {
           scheduleMaintenance: true,
+          denial: resolved,
         })
       ) {
         return;
@@ -8593,7 +8594,7 @@ export class ControllerWorker {
     claim: ClaimedWork,
     code: string,
     failureLogFields?: Readonly<Record<string, string | number>>,
-    options?: { readonly scheduleMaintenance?: true },
+    options?: { readonly scheduleMaintenance?: true; readonly denial?: RevisionDispatchResult },
   ): Promise<boolean> {
     const revisionId = claim.revisionId;
     if (
@@ -8630,6 +8631,9 @@ export class ControllerWorker {
           !(await this.activatedEarlierRevision(unit, queue, continuing.revision)))
       ) {
         return false;
+      }
+      if (options?.denial !== undefined) {
+        await this.appendRevisionDenial(unit, claim, options.denial);
       }
       await queue.fail(claim, { code }, { continuingRevision: true });
       if (
