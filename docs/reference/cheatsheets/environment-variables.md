@@ -18,6 +18,13 @@ Resource-command flags override connection settings. See the [CLI reference](../
 - `OCC_TIMEOUT_SECONDS` — OCC request or installation handoff timeout in whole seconds; default: `30`.
 - `XDG_STATE_HOME` — Absolute local state root for generated installation recovery inputs; defaults to `$HOME/.local/state`. Keep it outside the checkout.
 
+For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-stack):
+
+- `OCC_VERSION` selects the release tag. `--version` takes precedence.
+- `OCC_INSTALL_DIR` selects the binary directory when you omit `--bin-dir`. The fallback is `XDG_BIN_HOME`, then `$HOME/.local/bin`.
+- `OCC_INSTALL_RELEASES_URL` selects the source for both the CLI and its checksum. Use a trusted release host.
+- `OCC_INSTALL_KUBECTL_BASE_URL`, `OCC_INSTALL_K3D_BASE_URL`, and `OCC_INSTALL_HELM_BASE_URL` select tool mirrors. Downloaded tools must match the installer’s pinned checksums.
+
 ## Controller and authentication
 
 See the [production settings](../settings/production.md) or
