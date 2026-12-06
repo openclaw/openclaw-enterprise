@@ -1,20 +1,23 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-05"
-last_updated_session: "authoring-run/8e5121ec-0cde-467d-93e5-596501f0f0ba"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7"
 ---
 
 # Run the Strands Box companion
 
 ## Overview
 
-When you deploy a dedicated Codex Agent on Kubernetes with Strands Box, Compute prepares a Harness for that revision. The two launchers start Box differently. Both use a pinned listener certificate for readiness checks and Gateway connections.
+With Strands Box, both Kubernetes launchers use a pinned listener certificate
+for readiness and Gateway connections.
 
 ## Entry Points
 
 Configure [Kubernetes Compute and the Strands Box Driver](../reference/drivers/strands-box.md) before deploying. Compute passes the revision, namespace and workload requirements to the Driver in [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
 
-Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile) against the OCE runtime for the target architecture. In the build context, supply the reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries. Put the matching bridge modules in `bridge/`. Set the build arguments `OCE_RUNTIME_IMAGE` and `STRANDS_BOX_SOURCE_REVISION`. The image runs as `node`.
+[Build the companion](../guides/integrations/build-strands-box-companion.md)
+for the target architecture with matching bridge modules and verified binaries.
+The [image](../../deploy/runtime/strands-box/Dockerfile) runs as `node`.
 
 ## Flow
 
@@ -67,10 +70,9 @@ be unable to read the key from either process. The workspace node connects to
 the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
 to OpenAI.
 
-Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
-`box-v0.3.3-linux-x86_64.tar.gz`) from the
-[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
-Verify the archive and each extracted file against these SHA-256 digests before building.
+Before building, verify the matching
+[Box distribution](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted binaries against these SHA-256 digests.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -92,6 +94,13 @@ exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/in
 verifies the managed tenant UID, Gateway membership and Pod Security labels.
 The operator updates the bound Namespace. Configuration and Secrets verify
 the tenant before accessing storage.
+
+For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover),
+[`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts)
+checks the bound inputs offline. Only unbind accepts a saved Worker count of
+zero. In that case the operator must verify the completed API-only bind and
+exclude any outstanding second upgrade. All unbinds require verified Restricted
+enforcement first.
 
 ### Self-managed admission
 
@@ -269,7 +278,6 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
-- 2026-12-05 00:24: Describe admission for a dedicated EKS tenant (authoring-run/8e5121ec-0cde-467d-93e5-596501f0f0ba - 75de38be88c9c451b162e32906ebeaa245062f57)
-- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
+- 2026-12-06 10:49: Document unbind after the first upgrade (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

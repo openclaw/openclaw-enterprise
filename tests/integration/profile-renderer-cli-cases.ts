@@ -560,12 +560,12 @@ export function registerCliCases(): void {
     const defaults = loadYaml(
       readFileSync(join(repository, "deploy/helm/openclaw-enterprise/values.yaml"), "utf8"),
     );
-    let values = overlay(objectAt(defaults), objectAt(loadYaml(original.values)));
-    assert.deepEqual(objectAt(values, "dns", "podLabels"), dnsLabels);
+    const initial = overlay(objectAt(defaults), objectAt(loadYaml(original.values)));
+    assert.deepEqual(objectAt(initial, "dns", "podLabels"), dnsLabels);
     // Preserve a second deletion from an operator override, independent of
     // what the profile emits. Helm must not fill it from the chart either.
-    delete objectAt(values, "gatewayRouting", "envoyGatewayPodLabels")["control-plane"];
-    const labels = objectAt(values, "gatewayRouting", "envoyGatewayPodLabels");
+    delete objectAt(initial, "gatewayRouting", "envoyGatewayPodLabels")["control-plane"];
+    const labels = objectAt(initial, "gatewayRouting", "envoyGatewayPodLabels");
     labels["constructor"] = "custom";
     // Only a staged file is applied on upgrade. Layering it over the old
     // profile would mask an accidentally omitted deletion.
@@ -600,15 +600,61 @@ export function registerCliCases(): void {
       }
       assert.deepEqual(selectors, [dnsLabels, dnsLabels, dnsLabels]);
     }
-    if (!helmSkip) {
-      checkDnsRules(helmTemplate(original, [], "oce", ["--is-upgrade"]));
+    const upgrade = ["--is-upgrade", "--kube-version", "1.36.0"];
+    let routing: string | undefined;
+    if (helmSkip) {
+      t.diagnostic(helmSkip);
+    } else {
+      const baseline = helmTemplate(original, [], "oce", upgrade);
+      checkDnsRules(baseline);
+      routing = renderedProfileRouting(baseline);
     }
-    Object.assign(objectAt(values, "installation"), {
+
+    function checkStartup(
+      manifests: string,
+      name: string,
+      checksum: string,
+      id: string,
+      workers: number,
+    ) {
+      const workloads = manifests
+        .split(/\n---\n/)
+        .filter((doc) => /^kind: (Deployment|Job)$/m.test(doc))
+        .map((doc) => loadYaml(doc));
+      for (const component of ["api", "worker", "initialization"]) {
+        const hook = component === "initialization";
+        const resource = hook ? "oce-initialization" : "openclaw-enterprise-" + component;
+        const workload = workloads.find(
+          (item) => propertyAt(item, "metadata", "name") === resource,
+        );
+        assert.equal(propertyAt(workload, "kind"), hook ? "Job" : "Deployment");
+        const template = objectAt(workload, "spec", "template");
+        if (hook) {
+          assert.equal(
+            propertyAt(workload, "metadata", "annotations", "openclaw.dev/upgrade-attempt"),
+            id,
+          );
+        } else {
+          assert.equal(propertyAt(workload, "spec", "replicas"), component === "api" ? 1 : workers);
+          const annotations = objectAt(template, "metadata", "annotations");
+          assert.equal(annotations["openclaw.dev/installation-checksum"], checksum);
+        }
+        const volume = arrayAt(template, "spec", "volumes").find(
+          (entry) => propertyAt(entry, "name") === "installation-startup",
+        );
+        assert.equal(propertyAt(volume, "secret", "secretName"), name);
+        const [item] = arrayAt(volume, "secret", "items");
+        assert.equal(propertyAt(item, "key"), key);
+        assert.equal(propertyAt(item, "path"), "installation.yaml");
+      }
+    }
+
+    Object.assign(objectAt(initial, "installation"), {
       attemptId: "5".repeat(64),
       upgradeAttemptId: priorAttempt,
       key,
     });
-    objectAt(values, "worker").pollIntervalMs = 734;
+    objectAt(initial, "worker").pollIntervalMs = 734;
     // The profile renderer accepts an integer written with a decimal suffix.
     writeFileSync(
       join(root, "bootstrap.json"),
@@ -616,12 +662,14 @@ export function registerCliCases(): void {
       { mode: 0o600 },
     );
 
-    for (const direction of ["bind", "unbind"] as const) {
+    function transition(
+      direction: "bind" | "unbind",
+      step: string,
+      values: Values,
+      mounted: Values,
+    ) {
       const binding = direction === "bind";
-      // The chart also accepts an operator's --set-string worker.replicaCount=1.
-      if (!binding) {
-        objectAt(values, "worker").replicaCount = "1";
-      }
+      const count = propertyAt(values, "worker", "replicaCount");
       const prior = binding ? original.installation : commissioned.installation;
       const next = binding ? commissioned.installation : original.installation;
       const predecessor = {
@@ -634,21 +682,16 @@ export function registerCliCases(): void {
       };
       const { name, uid, resourceVersion } = predecessor;
       const secret = {
-        apiVersion: "v1",
-        kind: "Secret",
-        type: "Opaque",
-        immutable: true,
+        ...mounted,
         metadata: {
-          name,
-          namespace,
-          annotations,
+          ...objectAt(mounted, "metadata"),
           uid,
           resourceVersion,
           creationTimestamp: "2026-01-01T00:00:00Z",
         },
-        data: data(prior),
+        data: objectAt(mounted, "data"),
       };
-      const successorName = "occ-startup-" + direction;
+      const successorName = "occ-startup-" + step;
       const request = {
         direction,
         bootstrapSite: "bootstrap.json",
@@ -662,7 +705,7 @@ export function registerCliCases(): void {
       save("values.json", values);
       save("secret.json", secret);
       save("request.json", request);
-      const out = join(root, direction);
+      const out = join(root, step);
       invoke(out);
       assert.equal(statSync(out).mode & 0o777, 0o700);
       const filenames = ["api-values.json", "successor-secret.json", "worker-values.json"];
@@ -670,7 +713,8 @@ export function registerCliCases(): void {
       function read(name: string) {
         return objectAt(JSON.parse(readPrivateOutput(join(out, name)).toString("utf8")));
       }
-      assert.deepEqual(read("successor-secret.json"), {
+      const successor = read("successor-secret.json");
+      assert.deepEqual(successor, {
         apiVersion: "v1",
         kind: "Secret",
         type: "Opaque",
@@ -691,12 +735,10 @@ export function registerCliCases(): void {
         });
         if (!helmSkip) {
           const file = join(out, replicaCount === 0 ? "api-values.json" : "worker-values.json");
-          const manifests = helmTemplate({ directory: root }, [file], "oce", ["--is-upgrade"]);
+          const manifests = helmTemplate({ directory: root }, [file], "oce", upgrade);
           checkDnsRules(manifests);
-          assert.equal(
-            renderedProfileRouting(manifests),
-            renderedProfileRouting(helmTemplate(original, [], "oce", ["--is-upgrade"])),
-          );
+          assert.equal(renderedProfileRouting(manifests), routing);
+          checkStartup(manifests, successorName, sha(next), id, replicaCount);
         }
         assert.deepEqual(overlay(objectAt(defaults), stage), {
           ...values,
@@ -708,7 +750,7 @@ export function registerCliCases(): void {
           controlPlane: { ...objectAt(values, "controlPlane"), installationChecksum: sha(next) },
           worker: {
             ...objectAt(values, "worker"),
-            replicaCount: binding ? replicaCount : String(replicaCount),
+            replicaCount: typeof count === "string" ? String(replicaCount) : replicaCount,
           },
         });
       }
@@ -718,8 +760,15 @@ export function registerCliCases(): void {
         filenames.map((name) => readPrivateOutput(join(out, name))),
         saved,
       );
-      if (!binding) {
-        const refused = join(root, "refused");
+      const refused = join(root, "refused");
+      if (binding) {
+        const stopped = structuredClone(values);
+        objectAt(stopped, "worker").replicaCount = typeof count === "string" ? "0" : 0;
+        save("values.json", stopped);
+        invoke(refused, "predecessor and transition", "bind requires one Worker");
+        assert.equal(existsSync(refused), false);
+      } else if (count === 0) {
+        // Exercise predecessor drift on recovery while the bound Worker is still stopped.
         save("request.json", { ...request, secret: "missing.json" });
         invoke(refused, "startup Secret");
         assert.equal(existsSync(refused), false);
@@ -761,6 +810,12 @@ export function registerCliCases(): void {
           "invalid replica spelling": ({ values }) => {
             objectAt(values, "worker").replicaCount = "01";
           },
+          "padded zero": ({ values }) => {
+            objectAt(values, "worker").replicaCount = "00";
+          },
+          "boolean count": ({ values }) => {
+            objectAt(values, "worker").replicaCount = false;
+          },
           "missing DNS selector": ({ values }) => {
             delete objectAt(values, "dns").podLabels;
           },
@@ -783,10 +838,10 @@ export function registerCliCases(): void {
             request.successorName = textAt(values, "database", "secretName");
           },
           "wrong namespace": ({ secret }) => {
-            secret.metadata.namespace = "other-system";
+            objectAt(secret, "metadata").namespace = "other-system";
           },
           "wrong owner": ({ secret }) => {
-            secret.metadata.annotations["openclaw.dev/installation-id"] =
+            objectAt(secret, "metadata", "annotations")["openclaw.dev/installation-id"] =
               "ins_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
           },
           "stale mount": ({ values }) => {
@@ -822,10 +877,33 @@ export function registerCliCases(): void {
           assert.equal(existsSync(refused), false, label);
         }
       }
-      // The next request receives a fresh effective snapshot, not a copy
-      // of the prior upgrade's raw overrides (which still contain nulls).
-      values = overlay(objectAt(defaults), stages[1]!);
+      // A subsequent request sees effective values after Helm applies the deletions.
+      return {
+        successor,
+        api: overlay(objectAt(defaults), stages[0]!),
+        worker: overlay(objectAt(defaults), stages[1]!),
+      };
     }
+
+    const startup = {
+      apiVersion: "v1",
+      kind: "Secret",
+      type: "Opaque",
+      immutable: true,
+      metadata: { name: textAt(initial, "installation", "secretName"), namespace, annotations },
+      data: data(original.installation),
+    };
+    assert.equal(propertyAt(initial, "worker", "replicaCount"), 1);
+    const numeric = transition("bind", "bind", initial, startup);
+    transition("unbind", "recover", numeric.api, numeric.successor);
+
+    // Helm also accepts --set-string worker.replicaCount=1. Recover after the
+    // API stage or retire after both stages using the same bound Secret.
+    const quoted = structuredClone(initial);
+    objectAt(quoted, "worker").replicaCount = "1";
+    const boundStages = transition("bind", "bind-quoted", quoted, startup);
+    transition("unbind", "recover-quoted", boundStages.api, boundStages.successor);
+    transition("unbind", "retire", boundStages.worker, boundStages.successor);
   });
 
   test("stock-box CLI rejects mixed phases, unsafe inputs and stale deployment files", async (t) => {

@@ -116,6 +116,117 @@ and follow the guide for your cluster.
 
 ## Upgrade or roll back the image pair
 
+### Verify EKS admission through maintenance
+
+Follow the [installation procedure](../deploy/strands-box-installation.md)
+for the fence, both guard sets, server inventory and audit checks. Repeat
+qualification after policy, identity or API server changes. Stop on uncertainty.
+Keep the fence and surviving protections while you reconcile.
+
+**Check writers on the target and in rehearsal.** Before cutover and credential
+delivery, record who can act through Kubernetes, controllers, admission,
+cluster grants and EKS access. Include inherited groups, credential holders,
+proxy access and indirect escalation. Before any switch, verify that the
+release operator, OCE and delegated writers cannot weaken or remove the last
+effective policy or binding. Include patch, update, delete, collection deletion
+and routes through grants, role binding, escalation and impersonation. Require
+independent enforcement outside these policies. Maintain these restrictions
+through operation, maintenance and recovery. Recheck after permission changes.
+
+- Only trusted operators and OCE components may write workloads, templates,
+  mounted inputs or Secrets, mutate admission, or exec, attach or debug.
+  A template writer can mount a Secret without permission to read it directly.
+  The ReplicaSet creator check cannot identify that writer.
+- Count the probe caller and anyone who controls its credentials or proxy
+  as operators. Impersonation also works outside dry-run. Close the proxy
+  and revoke temporary access after checks. Verify revocation before delivery.
+  Record custody of any permanent grants.
+- Test as a separate untrusted caller without impersonation. Include chat users.
+  Use server dry-run where supported and effective authorization checks. Require
+  authorization denial for creating or changing an ordinary Pod referencing
+  an inert Secret and a Deployment with that template. Verify trusted dry-run
+  approval of both. Require denial for class use, direct Secret access,
+  mounted input changes, admission mutation, exec, attach, debug and impersonation
+  of both the creator and operator. Missing resources and admission failures
+  cannot establish authorization denial.
+
+**Exercise failures only in an authorized isolated rehearsal.** Never inject faults on the
+target. Use synthetic inputs and an empty fenced tenant. Rehearse both maintenance and teardown.
+Allow only the designated tester to inject each planned primary fault.
+Keep the independent reserve and workload fence effective throughout.
+Never remove the last protection under Baseline.
+
+1. After the primary-only check, reset the isolated rehearsal under
+   Restricted for the two rounds. Verify the reserve alone, then both complete
+   sets under independent control. Switch to Baseline under both guards.
+   Require authorization denials for weakening or deleting the last effective
+   pair during each loss. Use server dry-run and verify collection rights separately.
+   Never submit a live change to that pair.
+2. With the reserve intact, separately cause a primary evaluation error,
+   weaken a rule, remove the primary policy, remove its binding and remove
+   the primary pair together.
+   Repeat for the Pod, scheduling and tenant pairs.
+   Check inventory before and after each probe. Confirm the intended fault
+   took effect and the reserve stayed unchanged. Restore and verify both
+   sets on every server between cases. Record new identities after recreation.
+3. During each fault, use otherwise authorized server dry-runs on **every**
+   serving API server. Reuse the [Restricted probe's requests](../../../tests/fixtures/verify-stock-box-restricted.ts)
+   individually. Its inventory check requires intact sets. Require approval
+   of the compliant ordinary Pod. Change only `allowPrivilegeEscalation` to true. Baseline
+   permits this change. Require denial by the surviving Pod guard. Check
+   both Binding routes and a nonoperator change back to Restricted against
+   the surviving scheduling and tenant guards.
+4. Use the installation audit procedure to attribute each result. Require
+   the exact reserve policy, binding and rule for the affected pair on every
+   server. Either verified set can deny on unaffected pairs. Trigger the
+   evaluation error on a distinct request and verify denial for that error.
+   If another denial hides the reserve decision, use a probe that only
+   the reserve rejects during the fault. Stop if attribution fails.
+   Reverify both sets and complete the guarded return to Restricted.
+
+#### Verify restored enforcement
+
+On the target and in rehearsal, keep both sets and the fence active. Verify
+the restored labels and both inventories. Use the installation audit procedure
+for both dry-runs on every serving path.
+
+Restart the private proxy. Verify its owner, private socket directory and original caller.
+Impersonate only the Pod creator. Leave temporary Namespace update and
+operator impersonation rights revoked. Use the pinned tenant, image, creator
+and `CREATOR_UID`. Choose a fresh private directory and `POD_NAME` per pair.
+Disable shell tracing.
+
+```bash
+set -euo pipefail
+umask 077
+jq -n --arg name "${POD_NAME:?}" --arg ns "${TENANT_NAMESPACE:?}" --arg image "${COMPANION_IMAGE:?}" '
+  {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:$ns},
+   spec:{hostUsers:false,automountServiceAccountToken:false,
+     securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
+     containers:[{name:"ordinary",image:$image,command:["/bin/true"],
+       securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]}}}]}}
+' > ordinary.json
+jq '.spec.containers[0].securityContext.allowPrivilegeEscalation = true' \
+  ordinary.json > escalation.json
+probe() {
+  curl -q --silent --show-error --noproxy '*' --unix-socket "${OCE_STOCK_CHECK_SOCKET:?}" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json' \
+    -H "Impersonate-User: ${CREATOR_SA:?}" -H "Impersonate-Uid: ${CREATOR_UID:?}" \
+    --data-binary "@$1.json" --dump-header "$1.headers" --output "$1.response" \
+    "http://localhost/api/v1/namespaces/${TENANT_NAMESPACE:?}/pods?dryRun=All&fieldValidation=Strict"
+}
+probe ordinary
+```
+
+Require HTTP 201 and the expected Pod. Then run `probe escalation`.
+Require HTTP 403 from native Pod Security for
+`allowPrivilegeEscalation != false` under `restricted:v1.36`. Match the
+exact denial in the Restricted probe.
+Check both replies and match each `Audit-Id` to its `ResponseComplete` event. A guard
+denial, warning or authorization failure cannot establish restoration.
+Close the proxy and retire temporary access again. Stay fenced on missing
+evidence, drift or unresolved submissions.
+
 ### Plan EKS maintenance
 
 Use these steps only for releases installed with the [stock Box EKS

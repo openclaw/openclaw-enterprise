@@ -151,6 +151,9 @@ export function prepareStockBoxTransition(input: Transition) {
   const installation = record(values.installation);
   const controlPlane = record(values.controlPlane);
   const worker = record(values.worker);
+  // An interrupted bind can leave the bound API installed with the Worker at zero.
+  const count = worker.replicaCount;
+  const recovering = direction === "unbind" && (Object.is(count, 0) || count === "0");
   const key = installation.key;
   check(
     isKubernetesNamespaceName(namespace) &&
@@ -163,7 +166,7 @@ export function prepareStockBoxTransition(input: Transition) {
     isKubernetesResourceName(predecessor.name) &&
       installation.secretName === predecessor.name &&
       secretKey(key) &&
-      (worker.replicaCount === 1 || worker.replicaCount === "1") &&
+      (count === 1 || count === "1" || recovering) &&
       record(values.strandsBox).workerReadiness === true &&
       record(values.gatewayRouting).enabled === true,
     "Expected the current stock release values.",
@@ -253,7 +256,7 @@ export function prepareStockBoxTransition(input: Transition) {
     controlPlane: { ...controlPlane, installationChecksum: digest(after) },
     worker: {
       ...worker,
-      replicaCount: typeof worker.replicaCount === "string" ? String(replicaCount) : replicaCount,
+      replicaCount: typeof count === "string" ? String(replicaCount) : replicaCount,
     },
   });
   return {
