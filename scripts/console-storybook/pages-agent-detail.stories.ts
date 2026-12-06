@@ -15,6 +15,7 @@ export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirm
 });
 export const EmptyDeployment = story("deploymentEmpty");
 export const ListedVersionAccess = story("listedVersionAccess", { openInNewTab: true });
+export const OlderVersionAccess = story("olderVersionAccess", { openInNewTab: true });
 export const DeploymentSnapshotUnavailable = story("deploymentSnapshotUnavailable");
 export const NewVersion = story("newVersion");
 export const NetworkProxyEmpty = {

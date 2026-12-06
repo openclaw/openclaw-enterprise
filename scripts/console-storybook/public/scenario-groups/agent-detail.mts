@@ -161,6 +161,8 @@ export function createAgentDetailScenarios({
     ...pluginSelectionState,
     [longPluginId]: { enabled: true },
   };
+  // With three versions in the fixture, v3 serves and the first historical snapshot is v1.
+  const historicalVersion = "rev_00000000-0000-4000-8000-000000000101";
   const newerDeployment: AgentRevisionSummaryWire = {
     id: "rev_00000000-0000-4000-8000-000000000008",
     namespaceId: "ns_00000000-0000-4000-8000-000000000001",
@@ -4077,6 +4079,31 @@ export function createAgentDetailScenarios({
           "Return to Refresh and press Enter. Confirm the same settings return and the refusal clears.",
         ],
         gap: "The preview simulates a change in read access. It does not change grants.",
+      },
+      olderVersionAccess: {
+        group: "Pages/Agent detail",
+        name: "Older version access",
+        path: draft.replace("revision=draft", `revision=${historicalVersion}&tab=configuration`),
+        deployed: true,
+        revisionHistory: 3,
+        revisionPageSize: 2,
+        scrollToTabs: false,
+        rules: [
+          {
+            suffix: `/revisions/${historicalVersion}`,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+        ],
+        description:
+          "A link opens a version outside the first page of history. Its first snapshot read is refused. Loading older versions identifies it as v1.",
+        steps: [
+          "Open the preview in its own tab. Check that Configuration leaves open whether the linked version exists.",
+          "Tab to Load older versions and press Enter. Focus returns to Viewing version on v1. Check that Configuration now explains the refused read and how to check again.",
+          "Use Refresh at the top of the page. The v1 snapshot opens and Read denied clears. v3 stays selected for service.",
+        ],
+        gap: "The preview simulates two versions per page and a change in read access.",
       },
       deploymentSnapshotUnavailable: {
         group: "Pages/Agent detail",

@@ -78,6 +78,7 @@ import {
   STOP_RUNNING_VERSION,
   STOP_UNKNOWN_DEPLOYMENT_CONFIRMATION,
   NO_TEST_REQUEST,
+  VERSION_READ_DENIED_HEADING,
 } from "../helpers/refusal-text.mjs";
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
@@ -2390,7 +2391,7 @@ test("A readable current version on an older page is still read", async (t) => {
   await page.getByRole("heading", { name: "Paged current" }).waitFor();
   assert.equal((await snapshot).status(), 200);
   await waitForIdleFetches(page);
-  assert.equal(await page.getByText("You cannot read this version", { exact: true }).count(), 0);
+  assert.equal(await page.getByText(VERSION_READ_DENIED_HEADING, { exact: true }).count(), 0);
 });
 
 test("Recovery offers no draft link without Configuration update or Agent deploy permission", async (t) => {

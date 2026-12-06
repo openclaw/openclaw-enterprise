@@ -147,7 +147,7 @@ export const deployAcceptedVersionUnreadable = (version) =>
 // The summary card for that version, after a first deployment or a redeploy alike (finding D755).
 export const DEPLOYED_VERSION_UNREADABLE = "You cannot read the version you deployed.";
 export const VERSION_READ_DENIED =
-  "Ask an Installation administrator to check AgentRevision read on this version. If your access changes, choose Refresh at the top of the page.";
+  "Choose Refresh at the top of the page to try again. If access is still denied, ask an Installation administrator to check AgentRevision read on this version.";
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
   "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
@@ -524,9 +524,8 @@ export const PROXY_REGISTRATION_UNAVAILABLE =
   "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.";
 export const storedCredentialSourceConfig = (field) =>
   `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
-// The Agent page's heading for a version that exists but the reader's access does not include
-// (agents/detail.mts); VERSION_READ_DENIED is its reason.
-export const VERSION_READ_DENIED_HEADING = "You cannot read this version";
+// The version exists. Its last access check failed, and Refresh can check again.
+export const VERSION_READ_DENIED_HEADING = "Access to this version was denied";
 // The version draft a reader without Agent update views (finding 2421), and its plugin list.
 export const READ_ONLY_DRAFT_NOTICE =
   "Version draft · read-only with your access. The next deployment uses it as saved.";

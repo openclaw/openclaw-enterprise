@@ -34,10 +34,13 @@ import {
   login,
   nativeValues,
   newPage,
+  pathRequests,
   revokeMemberGrant,
   routeOneVersionPerPage,
   shortId,
   versionChooser,
+  versionOption,
+  waitForChosenVersion,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 
@@ -62,6 +65,20 @@ function record(value: unknown): Record<string, unknown> {
   return value;
 }
 
+// Keep the linked version off the first page. The Controller still filters each page
+// for this reader and issues the real cursor. Refresh uses the ordinary page size.
+async function limitFirstTwoHistoryPages(page: Page, list: string) {
+  await page.route(
+    (url) => url.origin + url.pathname === list,
+    (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("limit", "1");
+      return route.continue({ url: url.href });
+    },
+    { times: 2 },
+  );
+}
+
 // A next step the reader cannot take is a dead end (finding D750). Each page below names what
 // the reader can do: ask an Installation administrator, or accept that a version may not exist.
 
@@ -70,20 +87,31 @@ test("a version link the page cannot list says the version may not exist", async
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Edited version link", { ready: true });
   const agent = await fixture.createAgent(namespace.id, "Linked Agent", nativeValues("link"));
-  await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  await fixture.seedActiveAgentRevision(namespace.id, agent.id, revision.id);
   const reader = await fixture.createNamespaceMember("link-reader", namespace.id, AGENT_READ);
   const { page } = await newPage(t, fixture);
+  const list = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions`;
+  await limitFirstTwoHistoryPages(page, list);
 
   // A made-up version ID. With read on every version the API answers it as missing (404); a
   // reader granted read per version gets the answer a version they may not read gets (403,
-  // console-agent-state.test.mjs). Both say the version may not exist.
+  // console-agent-state.test.ts). Both say the version may not exist.
   const madeUp = `rev_${randomUUID()}`;
+  const missing = responseTo(page, "GET", `${list}/${madeUp}`);
   await login(
     page,
     fixture,
     detailUrl(fixture, namespace.id, agent.id, madeUp, "configuration"),
     reader.credentials,
   );
+  assert.equal((await missing).status(), 404);
+  await page.getByRole("heading", { name: "Version not found or not shared" }).waitFor();
+  // Even the last page says nothing about this made-up ID.
+  await page.getByRole("button", { name: "Load older versions", exact: true }).click();
+  await versionOption(page, 1).waitFor({ state: "attached" });
+  assert.equal(await versionChooser(page).inputValue(), madeUp);
+  assert.equal(await accessibleDescription(versionChooser(page)), "");
   await page.getByRole("heading", { name: "Version not found or not shared" }).waitFor();
   await page.getByText(VERSION_UNAVAILABLE, { exact: true }).waitFor();
   // The current version is readable, so the status line speaks only of the requested one.
@@ -193,6 +221,89 @@ test("a listed version the reader can no longer read is not called possibly miss
   assert.equal(await notice.isVisible(), false);
   assert.equal(await accessibleDescription(chooser), "");
 });
+
+for (const tab of ["Configuration", "Deployment"]) {
+  test(`older history identifies a refused version while ${tab} stays open`, async (t) => {
+    const fixture = await createConsoleAppFixture(t);
+    await fixture.bootstrap();
+    const ns = await fixture.createNamespace("Older history", { ready: true });
+    const agent = await fixture.createAgent(ns.id, "Paged Agent", nativeValues("paged"));
+    const { revision: linked } = await fixture.seedActiveAgentRevision(ns.id, agent.id);
+    // A readable v2 keeps a real cursor available while v1 is hidden.
+    const { revision: middle } = await fixture.seedActiveAgentRevision(ns.id, agent.id, linked.id);
+    await fixture.seedActiveAgentRevision(ns.id, agent.id, middle.id);
+    const reader = await fixture.createNamespaceMember("paged-reader", ns.id, AGENT_READ);
+    const denial = restrict(fixture.policy, "read", "agent_revision", {
+      namespaceId: ns.id,
+      resourceId: linked.id,
+    });
+    const { page } = await newPage(t, fixture);
+    const list = `/namespaces/${ns.id}/agents/${agent.id}/revisions`;
+    const snapshot = `${list}/${linked.id}`;
+    await limitFirstTwoHistoryPages(page, fixture.origin + list);
+    await trackSettledFetches(page);
+    const requests = apiRequests(page, fixture.origin);
+    const refused = responseTo(page, "GET", fixture.origin + snapshot);
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, ns.id, agent.id, linked.id, tab.toLowerCase()),
+      reader.credentials,
+    );
+    assert.equal((await refused).status(), 403);
+    const panel = page.getByRole("tabpanel", { name: tab, exact: true });
+    const unknown = panel.getByRole("heading", { name: "Version not found or not shared" });
+    await unknown.waitFor();
+    await panel.getByText(VERSION_UNAVAILABLE, { exact: true }).waitFor();
+    const chooser = versionChooser(page);
+    const older = page.getByRole("button", { name: "Load older versions", exact: true });
+
+    // Access has returned, but listing v2 still tells the page nothing about v1.
+    liftRestriction(fixture.policy, denial);
+    await older.click();
+    await versionOption(page, 2).waitFor({ state: "attached" });
+    assert.ok(await unknown.isVisible());
+    assert.equal(await accessibleDescription(chooser), "");
+
+    await older.click();
+    await waitForChosenVersion(page, 1);
+    await waitForIdleFetches(page);
+    assert.equal(await chooser.inputValue(), linked.id);
+    assert.ok(await chooser.evaluate((node) => node === document.activeElement));
+    const badge = page.locator(".agent-version-toolbar").getByText("Read denied", { exact: true });
+    assert.ok(await badge.isVisible());
+    assert.equal(await accessibleDescription(chooser), "Read denied");
+    assert.equal(await unknown.count(), 0);
+    assert.ok(await panel.getByRole("heading", { name: VERSION_READ_DENIED_HEADING }).isVisible());
+    assert.ok(await panel.getByText(VERSION_READ_DENIED, { exact: true }).isVisible());
+
+    // Only Refresh checks access again. Switching tabs must keep the same explanation.
+    if (tab === "Deployment") {
+      for (const name of ["Configuration", "Deployment", "Configuration"]) {
+        await page.getByRole("tab", { name, exact: true }).click();
+        await page
+          .getByRole("tabpanel", { name, exact: true })
+          .getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true })
+          .waitFor();
+      }
+      await waitForIdleFetches(page);
+    }
+    assert.equal(pathRequests(requests, "GET", snapshot).length, 1);
+    const refreshed = responseTo(page, "GET", fixture.origin + snapshot);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    assert.equal((await refreshed).status(), 200);
+    await page.getByRole("heading", { name: "Configuration snapshot", exact: true }).waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(pathRequests(requests, "GET", snapshot).length, 2);
+    assert.equal(await badge.isVisible(), false);
+    assert.equal(
+      await page.getByRole("heading", { name: VERSION_READ_DENIED_HEADING, exact: true }).count(),
+      0,
+    );
+    assert.equal(await chooser.inputValue(), linked.id);
+    assert.equal(await accessibleDescription(chooser), "");
+  });
+}
 
 test("a rejected model credential tells a member without Agent update which grants fix it", async (t) => {
   const fixture = await createConsoleAppFixture(t);
