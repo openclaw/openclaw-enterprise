@@ -253,6 +253,13 @@ Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
 match descendants of `gh`. These temporary exceptions apply to the exact
 publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
 
+The executable rule above applies to OpenShell. On
+[managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
+`policy.network.endpoints` must allow `api.github.com` on port `443`. If the
+Agent revision permits pull request creation for a repository, any process in
+its Sandbox can send that request. Box separately limits which programs the
+shell can start.
+
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).
 The separate [prepared native Git broker](prepared-native-git.md) is outside 1.0;
