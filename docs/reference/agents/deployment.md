@@ -296,23 +296,26 @@ A miss does not authorize a resend. Follow the
 
 ## Stop and resume
 
-In the console, use **Stop Agent**, and resume with **Deploy new version**; see the
-[console controls](../console.md#stop-and-resume-an-agent).
+Use [**Stop Agent**](../console.md#stop-and-resume-an-agent) or a bodyless
+`POST /namespaces/:namespaceId/agents/:agentId/stop` with Agent `operate`.
+Check `data.status` in the original `202`. Neither result confirms shutdown.
 
-`POST /namespaces/:namespaceId/agents/:agentId/stop` is bodyless and requires
-exact-Agent `operate`. A `202` response means OCC committed `desiredRuntimeState:
-"stopped"` and queued Agent-scoped work; Compute may still be stopping. The worker reauthorizes the original actor, invokes the selected
-Compute Driver's idempotent `stopRevision`, and clears the exact
-`activeRevisionId` only after shutdown succeeds.
+- `active` means OCC set `desiredRuntimeState` to `stopped` and queued Stop.
+- `deleting` means [deletion](../agents.md#deletion) already requested shutdown.
+  Unguarded Stop queued nothing.
 
-Stop terminates inbound routing and execution. A later deployment may
-[continue eligible interrupted work](interrupted-turns.md). Stop retains the Agent revision, Agent
-credentials, gateway state, and workspace, creates no revision and calls no
-destructive version retirement. Repeated stops converge safely without
-affecting siblings.
+The optional [`expectedActiveRevisionId` query](../agents.md#identity-and-deployment)
+guards Stop. Mismatches, including deletion, return `409`. Never retry
+unguarded. You could stop a newer deployment.
 
-Deployment is the resume operation. It saves the next version in a new Agent revision and
-sets desired state to `running`; OCC never restarts an old version by mutating
-it. Version preparation and maintenance recheck desired state before publication,
-so work that overlaps a stop shuts down its candidate instead of resurrecting the
-Agent.
+For queued Stop, the worker rechecks the caller’s `operate`. A later deployment can
+supersede Stop. The worker calls Compute’s idempotent `stopRevision` for
+eligible workloads, selected revision first if present. It clears a matching
+`activeRevisionId` only after successful shutdown with `stopped` intent.
+
+Shutdown ends routing and execution for this Agent alone. Stop preserves
+revisions, saved Agent credentials, gateway state and workspace.
+
+**Deploy new version** resumes with a new revision and `running` intent.
+Preparation and maintenance recheck intent before publication. Deployment
+may [continue eligible interrupted work](interrupted-turns.md).
