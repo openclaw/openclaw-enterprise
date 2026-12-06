@@ -1666,6 +1666,23 @@ test("fresh runtime selection preserves separate stock Box images", async (t) =>
   assert.match(controller.stdout, /Agents: keep current revisions/);
 });
 
+test("the image plan requires a baseline that will start the Worker", async (t) => {
+  const f = await fixture(t);
+  await selectCheckout(f);
+  const baseline = join(f.rendered, "values.yaml");
+  for (const worker of [{}, { replicaCount: 1 }, { replicaCount: "1" }]) {
+    await writeFile(baseline, JSON.stringify({ worker }));
+    const result = run("plan", f);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const worker of [null, { replicaCount: null }, { replicaCount: 0 }, { replicaCount: "0" }]) {
+    await writeFile(baseline, JSON.stringify({ worker }));
+    const result = run("plan", f);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /image upgrades require one Worker replica/);
+  }
+});
+
 test("fresh upgrade operations refuse preprovisioned Namespace baselines before preview", async (t) => {
   const f = await fixture(t);
   await selectCheckout(f);

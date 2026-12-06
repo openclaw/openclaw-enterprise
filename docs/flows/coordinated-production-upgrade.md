@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-06
-last_updated_session: authoring-run/53138a6b-663a-4686-8320-df5a0836f13e
+last_updated_session: authoring-run/c065877f-d88d-4cf4-bfef-15de92a60575
 ---
 
 # Production image upgrade flow
@@ -84,7 +84,7 @@ graph TD
 
 `internal/occcli/installation_upgrade.go:installationUpgradeCommand` calls
 `scripts/upgrade-production:main`. `report_status` compares local evidence.
-Plan checks profile, images and HEAD. `profile_input` requires colocated profile and receipt.
+Plan checks profile, images, HEAD and Worker count. `profile_input` requires colocated profile and receipt.
 `published_image_pair` checks GHCR packages, digests, source, tags and attempts.
 Operators authenticate receipts. Resume and migration apply recover journaled
 digests. Preview shows target and CA. Apply and resume recheck approval.
@@ -154,10 +154,10 @@ mutable Secret update reviews block preparation. Inconclusive reviews warn.
 `preflight_startup` dry-runs Certificate admission before Jobs (45-second
 timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
 
-`scripts/upgrade-startup-preflight.ts` builds single-Pod Jobs with candidate
-images, credentials, mounts, deadline and zero retries. UID changes, multiple
-children or Job failure override Pod success. A refusal reports an unstarted
-Pod's last Warning.
+`scripts/upgrade-startup-preflight.ts` requires one replica per rendered writer.
+Its single-Pod Jobs use candidate images, credentials, mounts, deadlines and no retries.
+UID changes, extra children or Job failure override Pod success.
+Refusals report an unstarted Pod's last Warning.
 
 `migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
 policy labels. Separate mode (`--require-current`) requires
@@ -379,6 +379,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 21:22: Check target replicas before shutdown. (authoring-run/c065877f-d88d-4cf4-bfef-15de92a60575 - d809aba530a1d9ba605d263161a04041f7bca815)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 

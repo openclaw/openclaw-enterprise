@@ -1005,7 +1005,13 @@ function job(
       `the rendered chart must contain exactly one openclaw-enterprise-${component} Deployment.`,
     );
   }
-  const spec = podSpec(object(object(deployment.spec)?.template));
+  const deploymentSpec = object(deployment.spec);
+  if ((deploymentSpec?.replicas ?? 1) !== 1) {
+    fail(
+      `the rendered ${component} Deployment must request one replica for an image upgrade. Finish or recover the staged installation before upgrading.`,
+    );
+  }
+  const spec = podSpec(object(deploymentSpec?.template));
   const initContainers = namedReferences(spec.initContainers);
   const matches = [...namedReferences(spec.containers), ...initContainers].filter(
     ({ name }) => name === component,
