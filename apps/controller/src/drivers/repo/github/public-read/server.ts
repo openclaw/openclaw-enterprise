@@ -3,8 +3,6 @@ import { Agent, get } from "node:https";
 import type { Socket } from "node:net";
 import { URL, URLSearchParams } from "node:url";
 
-import { gitHubRateLimit } from "./rate-limit.ts";
-
 const origin = "https://api.github.com";
 const maxConcurrent = 3;
 // One caller address needs one connection for its read in flight and a few for
@@ -268,13 +266,24 @@ export function createPublicGithubReadServer() {
         chunks.push(chunk);
       }
       const bytes = Buffer.concat(chunks, length);
-      const now = Date.now();
-      const limit = gitHubRateLimit(status, headers, bytes, now);
-      if (limit) {
-        // GitHub's anonymous quota belongs to the egress address, so the park is shared.
-        retryAt = Math.max(retryAt, now + limit.waitMs);
+      const exhausted = headers["x-ratelimit-remaining"] === "0";
+      const throttled =
+        status === 429 ||
+        (status === 403 &&
+          (exhausted ||
+            headers["retry-after"] ||
+            /rate limit|abuse detection/i.test(bytes.subarray(0, 4096).toString())));
+      if (throttled || (status === 200 && exhausted)) {
+        const now = Date.now();
+        // GitHub's anonymous quota belongs to the egress address, so the park is
+        // shared. Report the later of its retry and reset times, or a minute.
+        const reset = exhausted
+          ? Math.max(1, Number(headers["x-ratelimit-reset"]) - now / 1000)
+          : 0;
+        const seconds = Math.max(Number(headers["retry-after"]) || 0, reset || 0) || 60;
+        retryAt = Math.max(retryAt, now + Math.min(86400, Math.max(1, seconds)) * 1000);
       }
-      if (limit?.throttled) {
+      if (throttled) {
         return limited();
       }
       if (status !== 200) {
