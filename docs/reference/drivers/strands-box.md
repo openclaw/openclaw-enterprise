@@ -179,14 +179,15 @@ below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
 that differs from the control-plane namespace. Never create or adopt it.
 Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
 `repository` and its ceiling. Allow only `api.openai.com:443`.
-For managed Sources, select the `occ` TokenService now.
+For managed Sources, select the `occ` TokenService now and follow the
+[managed Source setup](#use-a-managed-openai-source).
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) for that Kubernetes namespace before enabling the RuntimeClass exemption; verify tenant RBAC and exclude alternate writers first.
+2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml
@@ -225,7 +226,10 @@ Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key o
 
 Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
 
-Use an OCE-managed Namespace, `occ` TokenService, migration 0103 (after approval), and the pinned companion image in both the Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
+Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
+with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
+migration 0103 (after approval), and the pinned companion image in both the
+Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
 
 ```yaml
 agentGrants:

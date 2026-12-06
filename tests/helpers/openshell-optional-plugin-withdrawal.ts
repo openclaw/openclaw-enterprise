@@ -236,7 +236,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   assert.ok(delivery);
   const native = new OpenClawController(controller.installation, {
     state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     // Pin issuer metadata independently of the request. The controlled response
     // supports the public test client used with the synthetic grant below.
     oauthIssuer: fixtureOAuthIssuer(

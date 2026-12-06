@@ -15,7 +15,7 @@ import {
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { prepareOpenShellClusterBootstrap } from "./openshell.ts";
 import { commandAvailable, execFile, type PreparationChild } from "./prepare-command.ts";
-import { effectiveLaneEnv } from "./prepare-inputs.ts";
+import { effectiveLaneEnv, laneDefinition } from "./prepare-inputs.ts";
 import { ownedName } from "./resource-names.ts";
 
 export interface PreparationResource {
@@ -217,7 +217,7 @@ export function createK3dPreparation({
         ...(crossNodePluginStatus ? [`k3d-${cluster}-agent-0`] : []),
       ],
       // A digest-pinned image bypasses k3d's online release-channel lookup. The
-      // running API server must still satisfy the ordinary Kubernetes 1.35 gate.
+      // running API server must still match the Kubernetes minor required by the suite.
       ...(!openShell
         ? { nodeImage: effectiveLaneEnv(state.lane).OPENCLAW_CI_K3S_IMAGE || defaultK3sImage }
         : {}),
@@ -310,8 +310,20 @@ export function createK3dPreparation({
           ]);
           const parsed: unknown = JSON.parse(version.stdout);
           const gitVersion = asRecord(asRecord(parsed)?.serverVersion)?.gitVersion;
-          if (typeof gitVersion !== "string" || !/^v1\.35\./.test(gitVersion)) {
-            throw new Error("The ordinary k3d test cluster must resolve to Kubernetes 1.35.x.");
+          // Only the manifest can opt the guarded stock-tenant suite into its Kubernetes version.
+          const stockTenant =
+            state.lane === "k3d-fixture-plugins" &&
+            laneDefinition(state.lane).env.OCC_TEST_KUBERNETES_STOCK_TENANT === "1";
+          const expectedMinor = stockTenant ? "1.36" : "1.35";
+          if (
+            typeof gitVersion !== "string" ||
+            /^v(1\.\d+)\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(gitVersion)?.[1] !==
+              expectedMinor
+          ) {
+            const clusterKind = stockTenant ? "stock tenant" : "ordinary";
+            throw new Error(
+              `The ${clusterKind} k3d test cluster must resolve to Kubernetes ${expectedMinor}.x.`,
+            );
           }
           return gitVersion;
         });

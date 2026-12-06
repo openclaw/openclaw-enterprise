@@ -1149,6 +1149,56 @@ export function registerClusterImageImportCases() {
     });
   });
 
+  test("k3d preparation requires Kubernetes 1.36 only for the declared stock tenant suite", async (t) => {
+    const stockLane = "k3d-fixture-plugins";
+    const ordinaryLane = "k3d-fixture-configuration";
+    const inheritedImage = `registry.example/k3s:v1.36.7-k3s1@sha256:${digest}`;
+
+    for (const { lane, version, expectedError } of [
+      { lane: stockLane, version: "v1.36.7+k3s1" },
+      { lane: stockLane, version: "v1.35.8+k3s1", expectedError: /Kubernetes 1\.36\.x/ },
+      { lane: stockLane, version: "v1.37.0+k3s1", expectedError: /Kubernetes 1\.36\.x/ },
+      { lane: stockLane, version: "v1.36.invalid", expectedError: /Kubernetes 1\.36\.x/ },
+      { lane: ordinaryLane, version: "v1.36.7+k3s1", expectedError: /Kubernetes 1\.35\.x/ },
+    ]) {
+      await t.test(`${lane} with ${version}`, async (caseTest) => {
+        // Neither an inherited feature flag nor the image tag can widen the ordinary version gate.
+        const commands = await fixtureImageCommands(caseTest, "success", lane, {
+          CI_FIXTURE_KUBERNETES_SERVER_VERSION: version,
+          OCC_TEST_KUBERNETES_STOCK_TENANT: "1",
+          OPENCLAW_CI_K3S_IMAGE: inheritedImage,
+        });
+        const result = await commands.prepare();
+        const state = await commands.readState();
+        const cluster = state.resources.find(({ kind }) => kind === "k3d-cluster");
+        assert.ok(cluster, result.stderr || "expected the k3d cluster cleanup receipt");
+        if (lane === stockLane) {
+          assert.ok(
+            typeof cluster.nodeImage === "string",
+            "expected the pinned stock tenant image",
+          );
+          assert.match(
+            cluster.nodeImage,
+            /^docker\.io\/rancher\/k3s:v1\.36\.7-k3s1@sha256:[a-f0-9]{64}$/,
+          );
+        } else {
+          assert.equal(cluster.nodeImage, inheritedImage);
+        }
+        if (expectedError) {
+          assert.equal(result.status, 1, result.stderr);
+          assertStderrMatch(result.stderr, expectedError);
+          assert.equal(cluster.kubernetesVersion, undefined);
+          assert.equal(state.env, undefined);
+        } else {
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(cluster.kubernetesVersion, version);
+          assert.ok(state.env?.OCC_TEST_KUBERNETES_CONTEXT);
+        }
+        await commands.cleanupSuccessfully();
+      });
+    }
+  });
+
   // K3s installs the Gateway API CRDs with Traefik, and routing waits up to 180 s for each one.
   // A lane added to lanesWithoutK3sAddons that also sets up routing must fail at once instead.
   test("gateway routing refuses a cluster created without K3s's Traefik before any side effect", async (t) => {

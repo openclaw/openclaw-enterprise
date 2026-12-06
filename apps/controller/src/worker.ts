@@ -22,6 +22,7 @@ import {
 import {
   pluginRuntimeHarnessRequirement,
   credentialSourceMatchesSnapshot,
+  embeddedModelSourceAuth,
   revisionCredentialSourceSnapshot,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -49,7 +50,10 @@ import { isSecretHarnessAuth, isServiceAccountHarnessAuth } from "@openclaw-ente
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { installSelectedSandboxDrivers } from "./composition/sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./composition/sandbox-drivers.ts";
 import { isSandboxFacet } from "@openclaw-enterprise/contracts";
 import type {
   Agent,
@@ -83,10 +87,8 @@ import type {
   BackendDefinition,
   SandboxDriver,
   SandboxHarnessObservation,
-  SecretBindings,
   SecretDriver,
   RuntimeFailureEvidence,
-  SecretReference,
   TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -973,35 +975,40 @@ function sourceIdsByRequester(
   return grouped;
 }
 
-/** The revision's admitted sources once each: its Harness source first, then the others. */
+/** The revision's Sandbox sources once each: its Harness source first, then the others. */
 function revisionCredentialSourceIds(revision: Readonly<AgentRevision>): readonly string[] {
   const harnessSourceId = revisionHarnessSourceId(revision);
   return [
-    ...(harnessSourceId === undefined ? [] : [harnessSourceId]),
+    ...(harnessSourceId === undefined ||
+    embeddedModelSourceAuth(revision.harness, revision.harnessAuth) !== undefined
+      ? []
+      : [harnessSourceId]),
     ...(revision.credentialSources ?? [])
       .map(({ sourceId }) => sourceId)
       .filter((sourceId) => sourceId !== harnessSourceId),
   ];
 }
 
-function revisionGatewaySourceIds(
+function gatewaySourceIds(revision: Readonly<AgentRevision>): Set<string> {
+  const ids = new Set(Object.values(revision.secretBindings ?? {}).map(({ source }) => source.id));
+  const model = embeddedModelSourceAuth(revision.harness, revision.harnessAuth);
+  if (model) {
+    ids.add(model.sourceId);
+  }
+  return ids;
+}
+
+function revisionStartupSourceIds(
   revision: Readonly<AgentRevision>,
   scope: "admitted" | "delivery" = "admitted",
-): readonly string[] {
-  // A saved proxy still needs authorization. Only a revision with an enabled channel
-  // can leave a credential copy in Envoy that requires retirement.
-  const proxySource =
-    scope === "admitted" || enabledChannelEntries(revision.configuration).length > 0
-      ? revision.networkProxy?.credentialSourceId
-      : undefined;
-  return [
-    ...new Set([
-      ...Object.values(revision.secretBindings ?? {}).flatMap(({ source }) =>
-        source.kind === "credential_source" ? [source.id] : [],
-      ),
-      ...(proxySource === undefined ? [] : [proxySource]),
-    ]),
-  ];
+): ReadonlySet<string> {
+  const ids = gatewaySourceIds(revision);
+  const proxy = revision.networkProxy?.credentialSourceId;
+  // A dormant proxy needs authorization, but has no Envoy copy to retire.
+  if (proxy && (scope === "admitted" || enabledChannelEntries(revision.configuration).length > 0)) {
+    ids.add(proxy);
+  }
+  return ids;
 }
 
 interface AgentDeletionDispatchResult extends DispatchResult {
@@ -1171,9 +1178,10 @@ function validSecretDriver(driver: SecretDriver): boolean {
     driver.implementation.trim().length > 0 &&
     typeof driver.create === "function" &&
     typeof driver.update === "function" &&
+    typeof driver.compareAndSwap === "function" &&
     typeof driver.delete === "function" &&
     typeof driver.resolve === "function" &&
-    (driver.withValue === undefined || typeof driver.withValue === "function")
+    typeof driver.withValue === "function"
   );
 }
 
@@ -1391,16 +1399,6 @@ function convergenceDeadlineResultData(
   });
 }
 
-function uniqueSecretRefs(bindings: SecretBindings): SecretReference[] {
-  const refs = new Map<string, SecretReference>();
-  for (const { source } of Object.values(bindings)) {
-    if (source.kind === "secret") {
-      refs.set(`${source.namespaceId}\u0000${source.id}`, source);
-    }
-  }
-  return [...refs.values()];
-}
-
 function expectedNamespaceStatus(target: NonNullable<ClaimedWork["namespaceTarget"]>) {
   return target === "ready" ? "provisioning" : "deleting";
 }
@@ -1441,6 +1439,7 @@ export class ControllerWorker {
   private provisioningController: OpenClawController | undefined;
   private startupSourceOwner: TokenServiceDriver | undefined;
   private readonly sandbox: SandboxDriver | undefined;
+  private readonly sandboxRegistration: InstalledDriver | undefined;
   private connectionRevocationCursor: string | undefined;
   private connectionRevocationScanAfter = 0;
   private authenticationStateCleanup: Promise<void> | undefined;
@@ -1599,18 +1598,10 @@ export class ControllerWorker {
       throw new Error("The selected Configuration Driver exposes invalid lifecycle hooks.");
     }
     this.credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
+    this.sandboxRegistration = drivers?.sandboxRegistration;
     this.githubAppIssuerOptions = options.githubAppIssuerOptions;
     this.tokenServiceDrivers = drivers;
-    this.sandbox =
-      this.credentialDeliveryRegistration?.require("sandbox") ??
-      drivers?.sandboxDriver ??
-      options.sandboxDriver;
-    if (
-      this.credentialDeliveryRegistration !== undefined &&
-      this.credentialDeliveryRegistration.require("sandbox") !== this.sandbox
-    ) {
-      throw new Error("Staged credential delivery requires the selected Sandbox owner.");
-    }
+    this.sandbox = drivers?.sandboxDriver ?? options.sandboxDriver;
     if (
       (drivers?.installation.drivers.sandbox === undefined) !==
       (drivers?.sandboxDriver === undefined)
@@ -1724,13 +1715,16 @@ export class ControllerWorker {
     if (installation === undefined) {
       throw new Error("The platform Installation must be bootstrapped before starting the worker.");
     }
+    await this.state.read(({ revisions }) =>
+      requireCredentialProxySelection(revisions, this.credentialDeliveryRegistration?.ref),
+    );
     this.installation = installation;
     this.startedAt = this.healthClock();
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
     const { modelCredentialPreset, supportsCredentialDeployment } = installationControllerOptions(
-      this.tokenServiceDrivers?.installation,
+      this.tokenServiceDrivers,
     );
     const provisioningOptions = {
       oauthIssuer: oauthIssuerOperations,
@@ -1759,19 +1753,19 @@ export class ControllerWorker {
             provisioningOptions,
             this.repositoryAdmission,
           );
-    const sandboxOwner = this.credentialDeliveryRegistration;
     const selectedSandboxDrivers = {
       sandboxDriver: this.sandbox,
+      sandboxRegistration: this.sandboxRegistration,
       credentialDeliveryRegistration: this.credentialDeliveryRegistration,
     };
-    if (sandboxOwner !== undefined) {
+    if (this.sandboxRegistration !== undefined) {
       installSelectedSandboxDrivers(provisioning, selectedSandboxDrivers);
     }
     if (this.configuration !== undefined) {
       provisioning.registerDriver(this.configuration);
       provisioning.selectDriver(this.configuration.capability, this.configuration.id);
     }
-    if (sandboxOwner === undefined) {
+    if (this.sandboxRegistration === undefined) {
       installSelectedSandboxDrivers(provisioning, selectedSandboxDrivers);
     }
     for (const driver of [
@@ -1846,7 +1840,7 @@ export class ControllerWorker {
     this.closing = true;
     await this.stopLoop();
     // A failed credential delivery close must not leave the database pool open.
-    await closeResources(this.credentialDeliveryRegistration, this.state);
+    await closeResources(this.credentialDeliveryRegistration, this.sandboxRegistration, this.state);
     this.emit({ event: "worker.stopped" });
   }
 
@@ -2157,10 +2151,14 @@ export class ControllerWorker {
     if (this.configuration?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(this.configuration);
     }
-    const owner = this.credentialDeliveryRegistration;
+    const owner = this.sandboxRegistration;
     const lifecycle = owner ? owner.lifecycleDriver : this.sandbox;
     if (lifecycle?.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(lifecycle);
+    }
+    const proxyOwner = this.credentialDeliveryRegistration;
+    if (proxyOwner !== owner && proxyOwner?.lifecycleDriver !== undefined) {
+      lifecycleDrivers.push(proxyOwner.lifecycleDriver);
     }
     if (iam.computeLifecycleHooks !== undefined) {
       lifecycleDrivers.push(iam);
@@ -4178,7 +4176,7 @@ export class ControllerWorker {
         );
       }, this.queueOptions);
     }
-    const retirementSources = revisionGatewaySourceIds(revision);
+    const retirementSources = revisionStartupSourceIds(revision);
     if (revision.egressPlan !== undefined) {
       // Preserve the existing enrollment-retirement transaction for revisions without
       // Gateway exports, and retain the receipt used by policy cleanup.
@@ -4188,7 +4186,7 @@ export class ControllerWorker {
         await state.credentialSources.retireEgressInstallation(revision.namespaceId, revision.id);
       });
     }
-    if (retirementSources.length === 0) {
+    if (retirementSources.size === 0) {
       return;
     }
     // Compute has confirmed workload and staged-copy cleanup. Only now can a Gateway
@@ -4663,7 +4661,7 @@ export class ControllerWorker {
           });
         }
       }
-      const retirementSources = new Set(revisionGatewaySourceIds(revision, "delivery"));
+      const retirementSources = revisionStartupSourceIds(revision, "delivery");
       const executionSources = new Set(revisionCredentialSourceIds(revision));
       const detachable: typeof allowed = [];
       for (const entry of allowed) {
@@ -4785,7 +4783,7 @@ export class ControllerWorker {
       const pending = [];
       for (const sourceId of new Set([
         ...revisionCredentialSourceIds(revision),
-        ...revisionGatewaySourceIds(revision),
+        ...revisionStartupSourceIds(revision),
       ])) {
         const withdrawal = await view.credentialSources.findCredentialWithdrawal(
           namespaceId,
@@ -5234,7 +5232,7 @@ export class ControllerWorker {
   ): Promise<void> {
     const sourceIds = new Set([
       ...(revision.credentialSources ?? []).map(({ sourceId }) => sourceId),
-      ...revisionGatewaySourceIds(revision),
+      ...revisionStartupSourceIds(revision),
     ]);
     const pending = await this.state.read((view) =>
       this.pendingCredentialWithdrawals(view, revision, sourceIds),
@@ -6374,18 +6372,10 @@ export class ControllerWorker {
     if ("result" in secretBindings) {
       return secretBindings.result;
     }
-    const refs = uniqueSecretRefs(secretBindings.bindings);
     const auth = revision.harnessAuth;
     if (isSecretHarnessAuth(auth)) {
       if (auth.source?.kind !== "secret" || auth.source.namespaceId !== revision.namespaceId) {
         return { outcome: "permanent", code: "INVALID_HARNESS_AUTH" };
-      }
-      if (
-        !refs.some(
-          (ref) => ref.id === auth.source.id && ref.namespaceId === auth.source.namespaceId,
-        )
-      ) {
-        refs.push(auth.source);
       }
     } else if (
       !isServiceAccountHarnessAuth(auth) &&
@@ -6413,22 +6403,22 @@ export class ControllerWorker {
     ) {
       throw new DependencyUnavailableError("The staged source is unavailable or withdrawn.");
     }
-    const sources: ResourceRef[] = revisionCredentialSourceIds(revision)
-      .filter((id) => !withdrawnSourceIds.has(id))
-      .map((id) => ({ kind: "credential_source", id, namespaceId: revision.namespaceId }));
+    const sourceIds = new Set(revisionCredentialSourceIds(revision));
     if (operation === "reconcile") {
-      for (const id of revisionGatewaySourceIds(revision)) {
-        if (
-          !withdrawnSourceIds.has(id) &&
-          !sources.some(
-            (candidate) => candidate.id === id && candidate.namespaceId === revision.namespaceId,
-          )
-        ) {
-          sources.push({ kind: "credential_source", namespaceId: revision.namespaceId, id });
-        }
+      for (const id of revisionStartupSourceIds(revision)) {
+        sourceIds.add(id);
       }
     }
-    for (const resource of [...sources, ...refs]) {
+    const resources: ResourceRef[] = [];
+    for (const id of sourceIds) {
+      if (!withdrawnSourceIds.has(id)) {
+        resources.push({ kind: "credential_source", namespaceId: revision.namespaceId, id });
+      }
+    }
+    if (isSecretHarnessAuth(auth)) {
+      resources.push(auth.source);
+    }
+    for (const resource of resources) {
       for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
         const refusal = await this.checkGrant(driver, { principalId, action: "operate", resource });
         if (refusal !== undefined) {
@@ -6577,20 +6567,27 @@ export class ControllerWorker {
     if ("result" in bindings) {
       throw new DependencyUnavailableError("The Gateway credential bindings are unavailable.");
     }
-    const exported = Object.entries(bindings.bindings).filter(
-      ([, { source }]) => source.kind === "credential_source",
+    const exported = Object.entries(bindings.bindings).map(
+      ([name, { source }]) => [name, source] as const,
     );
-    if (exported.length === 0) {
+    const model = embeddedModelSourceAuth(revision.harness, revision.harnessAuth);
+    if (exported.length === 0 && model === undefined) {
       return context;
     }
-    if (!this.startupSourceOwner) {
+    const instanceId = revision.gatewayTokenServiceInstanceId ?? model?.tokenServiceInstanceId;
+    if (
+      !this.startupSourceOwner ||
+      !instanceId ||
+      (exported.length !== 0 && !revision.gatewayTokenServiceInstanceId) ||
+      (model !== undefined &&
+        (model.sourceType !== "static" || model.tokenServiceInstanceId !== instanceId))
+    ) {
       throw new DependencyUnavailableError("Gateway credential export is not qualified.");
     }
-    const authorize = (signal: AbortSignal, source?: CredentialSourceReference) =>
+    const authorize = (signal: AbortSignal, exactSource?: CredentialSourceReference) =>
       this.authorizeStartupDelivery(claim, revision, signal, {
         kind: "gateway",
-        context,
-        source,
+        source: exactSource,
       });
     return {
       ...context,
@@ -6598,11 +6595,30 @@ export class ControllerWorker {
         authorize: async (signal) => {
           await authorize(signal);
         },
-        resolve: async (signal) => {
+        resolve: async (signal, embeddedModelEnvironment?: string) => {
+          const deliveries = [...exported];
+          if (model !== undefined) {
+            if (
+              !embeddedModelEnvironment?.trim() ||
+              Object.hasOwn(bindings.bindings, embeddedModelEnvironment)
+            ) {
+              throw new DependencyUnavailableError(
+                "The embedded model credential destination is missing or conflicts with a Gateway binding.",
+              );
+            }
+            deliveries.push([
+              embeddedModelEnvironment,
+              { kind: "credential_source", namespaceId: revision.namespaceId, id: model.sourceId },
+            ]);
+          } else if (embeddedModelEnvironment !== undefined) {
+            throw new DependencyUnavailableError(
+              "Unexpected embedded model credential destination.",
+            );
+          }
           await authorize(signal);
           const values = new Map<string, { value: string; version: string }>();
-          for (const [, { source }] of exported) {
-            if (source.kind !== "credential_source" || values.has(source.id)) {
+          for (const [, source] of deliveries) {
+            if (values.has(source.id)) {
               continue;
             }
             const resolved = await this.resolveStartupSource(source, signal, () =>
@@ -6613,7 +6629,7 @@ export class ControllerWorker {
           await authorize(signal);
           return Object.freeze(
             Object.fromEntries(
-              exported.map(([name, { source }]) => {
+              deliveries.map(([name, source]) => {
                 const resolved = values.get(source.id)!;
                 return [
                   name,
@@ -6635,15 +6651,15 @@ export class ControllerWorker {
     target:
       | {
           readonly kind: "gateway";
-          readonly context: ComputeRevisionContext;
           readonly source: CredentialSourceReference | undefined;
         }
       | { readonly kind: "network_proxy"; readonly source: CredentialSourceReference },
   ): Promise<{ readonly owner: TokenServiceDriver; readonly instanceId: string }> {
     const exactSource = target.source;
+    const model = embeddedModelSourceAuth(revision.harness, revision.harnessAuth);
     const instanceId =
       target.kind === "gateway"
-        ? revision.gatewayTokenServiceInstanceId
+        ? (revision.gatewayTokenServiceInstanceId ?? model?.tokenServiceInstanceId)
         : revision.networkProxyTokenServiceInstanceId;
     const destination = target.kind === "gateway" ? "Gateway" : "Network proxy";
     signal.throwIfAborted();
@@ -6651,6 +6667,7 @@ export class ControllerWorker {
       claim.namespaceId !== revision.namespaceId ||
       claim.agentId !== revision.agentId ||
       claim.revisionId !== revision.id ||
+      (exactSource !== undefined && exactSource.namespaceId !== revision.namespaceId) ||
       !instanceId ||
       !this.startupSourceOwner ||
       this.provisioningController?.selectedDriver("token_service") !== this.startupSourceOwner ||
@@ -6684,18 +6701,19 @@ export class ControllerWorker {
       ) {
         return undefined;
       }
-      const isCurrentSource = async (source: CredentialSourceReference) => {
+      const isCurrentSource = async (sourceId: string) => {
         const value = await view.credentialSources.findCredentialSource(
-          source.namespaceId,
-          source.id,
+          revision.namespaceId,
+          sourceId,
         );
         const withdrawal = await view.credentialSources.findCredentialWithdrawal(
           revision.namespaceId,
           revision.id,
-          source.id,
+          sourceId,
         );
         return (
-          value?.state === "ready" &&
+          value?.namespaceId === revision.namespaceId &&
+          value.state === "ready" &&
           value.type === "static" &&
           value.ownerCapability === "token_service" &&
           value.tokenServiceInstanceId === instanceId &&
@@ -6706,58 +6724,36 @@ export class ControllerWorker {
         if (
           stored.networkProxyTokenServiceInstanceId !== instanceId ||
           !isDeepStrictEqual(stored.networkProxy, revision.networkProxy) ||
-          !(await isCurrentSource(target.source))
+          !(await isCurrentSource(target.source.id))
         ) {
           return undefined;
         }
         return agent;
       }
       if (
-        agent.executionMode !== "dedicated" ||
+        stored.harness.id !== revision.harness.id ||
+        stored.harness.mode !== revision.harness.mode ||
         stored.gatewayTokenServiceInstanceId !== revision.gatewayTokenServiceInstanceId ||
+        !isDeepStrictEqual(stored.harnessAuth, revision.harnessAuth) ||
         !isDeepStrictEqual(stored.secretBindings, revision.secretBindings)
       ) {
         return undefined;
       }
-      const bindings = Object.entries(revision.secretBindings ?? {});
-      const selected =
-        exactSource === undefined
-          ? bindings
-          : bindings.filter(
-              ([, { source }]) =>
-                source.kind === "credential_source" &&
-                source.namespaceId === exactSource.namespaceId &&
-                source.id === exactSource.id,
-            );
-      if (exactSource !== undefined && selected.length === 0) {
+      if (
+        Object.values(revision.secretBindings ?? {}).some(
+          ({ source }) => source.namespaceId !== revision.namespaceId,
+        )
+      ) {
         return undefined;
       }
-      // An alias can bind the same Source to several variables. Recheck its custody once.
-      const checkedSources = new Set<string>();
-      for (const [name, { source }] of selected) {
-        if (source.namespaceId !== revision.namespaceId) {
+      // Include the embedded model and each explicit Gateway Source once, excluding Envoy.
+      const sourceIds = gatewaySourceIds(revision);
+      if (exactSource !== undefined && !sourceIds.has(exactSource.id)) {
+        return undefined;
+      }
+      for (const id of exactSource === undefined ? sourceIds : [exactSource.id]) {
+        if (!(await isCurrentSource(id))) {
           return undefined;
-        }
-        if (source.kind === "credential_source") {
-          if (checkedSources.has(source.id)) {
-            continue;
-          }
-          checkedSources.add(source.id);
-          if (!(await isCurrentSource(source))) {
-            return undefined;
-          }
-        } else {
-          const value = await view.secrets.findSecret(source.namespaceId, source.id);
-          const projection = target.context.secretEnvironment.find((entry) => entry.name === name);
-          if (
-            value === undefined ||
-            value.driverId !== revision.secretDriverId ||
-            revision.secretDriverId !== this.secretDriverId ||
-            projection?.secretId !== source.id ||
-            !isDeepStrictEqual(projection.backendRef, value.backendRef)
-          ) {
-            return undefined;
-          }
         }
       }
       return agent;
@@ -7605,9 +7601,8 @@ export class ControllerWorker {
       }
     }
     const outcome = this.outcomeWithAttemptLimit(claim, resolved.outcome);
-    // An abandoned candidate may own a Gateway or Envoy copy even if its Deployment
-    // never started. Stop it before publishing terminal failure so Compute retires the copy.
-    let abandonedGatewaySource = false;
+    // Stop a failed candidate before publishing failure if it could have staged a Gateway or Envoy copy.
+    let abandonedStartupCredential = false;
     if (
       outcome === "permanent" &&
       heldFailureCode === undefined &&
@@ -7615,15 +7610,13 @@ export class ControllerWorker {
       isCandidateDeployment(claim)
     ) {
       try {
-        abandonedGatewaySource = await this.state.read(async (view) => {
+        abandonedStartupCredential = await this.state.read(async (view) => {
           const revision = await view.revisions.findRevision(
             claim.namespaceId,
             claim.agentId!,
             claim.revisionId!,
           );
-          return (
-            revision !== undefined && revisionGatewaySourceIds(revision, "delivery").length > 0
-          );
+          return revision !== undefined && revisionStartupSourceIds(revision, "delivery").size > 0;
         });
       } catch (error) {
         // An invalid stored revision cannot be handed to Compute yet. Transfer its retirement
@@ -7641,7 +7634,7 @@ export class ControllerWorker {
     // A permanent activation failure also lands here, but no bundled Driver activates before
     // commit, so it only reaches a published (active) revision, which the stop skips.
     if (
-      ((resolved.outcome === "permanent" && !expired) || abandonedGatewaySource) &&
+      ((resolved.outcome === "permanent" && !expired) || abandonedStartupCredential) &&
       heldFailureCode === undefined &&
       resolved.cleanupFailedPreparation !== true &&
       resolved.candidateNotStarted !== true &&

@@ -213,7 +213,7 @@ permission for the exact Configuration. Unauthenticated requests return `401`.
 
 ## Credentials and channels
 
-Never put plaintext credentials in Configuration values. Use unresolved native SecretRefs and authorized same-Namespace Secret bindings for gateway credentials; select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
+Never put plaintext credentials in Configuration values. Bind Gateway environment variables to ready static Credential Sources in the same Namespace. Reference those variables with native SecretRefs. Select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
 
 <a id="agent-references-and-immutable-revisions" class="anchor-alias"></a>
 

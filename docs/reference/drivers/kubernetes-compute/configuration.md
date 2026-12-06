@@ -200,7 +200,8 @@ bundled Kubernetes Compute, Configuration, and Secret Drivers with identical
 cluster authentication. Use the canonical managed Namespace name and the live
 UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
-routing. Adopted and preprovisioned Namespaces are ineligible.
+routing. Adopted and preprovisioned Namespaces are ineligible. Keep
+Installation-private Secrets in a separate Namespace.
 
 ```yaml
 stockTenantAdmission:
@@ -210,11 +211,16 @@ stockTenantAdmission:
   policyVersion: v1.36
 ```
 
-Create the Namespace with ordinary Restricted enforcement. Before switching
-enforcement, verify the protected Deny policies and workload-writer permissions
-in the [guarded stock Box RFC](https://github.com/openclaw/openclaw-enterprise/pull/8106).
-They must protect every Pod for the full Baseline interval. Restricted audit and
-warn report violations.
+Create an empty Namespace with Restricted enforcement. Commission it only after
+you confirm that it has no workload Pods or controllers that can recreate them.
+Existing Pods do not pass through admission again when you install a policy.
+
+Keep Restricted until you independently supply and verify the Kubernetes 1.36
+Deny guard and workload-writer permissions specified in the
+[guarded stock Box RFC](https://github.com/openclaw/openclaw-enterprise/pull/8106).
+Verify that the guard protects every Pod throughout the Baseline interval.
+Restricted audit and warn report violations. Use the RuntimeClass exemption
+procedure only for the Restricted setup.
 
 Stop the API, workers, and any older OCE writer that can reconcile this
 Namespace before changing the labels. Set `enforce` to `baseline`, keep

@@ -284,6 +284,10 @@ export class RuntimeDiagnosticsTransportError extends DependencyUnavailableError
  */
 export class PersistedStateInvalidError extends DependencyUnavailableError {}
 
+export class SecretBackendUnavailableError extends DependencyUnavailableError {}
+/** The storage address is absent. An unknown read or write outcome must not report absence. */
+export class SecretBackendMissingError extends SecretBackendUnavailableError {}
+
 /**
  * A Secret the selected Secret Driver cannot serve, typically one stored through a driver the
  * Installation no longer selects. Each subclass is raised only after the caller's grant and the
@@ -291,19 +295,6 @@ export class PersistedStateInvalidError extends DependencyUnavailableError {}
  * the fix for its own path. HTTP returns that message; every other 503 keeps the generic text.
  */
 export abstract class SecretDriverOwnershipError extends DependencyUnavailableError {}
-
-/**
- * A Configuration Secret binding the selected Secret Driver cannot serve. Only a Configuration
- * write can replace the binding, so the fixed message says so.
- */
-export class SecretBindingDriverError extends SecretDriverOwnershipError {
-  constructor() {
-    super(
-      "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
-    );
-    this.name = "SecretBindingDriverError";
-  }
-}
 
 /**
  * An Agent's requested or bound Harness authentication Secret the selected Secret Driver cannot
@@ -780,6 +771,9 @@ export class ResourceConflictError extends ScopeViolationError {
   }
 }
 
+export const CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE =
+  "Restore the recorded Credential Proxy selection. Stop and delete the affected Agents and confirm credential retirement before changing the selection.";
+
 /**
  * A conflict raised only after the caller was authorized on the resource, whose message
  * names what blocks the operation. HTTP returns that message instead of the generic text.
@@ -930,7 +924,6 @@ export class ConfigurationGenerationConflictError extends ResourceStateConflictE
 
 const SECRET_CONSUMER_LABELS = [
   ["agents", "Agent", "Agents"],
-  ["configurations", "Configuration", "Configurations"],
   ["credentialSources", "credential source", "credential sources"],
   [
     "provisioningRequests",
