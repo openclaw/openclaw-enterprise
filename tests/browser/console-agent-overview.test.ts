@@ -2197,6 +2197,75 @@ test("A failed version raises no recovery while the current version is on no loa
   assert.equal(await page.getByText("v2 deployment failed").count(), 0);
 });
 
+for (const name of ["Version details", "View current version"]) {
+  test(`Load older versions keeps keyboard focus on ${name}`, async (t) => {
+    const details = name === "Version details";
+    const { fixture, namespace, agent, page } = await agentPage(t, name, "Version focus");
+    const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const second = await fixture.seedActiveAgentRevision(namespace.id, agent.id, first.revision.id);
+    const third = await fixture.seedActiveAgentRevision(namespace.id, agent.id, second.revision.id);
+    const reader = await fixture.createNamespaceMember(
+      details ? "details-reader" : "current-reader",
+      namespace.id,
+      AGENT_READ,
+    );
+    const gate = Promise.withResolvers<void>();
+    await routeOneVersionPerPage(page, fixture, namespace, agent, () => gate.promise);
+    await login(
+      page,
+      fixture,
+      detailUrl(fixture, namespace.id, agent.id, first.revision.id, "configuration"),
+      reader.credentials,
+    );
+    const metadata = page.locator(".agent-version-metadata");
+    const id = metadata.getByText(first.revision.id, { exact: true });
+    const control = details
+      ? metadata.getByText(name, { exact: true })
+      : page.getByRole("button", { name, exact: true });
+    await metadata.waitFor();
+
+    // Move on while history is pending. Only the original keyboard target should receive Enter.
+    const url = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/revisions?cursor=older-page`;
+    try {
+      await Promise.all([
+        page.waitForRequest(url),
+        page.getByRole("button", { name: "Load older versions", exact: true }).press("Enter"),
+      ]);
+      await page.keyboard.press("Tab");
+      if (details) {
+        await page.keyboard.press("Enter");
+        await id.waitFor();
+      } else {
+        await page.keyboard.press("Tab");
+      }
+      const original = required(await control.elementHandle());
+      const focused = () =>
+        original.evaluate(
+          (node) => node === document.activeElement && node.matches(":focus-visible"),
+        );
+      assert.ok(await focused(), `${name} has focus while history is pending`);
+      const loaded = responseTo(page, "GET", url);
+      gate.resolve();
+      assert.equal((await loaded).status(), 200);
+      await versionOption(page, 2).waitFor({ state: "attached" });
+      assert.equal(await versionChooser(page).inputValue(), first.revision.id);
+      assert.equal(await id.isVisible(), details);
+      assert.ok(await focused(), `${name} keeps focus after history arrives`);
+    } finally {
+      gate.resolve();
+    }
+    await page.keyboard.press("Enter");
+    if (details) {
+      await id.waitFor({ state: "hidden" });
+      assert.ok(await control.isVisible());
+    } else {
+      await waitForChosenVersion(page, 3);
+      assert.equal(new URL(page.url()).searchParams.get("revision"), third.revision.id);
+      assert.equal(await control.count(), 0);
+    }
+  });
+}
+
 for (const key of ["Escape", "Enter"]) {
   test(`Load older versions leaves a highlighted choice pending until ${key}`, async (t) => {
     const { fixture, namespace, agent, page } = await agentPage(
