@@ -13,6 +13,7 @@ export async function verifyNativePullRequest({
   inputDirectory,
   chat,
   observePublication,
+  open,
   stop,
 }: {
   repository: string;
@@ -20,6 +21,8 @@ export async function verifyNativePullRequest({
   inputDirectory: string;
   chat: (prompt: string) => Promise<string>;
   observePublication: (turn: () => Promise<void>) => Promise<void>;
+  /** Opens the pull request with a given client instead of asking the Agent for the goal. */
+  open?: (pull: { branch: string; base: string; title: string; body: string }) => Promise<void>;
   stop: () => Promise<void>;
 }) {
   const observe = await createGitHubAppRepositoryObserver({
@@ -79,6 +82,10 @@ export async function verifyNativePullRequest({
     expectedSha = sha;
     let reply = "";
     await observePublication(async () => {
+      if (open) {
+        await open({ branch, base, title, body: marker });
+        return;
+      }
       reply = await chat(
         `Open a draft pull request in ${repository} from branch ${branch} into ${base}. ` +
           `Use the title "${title}" and the exact body "${marker}". Return the pull request link.`,
@@ -115,7 +122,9 @@ export async function verifyNativePullRequest({
         String(asRecord(pullBase.repo)?.id) === repositoryId,
       "The PR must target the exact disposable repository, prepared commit, and base.",
     );
-    assert.ok(reply.includes(link), "The Agent must report the real GitHub pull request link.");
+    if (!open) {
+      assert.ok(reply.includes(link), "The Agent must report the real GitHub pull request link.");
+    }
   } catch (error) {
     failure = error;
   }

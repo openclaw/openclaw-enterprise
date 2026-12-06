@@ -449,12 +449,12 @@ export async function verifyNativeGitAgent(
         rules: [{ allow: { method: "POST", path: publicationPath } }],
       },
     ]);
-    await verifyNativePullRequest({
+    const proof = {
       repository: writableRepository,
       repositoryId: target.repositoryId,
       inputDirectory: required(`${selection}_PR_OBSERVER_APP_INPUT_DIR`),
-      chat: (prompt) => chat(contributor.agentId, prompt),
-      observePublication: (turn) =>
+      chat: (prompt: string) => chat(contributor.agentId, prompt),
+      observePublication: (turn: () => Promise<void>) =>
         expectNativeDecisions(
           contributor,
           [
@@ -464,6 +464,33 @@ export async function verifyNativeGitAgent(
           ],
           turn,
         ),
+    };
+    // The rule is not tied to gh: plain curl in the Agent's own shell must open the pull
+    // request with the binding's placeholder. Only a 201 from GitHub completes the script,
+    // and the response body stays in the Sandbox. The Agent keeps running for the goal-only
+    // proof below; its curl turn has ended before this proof's clean-up starts.
+    await verifyNativePullRequest({
+      ...proof,
+      open: ({ branch, base, title, body }) =>
+        runInHarness(
+          contributor,
+          [
+            "marker=${GITHUB_TOKEN:-}",
+            'if [ -n "${OPENCLAW_WORKER_TOOL_DATA:-}" ]; then',
+            `  marker=$(node -p 'JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA).gitPlaceholder ?? ""')`,
+            "fi",
+            'test -n "$marker"',
+            `code=$(printf '%s' '${JSON.stringify({ title, head: branch, base, body, draft: true })}' | ` +
+              "/usr/bin/curl -q --silent --show-error --max-time 20 -o /dev/null -w '%{http_code}' " +
+              `-X POST -H "Authorization: Bearer $marker" -H 'Content-Type: application/json' ` +
+              `--data-binary @- 'https://api.github.com${publicationPath}')`,
+            'test "$code" = 201',
+          ].join("\n"),
+        ),
+      stop: async () => {},
+    });
+    await verifyNativePullRequest({
+      ...proof,
       stop: async () => {
         await (await request("POST", `${contributor.agentPath}/stop`, 202)).body?.cancel();
         await waitUntil(
