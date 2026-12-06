@@ -148,6 +148,7 @@ async function smoke() {
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
     OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+    OCC_DEVELOPMENT_CHANNEL_EGRESS: "1",
     OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
     OCC_DEVELOPMENT_STATE_DIRECTORY: join(await realpath(workDirectory), "local-setup"),
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: clusterName,

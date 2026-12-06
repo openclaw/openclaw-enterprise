@@ -54,6 +54,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if _, err := r.selectedDevelopmentDatabase(controlPlane); err != nil {
 		return err
 	}
+	if err := r.checkChannelEgressProfile(profile); err != nil {
+		return err
+	}
 	networkPolicies, err := r.loadSandboxNetworkPolicies(ctx, sandboxDriver)
 	if err != nil {
 		return err
@@ -138,7 +141,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	}
 	required := []string{"k3d", "kubectl"}
 	if sandboxDriver == "none" {
-		required = append(required, "node")
+		if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
+			required = append(required, "node")
+		}
 	} else {
 		required = append(required, "helm")
 	}
