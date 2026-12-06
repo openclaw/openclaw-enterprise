@@ -13,6 +13,7 @@ import {
   RUNTIME_WRAPPER_COMMAND,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
+import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/sanitize.ts";
 import { sandboxCommand } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
@@ -780,6 +781,62 @@ test("Codex runtime gates startup and readiness on a successful native authentic
     await t.test(scenario.name, (t) => {
       return checkCodexStartup(t, scenario);
     });
+  }
+});
+
+test("Compute reports final probe events without exposing native output or overriding the exit", (t) => {
+  const secret = "at-fixture-token";
+  const start = { type: "turn.started" };
+  const end = { type: "turn.completed" };
+  const reply = { type: "item.completed", item: { type: "agent_message", text: secret } };
+  const failure = { type: "turn.failed", error: { message: secret } };
+  for (const { events, observed, detail, malformed } of [
+    { events: [start, reply, end], observed: "answered", detail: undefined },
+    { events: [], observed: "none", detail: "exit-1" },
+    { events: [start], observed: "started", detail: "exit-1" },
+    { events: [start, end], observed: "completed", detail: "exit-1" },
+    { events: [start, reply, end], observed: "answered", detail: "exit-1" },
+    { events: [start, failure], observed: "failed", detail: "turn-failed" },
+    {
+      events: [
+        start,
+        { type: "item.completed", item: { type: "command_execution" } },
+        end,
+        failure,
+      ],
+      observed: "failed",
+      detail: "tool-event",
+    },
+    { events: [], malformed: true, observed: "invalid", detail: "json" },
+    { events: [{ type: secret }], observed: "other", detail: "unexpected-event" },
+    { events: [start, { type: { secret } }], observed: "invalid", detail: "shape" },
+  ]) {
+    const runtime = createCodexStartup(t, {
+      loginMode: "codex_pat",
+      native: [
+        login(),
+        probe(events, {
+          status: detail === undefined ? 0 : 1,
+          stderr: secret,
+          ...(malformed ? { stdout: "{" + secret } : {}),
+        }),
+      ],
+    });
+    runtime.start(codexLaunchEntrypoint());
+    runtime.assertNativeScriptConsumed();
+    assert.equal(runtime.retryTimers.length, 0);
+    assert.equal(runtime.appServerStarts, detail === undefined ? 1 : 0);
+    assert.equal(runtime.status().runtimeFailure?.cause.detail, detail);
+    assert.ok(!runtime.diagnostics.join("\n").includes(secret));
+    const { records } = sanitizeRuntimeLogChunk({
+      stream: { source: "agent" },
+      truncated: false,
+      lines: runtime.diagnostics.map((raw) => ({ time: null, raw })),
+    });
+    const phase = records.find((row) => row.type === "line" && row.fields?.phase === "model-probe");
+    assert.ok(phase?.type === "line");
+    assert.equal(phase.fields?.probeAttempt, 1);
+    assert.equal(phase.fields?.probeEvents, observed);
   }
 });
 

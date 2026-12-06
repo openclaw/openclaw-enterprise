@@ -14,6 +14,7 @@ import {
   type RuntimeLogStream,
 } from "../../packages/contracts/src/index.ts";
 import {
+  createRuntimeLogSanitizeMemo,
   sanitizeRuntimeLogChunk,
   type SanitizedRuntimeLogChunk,
 } from "../../packages/occ/src/runtime-logs/sanitize.ts";
@@ -472,6 +473,53 @@ export function registerRuntimeLogSanitizerCases() {
         },
       },
     ]);
+  });
+
+  test("only the Agent model phase keeps a valid observation and attempt together", () => {
+    const secret = canaries().INSTALLATION_TOKEN;
+    const phase = {
+      event: "runtime.startup_phase",
+      container: "agent",
+      phase: "model-probe",
+      outcome: "failed",
+      probeAttempt: 1,
+      probeEvents: "started",
+    };
+    const memo = createRuntimeLogSanitizeMemo();
+    const lines = [{ time: null, raw: JSON.stringify(phase) }];
+    for (const stream of [
+      agentStream,
+      gatewayStream,
+      { ...agentStream, container: "gateway" },
+      agentStream,
+    ]) {
+      const { records } = sanitizeRuntimeLogChunk(
+        { stream, lines, truncated: false },
+        undefined,
+        memo,
+      );
+      const { fields } = requireLine(records[0]);
+      assert.equal(fields?.phase, "model-probe");
+      assert.equal(fields?.probeAttempt, stream === agentStream ? 1 : undefined);
+      assert.equal(fields?.probeEvents, stream === agentStream ? "started" : undefined);
+    }
+    for (const change of [
+      { probeAttempt: "1" },
+      { probeAttempt: 3 },
+      { probeAttempt: secret },
+      { probeEvents: secret },
+      { probeEvents: { message: secret } },
+      { probeEvents: "started " },
+      { phase: "codex-login" },
+      { container: "gateway" },
+      { event: "codex.model_probe" },
+    ]) {
+      const { records } = sanitize(agentStream, [JSON.stringify({ ...phase, ...change })]);
+      const { fields } = requireLine(records[0]);
+      assert.equal(fields?.probeAttempt, undefined);
+      assert.equal(fields?.probeEvents, undefined);
+      assert.ok(!JSON.stringify(records).includes(secret));
+    }
   });
 
   test("a failed model probe keeps its closed-vocabulary cause, never other cause text", () => {

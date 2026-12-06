@@ -9,6 +9,10 @@ import {
   type AgentAuditEntry,
   type AgentAuditPage,
 } from "../../packages/contracts/src/index.ts";
+import { codexLaunchEntrypoint } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { runtimeLogPageAtLevel } from "../../packages/occ/src/runtime-logs/read.ts";
+import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/sanitize.ts";
+import { createCodexStartup, login, probe } from "../fixtures/codex-native-startup.mjs";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { readWorkflow, workflowCondition } from "./full-integration-workflow-fixture.ts";
@@ -230,7 +234,7 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
       assert.equal(failure.outcome, "failed");
       return failure;
     }
-    async function deploy(records: unknown[], preset = "Codex", page = {}) {
+    async function deploy(records: readonly unknown[], preset = "Codex", page = {}) {
       const agent = { id: "a", namespaceId: "ns", preset };
       const root = "/namespaces/ns/agents/a/deployments/rev";
       const fixture = {
@@ -258,12 +262,61 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
       return capture(() => deployQaAgentAndWait(fixture, agent));
     }
     const first = { ...event, fields: { ...fields, attempt: 1 } };
-    const confirmed = await deploy([first, event]);
+    // The first attempt saw nothing. The second answered but still exited nonzero.
+    const runtime = createCodexStartup(t, {
+      loginMode: "codex_pat",
+      native: [
+        login(),
+        probe([], { status: 7, stderr: "HTTP 503" }),
+        probe(
+          [
+            { type: "turn.started" },
+            { type: "item.completed", item: { type: "agent_message", text: marker } },
+            { type: "turn.completed" },
+          ],
+          { status: 7, stderr: marker },
+        ),
+      ],
+    });
+    runtime.start(codexLaunchEntrypoint());
+    assert.equal(runtime.retryTimers.length, 1);
+    runtime.retryAfter(1000);
+    runtime.assertNativeScriptConsumed();
+    assert.equal(runtime.appServerStarts, 0);
+    assert.partialDeepStrictEqual(runtime.status(), { runtimeFailure: { cause: held.cause } });
+    const stream = { source: "agent", restartCount: 0 } as const;
+    const sanitized = sanitizeRuntimeLogChunk({
+      stream,
+      truncated: false,
+      lines: runtime.diagnostics.map((raw) => ({ time: null, raw })),
+    });
+    const { records: errors } = runtimeLogPageAtLevel(
+      {
+        ...sanitized,
+        revisionId: "rev",
+        source: "agent",
+        stream,
+        observedAt: held.checkedAt,
+        truncated: false,
+        cursor: null,
+      },
+      "error",
+    );
+    const phase = errors.find((row) => row.type === "line" && row.fields?.phase === "model-probe");
+    assert.ok(phase?.type === "line");
+    assert.equal(phase.fields?.probeAttempt, 2);
+    assert.equal(phase.fields?.probeEvents, "answered");
+    assert.ok(!JSON.stringify(sanitized).includes("private report text"));
+    const confirmed = await deploy(errors);
     const valid = await readFile(path, "utf8");
+    assert.doesNotMatch(valid, /probeEvents|probeAttempt|answered/);
     await check("failed deployment (Codex model probe exited nonzero)");
+    assert.equal((await deploy([first, event])).codexModelProbeExitedNonzero, true);
     // Same exit from an earlier attempt, same attempt with a different exit,
     // a non-wrapper suffix, malformed or absent evidence cannot confirm the exit.
     for (const records of [
+      [phase],
+      [{ ...event, fields: { ...fields, probeEvents: "answered" } }, phase],
       [first],
       [event, event],
       [event, first, event],
