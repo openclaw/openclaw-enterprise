@@ -4654,6 +4654,66 @@ test("a restored default starter chooser keeps its applied form across navigatio
   assert.equal(await agentName.inputValue(), "Restored starter");
 });
 
+for (const viewport of consoleViewports) {
+  test(`Create Agent keeps keyboard navigation when the default Preset loads at ${viewport.width}px`, async (t) => {
+    const { fixture, namespace } = await presetNamespace(t, "Pending section");
+    const starter = await defaultPresetSummary(fixture, namespace.id);
+    const { page } = await newPage(t, fixture);
+    await page.setViewportSize(viewport);
+    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+    const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+    const workspace = tab("Workspace files");
+    const held = await holdRequests(
+      t,
+      page,
+      `**/namespaces/${namespace.id}/presets/${starter.id}`,
+      {
+        method: "GET",
+        afterServer: true,
+      },
+    );
+    try {
+      await page.getByRole("button", { name: "Start with default Preset" }).click();
+      assert.equal((await held.requested)?.status(), 200);
+      await tab("Basics").click();
+      // The last tab starts outside the visible strip on a phone.
+      await page.keyboard.press("End");
+      assert.equal(await hasFocus(workspace), true);
+    } finally {
+      held.release();
+    }
+
+    const origin = "From Preset · default-codex";
+    const badge = page.getByText(origin, { exact: true });
+    await badge.waitFor({ state: "attached" });
+    assert.equal(await hasFocus(workspace), true);
+    assert.equal(await workspace.getAttribute("aria-selected"), "true");
+    assert.equal(await page.getByRole("tabpanel", { name: "Workspace files" }).isVisible(), true);
+    assert.equal(await badge.isVisible(), true);
+    assert.equal(await accessibleDescription(workspace), origin);
+    assert.ok(
+      await workspace.evaluate((node) => {
+        const strip = node.closest('[role="tablist"]')!.getBoundingClientRect();
+        const { left, right } = node.getBoundingClientRect();
+        // At the end of the strip, scrollLeft is integral but the tab edge can be fractional.
+        return (
+          Math.round(left) >= Math.round(strip.left) && Math.round(right) <= Math.round(strip.right)
+        );
+      }),
+      "the restored tab fits inside the visible strip",
+    );
+
+    // Send the next key without refocusing the replacement tab.
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await hasFocus(tab("Repositories")), true);
+    assert.equal(await page.getByRole("tabpanel", { name: "Repositories" }).isVisible(), true);
+    // Channels lives outside the form and hides the form card.
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await hasFocus(tab("Channels")), true);
+    assert.equal(await badge.isVisible(), true);
+  });
+}
+
 test("Agent name keeps the first keystroke when the default Preset finishes loading", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Pending name");
   const starter = await defaultPresetSummary(fixture, namespace.id);
@@ -5254,6 +5314,19 @@ test("the Preset chooser fills the form through Use Preset, and from the default
   await page.getByLabel("Agent Name", { exact: true }).waitFor();
   await waitForEnabled(use);
   assert.equal(await use.isVisible(), true);
+
+  // Selecting another Preset does not apply it. On return the origin still labels the
+  // current fields below the chooser, even after visiting Channels outside the form.
+  const origin = page.getByText("From Preset · default-codex", { exact: true });
+  await page.getByRole("tab", { name: "Channels", exact: true }).click();
+  assert.equal(await origin.isVisible(), true);
+  await page.getByRole("tab", { name: "Basics", exact: true }).click();
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), other.id);
+  const chooserEnd = await use.boundingBox();
+  const badge = await origin.boundingBox();
+  const agentName = await page.getByLabel("Agent name", { exact: true }).boundingBox();
+  assert.ok(chooserEnd && badge && agentName);
+  assert.ok(chooserEnd.y + chooserEnd.height <= badge.y && badge.y + badge.height <= agentName.y);
 
   // No Preset empties the form the default Preset filled.
   await page.getByLabel("Preset", { exact: true }).selectOption("");

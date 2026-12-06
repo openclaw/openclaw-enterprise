@@ -2782,6 +2782,8 @@ export const createAgentProvisioningScenarios = {
       "Select Start with default Preset. While Loading Preset… shows, select Agent name and wait.",
       "When From Preset · default-codex appears, type Reports without moving focus. Agent name should contain Reports.",
       "Reset the story. Select Start with default Preset and wait without moving focus. The Create Agent heading should receive focus.",
+      "Reset and start the default Preset again. Select Basics and press End before the response arrives.",
+      "When the Preset name appears, Workspace files should still have focus. Press Left without clicking. Repositories should open.",
     ],
   },
   createDefaultPresetDenied: {

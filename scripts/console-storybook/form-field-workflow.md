@@ -88,8 +88,14 @@ each story at 1440 and at 390.
 In **Pages / Create Agent / Focus while the default Preset loads**, select
 **Start with default Preset**, then **Agent name**. Once **From Preset ·
 default-codex** appears, type `Reports` without clicking again. The name
-should read `Reports`. Repeat without selecting the field. Focus should
-move to the **Create Agent** heading.
+should read `Reports`. Repeat without moving focus while the Preset loads.
+Focus should move to the **Create Agent** heading.
+
+Reset the story and start the default Preset again. While it loads, select
+**Basics** and press **End**. When the Preset name appears, **Workspace files**
+should still be selected and its focus ring should be visible, even at 390 px.
+Press **Left** without clicking. **Repositories** should open. Press **Left**
+again and check that **Channels** shows the same Preset name.
 
 ## Stored Preset refusal
 

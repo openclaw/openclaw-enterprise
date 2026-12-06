@@ -31,12 +31,10 @@ block direct Secret-backed model and environment projection. An Installation tha
 lists only Embedded OpenClaw selects no Sandbox Driver, so Create Agent names that
 as the reason Dedicated OpenClaw is disabled.
 
-1. Sign in, select the intended Namespace, open **Agents**, and select
-   **Create Agent**.
-2. On **Basics**, **Start with default Preset** fills the form from `default-codex`.
-   For another [Preset](../presets.md), choose it in **Preset**, fill its variables,
-   and select **Use Preset**; **Create Agent** waits until then.
-   Review defaults and choose the model credential.
+1. Sign in, select the Namespace, then choose **Agents** → **Create Agent**.
+2. On **Basics**, choose **Start with default Preset** (`default-codex`) or select a [Preset](../presets.md).
+   Fill in any variables. If the form offers **Use Preset**, select it before creating the Agent.
+   Each tab names the applied Preset. Review the defaults and choose the model credential.
 3. Give the Agent a unique Namespace name. Choose **Provider** and **Harness**. OpenAI defaults to Dedicated **Codex** and also offers **OpenClaw**; Anthropic requires Embedded **OpenClaw**. OpenClaw starts Embedded. If the Installation supports direct model Source delivery, Embedded can create or reuse a ready static Credential Source.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
    Use **Model credential** to select a Source, **Add new credential…** for an API key or PAT, or **Sign in with OAuth** for Codex login. Dedicated Sources match the preset or built-in Codex consent. Embedded accepts static Sources, including static Template Sources, not renewable Sources. Sources must be ready and in this Namespace. Discovery requires Source `read`; saving requires exact Source `operate`. Enrollment saves a draft for later deployment. Changing provider or method clears the selection. Other configurations use the Namespace Secret picker.

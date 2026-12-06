@@ -2813,11 +2813,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .agent-form {
   max-width: 960px;
 }
-/* The Preset a Create Agent form started from, above its first field (UX plan A2). */
+/* On Basics the applied Preset sits between the chooser and the fields it filled.
+   Other sections show it above their first heading or field. */
 .create-agent-origin {
   margin: 0;
 }
-/* A long Preset name wraps inside the card instead of running past it at phone width. */
+.create-agent-origin:first-child {
+  margin-bottom: var(--space-2);
+}
+/* A long Preset name wraps within the panel at phone width. */
 .create-agent-origin .badge {
   max-width: 100%;
   white-space: normal;
