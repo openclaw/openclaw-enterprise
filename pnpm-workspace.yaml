@@ -17,6 +17,9 @@ verifyDepsBeforeRun: error
 minimumReleaseAgeExclude:
   - cross-spawn@7.1.2
 
+overrides:
+  ws: 8.23.0
+
 allowBuilds:
   esbuild: true
   protobufjs: true
