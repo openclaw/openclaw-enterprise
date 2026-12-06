@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-12-03
-last_updated_session: authoring-run/d8080257-15e6-4476-b356-e6acd84b881e
+updated: 2026-12-06
+last_updated_session: authoring-run/cbba350e-d8b4-43de-81cb-f1232389492e
 ---
 
 # Platform console request flow
@@ -273,11 +273,10 @@ content; shell, native-admin and version controls remain mounted. Configuration
 and revision reads are shared; direct Workspace URLs start neither. Refresh,
 version changes and successful channel/authentication edits reload fully.
 
-On **Refresh**, `loadPage` reserves the readable page’s height and disables scroll
-anchoring. Matching session, Namespace, Agent, version and tab preserve the reader’s
-position and header focus. Logs and linked actions manage their own scroll. The
-reservation ends when the initial tab and snapshot render or another view takes over.
-A late refusal returns to the top unless the reader scrolled.
+On **Refresh**, `loadPage` holds the page height until the tab and snapshot render
+or navigation changes. For the same session, Namespace, Agent, version and tab,
+surviving header controls keep focus. A refusal returns to the top unless the
+reader scrolled during Refresh. Logs and linked actions scroll independently.
 
 `console.mjs:deniedReadsFor` remembers audited Configuration/revision `403` paths
 in owner-scoped tab `sessionStorage`. Later views show **Configuration unavailable**
@@ -397,6 +396,8 @@ gateway startup and file availability.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 00:59: Trace refused refreshes. (authoring-run/cbba350e-d8b4-43de-81cb-f1232389492e - 992c8769ca326b3437bf42b0cbab30799a7dcece)
 
 - 2026-12-03 21:13: Trace same-version Agent Refresh. (authoring-run/d8080257-15e6-4476-b356-e6acd84b881e - 270427ba49455404598a79eadada28e0895e0c67)
 

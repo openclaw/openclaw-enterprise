@@ -3414,8 +3414,7 @@ async function loadPage({
             !!refreshKey &&
             previousOwner !== null &&
             owner === previousOwner &&
-            refreshKey === target?.key &&
-            target.snapshot !== "unavailable";
+            refreshKey === target?.key;
           const headerFocus = versionHeaderFocus() ?? (sameRefresh ? refocused : null);
           const detailShell = renderShell(privatePage, false);
           shell = detailShell;
@@ -3450,7 +3449,7 @@ async function loadPage({
                 return;
               }
               const settled = viewState.refreshTarget?.();
-              // A late refusal uses the usual entry position unless the reader moved on.
+              // A refusal before or after reveal starts at the top unless the reader scrolled.
               if (
                 settled?.key === refreshKey &&
                 settled?.snapshot === "unavailable" &&
