@@ -267,7 +267,11 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
 
   test("a QA deployment refusal survives unavailable authentication and probe diagnostics", async () => {
     const { deployQaAgentAndWait } = await import("../helpers/qa-agent-deployment.ts");
-    for (const code of ["RUNTIME_AUTHENTICATION_FAILED", "RUNTIME_MODEL_PROBE_FAILED"]) {
+    for (const [code, mode] of [
+      ["RUNTIME_AUTHENTICATION_FAILED", "embedded"],
+      ["RUNTIME_AUTHENTICATION_FAILED", "dedicated"],
+      ["RUNTIME_MODEL_PROBE_FAILED", "dedicated"],
+    ] as const) {
       const calls: string[] = [];
       const evidence: unknown[] = [];
       const agent = { id: "agent-1", namespaceId: "ns-1", preset: "OpenClaw", stopped: true };
@@ -279,7 +283,7 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
           if (path === root + "/deploy") {
             assert.equal(agent.stopped, false);
             assert.deepEqual(body, { harnessOverrides: {} });
-            return { id: "rev-1" };
+            return { id: "rev-1", harness: { mode } };
           }
           if (path === revision) {
             return {
@@ -310,16 +314,16 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
           return true;
         },
       );
-      assert.deepEqual(calls, [
-        `POST ${root}/deploy`,
-        `GET ${revision}`,
-        code === "RUNTIME_AUTHENTICATION_FAILED"
-          ? "get pods"
-          : `GET ${revision}/runtime/logs?source=gateway&minLevel=error`,
-      ]);
+      const expected = [`POST ${root}/deploy`, `GET ${revision}`];
+      if (code === "RUNTIME_MODEL_PROBE_FAILED") {
+        expected.push(`GET ${revision}/runtime/logs?source=gateway&minLevel=error`);
+      } else if (mode === "embedded") {
+        expected.push("get pods");
+      }
+      assert.deepEqual(calls, expected);
       assert.deepEqual(
         evidence,
-        code === "RUNTIME_AUTHENTICATION_FAILED"
+        mode === "embedded"
           ? [{ name: "agent-1-rev-1-authentication", value: { unavailable: true } }]
           : [],
       );

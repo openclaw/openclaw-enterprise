@@ -35,6 +35,7 @@ import {
   registerQaAgentLifecycleDiagnosticsCases,
   runQaWaitDiagnosticCase,
 } from "./qa-agent-lifecycle-diagnostics-cases.ts";
+import { registerQaModelUiCases } from "./qa-model-ui-cases.ts";
 import { registerQaHttpChatCleanupCases } from "./qa-http-chat-cleanup-cases.ts";
 import { registerQaHttpChatRoutingCases } from "./qa-http-chat-routing-cases.ts";
 import { registerQaHttpChatStreamCases } from "./qa-http-chat-stream-cases.ts";
@@ -541,6 +542,7 @@ test("QA waits report the last observation when they time out", async () => {
 });
 
 registerQaAgentLifecycleDiagnosticsCases();
+registerQaModelUiCases();
 
 registerQaHttpChatCleanupCases();
 registerQaHttpChatRoutingCases();

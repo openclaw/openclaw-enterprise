@@ -8,11 +8,12 @@ import { prepareNativeAdminConfiguration } from "../../apps/controller/src/gatew
 import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
 import { availablePort } from "./available-port.ts";
 import { selectComposeSubnet } from "./compose-network.ts";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { createNativePluginAssertions } from "./native-plugin-assertions.ts";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
 import { runQaCommand } from "./qa-command.ts";
 import { prepareHybridInstallation } from "./qa-hybrid.mjs";
-import { stopQaAgentForCleanup } from "./qa-repository.ts";
+import { stopQaAgent, stopQaAgentForCleanup } from "./qa-repository.ts";
 import { grantQaRepositoryBranch, readQaRepositoryRegistry } from "./qa-repository-preparation.ts";
 import { dumpYaml, loadYaml } from "./kubernetes-yaml.ts";
 import { waitFor } from "./qa-wait.ts";
@@ -754,7 +755,7 @@ export function createQaChatPeer(f, agent) {
 
 /**
  * @param {string} [browserOrigin]
- * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, owner?: { closed: boolean } }} [options]
+ * @param {{ apiKeyAuth?: boolean, httpChat?: boolean, modelUi?: boolean, owner?: { closed: boolean } }} [options]
  */
 export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "", options = {}) {
   const { apiKeyAuth = false, httpChat = false, owner } = options;
@@ -783,6 +784,14 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
     modelSecret: "provided-through-credential-api",
   });
   const values = rendered.configuration.values;
+  if (options.modelUi && !codex && f.sandbox === "openshell") {
+    // OpenShell only admits Dedicated Agents. Its native worker also needs the
+    // model limits and cost metadata omitted from the Embedded Preset.
+    rendered.agent.executionMode = "dedicated";
+    const { openai } = createHarnessConfiguration("openclaw", model).models.providers;
+    assert.ok(openai);
+    values.models.providers.openai.models = openai.models;
+  }
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
   assert.ok(
     f.configuration.drivers.plugin?.some(({ id }) => id === pluginDriverId),
@@ -895,6 +904,58 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       f.record(`${record.agentId}-${record.revisionId}-turn-failure-logs-${randomUUID()}`, record),
   });
   return agent;
+}
+
+// Keep the same Source and native UI settings across the two model-ui revisions.
+export async function redeployQaModel(f, agent) {
+  const previous = agent.revision;
+  const values = structuredClone(agent.configuration.values);
+  const selected = values.agents.defaults.model;
+  const primary = typeof selected === "string" ? selected : selected.primary;
+  const dedicated = f.sandbox === "openshell";
+  assert.equal(previous.harness.mode, dedicated ? "dedicated" : "embedded");
+  assert.partialDeepStrictEqual(previous.harnessAuth, agent.harnessAuth);
+  let model = primary;
+  if (dedicated) {
+    // Native workers require openai/. Exercise a change to the worker's model
+    // catalog instead. A staged Source cannot replace an active revision.
+    const entry = values.models.providers.openai.models[0];
+    assert.notDeepEqual(entry.input, ["text"]);
+    entry.input = ["text"];
+    await stopQaAgent(f, agent);
+  } else {
+    model = `configured/${primary.slice(primary.indexOf("/") + 1)}`;
+    values.models.providers = {
+      configured: {
+        ...values.models.providers.openai,
+        apiKey: { source: "env", provider: "default", id: "OCE_MODEL_API_KEY" },
+      },
+    };
+    values.agents.defaults.model = model;
+    values.agents.defaults.models = {
+      [model]: {
+        ...values.agents.defaults.models[primary],
+        agentRuntime: { id: "openclaw" },
+      },
+    };
+  }
+  agent.configuration = await f.api(
+    "PATCH",
+    `/namespaces/${agent.namespaceId}/configurations/${agent.configuration.id}`,
+    { values },
+  );
+  await f.deployAndWait(agent);
+  const revision = agent.revision;
+  assert.notEqual(revision.id, previous.id);
+  assert.equal(revision.harness.mode, previous.harness.mode);
+  assert.deepEqual(revision.harnessAuth, previous.harnessAuth);
+  assert.equal(revision.configurationGeneration, agent.configuration.generation);
+  assert.equal(revision.configuration.agents.defaults.model, model);
+  if (dedicated) {
+    const entry = revision.configuration.models.providers.openai.models[0];
+    assert.deepEqual(entry.input, ["text"]);
+  }
+  return model;
 }
 
 export { repository };

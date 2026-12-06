@@ -162,13 +162,16 @@ test("Full QA exposes only fixed failure labels and keeps blocked work separate"
     report([
       row("trusted native UI and live WebSocket model response", "failed"),
       row(deployment, "blocked"),
+      row("dedicated text-only model catalog and real model turn", "failed"),
       row("ordinary Agent cleanup", "failed"),
       row("trusted native UI and live WebSocket model response", "failed"),
       row("authenticated console login", "passed"),
       row(deployment + marker, "failed"),
     ]),
   );
-  await check("failed Agent cleanup, native UI, other / blocked rows present");
+  await check(
+    "failed Agent cleanup, dedicated model catalog, native UI, other / blocked rows present",
+  );
   await writeFile(path, report([row(deployment, "failed")]));
   await check("failed deployment");
   await writeFile(path, report([]));
