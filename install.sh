@@ -219,16 +219,23 @@ tool_sha256() {
 
 tool_version_matches() {
   local tool="$1" cmd="$2" expected="$3" current=""
+  # pipefail checks both statuses. Read through EOF so a tool that prints
+  # more lines after its version can finish without a broken pipe.
   case "${tool}" in
     kubectl)
-      current="$("${cmd}" version --client=true 2>/dev/null | awk '$1 == "Client" && $2 == "Version:" { print $3; exit }' || true)"
+      current="$("${cmd}" version --client=true 2>/dev/null |
+        awk '!seen && $1 == "Client" && $2 == "Version:" { print $3; seen = 1 }')" || current=""
       if [[ -z "${current}" ]]; then
-        current="$("${cmd}" version --client -o yaml 2>/dev/null | awk '$1 == "gitVersion:" { gsub(/["'\'']/, "", $2); print $2; exit }' || true)"
+        current="$("${cmd}" version --client -o yaml 2>/dev/null |
+          awk '!seen && $1 == "gitVersion:" { gsub(/["'\'']/, "", $2); print $2; seen = 1 }')" || return 1
       fi
       ;;
-    k3d) current="$("${cmd}" version 2>/dev/null | awk '$1 == "k3d" && $2 == "version" { print $3; exit }' || true)" ;;
+    k3d)
+      current="$("${cmd}" version 2>/dev/null |
+        awk '!seen && $1 == "k3d" && $2 == "version" { print $3; seen = 1 }')" || return 1
+      ;;
     helm)
-      current="$("${cmd}" version --short 2>/dev/null | awk 'NR == 1 { print $1 }' || true)"
+      current="$("${cmd}" version --short 2>/dev/null | awk 'NR == 1 { print $1 }')" || return 1
       current="${current%%+*}"
       ;;
     *) return 1 ;;
