@@ -55,7 +55,7 @@ import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { readyServiceEndpointSliceList } from "../conformance/kubernetes-gateway-readiness-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
-import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
+import type { RevisionFixture, WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { redirectProviderFetch, startProviderServer } from "../helpers/provider-http-transport.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -1314,10 +1314,29 @@ test(
       }
       await deleteSecret(request);
     };
-    await fixture.start(compute, { transformDrivers: () => runtime });
     const work = { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` };
-    await fixture.work(work, "failed_permanent");
+    const passes: WorkerEvent[] = [];
+    await fixture.start(compute, {
+      transformDrivers: () => runtime,
+      emit(event) {
+        if (event.event === "worker.completed" && event.workId === work.idempotencyKey) {
+          passes.push(event);
+        }
+      },
+    });
+    const failed = await fixture.work(work, "failed_permanent");
     assert.equal((await fixture.workResult(work)).rows[0]?.reason_code, "DEPENDENCY_UNAVAILABLE");
+    // The database can show the failure before the Worker emits the last completion.
+    await waitFor("the final deployment completion", async () =>
+      passes.find(({ attempt }) => attempt === failed.attempt_count),
+    );
+    assert.deepEqual(
+      passes.map(({ attempt, result, outcome, code }) => ({ attempt, result, outcome, code })),
+      [
+        { attempt: 1, result: "retry", outcome: "retry", code: "DEPENDENCY_UNAVAILABLE" },
+        { attempt: 2, result: "retry", outcome: "permanent", code: "DEPENDENCY_UNAVAILABLE" },
+      ],
+    );
     assert.equal(applies, 2);
     assert.equal(stagedWrites.length, 1);
     assert.equal(

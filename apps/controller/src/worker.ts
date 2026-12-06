@@ -7811,8 +7811,9 @@ export class ControllerWorker {
       event: "worker.completed",
       ...agentWorkLogFields(claim),
       revisionId: claim.revisionId,
+      // Keep the retry result even when the committed pass exhausted its attempts.
       result: result.outcome,
-      outcome: result.outcome,
+      outcome: this.passOutcome,
       code: result.code,
       ...failureLogFields,
       ...this.deployTimingFields(claim),
