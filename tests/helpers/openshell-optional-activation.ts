@@ -26,6 +26,16 @@ function sandboxFailure(event: Completion) {
   return `${method} (gRPC ${grpcStatus})`;
 }
 
+function missingRequestDetail(completions: number) {
+  if (completions === 0) {
+    return " At cleanup, the test had seen no matching Worker completion at the attempt limit.";
+  }
+  if (completions === 1) {
+    return " At cleanup, one Worker completion matched the attempt limit, but it lacked a reportable Gateway method and status.";
+  }
+  return " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.";
+}
+
 // Only this fresh deployment's Worker calls emit. It reports the last ordinary
 // dependency retry after committing terminal failure. Deferral can reuse an
 // attempt number, so two completions at the limit invalidate the observation.
@@ -37,7 +47,7 @@ export function observeOptionalActivation(target: {
 }) {
   const { namespaceId, agentId, revisionId, maxAttempts } = target;
   const path = `/namespaces/${namespaceId}/agents/${agentId}/deployments/${revisionId}`;
-  let seen = false;
+  let completions = 0;
   let observation: string | undefined;
   return {
     emit(event: Completion) {
@@ -52,8 +62,8 @@ export function observeOptionalActivation(target: {
       ) {
         return;
       }
-      observation = seen ? undefined : sandboxFailure(event);
-      seen = true;
+      completions++;
+      observation = completions === 1 ? sandboxFailure(event) : undefined;
     },
 
     async wait(
@@ -88,8 +98,16 @@ export function observeOptionalActivation(target: {
           error.code === "DEPENDENCY_UNAVAILABLE"
         ) {
           const report = () => {
-            if (observation && Object.getOwnPropertyDescriptor(error, "message")?.writable) {
+            if (
+              error.code !== "DEPENDENCY_UNAVAILABLE" ||
+              !Object.getOwnPropertyDescriptor(error, "message")?.writable
+            ) {
+              return;
+            }
+            if (observation) {
               error.message += ` Worker observed ${observation}.`;
+            } else if (afterCleanup) {
+              error.message += missingRequestDetail(completions);
             }
           };
           if (afterCleanup) {
