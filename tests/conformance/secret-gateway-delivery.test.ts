@@ -1,117 +1,17 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import test from "node:test";
 import {
-  createKubernetesComputeDriver,
+  KubernetesComputeDriver,
   kubernetesNamespaceName,
-  type KubernetesComputeDriver,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import type {
-  AgentRevision,
-  SecretEnvironmentProjection,
-} from "../../packages/contracts/src/index.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
+import { resourceRecord, resourceRecords } from "../helpers/kubernetes-rendered-resources.ts";
 import {
-  podTemplate,
-  resourceRecord,
-  resourceRecords,
-} from "../helpers/kubernetes-rendered-resources.ts";
-
-const tenant = {
-  id: "ns_00000000-0000-4000-8000-000000000014",
-  name: "Secret gateway delivery tenant",
-  status: "ready",
-  createdAt: "2026-08-28T00:00:00.000Z",
-};
-
-function createDriver() {
-  return createKubernetesComputeDriver(
-    conformanceKubernetesOptions({
-      gatewayTrustedProxyCidrs: ["127.0.0.1/32"],
-      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
-    }),
-  );
-}
-
-function revision(
-  driver: KubernetesComputeDriver,
-  overrides: Partial<
-    Pick<
-      AgentRevision,
-      "id" | "agentId" | "servicePrincipalId" | "configuration" | "secretBindings"
-    >
-  > = {},
-) {
-  const native = createHarnessConfiguration("openclaw", "gpt-4.1");
-  const { auth: _auth, ...gateway } = native.gateway;
-  return {
-    id: "revision-secret-gateway-delivery-1",
-    backendId: null,
-    executionAdmission: { version: 2, mode: "unprotected" },
-    namespaceId: tenant.id,
-    agentId: "agent-secret-gateway-delivery",
-    revision: 1,
-    configurationId: "cfg_00000000-0000-4000-8000-000000000014",
-    configurationKind: "agent",
-    configurationGeneration: 1,
-    gatewayManagedMode: true,
-    configuration: {
-      ...native,
-      gateway,
-      logging: { level: "info", consoleLevel: "info", consoleStyle: "json" },
-      diagnostics: { otel: { logs: false } },
-    },
-    harnessAuth: {
-      method: "api_key",
-      source: {
-        kind: "secret",
-        namespaceId: tenant.id,
-        id: "sec_00000000-0000-4000-8000-000000000015",
-      },
-      secretDriverId: "secret-kubernetes",
-    },
-    harness: {
-      id: "openclaw",
-      version: "1.0.0",
-      mode: "embedded",
-      overrides: {},
-      configuration: {},
-    },
-    compute: { id: driver.id, implementation: driver.implementation },
-    servicePrincipalId: "service-principal-secret-gateway-delivery",
-    secretDriverId: "secret-kubernetes",
-    secretBindings: {
-      EXTERNAL_SERVICE_TOKEN: {
-        source: {
-          kind: "secret",
-          namespaceId: tenant.id,
-          id: "sec_00000000-0000-4000-8000-000000000014",
-        },
-      },
-    },
-    createdAt: tenant.createdAt,
-    ...overrides,
-  } satisfies AgentRevision;
-}
-
-function projection(
-  overrides: Partial<SecretEnvironmentProjection> = {},
-): SecretEnvironmentProjection {
-  return {
-    name: "EXTERNAL_SERVICE_TOKEN",
-    secretId: "sec_00000000-0000-4000-8000-000000000014",
-    namespaceId: tenant.id,
-    agentId: "agent-secret-gateway-delivery",
-    backendRef: {
-      namespaceName: kubernetesNamespaceName(tenant.id),
-      name: "stored-service-key",
-      key: "value",
-      uid: "uid-secret-gateway-delivery",
-    },
-    ...overrides,
-  };
-}
+  apiKeyAuth,
+  authContext,
+  routedOptions,
+  routedRevision,
+  tenant,
+} from "../helpers/kubernetes-routed-scenarios.mjs";
 
 function environmentVariables(entries: unknown) {
   return new Map(
@@ -136,171 +36,13 @@ function environmentValue(
   return value;
 }
 
-test("secret-gateway-delivery renders exact bound Namespace Secret env only into the gateway", () => {
-  const driver = createDriver();
-  const candidate = revision(driver);
-  const namespace = kubernetesNamespaceName(tenant.id);
-  const suffix = createHash("sha256").update(candidate.agentId).digest("hex").slice(0, 12);
-  const secretEnvironment = driver["secretEnvironmentForRevision"](
-    candidate,
-    {
-      secretEnvironment: [projection()],
-    },
-    { name: namespace, plane: "execution" },
-  );
-
-  const configuration = driver["gatewayConfiguration"](candidate);
-  const gateway = driver["deployment"]({
-    name: `gateway-${suffix}`,
-    ownership: { namespaceId: tenant.id, agentId: candidate.agentId },
-    namespace: { name: namespace, plane: "execution" },
-    images: {
-      runtime: "openclaw-enterprise/gateway-fixture:local",
-      workspaceSetup: driver["options"].images.gateway,
-    },
-    serviceAccountName: `agent-${suffix}`,
-    role: "gateway",
-    environment: {},
-    loggingLevel: configuration.loggingLevel,
-    configuration,
-    embedded: true,
-    workloadServicePrincipalId: candidate.servicePrincipalId,
-    harnessAuth: driver["harnessAuthForRevision"](
-      candidate,
-      {
-        harnessAuth: {
-          ...candidate.harnessAuth,
-          backendRef: { ...projection().backendRef, name: "stored-model-key" },
-        },
-      },
-      { name: namespace, plane: "execution" },
-    ),
-    secretEnvironment,
-  });
-  const pod = resourceRecord(podTemplate(gateway).spec, "Pod spec");
-  const [container] = resourceRecords(pod.containers, "Pod containers");
-  assert.ok(container, "Gateway deployment must have a container");
-  const environment = environmentVariables(container.env);
-
-  // Generic gateway credentials and harness credentials remain independently bound.
-  assert.deepEqual(secretKeyRef(environment, "EXTERNAL_SERVICE_TOKEN"), {
-    name: "stored-service-key",
-    key: "value",
-    optional: false,
-  });
-  assert.equal(secretKeyRef(environment, "OPENAI_API_KEY").name, "stored-model-key");
-  assert.equal(environment.get("APP_SERVER_TOKEN"), undefined);
-  assert.equal(environment.get("CODEX_ACCESS_TOKEN"), undefined);
-
-  assert.throws(
-    () =>
-      driver["deployment"]({
-        name: `agent-${suffix}`,
-        ownership: { namespaceId: tenant.id, agentId: candidate.agentId, revisionId: candidate.id },
-        namespace: { name: namespace, plane: "execution" },
-        images: {
-          runtime: "openclaw-enterprise/agent-fixture:local",
-          workspaceSetup: driver["options"].images.gateway,
-        },
-        serviceAccountName: `agent-${suffix}`,
-        role: "agent",
-        environment: {},
-        loggingLevel: "info",
-        secretEnvironment,
-      }),
-    /only be delivered to Agent gateways/i,
-  );
-
-  const sharedConsumer = revision(driver, {
-    id: "revision-secret-gateway-delivery-shared",
-    agentId: "agent-secret-gateway-delivery-shared",
-    servicePrincipalId: "service-principal-secret-gateway-delivery-shared",
-  });
-  assert.deepEqual(
-    driver["secretEnvironmentForRevision"](
-      sharedConsumer,
-      {
-        secretEnvironment: [projection({ agentId: sharedConsumer.agentId })],
-      },
-      { name: namespace, plane: "execution" },
-    ),
-    [projection({ agentId: sharedConsumer.agentId })],
-  );
-});
-
-test("secret-gateway-delivery rejects missing, foreign, and reserved model projections", () => {
-  const driver = createDriver();
-  const candidate = revision(driver);
-  const serviceBinding = candidate.secretBindings.EXTERNAL_SERVICE_TOKEN;
-  assert.ok(serviceBinding);
-  const namespace = kubernetesNamespaceName(tenant.id);
-
-  assert.throws(
-    () =>
-      driver["secretEnvironmentForRevision"](candidate, undefined, {
-        name: namespace,
-        plane: "execution",
-      }),
-    /does not match AgentRevision bindings/i,
-  );
-  assert.throws(
-    () =>
-      driver["secretEnvironmentForRevision"](
-        candidate,
-        {
-          secretEnvironment: [projection({ agentId: "another-agent" })],
-        },
-        { name: namespace, plane: "execution" },
-      ),
-    /does not match AgentRevision bindings/i,
-  );
-  assert.throws(
-    () =>
-      driver["secretEnvironmentForRevision"](
-        candidate,
-        {
-          secretEnvironment: [projection({ backendRef: { ...projection().backendRef, name: "" } })],
-        },
-        { name: namespace, plane: "execution" },
-      ),
-    /does not match AgentRevision bindings/i,
-  );
-  assert.throws(
-    () =>
-      driver["secretEnvironmentForRevision"](
-        revision(driver, {
-          secretBindings: { OPENAI_API_KEY: serviceBinding },
-        }),
-        { secretEnvironment: [projection({ name: "OPENAI_API_KEY" })] },
-        { name: namespace, plane: "execution" },
-      ),
-    /Secret bindings are invalid|Model authentication must use/i,
-  );
-  assert.throws(
-    () =>
-      driver["secretEnvironmentForRevision"](
-        revision(driver, {
-          secretBindings: {
-            APP_SERVER_TOKEN: {
-              source: {
-                kind: "secret",
-                namespaceId: tenant.id,
-                id: "sec_00000000-0000-4000-8000-000000000014",
-              },
-            },
-          },
-        }),
-        { secretEnvironment: [projection({ name: "APP_SERVER_TOKEN" })] },
-        { name: namespace, plane: "execution" },
-      ),
-    /Secret bindings are invalid/i,
-  );
-});
-
-// A configured provider must consume the admitted model Secret, never an ambient
-// vendor credential or an independently bound gateway Secret.
+// A custom provider must consume the admitted model Secret and retain its provider ID.
 test("embedded custom providers retain model identity and exact Secret ownership", () => {
-  const driver = createDriver();
+  const driver = new KubernetesComputeDriver(
+    routedOptions({
+      runtime: { transportSecretPrefix: "transport", gatewayStorageClassName: "local-path" },
+    }),
+  );
   const environmentName = "OCE_MODEL_API_KEY";
   const providerId = "router";
   const model = "vendor/model";
@@ -324,24 +66,17 @@ test("embedded custom providers retain model identity and exact Secret ownership
       },
     },
   };
-  const candidate = revision(driver, { configuration });
-  const serviceBinding = candidate.secretBindings.EXTERNAL_SERVICE_TOKEN;
-  assert.ok(serviceBinding);
-  const namespace: Parameters<KubernetesComputeDriver["harnessAuthForRevision"]>[2] = {
-    name: kubernetesNamespaceName(tenant.id),
-    plane: "execution",
-  };
-  const context = {
-    harnessAuth: {
-      ...candidate.harnessAuth,
-      backendRef: { ...projection().backendRef, name: "stored-model-key" },
-    },
-  };
+  const candidate = routedRevision(driver, {
+    configuration,
+    harness: { id: "openclaw", version: "1.0.0", mode: "embedded" },
+  });
+  const namespace = { name: kubernetesNamespaceName(tenant.id), plane: "execution" } as const;
+  const context = authContext(candidate);
   driver.validateHarnessAuth(candidate.harness, candidate.harnessAuth, configuration, {});
   const prepared = driver["harnessAuthForRevision"](candidate, context, namespace);
   const environment = environmentVariables(prepared.environment);
   assert.deepEqual(secretKeyRef(environment, environmentName), {
-    name: "stored-model-key",
+    name: "occ-model-key",
     key: "value",
   });
   assert.equal(environment.get("OPENAI_API_KEY"), undefined);
@@ -394,24 +129,12 @@ test("embedded custom providers retain model identity and exact Secret ownership
   }
   assert.throws(
     () =>
-      driver["secretEnvironmentForRevision"](
-        {
-          ...candidate,
-          secretBindings: { [environmentName]: serviceBinding },
-        },
-        { secretEnvironment: [projection({ name: environmentName })] },
-        namespace,
-      ),
-    /Secret bindings are invalid/,
-  );
-  assert.throws(
-    () =>
       driver["harnessAuthForRevision"](
         candidate,
         {
           harnessAuth: {
             ...context.harnessAuth,
-            source: { ...candidate.harnessAuth.source, id: "other" },
+            source: { ...apiKeyAuth.source, id: "other" },
           },
         },
         namespace,

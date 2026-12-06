@@ -612,7 +612,7 @@ test("credential source boundary rejects new raw capabilities in the real source
       "client code cannot load a service owner",
       'import { bearerDigest } from "../../../access/sessions.ts";',
       /client runtime cannot load service owner drivers\/repo\/access\/sessions.ts/,
-      "drivers/repo/github/access/client/router.ts",
+      "drivers/repo/github/access/client/launch.ts",
     ],
     [
       "configuration composition cannot open files outside the protected reader",
@@ -642,7 +642,7 @@ test("credential source boundary rejects new raw capabilities in the real source
       "credential owners cannot delegate to the anonymous listener",
       'import "../public-read/server.js";',
       /public GitHub reader and repository credential owners cannot load one another/,
-      "drivers/repo/github/access/static-token.ts",
+      "drivers/repo/github/access/material.ts",
     ],
     [
       "the anonymous reader cannot read credential files",
@@ -775,7 +775,7 @@ test("credential source boundary rejects new raw capabilities in the real source
     ],
     [
       "client command owner",
-      'import { launchClient } from "../github/access/client/launch.ts";',
+      'import "../github/access/client/launch.ts";',
       /service code cannot load client command owner/,
     ],
     [
@@ -822,7 +822,7 @@ test("credential source boundary rejects new raw capabilities in the real source
     ],
     [
       "the platform Driver cannot spawn client commands",
-      'import { launchClient } from "./access/client/launch.ts";',
+      'import "./access/client/launch.ts";',
       /service code cannot load client command owner/,
       "drivers/repo/github/driver.ts",
     ],

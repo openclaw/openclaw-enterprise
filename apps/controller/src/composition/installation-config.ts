@@ -6,6 +6,7 @@ import {
   isBundledChannelDriverId,
   type BundledChannelDriverId,
 } from "../drivers/channel/index.ts";
+import { effectiveComputeSelection, requirePublicOriginIsolation } from "./gateway-routing.ts";
 import { sandboxNamespaceLifecycleBinding } from "./namespace-lifecycle.ts";
 import {
   CHART_RUNTIME_AUDIT_CA_PATH,
@@ -22,6 +23,7 @@ import {
 } from "./openshell-credential-admission.ts";
 import {
   admitStrandsBoxRepositoryCredentials,
+  hasGitHubApiEndpoint,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./strands-box-credential-admission.ts";
@@ -36,11 +38,7 @@ import {
 } from "../drivers/sandbox/openshell/driver.ts";
 import type { OpenShellSandboxDriverOptions } from "../drivers/sandbox/openshell/driver.ts";
 import type { CredentialProxyDriver } from "@openclaw-enterprise/contracts";
-import {
-  ChartListenerMismatchError,
-  InstallationFieldError,
-  requireChartGatewayRouting,
-} from "./installation-fields.ts";
+import { ChartListenerMismatchError, InstallationFieldError } from "./installation-fields.ts";
 import {
   requireConfiguration,
   serializeStartupConfiguration,
@@ -61,7 +59,7 @@ import type {
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
 import { X509Certificate } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   Backend,
@@ -924,17 +922,21 @@ async function composeInstallationConfiguration(
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
-  if (configuration === undefined) {
-    return undefined;
-  }
   if (
-    options.mode === "development" &&
-    configuration.occ === undefined &&
-    configuration.drivers === undefined &&
-    configuration.backend === undefined &&
-    configuration.presets === undefined &&
-    configuration.repositoryNetworkPolicyCeiling === undefined
+    configuration === undefined ||
+    (options.mode === "development" &&
+      configuration.occ === undefined &&
+      configuration.drivers === undefined &&
+      configuration.backend === undefined &&
+      configuration.presets === undefined &&
+      configuration.repositoryNetworkPolicyCeiling === undefined)
   ) {
+    if (environment.OCC_CHART_GATEWAY_ROUTING !== undefined) {
+      throw new ChartListenerMismatchError(
+        "OCC_CHART_GATEWAY_ROUTING requires an Installation with a Compute Driver selection.",
+        "drivers.compute",
+      );
+    }
     return undefined;
   }
   const { includeDefaults, bundledPresetVersions, defaultPresets, shadowedDefaultPresets } =
@@ -1027,6 +1029,27 @@ async function composeInstallationConfiguration(
   const openShellBackend = backends.find(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
+  const operatorDir = environment.OCC_CHART_OPENSHELL_OPERATOR_DIR;
+  if (operatorDir !== undefined && (operatorDir || openShellBackend?.configuration.operatorTls)) {
+    const tls = openShellBackend?.configuration.operatorTls;
+    const management = openShellBackend?.configuration.auth;
+    if (
+      !operatorDir ||
+      tls?.certificatePath !== `${operatorDir}/tls.crt` ||
+      tls.privateKeyPath !== `${operatorDir}/tls.key` ||
+      (management?.mode === "mtls" &&
+        normalize(management.privateKeyPath).startsWith(`${operatorDir}/`))
+    ) {
+      throw new InstallationFieldError([
+        {
+          path: "/backend",
+          code: "INVALID_VALUE",
+          message:
+            "Configure backend.openshell.operatorSecretName and OpenShell operatorTls together. Use tls.crt and tls.key under /etc/openclaw/openshell-operator and a separate key for management.",
+        },
+      ]);
+    }
+  }
 
   const configurationSelection = object(drivers.configuration, "drivers.configuration");
   const iamSelection = object(drivers.iam, "drivers.iam");
@@ -1237,13 +1260,17 @@ async function composeInstallationConfiguration(
     ? { implementation: "occ/ssh", module: SshComputeDriver }
     : { implementation: "occ/kubernetes", module: KubernetesComputeDriver };
   const compute = selected(
-    computeSelection,
+    effectiveComputeSelection(
+      computeSelection,
+      kubernetesCompute,
+      environment.OCC_CHART_GATEWAY_ROUTING,
+    ),
     "compute",
     computePackage?.implementation ?? bundledCompute.implementation,
     computePackage?.module ?? bundledCompute.module,
   );
   if (kubernetesCompute) {
-    requireChartGatewayRouting(
+    requirePublicOriginIsolation(
       (compute.configuration as unknown as KubernetesComputeDriverOptions).gatewayRouting,
       environment,
     );
@@ -1447,10 +1474,24 @@ async function composeInstallationConfiguration(
           "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
         );
       }
-      repositoryRuntime = composeLiveRepositoryPolicy({
-        backend: repositoryBackend,
-        selection: repoSelection,
-      });
+      const openShellGitHubApi = () =>
+        tokenServiceId === "occ" &&
+        sandboxDriver instanceof OpenShellSandboxDriver &&
+        stagedOpenShellGit &&
+        credentialDeliveryRegistration !== undefined;
+      repositoryRuntime = composeLiveRepositoryPolicy(
+        {
+          backend: repositoryBackend,
+          selection: repoSelection,
+        },
+        () =>
+          openShellGitHubApi() ||
+          (tokenServiceId === "occ" &&
+            sandboxDriver instanceof StrandsBoxSandboxDriver &&
+            sandboxDriver.agentResponsesGrant?.allowRepositoryAccess === true &&
+            hasGitHubApiEndpoint(sandboxDriver)),
+        openShellGitHubApi,
+      );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");
       repositoryRuntime = await composeRepositoryAccess(
@@ -1695,9 +1736,6 @@ async function composeInstallationConfiguration(
     };
     computeDriver = new KubernetesComputeDriver(kubernetes, selection);
   }
-  if (chartAudit?.toolDelivery !== undefined && !privateGatewayRuntimeAudit) {
-    throw new Error("controlPlaneAudit.toolDelivery requires managed Gateway runtime audit.");
-  }
   const sandboxOwner = credentialDeliveryRegistration ?? sandboxDriver;
   const namespaceLifecycleBindings =
     sandboxDriver === undefined || sandboxOwner?.namespaceLifecycleHooks !== undefined
@@ -1708,6 +1746,9 @@ async function composeInstallationConfiguration(
       ? new NativeIAMDriver(state, { id: iam.id, implementation: iam.implementation })
       : createExternalDriver(iamPackage.module, iam, "iam", state);
   };
+  if (chartAudit?.toolDelivery !== undefined && !privateGatewayRuntimeAudit) {
+    throw new Error("controlPlaneAudit.toolDelivery requires managed Gateway runtime audit.");
+  }
   if (
     options.mode === "production" &&
     (typeof computeDriver.activateRevision !== "function" ||

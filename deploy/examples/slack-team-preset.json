@@ -8,15 +8,15 @@
       },
       "namespaceId": {
         "type": "string",
-        "description": "The Namespace containing this Preset, the model Secret, and the Slack Credential Sources"
+        "description": "ID of the Namespace containing this Preset and all three Credential Sources"
       },
       "model": {
         "type": "string",
         "description": "A model supported by your installed Codex runtime and credential, without a provider prefix"
       },
-      "modelSecretId": {
+      "modelSourceId": {
         "type": "string",
-        "description": "Existing model API-key Secret ID, never the key itself"
+        "description": "ID of a ready model Credential Source for dedicated Codex"
       },
       "slackAppSourceId": {
         "type": "string",
@@ -45,12 +45,8 @@
       "executionMode": "dedicated",
       "backendId": null,
       "harnessAuth": {
-        "method": "api_key",
-        "source": {
-          "kind": "secret",
-          "namespaceId": "{{ vars.namespaceId }}",
-          "id": "{{ vars.modelSecretId }}"
-        }
+        "method": "credential_source",
+        "sourceId": "{{ vars.modelSourceId }}"
       }
     },
     "configuration": {

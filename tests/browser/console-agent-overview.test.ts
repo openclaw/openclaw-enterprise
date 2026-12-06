@@ -33,7 +33,7 @@ import {
   denyRevisionRead,
   detailUrl,
   fileBrowser,
-  grantSecretOperate,
+  createSlackSourceConsoleFixture,
   holdRequests,
   inViewport,
   login,
@@ -81,7 +81,7 @@ import {
 } from "../helpers/refusal-text.mjs";
 import { LOG_TEXT_DENIED, NEW_VERSIONS_READ } from "../helpers/refusal-access.ts";
 import { importConsoleModule } from "../helpers/console-browser-module.ts";
-import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
+import { grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { openAdvancedSettings } from "./console-agents-ui-test-support.ts";
 
 type DeploymentResponseOptions = Parameters<typeof deploymentStatusResponse>[1];
@@ -204,8 +204,8 @@ test("an individual Agent keeps its fallback heading through a failed read and k
 });
 
 // A runtime log Compute Driver with the Agent runtime log API enabled.
-function runtimeLogs() {
-  const computeDriver = createRuntimeLogComputeDriver();
+function runtimeLogs(id?: string) {
+  const computeDriver = createRuntimeLogComputeDriver(id === undefined ? {} : { id });
   assert.ok("state" in computeDriver);
   const state = record(computeDriver.state);
   assert.ok(Array.isArray(state.lines));
@@ -1890,21 +1890,41 @@ function watchAgentPermissions(
 }
 
 // Recovery opens the Configuration draft. Saving it needs Configuration
-// update and Secret operate on each Secret the Configuration binds, not an Agent update or the
+// update and Source operate on each Source the Configuration binds, not an Agent update or the
 // Harness authentication Secret it checks, so recovery follows the Configuration's own answer
 // (finding 2450). Its label says "Open draft" only when that editor is read-only.
 test("Recovery offers Open Configuration draft when the caller may edit the Configuration", async (t) => {
-  const { fixture, namespace } = await readyNamespace(t, "Configuration recovery", runtimeLogs());
-  const bound = await fixture.createSecret(namespace.id, "Configuration token", "bound-value");
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Configuration recovery",
+    { ...runtimeLogs("console-compute"), filesystemConfiguration: true },
+  );
+  const bound = (await enroll("Configuration token")).source;
   const agent = await fixture.createAgent(
     namespace.id,
     "Configuration Recovery",
     nativeValues("v1"),
-    { secretBindings: { EXTERNAL_API_TOKEN: { source: bound.ref, delivery: { type: "env" } } } },
   );
   assert.equal(record(agent.harnessAuth).method, "api_key");
   const failed = await fixture.deployAgent(namespace.id, agent.id);
-  // Configuration read and update, and operate on the one Secret the Configuration binds, so a
+  // The failed version predates the Source-bound draft. This fixture's selected IAM Driver does
+  // not delegate Source access to Agent principals; recovery concerns the current draft's reader.
+  const savedConfiguration = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+  );
+  const changed = await fixture.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/configurations/${agent.configurationId}`,
+    {
+      body: {
+        values: savedConfiguration.data.values,
+        secretBindings: { EXTERNAL_API_TOKEN: { source: bound.ref, delivery: { type: "env" } } },
+      },
+    },
+  );
+  assert.equal(changed.status, 200);
+  // Configuration read and update, and operate on the one Source the Configuration binds, so a
   // Configuration save would pass; an Agent update would fail on the Harness API key Secret.
   const member = await fixture.createNamespaceMember("configuration-recovery", namespace.id, [
     ...AGENT_READ,
@@ -1914,7 +1934,12 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   ]);
   const role = fixture.policy.roles.find(({ id }) => id === "role-configuration-recovery");
   assert.ok(role);
-  const boundOperate = grantSecretOperate(fixture, namespace.id, member.principal, [bound.id]);
+  const { binding: sourceBinding } = grantRole(fixture.policy, member.principal.id, {
+    id: `source-operate-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: bound.id },
+  });
   const { page } = await newPage(t, fixture, { browser });
   const error = persistedDeploymentError("RUNTIME_MODEL_PROBE_FAILED", {
     runtimeFailure: {
@@ -1980,9 +2005,9 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
   assert.deepEqual(await links(), ["Open Configuration draft", "Open v1 Logs"]);
   await recovery.getByText("then redeploy this Agent.", { exact: false }).waitFor();
 
-  // Without operate on the bound Secret every Configuration save is refused, so the editor is
+  // Without operate on the bound Source every Configuration save is refused, so the editor is
   // read-only: recovery offers the draft to read and deploy.
-  boundOperate.revoke(bound.id);
+  fixture.policy.bindings.splice(fixture.policy.bindings.indexOf(sourceBinding), 1);
   answer = await shown();
   assert.equal(answer.configurationUpdate, true);
   assert.equal(answer.configurationSecretsOperate, false);
@@ -2001,6 +2026,7 @@ test("Recovery offers Open Configuration draft when the caller may edit the Conf
     ...without("update", "configuration"),
     { action: "operate", resourceKind: "secret" },
   ];
+  fixture.policy.bindings.push(sourceBinding);
   answer = await shown();
   assert.equal(answer.configurationUpdate, false);
   assert.equal(answer.agentSourcesOperate, true);
@@ -2407,7 +2433,7 @@ test("Recovery offers no draft link without Configuration update or Agent deploy
     readLogs: true,
   });
   await recovery.getByText("v2 deployment failed").waitFor();
-  await page.getByRole("button", { name: "Open draft" }).first().waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   await waitForIdleFetches(page);
   await assertOnlyRecoveryLogs(recovery);
 

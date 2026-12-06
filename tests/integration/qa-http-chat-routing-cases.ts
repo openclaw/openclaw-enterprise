@@ -30,7 +30,21 @@ function routingFixture(routing: object, controlPlane: "kubernetes" | "compose" 
   // the first transport handoff so the fixture runs no commands or requests.
   const fixture = {
     controlPlane,
-    configuration: { drivers: { compute: { configuration: { gatewayRouting: routing } } } },
+    configuration: {
+      drivers: {
+        compute: { configuration: controlPlane === "compose" ? { gatewayRouting: routing } : {} },
+      },
+    },
+    async api(method: string, path: string) {
+      assert.equal(controlPlane, "kubernetes");
+      assert.equal(method, "GET");
+      assert.equal(path, "/installation/driver-configurations");
+      return {
+        configurations: [
+          { capability: "compute", startupConfiguration: { gatewayRouting: routing } },
+        ],
+      };
+    },
     state: { platformNamespace: "oce-system" },
     async pod() {
       const image = `example.test/gateway@sha256:${"a".repeat(64)}`;

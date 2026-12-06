@@ -15,7 +15,7 @@ const md = createDocsMarkdown();
 const githubAnchors = createGithubAnchorReader(md);
 const statuses = new Set(["Proposed", "Accepted", "Rejected", "Superseded", "Unspecified"]);
 const implementationStatuses = new Set(["Not implemented", "Partially implemented", "Implemented"]);
-const errors = [];
+const errors: string[] = [];
 let links = 0;
 let historicalLinks = 0;
 
@@ -27,7 +27,7 @@ const historicalArtifacts = new Set([
   "/private/tmp/enterprise-audit-a1hg863_/docker-token-retry-stdout.log",
 ]);
 
-function markdownFiles(directory) {
+function markdownFiles(directory: string): string[] {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(directory, entry.name);
     if (entry.isDirectory()) {
@@ -91,7 +91,7 @@ const historicalRfcNames = new Set([
   "0042-redeployment-continuation",
   "0043-native-restart-recovery",
 ]);
-const rfcNames = new Set();
+const rfcNames = new Set<string>();
 for (const file of rfcEntries) {
   const name =
     path.basename(file) === "index.md"
@@ -121,8 +121,12 @@ for (const file of rfcEntries) {
   }
 }
 
-function localTarget(file, href) {
-  const pathname = decodeURIComponent(href.split(/[?#]/, 1)[0]);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function localTarget(file: string, href: string) {
+  const pathname = decodeURIComponent(href.split(/[?#]/, 1)[0] ?? "");
   const target = pathname
     ? path.resolve(
         pathname.startsWith("/") ? root : path.dirname(file),
@@ -144,11 +148,11 @@ for (const file of files) {
   const source = path.relative(root, file);
   try {
     const text = fs.readFileSync(file, "utf8");
-    const { data, content } = parseFrontmatter(text);
+    const { data, content }: { data: unknown; content: string } = parseFrontmatter(text);
     if (/^---\s*\n/.test(text) && content === text) {
       throw new Error("unclosed YAML frontmatter");
     }
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
+    if (!isRecord(data)) {
       throw new Error("frontmatter must be a YAML mapping");
     }
     if (rfcEntries.has(file)) {
@@ -160,10 +164,13 @@ for (const file of files) {
       ) {
         throw new Error("RFC requires an author GitHub login in frontmatter (without @)");
       }
-      if (!implementationStatuses.has(data.implementation_status)) {
+      if (
+        typeof data.implementation_status !== "string" ||
+        !implementationStatuses.has(data.implementation_status)
+      ) {
         throw new Error("RFC requires a valid implementation_status in frontmatter");
       }
-      if (!statuses.has(data.status)) {
+      if (typeof data.status !== "string" || !statuses.has(data.status)) {
         throw new Error("RFC requires a valid status in frontmatter");
       }
       if (
@@ -187,7 +194,10 @@ for (const file of files) {
         throw new Error(`rfc does not target an RFC entry point: ${data.rfc}`);
       }
     }
-    const parsed = parseDocsDocument(text, md, { sourceFile: file, root: specs });
+    const parsed: { links: string[] } = parseDocsDocument(text, md, {
+      sourceFile: file,
+      root: specs,
+    });
     for (const href of parsed.links) {
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
         continue;
@@ -207,7 +217,9 @@ for (const file of files) {
       links++;
     }
   } catch (error) {
-    errors.push(`${source}: ${error.message}`);
+    const message =
+      error !== null && typeof error === "object" && "message" in error ? error.message : undefined;
+    errors.push(`${source}: ${message}`);
   }
 }
 

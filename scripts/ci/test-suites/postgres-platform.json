@@ -303,16 +303,16 @@
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
-        "provisioning API queues one job with existing Secret references and replays only the exact same request",
+        "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
-        "provisioning worker creates Configuration and Agent from existing Secrets, then hands off one revision",
+        "provisioning worker creates the Configuration and Agent, then hands off one revision",
         "api_key provisioning grants existing Secret access and hands off one revision",
         "codex_pat provisioning grants existing Secret access and hands off one revision",
         "initial provisioning settles when a stop interrupts its first deployment",
-        "queued provisioning leaves existing Secrets but creates no Agent or Configuration before a worker runs",
+        "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
-        "deploy rechecks a saved Network proxy credential after its exact operate grant is revoked",
+        "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover",
         "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
       ]

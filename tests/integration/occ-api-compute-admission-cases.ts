@@ -41,6 +41,8 @@ import {
   createInjectedControllerFixture,
   createNamespace,
   createProvisioningCapableComputeDriver,
+  enrollStaticSource,
+  grantAgentSourceOperate,
   injectedRequest,
   readyNamespaceFixture,
   type FixtureRequest,
@@ -516,7 +518,7 @@ export function registerSshAdmissionCases(): void {
     );
   });
 
-  test("SSH Compute refuses at deploy gateway authentication and Secret bindings it cannot deliver", async () => {
+  test("SSH Compute refuses Gateway authentication and Source bindings it cannot deliver", async () => {
     // Finding 2351: only preparation refused these, so deploy admitted a revision every
     // preparation attempt failed. Deploy now names the setting, without its value.
     const { controller, namespace } = await createSshAdmissionFixture(
@@ -668,45 +670,32 @@ export function registerSshAdmissionCases(): void {
       }
     }
 
-    // Agent save passes no bindings (a Configuration may stage them later); deploy refuses them.
-    const secretResponse = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      body: { name: "tool", value: "synthetic-tool-key" },
-    });
-    const { data: secret } = checkedInjectedBody(secretResponse, 201, SecretResponse);
+    // Give the Agent access so deployment reaches the unsupported SSH delivery check.
+    const { source } = await enrollStaticSource(
+      controller,
+      namespace.id,
+      "tool",
+      "synthetic-tool-key",
+    );
     const bound = await controller.request("POST", `/namespaces/${namespace.id}/configurations`, {
       body: {
         kind: "agent",
         values,
-        secretBindings: { TOOL_API_KEY: { source: secret.ref, delivery: { type: "env" } } },
+        secretBindings: { TOOL_API_KEY: { source: source.ref, delivery: { type: "env" } } },
       },
     });
     const { data: boundConfiguration } = checkedInjectedBody(bound, 201, ConfigurationResponse);
     const agent = await createAgentFor("secret-bindings", boundConfiguration.id);
-    // Grant the Agent the bound Secret, so only the Compute Driver's refusal remains.
-    const { state } = controller.fixture;
-    state.identities.push({
+    controller.fixture.state.identities.push({
       kind: "service_principal",
       id: agent.servicePrincipalId,
       namespaceId: namespace.id,
     });
-    state.roles.push({
-      id: "ssh-tool-key",
-      namespaceId: namespace.id,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
-    });
-    state.bindings.push({
-      id: "ssh-tool-key",
-      namespaceId: namespace.id,
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: "ssh-tool-key",
-      resourceKind: "secret",
-      resourceId: secret.id,
-    });
+    grantAgentSourceOperate(controller.fixture, namespace.id, agent, source.id);
     const deployed = await deploy(agent);
-    assert.equal(
-      checkApiError(deployed, 400, "INVALID_REQUEST").message,
-      "Configuration secretBindings must be empty on SSH Compute: provision credentials in the operator-owned <agentDir>/env file.",
+    assert.match(
+      checkApiError(deployed, 409, "RESOURCE_CONFLICT").message,
+      /do not support Gateway Source delivery/,
     );
     assert.deepEqual(await readRevisions(controller, `${collection}/${agent.id}`), []);
   });

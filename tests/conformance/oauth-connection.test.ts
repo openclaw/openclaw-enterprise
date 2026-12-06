@@ -187,7 +187,7 @@ test("the Token Service keeps the first access token in custody and serializes r
     ...client,
     readSecret: async () => rotatedClientSecret,
   });
-  const stored = await driver.privateSecrets.withValue(custody.secret, async (value) => value);
+  const stored = await driver.withValue(custody.secret, async (value) => value);
   assert.ok(!stored.includes(clientSecret));
   assert.equal(Object.hasOwn(JSON.parse(stored), "clientSecret"), false);
   const accepted = (await worker.observe(custody, t.signal, 0)).token;
@@ -221,9 +221,9 @@ test("the Token Service keeps the first access token in custody and serializes r
   // The custody CAS takes four seconds, then the issuer takes twelve. A second worker must
   // neither replay the grant nor fence its owner at the shorter issuer-only timeout.
   t.mock.timers.tick(65_000);
-  const compareAndSwap = driver.privateSecrets.compareAndSwap.bind(driver.privateSecrets);
+  const compareAndSwap = driver.compareAndSwap.bind(driver);
   t.mock.method(
-    driver.privateSecrets,
+    driver,
     "compareAndSwap",
     (...args: Parameters<typeof compareAndSwap>) => {
       t.mock.timers.tick(4_000);
@@ -287,7 +287,7 @@ test("the Token Service keeps the first access token in custody and serializes r
   assert.equal(requests.length, 3, "even an operator rotation cannot replay a refused grant");
   await service.delete(custody, t.signal);
   await assert.rejects(
-    driver.privateSecrets.withValue(custody.secret, async () => true),
+    driver.withValue(custody.secret, async () => true),
     {
       message: /Secret does not exist\./u,
     },
@@ -318,7 +318,7 @@ test("disconnect fences an in-flight OAuth refresh response", async (t) => {
   respond.resolve();
   await assert.rejects(refreshing, /Secret does not exist/u);
   await assert.rejects(
-    driver.privateSecrets.withValue(custody.secret, async () => true),
+    driver.withValue(custody.secret, async () => true),
     {
       message: /Secret does not exist\./u,
     },
