@@ -199,13 +199,26 @@ duplicate-attempt checks. A missing recorder cannot grant permission. Never
 change modes on failure. Worker tools that already report asynchronously
 acquire no new wait.
 
-Omitting the setting preserves both fresh installs and upgrades. The chart
-defaults Control Plane audit off. Without managed runtime collection there is
-no tool audit. With it enabled, the default remains `require_ack`. Operators
-must opt in to `async`. Reject unknown modes and requests for delivery without
-managed runtime collection. Bind the effective mode to the deployed revision.
-Both plugins need it even if the recorder fails to start. A restart must not
-silently change an existing revision's guarantee.
+With `none`, omit tool audit records and links to tool content. This covers
+requests, policy decisions, call-bound approvals, attempts and results, even
+when a dedicated OpenClaw worker bypasses the Gateway admission hook and
+relays observations to the Gateway. Keep other enabled observations, including
+[independently eligible turn-only decisions](#a-reviewer-is-known-but-the-tool-call-is-unknown).
+
+The chart defaults Control Plane audit off. Without managed runtime collection,
+skip tool audit and reject delivery requests. With collection enabled, omitting
+the setting preserves `require_ack` on installs and upgrades. Reject unknown
+modes. Bind the mode to the deployed revision. The Gateway and managed MCP
+must honor it across restarts and recorder failures.
+
+**Image support.** Before enrolling a revision in `async` or `none`, OCC must
+verify support in the managed runtime audit plugin and, where used, the managed
+MCP policy plugin. Require trusted evidence for the selected Gateway image
+digest, runtime path and requested mode. Match the running Gateway Pod's
+digest to that evidence before readiness. Keep the serving revision and its
+registration until both checks pass. On failure or uncertainty, refuse
+enrollment. Leave unenrolled Agents unregistered. Report the revision, image,
+mode and remedy.
 
 Keep `tool_attempt.admitted` for a centrally recorded admission. In `async`,
 report the request, decision and observed execution stages as they occur.
@@ -213,13 +226,25 @@ Replay evidence by its original ID. Never replay the tool. HTTP chat admission,
 State mutations, disclosure and repository and egress receipts keep their
 existing requirements.
 
-Verify an allowed call, a denial and a human approval through the normal
-dispatch path with OCC unavailable. Repeat with a missing recorder, a full
-queue, cancellation and a duplicate attempt. Check both the invocation count
-and the evidence. A lost acknowledgment after a strict admission commits must
-still result in zero dispatches. With `none`, check both approval reporting choices. An approved
-call runs once with no call record. Only an independently eligible turn-only
-decision appears with `include-turn`.
+**Verification.** With OCC unavailable, check an allowed call, a denial and
+a human approval through the normal dispatch path. Repeat with a missing
+recorder, a full queue, cancellation and a duplicate attempt. Check both the
+invocation count and the evidence. A lost acknowledgment after a strict
+admission commits must still result in zero dispatches.
+
+With OCC available and content capture enabled, check both approval settings
+under `none`. Run an approved Gateway call and a dedicated worker call that
+skips the Gateway hook. Verify one execution each. After the queue drains,
+expect turn and model records but no tool records, call-bound approvals or
+tool content links. Only `include-turn` records an independently eligible
+turn decision. Repeat with `require_ack` to confirm both paths produce
+evidence, including approvals and links.
+
+Upgrade OCC but retain a Gateway image that supports only `require_ack`.
+Verify the default still works. Both opt-ins must fail without disrupting
+the serving revision or its registration. Verify the same refusals if one
+plugin lacks support or the running digest differs from the qualified digest.
+With a qualified image, verify readiness, dispatch and recording for each mode.
 
 ### 4. Protect content separately
 
