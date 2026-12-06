@@ -1,6 +1,6 @@
 # Agent identity and deployment
 
-Select an [Agent](../agents.md) execution mode. Creating or editing an Agent does not start a workload.
+Select an [Agent](../agents.md) execution mode. Saving a draft alone does not start a workload.
 
 ## Agent service principal and workload credentials
 
@@ -18,17 +18,17 @@ responses expose this internal `servicePrincipalId` as a read-only identifier
 so administrators can bind exact IAM policy to the Agent-owned principal.
 Create and update requests cannot set or replace it.
 
-Workload identity is execution credential evidence, not a third platform
-principal. For a `dedicated` Agent, the
-[Kubernetes Compute Driver](../drivers/kubernetes-compute.md) uses separate
-gateway and Codex ServiceAccounts. Only Codex receives the short-lived,
-audience-scoped projected token for its exact Agent's existing
-`servicePrincipalId`; production requires this projection. An `embedded`
-gateway necessarily shares its exact Agent's projected workload identity and
-Agent-specific model credential because that same process runs the built-in
-Harness. Both modes are supported in production. OCC token verification,
-identity exchange, and ServicePrincipal
-authentication through the controller API remain deferred.
+The [Kubernetes Compute Driver](../drivers/kubernetes-compute.md) can project a
+short-lived, audience-scoped token for the Agent's existing `servicePrincipalId`.
+With dedicated Codex and no Sandbox Driver, the gateway and Codex use separate
+ServiceAccounts. Only Codex receives the projected token. An embedded gateway
+shares the built-in Harness's identity and model credential.
+
+Production Kubernetes requires `servicePrincipalCredentials.mode` to be
+`projectedServiceAccountToken` unless the Installation selects a Sandbox Driver.
+[OpenShell](../drivers/openshell-sandbox.md#workload-identity) requires `disabled`.
+OCC token verification, identity exchange and ServicePrincipal authentication
+through the controller API remain deferred.
 
 To use a PAT issued for a same-Namespace [ServiceAccount](../service-accounts.md#version-snapshots-and-credential-delivery),
 bind its Credential Source through `harnessAuth`. Model authentication is
@@ -38,10 +38,8 @@ separate from the Agent's ServicePrincipal and Kubernetes ServiceAccount.
 
 Each Agent explicitly records how its selected Harness runs:
 
-- `embedded` starts one OpenClaw gateway with its built-in Harness. It is the
-  default when creation omits `executionMode` and is supported in development
-  and production; the combined workload receives its own Agent identity and
-  model key.
+- `embedded` (default on creation) runs the built-in OpenClaw Harness in the
+  gateway. Development and production support this mode.
 - `dedicated` starts an Agent-owned gateway and a separate Harness. Codex uses
   an authenticated app-server transport. Dedicated native OpenClaw enrolls a
   worker with the gateway. Only the Harness can use the model credential.
@@ -96,7 +94,8 @@ Deployment saves the Agent `name` as the sole roster entry's `identity.name`,
 under `agents.entries.main` if no roster exists. The native admin UI shows up to
 50 characters. OCC preserves configured names and does not name larger rosters.
 
-The bodyless `POST /namespaces/:namespaceId/agents/:agentId/deploy` requires a
+`POST /namespaces/:namespaceId/agents/:agentId/deploy` accepts an optional body.
+Deployment requires a
 `ready` Namespace, exact-Agent `deploy`, exact
 Configuration `read`, and, for managed credentials, the selected
 [harness source permissions](../agents.md#harness-authentication). If the selected
@@ -163,12 +162,20 @@ startup failure (such as `WORKSPACE_SETUP_REFUSED` or a Kubernetes
 convergence deadline passes. The worker rechecks an unready
 version after 500 ms, growing with the deployment's age to 5 s at 200 s.
 
-A dedicated gateway that refuses its own in-Pod CLI as unauthorized can never
-apply its workspace node, so activation fails at once with
-`AGENT_GATEWAY_UNAUTHORIZED`. Check that the Agent's Configuration sets
-`gateway.auth.password` to `OPENCLAW_GATEWAY_PASSWORD` (**Enable gateway password
-access**) and deploy again; the gateway log's `runtime.workspace_node` line names
-OpenClaw's refusal `reason`. A rate-limited or pairing refusal still waits.
+On Kubernetes, `AGENT_GATEWAY_UNAUTHORIZED` means the dedicated gateway
+permanently refused its in-Pod CLI while applying the workspace node. The
+wrapper reports `GATEWAY_UNAUTHORIZED` only for a recognized authentication
+error that the gateway did not mark retryable. Rate
+limits, pairing, device identity checks and token mismatches alone leave
+activation pending.
+Check `runtime.workspace_node` and its optional `reason` in the gateway log.
+
+If the diagnosis points to `gateway.auth.password`, check its environment
+reference to `OPENCLAW_GATEWAY_PASSWORD`. In the
+[Configuration draft](../../guides/console/configuration-plugins-and-files.md#configuration-tab),
+fix any flagged settings. If needed, select **Enable gateway password access**
+to stage the generated reference. Apply changes with **Save Configuration**,
+then **Deploy new version**.
 
 A dependency that fails while it converges is pending too.
 `AGENT_GATEWAY_UNAVAILABLE` means the worker could not reach the new gateway
@@ -236,9 +243,10 @@ Neither this code nor `RUNTIME_MODEL_PROBE_TIMEOUT` includes a `cause` field.
 
 `activeRevisionId` names the version the worker last committed to run. Stop
 shuts it down first, coordinated runtime upgrades require it, and runtime
-inspection reads its containers. It is not a health result; each version's [deployment status](../agents.md#deployment-status)
-is. Unless Compute activates before commit, the worker sets the pointer before
-activation finishes.
+inspection reads its containers. Unless Compute activates before commit,
+the worker sets the pointer before activation finishes. Check the recorded
+[deployment status](../agents.md#deployment-status) and use
+[runtime diagnostics](../agents.md#current-runtime-diagnostics) for fresh observations.
 
 Failure before the worker sets the pointer leaves it unchanged: unset for a
 first deployment.

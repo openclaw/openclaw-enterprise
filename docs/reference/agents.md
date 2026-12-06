@@ -270,8 +270,8 @@ A failed or deleting Namespace rejects new Agents.
 ## Identity and deployment
 
 Each Agent has one stable service principal and runs embedded OpenClaw or
-dedicated Codex. A deployment request takes no body: it snapshots the saved
-draft, and a worker starts it asynchronously. See
+dedicated Codex. The deployment request accepts an optional body. OCC snapshots
+the saved draft, and a worker starts it asynchronously. See
 [Agent identity and deployment](agents/deployment.md) for permissions,
 snapshot fields, and activation guarantees.
 

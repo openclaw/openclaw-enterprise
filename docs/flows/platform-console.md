@@ -1,7 +1,7 @@
 ---
 created: 2026-09-01
-updated: 2026-11-30
-last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
+updated: 2026-12-06
+last_updated_session: authoring-run/96355076-a31a-4616-bf03-4c1f44745e67
 ---
 
 # Platform console request flow
@@ -12,7 +12,7 @@ last_updated_session: authoring-run/b2e838fe-e625-4fad-b121-235bcf871838
 
 ## Entry Points
 
-- Browser entry: `apps/controller/src/console/console.mjs` composes the session,
+- Browser entry: `apps/controller/src/console/console.mts` composes the session,
   request client, view lifetime, navigation, and shell.
 - HTTP: `apps/controller/src/index.ts:createFastifyApp`.
 - Startup: `apps/controller/src/composition/production.ts:composeProduction`
@@ -274,9 +274,9 @@ and readable revision data to hide tabs and discard a panel that loses access.
 The first available tab takes its place. Callers who cannot edit or deploy the
 draft see an access badge. The native access check separately controls chat.
 
-`console.mjs:deniedReadsFor` stores audited Configuration and revision denials in
-account-scoped tab storage. **Retry** clears the denial and repeats the read.
-Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears all denials.
+`console.mts:deniedReadsFor` remembers denials in account-scoped tab storage.
+Draft Configuration errors can offer **Retry**. A saved-version `403` or `404`
+has no **Retry** button. Agent **Refresh** rechecks access. Logout clears denials.
 
 `agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
 place. Tabs retain drafts across visits except during pending or failed reads,
@@ -356,13 +356,13 @@ this client never infers it from a network error.
 
 ## Deploy the new version
 
-**Deploy new version** on the **Create new version** draft sends bodyless
-`POST /namespaces/:namespaceId/agents/:agentId/deploy` after the checks and
-uncertain-response handling that [Agent editing](platform-console/agent-editing.md#4-render-draft-revision-or-channels) traces.
-**Operator-managed credentials** (`{ "method": "runtime" }`) skip managed setup; OCC
-does not validate host credentials. The server saves the version; its read-only
-details open while **Deployment activity** follows it. Workspace reads check
-gateway startup and file availability.
+**Deploy new version** sends `POST /namespaces/:namespaceId/agents/:agentId/deploy`
+with `harnessOverrides` and optional `expectedRepositoryPolicyVersion`.
+[Agent editing](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
+covers checks and uncertain outcomes. With **Operator-managed credentials**
+(`{"method":"runtime"}`), OCC skips managed setup and host credential validation.
+Success opens read-only details. **Deployment activity** tracks progress.
+Workspace reads check gateway startup and file availability.
 
 ## Debugging and Verification
 
@@ -390,6 +390,7 @@ gateway startup and file availability.
 
 ## Changelog
 
+- 2026-12-06 08:42: Correct deployment inputs and access recovery. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-11-30 12:10: Document keyboard history return. (authoring-run/b2e838fe-e625-4fad-b121-235bcf871838 - 4add1388c3127b82dc4ff92ab00b534d5bf3c1dc)
 
 - 2026-11-29 08:11: Document version link focus. (authoring-run/caf2e7e6-e008-4417-b8e5-7bbb23f265b2 - 40401c2e9283f2d14cb1c9d4705a68e83109dcd3)

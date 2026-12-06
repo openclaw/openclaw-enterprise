@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-05
-last_updated_session: authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e
+updated: 2026-12-06
+last_updated_session: authoring-run/96355076-a31a-4616-bf03-4c1f44745e67
 ---
 
 # Console Agent editing and runtime requests
@@ -87,9 +87,11 @@ and refreshes panels. Activity shares the newest viewed version's read; older ve
 independently. **Completed** clears during loading without unfolding.
 Both panels reject records that contradict the failure and offer manual refresh.
 
-`detail.mts:versionNotice` awaits selection after success; unknown status stays read-only. Agent
-replies confirm selection; failed checks show **Last known selection** unless a newer reply
-(including Stop) confirmed it. History warnings persist; cleanup preserves selection. Only
+`detail.mts:versionNotice` shows **Deployed version** after completion if
+selection remains unconfirmed.
+**Last known selection** marks a failed selection refresh unless a newer
+Agent reply (including Stop) confirmed selection. Unknown status stays read-only.
+History warnings persist; cleanup preserves selection. Only
 post-success reads confirm newer hidden selections; failures preserve ordering. Refusals clear
 caches/reads and open details; matching errors share alerts; `401` expires sessions. Revision
 changes replace **View deployment**; otherwise focus stays.
@@ -107,17 +109,17 @@ versions retain results.
 **Current observations** in `agents/deployment-diagnostics.mts` requests timestamped
 `succeeded`, `failed`, or `unknown` diagnostics without changing deployment status.
 Its bodyless POST requires Agent `read`/`operate` and exact Agent revision `read`.
-**Deploy new version** admits the saved draft's Configuration and plugins.
 **Edit current Configuration** never copies historical values. Versions outside
 the newest page appear unreadable until an audited read (D758).
 
-On Save, `parseEditor(true)` preserves invalid JSON. Keep the caret at the reported
-syntax error. Show the message alongside it when space permits. Reduce oversized
-numbers like `1e400`.
+`parseEditor(true)` preserves invalid JSON on Save. Syntax errors get the
+caret and, when space permits, an adjacent message.
+Reduce oversized numbers like `1e400`.
 
-`detail.mts:saveConfiguration` rereads Agent and Configuration before PATCHing
-`{ values, expectedGeneration }`, preserving `secretBindings`. Confirm Configuration/Namespace
-identity, newer generation and values/bindings. Save proxy changes or
+After rereading Agent and Configuration, `detail.mts:saveConfigurationEdit`
+PATCHes `values`, `expectedGeneration` and optional `secretBindings`. Verify
+Configuration/Namespace identity, increased generation, values and bindings.
+Save proxy changes or
 **Cancel proxy edits** before **Save Configuration**. Proxy controls wait through save or
 recovery. Proxy edits clear prior confirmations. Unknown outcomes, mismatches or
 stale `409` require **Reload draft**. Keep edits until reload. Reveal the alert
@@ -133,8 +135,8 @@ references Compute's `OPENCLAW_GATEWAY_PASSWORD` through the default env alias.
 Unsavable references replace the button with a hint. **Deploy** shows `stored-configuration-rules.ts`
 refusals in order, or Kubernetes-only `agents/validate` refusals.
 
-Saves preserve scroll and admitted snapshots. Refusals keep edits.
-Unsaved edits block deployment. Pending saves block tab and version changes.
+Saves preserve scroll and snapshots. Unsaved edits block deployment.
+Pending saves and required Configuration reloads block tab and version changes.
 `apps/controller/src/console/shell.mts:createShell` guards Account → Settings against
 pending or dirty repository edits.
 Blocked Back/Forward calls `apps/controller/src/console/navigation.mts:traverse`, which
@@ -167,21 +169,27 @@ The Plugin Driver validates selections before deployment [snapshots saved settin
 PATCHes `repositoryAccess`. Unsaved edits also block tabs; failed discovery leaves
 access unverified.
 
-Deployment rereads Agent and Configuration, requires authentication and
-Slack bindings, and blocks Teams. Reload if association, generation,
-authentication, plugins, execution mode, Backend, or repository access change.
-Pending requests lock controls. Snapshot views deploy current settings. Failed
-reads prevent the bodyless deploy POST. Success opens the version. Read history
-before retrying an uncertain POST. Browser reads are separate from admission.
+Deployment rereads Agent and Configuration. Failed prerequisite reads, missing
+authentication or required Slack bindings, and Teams block submission. Reload after
+association, generation, authentication, plugin, execution mode, Backend or
+repository access changes. Pending requests lock controls.
 
-`apps/controller/src/console/drafts.mts:createDraftStore` holds document-local drafts.
-`console.mjs:resetReads` and `detail.mjs:renderTab` capture fields before teardown,
-excluding passwords. Namespace and Agent keys isolate drafts; session expiry,
-user change, logout, exit, and reload clear them. Nothing enters browser storage
-or URLs. Configuration, authentication, and channel baselines prevent stale saves;
-channel snapshots include controls and staged Source references. Reload draft reapplies
-only the reader's edits, naming overlaps and skipped choices. Save and Cancel
-clear captures; pending saves retain recovery guards.
+From saved versions, choose **Open draft**. **Deploy new version** uses saved
+Configuration and plugins. The [POST](../../reference/api.md#post-namespacesnamespaceidagentsagentiddeploy)
+includes `harnessOverrides` (possibly `{}`) and, after repository review,
+`expectedRepositoryPolicyVersion`. Without review, the Console sends `null` only if
+history loaded with no versions, a repository uses the `github-repository` profile
+and `githubAppClientId` is absent. Otherwise it omits the field. OCC checks admission.
+Success opens the version. Uncertainty disables Deploy. [Identify the version or ask an administrator before resubmitting](../../guides/topics/agent-revisions.md#update-and-deploy).
+
+`drafts.mts:createDraftStore` isolates drafts by Namespace and Agent.
+They stay in memory, outside URLs and browser storage.
+`console.mts:resetReads` and `detail.mts:renderTab` capture fields except passwords.
+Expiry, user changes, logout, exit and browser reload clear drafts.
+Baselines guard saves. Channel drafts include controls and staged Sources.
+After conflicts, **Reload draft** can reapply edits, flagging overlaps and skips.
+After **Outcome unknown**, it discards edits. Save and Cancel clear captures.
+Pending saves retain guards.
 
 `dom.mts:dismissOnBackdrop` requires press and click outside the topmost editor.
 Like Escape, cancellation discards channel drafts, clears Secret inputs, and
@@ -204,7 +212,7 @@ Editing returns once the required grants are confirmed.
 `agents/detail.mts:renderConfigurationTab` reads draft Harness authentication
 from the Agent, or admitted authentication and channel `secretBindings` from the
 version. Configuration bindings render Source references without retrieving credential values.
-For direct Harness Secrets, `agents/secret-picker.mjs:renderSecretReference` checks the Namespace
+For direct Harness Secrets, `agents/secret-picker.mts:renderSecretReference` checks the Namespace
 and readable Secret list before exact metadata reads. Names link to Secret metadata and consumers;
 unlisted references show unavailable without an exact read. Loading and unavailable states stay
 distinct, failures retain IDs, stale responses are ignored, and current 401s expire the session.
@@ -229,7 +237,7 @@ Channel saves reread the Agent and Configuration. A changed Configuration, servi
 
 Source-bound Slack credentials require no Console IAM mutation. Deployment admission checks the deploying caller's exact Source `operate`. `agent-deployment-admission.ts` passes the saved Configuration bindings to `agent-credential-access.ts:grantDeployedAgentSources`. With OCC-managed transactional Native IAM, it can create missing exact grants for the Agent principal in the deploy unit. Otherwise, the selected IAM Driver must already authorize the Agent. Admission checks the Agent's authority. The Source owner and Compute must support Gateway startup delivery; selection metadata alone does not prove that capability.
 
-Still-supported Namespace Secret consumers use `agents/secret-picker.mts` and their existing exact Secret permissions and access recovery. These paths are separate from Slack Source selection. `agents/credentials.mts:missingChannelCredentialGroups` blocks deploy until each enabled Slack reference has a Source binding. A channel validation 400 names the affected setting. An uncertain PATCH blocks another write until Refresh. Disabling a draft channel changes Configuration but does not stop a running Agent.
+Still-supported Namespace Secret consumers use `agents/secret-picker.mts` and their existing exact Secret permissions and access recovery. These paths are separate from Slack Source selection. `agents/credentials.mts:missingChannelCredentialGroups` blocks deploy until each enabled Slack reference has a Source binding. A channel validation 400 names the affected setting. After uncertain writes, reload before saving. Disabling a channel leaves running Agents unchanged.
 
 <span id="5-provision-initial-runtime-credentials"></span>
 
@@ -246,7 +254,7 @@ grants the Agent service principal exact Secret (`api_key` or imported `codex_pa
 or CredentialSource `operate` through the actor's IAM authority. Managed
 ServiceAccount PATs and runtime authentication skip this grant.
 
-Grant failure preserves saved authentication and freezes controls. `credentials.mjs:grantWarning`
+Grant failure preserves saved authentication and freezes controls. `credentials.mts:grantWarning`
 names the outcome; members send no grant and get no retry. **Retry credential access**
 rechecks identity and bindings before granting. Uncertain PATCH requires **Reload authentication
 source**. Pending access survives navigation and holds deployment until confirmed or reloaded;
@@ -312,14 +320,11 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 - Run `node --test tests/browser/console-deployment-activity.test.ts`: Controller-backed
   disclosure, overlap, and refusal checks, not runtime proof.
 
-- A denied Secret list requires collection `read`; a missing menu entry may lack
-  exact Secret `read`.
-- After a partial save, inspect Configuration bindings, credential metadata, and Agent IAM
-  before retrying; storage and binding do not prove runtime delivery.
-- After a plugin edit, compare saved `Agent.plugins` with the version's plugin
-  snapshot; an Agent update installs or activates no plugin until a deployment.
-- [Console failures](../../reference/console.md#failures-and-logout) covers session,
-  permission, and network recovery.
+- Listing Secrets requires Namespace `read`. Each entry requires Secret `read`.
+- After partial saves, check Configuration bindings, credential metadata and Agent IAM
+  before retrying. Confirm runtime delivery separately.
+- Compare `Agent.plugins` with the snapshot. Deployment applies plugin edits.
+- [Console recovery](../../reference/console.md#failures-and-logout)
 
 ## Related docs
 
@@ -333,6 +338,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-06 08:42: Clarify deployment and recovery. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

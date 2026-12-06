@@ -56,12 +56,15 @@ the workspace. Turning Strict mode off removes those two settings. Setting an
 individual toggle back to its default removes just that value. Changing the
 toggles requires Configuration `update`. Save the draft, then deploy a new version.
 
-**Edit Configuration** edits native JSON. **Save Configuration** requires an object;
-**Cancel** discards edits. **Edit current Configuration** opens the current draft's editor,
-not a historical copy. Without Configuration `update`, or Secret `operate` on a Secret the
-Configuration binds, it reads **Open draft** and opens the draft read-only. Saving preserves Secret bindings and saved versions;
-**Deploy new version** applies saved values, including for Agents sharing this
-Configuration on their next deployment.
+Use **Edit Configuration** to change native JSON. **Save Configuration**
+requires an object. **Cancel** discards edits. From a saved version,
+**Edit current Configuration** opens the current draft. Editing requires Configuration
+`read` and `update`. You can remove or replace a Source you cannot use.
+You need `operate` on each Credential Source you keep.
+
+Saving preserves existing versions. **Deploy new version** applies the saved
+settings. Other Agents that share this Configuration use them on their next
+deployment.
 
 If a number such as `1e400` exceeds JavaScript's finite range, the Console stops
 the save, keeps your draft, and shows the error under **Configuration JSON**.
@@ -79,13 +82,27 @@ Agents or conversations. OCE isolates each Agent and requires OpenClaw's own
 sandbox to stay off. See the [former preset values](https://github.com/openclaw/openclaw/blob/762a2fe60cc37cf6b8c9d05e61c329866e0d3f6f/docs/gateway/security/presets.md#what-the-presets-select)
 and [OCE's deployment defaults](../../reference/configuration.md#agent-references-and-immutable-versions).
 
-Unsaved edits, pending saves, and stale or unknown outcomes block deployment,
-tab switching, and version navigation. Save checks Configuration association and
-generation, and the API refuses later races. Reload stale drafts; after an
-unknown outcome, successfully reload saved state before retrying. Invalid JSON
-and failed saves retain text for correction. A save conflict keeps focus and text
-selection if you moved to another control while saving. If you stayed on
-**Checking Configuration…**, focus moves to **Reload draft**.
+Unsaved Configuration JSON blocks deployment. You can switch tabs or view a
+saved version and return to your edits. Save or cancel **Network proxy** edits
+before switching. While a save is pending or a reload is required, you cannot
+deploy, switch Agent tabs or change versions.
+
+Before saving, the Console checks the Agent’s Configuration and its generation.
+The API rejects a stale generation.
+
+- **Save conflict.** Select **Reload draft**. If you can still edit the same
+  Configuration, the Console can reapply changes to the latest values.
+  Check overlaps and skipped choices. Save only the changes you still need.
+- **Outcome unknown.** The save may have succeeded. The JSON stays visible
+  but read-only. Note any non-sensitive changes you still need. **Reload draft**
+  discards your edits. Check the saved values before editing again.
+
+Invalid JSON stays in the editor. If the Agent or Configuration check before
+saving returns `403`, the Console clears this Agent’s local drafts and sends no
+update. A conflict preserves focus and text selection if you moved to
+another control while saving. If you stayed on **Checking Configuration…**,
+focus moves to **Reload draft**.
+
 Backend, execution mode, and Harness authentication are Agent fields, not native
 Configuration JSON. See the [Configuration reference](../../reference/configuration.md).
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-19"
-updated: 2026-12-04
-last_updated_session: authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c
+updated: 2026-12-06
+last_updated_session: authoring-run/96355076-a31a-4616-bf03-4c1f44745e67
 ---
 
 # Agent Native Admin UI Flow
@@ -12,11 +12,11 @@ OCC authorizes and proxies exact-Agent HTTP/WebSocket browser access using OCE s
 
 ## Entry Points
 
-- Trigger: Enable native admin at Agent creation, open its URL, or run `scripts/first-agent.ts --control-ui` in Local Setup with OpenShell.
+- Trigger: **Enable browser chat** at creation, visit the Agent URL, or [use local OpenShell](../testing/openshell.md#first-agent-proof).
 - Source: `scripts/first-agent.ts:nativeConfiguration`
 - Source: `apps/controller/src/console/agents/native-admin.mts:renderNativeAdminAccess`
 - Source: `apps/controller/src/http/native-admin.ts:resolveNativeAdminAvailability`
-- Assumptions: A valid OCE session, enabled `agentNativeAdmin`, configured HTTPS Console origin, Agent domain and [session mode](../reference/agent-native-admin.md#host-only-session-exchange). Compute supplies `getGatewayBrowserRequest` for both browser modes.
+- Assumptions: OCE session, enabled `agentNativeAdmin`, HTTPS Console origin, Agent domain and [session mode](../reference/agent-native-admin.md#host-only-session-exchange). Both modes use Compute’s `getGatewayBrowserRequest`.
 
 ## Flow
 
@@ -343,9 +343,11 @@ admin Configuration remains Pod-local.
 
 ## Changelog
 
+- 2026-12-06 08:42: Link browser chat setup. (authoring-run/96355076-a31a-4616-bf03-4c1f44745e67 - 9e4765375f5341c444c335fa0b8d26fbec294add)
 - 2026-12-04 00:56: Trace delegated subject matching before native authentication. (authoring-run/7a40b8d4-70fb-4884-96ff-56887a31038c - 5001ea325fff3e036168e6c8f48ab1a76fb4a342)
 - 2026-12-03 16:46: Trace public preview publication and withdrawal. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-12-03 13:59: Header Refresh recovery. (authoring-run/0b30b8b1-2f8e-424c-9447-f2de351b9854 - b93ecdfeef719f29eda4a4228518322c907a74b2)
+- 2026-11-25 02:02: Correct trigger. (authoring-run/8e090a9d-4f9b-484c-8864-1bfb938b3999 - 3ca1a29742ea914fb3a7034ed25e5b361f449bed)
 - 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
 - 2026-11-20 16:54: Point to Agent draft operations. (authoring-run/1d1eaa12-f12f-4086-bf6e-c99b882c7f39 - 193c5644e642321ea5c5f626cdf1d49729637cab)
 
