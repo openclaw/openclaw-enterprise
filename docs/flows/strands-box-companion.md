@@ -159,8 +159,7 @@ reuse it—stop and redeploy to replace the immutable seed.
 ### Git renewal after release
 
 TokenService saves replacements before the Proxy updates `-refresh`. Worker custody checks bracket
-the read (version, value, expiry); [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-checks expiry on use. Pending delivery or concurrent rotation retries next pass, deferring DNS
+the read (version, value, expiry). Pending delivery or concurrent rotation retries next pass, deferring DNS
 refresh without retiring the revision or granting access. Persistent mismatches fail.
 
 Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
@@ -192,8 +191,8 @@ first. Box can pick up a projected replacement on its next lookup.
 ### Credential failure and retirement
 
 `StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`. On
-`CredentialDeploymentFailedError`, or when a pending staged withdrawal stops first activation (on
-retry exhaustion, convergence deadline, stale-lease or exhausted-queued recovery), the
+`CredentialDeploymentFailedError`, or when a pending staged withdrawal stops first activation (retry
+exhaustion, convergence deadline, stale-lease or exhausted-queued recovery), the
 [Worker](../../apps/controller/src/worker.ts) and
 [queue](../../packages/occ/src/state/postgres-work-queue.ts) fail (`CREDENTIAL_WITHDRAWN` for
 stopped activations) and queue retirement atomically in `READ COMMITTED` after locking Namespace
@@ -287,6 +286,5 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 ## Changelog
 
 - 2026-12-06 01:22: Explain startup cancellation and credential limits (authoring-run/44368e55-3c0c-4437-b2bc-ff8b1448e9e0 - db47e03a14009e9f130e3c21e6282731c7176f23)
-- 2026-12-04: Document Driver-owned Box retirement, the 5-second status read and late-withdrawal settlement
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).
