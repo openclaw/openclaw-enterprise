@@ -1338,10 +1338,10 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     sibling.gatewayPod = await waitForReadyGatewayPod(sibling, revision.data.id);
     const siblingKey = (await delegationSecret(sibling)).key;
     assert.equal(siblingKey === key, false, "different Agents must have independent credentials");
-    await waitFor(
-      "sibling native route",
-      async () => (await boundaryProbe(sibling, siblingKey)).connected || undefined,
-    );
+    await waitFor("sibling native route and profile", async () => {
+      const probe = await boundaryProbe(sibling, siblingKey);
+      return probe.connected === true && Boolean(probe.profileId);
+    });
     await assertDelegationDenied(sibling, key, "another Agent's real credential must be rejected");
     await assertDelegationDenied(
       topology,
@@ -1724,7 +1724,9 @@ export async function runNativeAdminScenario(context) {
     false,
     "redeployment rotates the revision credential",
   );
-  assert.equal((await boundaryProbe(topology, activeKey)).connected, true);
+  const active = await boundaryProbe(topology, activeKey);
+  assert.equal(active.connected, true);
+  assert.ok(active.profileId, "the redeployed revision resolves the native profile");
   await assertDelegationDenied(
     topology,
     previousDelegationKey,

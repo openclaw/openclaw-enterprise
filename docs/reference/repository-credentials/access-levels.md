@@ -16,6 +16,7 @@ each Namespace Read or Write through that Client and GitHub account. Write
 can include pull request creation if the administrator explicitly allows it.
 Changing a grant here leaves other Clients alone.
 
+<a id="issue-creation" class="anchor-alias"></a>
 On a Console-managed account using OCC TokenService, **Read/write Git** also
 allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
 Issues write, every repository on the token has Write, and the runtime supports
@@ -195,8 +196,11 @@ list, conflicts with the selection and blocks deployment. Use an Agent draft
 without that list. [Repository network policy](../sandbox-policies.md#repository-network-policy)
 
 TokenService holds the installation token. Credential Proxy injects it only
-on the Agent's admitted Git and pull request creation requests. Read-only permits
-Git discovery, clone, and fetch. Read/write also permits push.
+on the Agent's admitted Git and pull request creation requests. On OpenShell,
+any process in the Sandbox can send the Git requests: each Git route names `/**`,
+not a list of Git executables. A revision deployed earlier keeps its executables
+until the next deployment. Read-only permits Git discovery, clone, and fetch.
+Read/write also permits push.
 
 Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
@@ -227,7 +231,6 @@ grant to remove the rule.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
-<a id="issue-creation"></a>
 <a id="cut-over-existing-registrations"></a>
 <a id="known-limits"></a>
 
@@ -249,6 +252,13 @@ to create a pull request from an issue in the target repository.
 Stock OpenShell can inject the token on matching plaintext HTTP port 443 and
 match descendants of `gh`. These temporary exceptions apply to the exact
 publication route. Stock `gh` uses verified TLS. [RFC](https://github.com/openclaw/openclaw-enterprise/pull/7447)
+
+The executable rule above applies to OpenShell. On
+[managed Strands Box](../drivers/strands-box.md#repository-access-and-direct-api-sources),
+`policy.network.endpoints` must allow `api.github.com` on port `443`. If the
+Agent revision permits pull request creation for a repository, any process in
+its Sandbox can send that request. Box separately limits which programs the
+shell can start.
 
 Earlier OpenShell REST routes, Agent-level API limits, and issue and pull request behavior
 are documented in the [historical REST reference](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/reference/repository-credentials/access-levels.md#native-git-delivery).

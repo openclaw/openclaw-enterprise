@@ -1238,6 +1238,15 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
         save();
         log("scale-" + component);
+        if (component === "api" && take("replace-api-after-scale")) {
+          // The PATCH succeeded. The next GET sees a different Deployment with the same name.
+          identities.api = {
+            uid: "replacement-api-uid",
+            resourceVersion: String(Number(identity.resourceVersion) + 1),
+            generation: 1,
+          };
+          save();
+        }
         if (component === "worker" && args.includes("--output")) {
           assert.equal(
             fileArg("--output"),
