@@ -47,7 +47,6 @@ import {
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
-import { openShellRepositoryMetadataRequest } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellProjectedCredentialProviderName,
@@ -6458,8 +6457,12 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   const f = await fixture(t);
   const grants = [{ repository: "fixture/write", access: readOnly ? "read" : "write" }] as const;
   const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
-  // Admission saves the credential-free metadata request for curl.
-  const metadata: DeploymentRequestMatch = openShellRepositoryMetadataRequest("fixture/write");
+  const metadata: DeploymentRequestMatch = {
+    binary: "/usr/local/bin/gh",
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: "/repos/fixture/write" },
+  };
   const readPaths = [
     "/repos/fixture/write/issues",
     "/repos/fixture/write/pulls",
@@ -6630,12 +6633,11 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     context.revision.credentialDeployment!,
     context.revision.sandboxPolicy!.defaults,
   ).credentialRoutes;
+  const gitExecutables = allRoutes
+    .filter(({ host }) => host === "github.com")
+    .map(({ binary }) => binary);
   assert.deepEqual(
-    [
-      ...new Set(
-        allRoutes.filter(({ host }) => host === "github.com").map(({ binary }) => binary),
-      ),
-    ].sort(),
+    [...new Set(gitExecutables)].sort(),
     directExecutable === ANY_EXECUTABLE ? [ANY_EXECUTABLE] : [...RETAINED_GIT_EXECUTABLES].sort(),
   );
   const fullCombined = openShellRepositoryDeploymentPolicy(context.revision, baseline, allRoutes);
