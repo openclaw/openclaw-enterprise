@@ -3,6 +3,7 @@ package occclient
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -370,6 +371,10 @@ func (client *Client) ProvisionAgentRuntimeCredentials(namespaceID, agentID stri
 	)
 }
 
+// ErrInvalidDeploymentResponse means OCC reported success but did not identify
+// a revision of the requested Agent. The deployment may still have committed.
+var ErrInvalidDeploymentResponse = errors.New("OCC returned an invalid deployment response")
+
 // DeployAgent deploys an Agent and creates an immutable revision. Without
 // overrides it sends no body, which OCC treats as no overrides; servers that
 // predate Harness overrides refuse any body.
@@ -378,11 +383,24 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 	if len(overrides) > 0 {
 		body = map[string]any{"harnessOverrides": overrides}
 	}
-	return client.send(
+	status, header, responseBody, err := client.execute(
 		http.MethodPost,
 		[]string{"namespaces", namespaceID, "agents", agentID, "deploy"},
 		body,
 	)
+	if err != nil {
+		return nil, err
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return nil, client.apiError(status, header, responseBody)
+	}
+	data, err := decodeResponseData(status, responseBody)
+	revision, _ := data.(map[string]any)
+	id, _ := revision["id"].(string)
+	if err != nil || !IsTypedID(id, "rev_") || revision["namespaceId"] != namespaceID || revision["agentId"] != agentID {
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrInvalidDeploymentResponse, status)
+	}
+	return revision, nil
 }
 
 // FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.

@@ -152,9 +152,19 @@ func Up(ctx context.Context, opts Options) (result error) {
 			return fmt.Errorf("%s is required on PATH", name)
 		}
 	}
-	if err := r.selectEngine(ctx, r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")); err != nil {
+	engine := r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")
+	r.podmanProgress = engine == "podman"
+	defer func() {
+		if result != nil {
+			r.progress("clear")
+		}
+	}()
+	r.progress("engine-selection")
+	if err := r.selectEngine(ctx, engine); err != nil {
 		return err
 	}
+	r.podmanProgress = r.engine == "podman"
+	r.progress("setup")
 	if err := r.pinEndpoint(ctx); err != nil {
 		return err
 	}
@@ -263,6 +273,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 			result = errors.Join(result, fmt.Errorf("Compose provider termination is unconfirmed; preserving %s without rollback", directory))
 			return
 		}
+		r.progress("rollback")
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var cleanupErr error
@@ -317,11 +328,15 @@ func Up(ctx context.Context, opts Options) (result error) {
 	var openShellAssets *openShellDevelopmentAssets
 	var routing *composeDevelopmentRouting
 	defer func() {
+		if result != nil {
+			r.progress("clear")
+		}
 		if err := r.detachDevelopmentImageRegistry(ctx); err != nil {
 			result = errors.Join(result, err)
 		}
 	}()
 	startDatabase := func(ctx context.Context, r *runner) error {
+		r.progress("database")
 		if err := r.prepareBootstrapMounts(ctx, state); err != nil {
 			return err
 		}
@@ -363,21 +378,27 @@ func Up(ctx context.Context, opts Options) (result error) {
 			"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
 		)
 		clusterArgs = append(clusterArgs, developmentImageGCArgs()...)
+		r.progress("cluster-create")
 		if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
+			r.progress("clear")
 			// A create that k3d fully rolled back leaves nothing to clean up.
 			clusterCreationFailed = !r.k3dRolledBackCleanly(ctx, err, state.Cluster)
 			return err
 		}
+		r.progress("node-dns")
 		if err := r.checkDevelopmentNodeDNS(ctx, state); err != nil {
 			return err
 		}
+		r.progress("kubeconfig")
 		if err := r.writeKubeconfigs(ctx, state); err != nil {
 			return err
 		}
+		r.progress("secrets-namespace")
 		// OCC TokenService needs its Kubernetes private store before the Compose API starts.
 		if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
 			return err
 		}
+		r.progress("clear")
 		if err := r.attachDevelopmentImageRegistry(ctx, state); err != nil {
 			return errors.Join(err, r.detachDevelopmentImageRegistry(ctx))
 		}
@@ -387,10 +408,12 @@ func Up(ctx context.Context, opts Options) (result error) {
 			if err != nil {
 				return err
 			}
+			r.progress("clear")
 			if err := r.detachDevelopmentImageRegistry(ctx); err != nil {
 				return err
 			}
 			if sandboxDriver == "openshell" {
+				r.progress("openshell-assets")
 				// Import the large runtime first so image garbage collection cannot evict
 				// idle OpenShell images before their workloads are installed.
 				fmt.Fprintln(r.opts.Out, "Preparing pinned OpenShell development assets...")
@@ -400,11 +423,13 @@ func Up(ctx context.Context, opts Options) (result error) {
 				}
 			}
 			if sandboxDriver == "openshell" {
+				r.progress("openshell-gateway")
 				fmt.Fprintf(r.opts.Out, "Installing the deployment OpenShell gateway in Namespace %s...\n", openShellGatewayNamespace)
 				if err := r.installOpenShellGateway(ctx, state, openShellAssets, openShellGatewayNamespace, time.Duration(timeout)*time.Second); err != nil {
 					return err
 				}
 			}
+			r.progress("clear")
 			if sandboxDriver == "none" {
 				codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, reference, timeout)
 				if err != nil {
