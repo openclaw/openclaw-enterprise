@@ -310,7 +310,6 @@ async function provisionHarnessAuth(owner: Namespace): Promise<HarnessAuthFixtur
   return {
     snapshot,
     context: {
-      secretEnvironment: [],
       harnessAuth: {
         ...snapshot,
         backendRef: await driver.resolve({

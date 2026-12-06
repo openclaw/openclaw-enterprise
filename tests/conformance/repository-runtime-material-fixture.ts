@@ -478,7 +478,6 @@ export async function fixture(
   const context = (
     bindings: ComputeRevisionContext["repositoryCredentials"],
   ): ComputeRevisionContext => ({
-    secretEnvironment: [],
     harnessAuth: {
       ...revision.harnessAuth,
       backendRef: {

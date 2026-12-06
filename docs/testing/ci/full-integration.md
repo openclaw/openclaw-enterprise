@@ -43,7 +43,7 @@ prevents overlap with Slack Live and serializes Slack jobs across runs.
 Some lanes are also selected by [CI](required-checks.md) or
 [QA Advisory](qa-advisory.md); those pages own automatic selection rules.
 
-| Tests                                                                                                   | What is verified                                                                                                                                                                       | GitHub jobs and manifests                                                                                                                      |
+| Setup and action                                                                                        | Expected outcome                                                                                                                                                                       | Test source                                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Docker and Kubernetes model execution                                                                   | [Docker deployment refusals](../docker.md) and [Kubernetes model calls, Pod replacement, Secret rotation, and first-Agent reuse](../kubernetes.md#kubernetes-model-turns-and-secrets). | [Docker Model Runtime](../../../scripts/ci/test-suites/docker-model.json), [k3d Model Runtime](../../../scripts/ci/test-suites/k3d-model.json) |
 | [Private gateway routing](../kubernetes.md#private-gateway-routing)                                     | Workspace files and native administration requests pass through Envoy and OCC while preserving Agent access boundaries.                                                                | [Gateway Routing](../../../scripts/ci/test-suites/gateway-routing.json)                                                                        |
@@ -73,7 +73,7 @@ remain excluded. QA's default `all` also excludes its four
 
 In the hosted QA matrix, the CI account can select only built-in Codex
 permission profiles. Both Compose and Kubernetes run OpenClaw model/UI checks
-and Console Secrets for both presets. The matrix excludes Codex Git write,
+and Console credential management for both presets. The matrix excludes Codex Git write,
 denied Git push, and Slack because each starts a native
 Codex turn with a custom permission profile. The test log and `matrix.json`
 list the exclusions. The separate Slack Live lane still runs. A local QA run

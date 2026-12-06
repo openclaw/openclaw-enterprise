@@ -139,7 +139,7 @@ export TENANT_NAMESPACE
 ```
 
 Continue at [Prepare each Agent](deploy/production-agents.md#prepare-each-agent),
-select the **embedded OpenClaw** example, supply its model credential, and
+select **embedded OpenClaw**, register a static OpenAI Credential Source, and
 complete the deployment and model-response checks. Start at that section;
 do not repeat the production installation or Namespace RoleBinding steps.
 

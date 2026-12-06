@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
+import { embeddedModelSourceAuth } from "../../harness-auth.ts";
 import {
   requestCovered,
   validateInjectionRules,
@@ -616,7 +617,7 @@ type ExecutionAdmissionRevision = Pick<
   AgentRevision,
   "executionAdmission" | "egressPlan" | "credentialDeployment"
 > &
-  Partial<Pick<AgentRevision, "harnessAuth" | "credentialSources">>;
+  Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>;
 
 /** Recognition only. A valid protected schema is not proof of deployability. */
 export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): void {
@@ -654,11 +655,31 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     }
     return;
   }
+  const auth = revision.harnessAuth;
+  const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
+  const directEmbeddedModel =
+    admission.mode === "unprotected" &&
+    embeddedModel?.sourceType === "static" &&
+    !Object.hasOwn(embeddedModel, "credentialGatewayId") &&
+    !Object.hasOwn(embeddedModel, "loginMode")
+      ? embeddedModel
+      : undefined;
   if (
     revision.credentialDeployment !== undefined ||
-    (revision.harnessAuth?.method === "credential_source" &&
-      revision.harnessAuth.tokenServiceInstanceId !== undefined) ||
-    revision.credentialSources?.some((source) => source.tokenServiceInstanceId !== undefined)
+    (auth?.method === "credential_source" &&
+      auth.tokenServiceInstanceId !== undefined &&
+      directEmbeddedModel === undefined) ||
+    revision.credentialSources?.some(
+      (source) =>
+        source.tokenServiceInstanceId !== undefined &&
+        (directEmbeddedModel === undefined ||
+          source.sourceId !== directEmbeddedModel.sourceId ||
+          source.sourceType !== "static" ||
+          source.tokenServiceInstanceId !== directEmbeddedModel.tokenServiceInstanceId ||
+          Object.hasOwn(source, "credentialGatewayId") ||
+          Object.hasOwn(source, "credentialProxyId") ||
+          Object.hasOwn(source, "connectionTemplate")),
+    )
   ) {
     throw new Error("Staged credential deployment requires its own execution admission.");
   }

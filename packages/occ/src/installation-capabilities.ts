@@ -19,6 +19,7 @@ interface InstallationCapabilityDependencies {
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly tokenServiceDriver: () => TokenServiceDriver | undefined;
+  readonly supportsEmbeddedModelSources: (owner: TokenServiceDriver) => boolean;
   readonly modelCredentialSourcePresets: () => InstallationCapabilities["modelCredentialSourcePresets"];
 }
 
@@ -41,10 +42,17 @@ async function readInstallationCapabilities(
   const nativeWorkers = openclaw.executionModes.includes("dedicated")
     ? nativeWorkerSupport
     : undefined;
+  const owner = dependencies.tokenServiceDriver();
+  const embeddedModelSources =
+    openclaw.executionModes.includes("embedded") &&
+    owner &&
+    dependencies.supportsEmbeddedModelSources(owner);
   const capabilities = {
     ...declared,
     ...(nativeWorkers === undefined ? {} : { nativeWorkers: { support: nativeWorkers } }),
-    openclaw,
+    openclaw: embeddedModelSources
+      ? { ...openclaw, embeddedModelSources: true as const }
+      : openclaw,
   };
   const catalogs = dependencies.enabledPluginDrivers().map((driver) => ({
     harnessId: driver.harnessId,
@@ -56,7 +64,6 @@ async function readInstallationCapabilities(
       ? { pluginDiscovery: { credential: driver.discoveryCredential ?? "required" } }
       : {}),
   }));
-  const owner = dependencies.tokenServiceDriver();
   const deviceAuthorization =
     typeof owner?.startDeviceAuthorization === "function" &&
     typeof owner.pollDeviceAuthorization === "function";
