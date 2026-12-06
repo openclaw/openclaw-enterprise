@@ -1879,10 +1879,13 @@ export async function readCodexWorkspaceFile(
   stack: Pick<SmokeStack, "api" | "namespaceId">,
   agent: Pick<SmokeAgent, "id">,
   content: string,
+  onStatus?: (status: number) => void,
 ): Promise<"confirmed" | "unconfirmed" | "mismatch" | "malformed"> {
   let file: unknown;
   try {
-    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id));
+    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id), undefined, {
+      onStatus,
+    });
   } catch (error) {
     return error instanceof MalformedSuccessfulApiReplyError ? "malformed" : "unconfirmed";
   }
