@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { OpenClawController } from "../../packages/occ/src/controller.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
 import { DependencyUnavailableError, ScopeViolationError } from "../../packages/occ/src/errors.ts";
 import {
@@ -130,7 +131,147 @@ export function registerInitialTransactionOutcomeCases(): void {
   });
 }
 
+function loseReply(): never {
+  throw new Error("lost transaction reply");
+}
+
+function controllerFixture(options: Parameters<typeof protocol>[0] = {}) {
+  const installation = {
+    id: "ins_00000000-0000-4000-8000-000000000001",
+    name: "Commit outcome fixture",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const fixture = protocol({
+    ...options,
+    query(statement) {
+      assert.match(statement, /FROM occ[.]installation /);
+      return {
+        rows: [
+          { id: installation.id, name: installation.name, created_at: installation.createdAt },
+        ],
+        rowCount: 1,
+      };
+    },
+  });
+  return { ...fixture, controller: new OpenClawController(installation, { state: fixture.state }) };
+}
+
 export function registerCommitCleanupOutcomeCases(): void {
+  test("pool reuse requires a confirmed ROLLBACK even for an ordinary callback failure", async () => {
+    const original = new Error("ordinary refusal");
+    for (const [rollback, discard] of [
+      [() => ({ rows: [], rowCount: 0 }), true],
+      [() => ({ command: "OTHER", rows: [], rowCount: 0 }), true],
+      [
+        () => ({
+          rows: [],
+          rowCount: 0,
+          get command(): never {
+            throw new Error("invalid reply");
+          },
+        }),
+        true,
+      ],
+      [() => ({ command: "ROLLBACK", rows: [], rowCount: 0 }), false],
+    ] as const) {
+      const p = protocol({ rollback });
+      await assert.rejects(
+        p.state.transact(async () => {
+          throw original;
+        }),
+        (error) => error === original,
+      );
+      assert.deepEqual(p.calls, ["BEGIN", "ROLLBACK"]);
+      assert.deepEqual(p.releases, [discard]);
+    }
+  });
+
+  test("an unknown compensation write survives an ordinary primary refusal", async () => {
+    for (const rollback of [undefined, loseReply]) {
+      const outer = controllerFixture(rollback ? { rollback } : {});
+      const inner = controllerFixture();
+      const cleanup = protocol({ commit: loseReply });
+      const undo: string[] = [];
+      await assert.rejects(
+        outer.controller.transact(async () => {
+          outer.controller.registerRollback(async () => {
+            undo.push("outer");
+          });
+          await inner.controller.transact(async () => {
+            inner.controller.registerRollback(async () => {
+              undo.push("earlier");
+            });
+            inner.controller.registerRollback(async () => {
+              undo.push("uncertain");
+              await cleanup.state.transact(async () => undefined);
+            });
+            throw new Error("ordinary refusal");
+          });
+        }),
+        PostgresCommitOutcomeUnknownError,
+      );
+      assert.deepEqual(cleanup.calls, ["BEGIN", "COMMIT"]);
+      assert.deepEqual(cleanup.releases, [true]);
+      assert.deepEqual(undo, ["uncertain", "earlier"]);
+      assert.equal(inner.calls.at(-1), "ROLLBACK");
+      assert.equal(outer.calls.at(-1), "ROLLBACK");
+    }
+  });
+
+  test("ordinary compensation failure remains unavailable and does not expose Driver text", async () => {
+    const writer = controllerFixture();
+    await assert.rejects(
+      writer.controller.transact(async () => {
+        writer.controller.registerRollback(async () => {
+          throw new Error("private fixture detail");
+        });
+        throw new Error("ordinary refusal");
+      }),
+      (error) =>
+        error instanceof DependencyUnavailableError &&
+        !(error instanceof PostgresCommitOutcomeUnknownError) &&
+        error.message === "A Driver could not roll back a failed resource mutation.",
+    );
+  });
+
+  test("an unreadable cleanup error cannot interrupt compensation or expose its details", async () => {
+    for (const laterUnknown of [false, true]) {
+      const writer = controllerFixture();
+      const cleanup = protocol({ commit: loseReply });
+      const attempts: string[] = [];
+      const unreadable = new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error("private inspection detail");
+          },
+        },
+      );
+      await assert.rejects(
+        writer.controller.transact(async () => {
+          writer.controller.registerRollback(async () => {
+            attempts.push("second");
+            if (laterUnknown) {
+              await cleanup.state.transact(async () => undefined);
+            }
+          });
+          writer.controller.registerRollback(async () => {
+            attempts.push("first");
+            return Promise.reject(unreadable);
+          });
+          throw new Error("ordinary refusal");
+        }),
+        (error) => {
+          assert.ok(error instanceof PostgresCommitOutcomeUnknownError);
+          assert.doesNotMatch(error.message, /private inspection detail/);
+          return true;
+        },
+      );
+      assert.deepEqual(attempts, ["first", "second"]);
+      assert.deepEqual(cleanup.releases, laterUnknown ? [true] : []);
+    }
+  });
+
   test("observed client error during resolved COMMIT remains unknown", async () => {
     const p: ReturnType<typeof protocol> = protocol({
       commit: () => {
