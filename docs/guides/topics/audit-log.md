@@ -112,6 +112,9 @@ chat continues when PostgreSQL cannot save a runtime event.
 
 #### Tools, approvals, and policy
 
+The Installation's [tool delivery setting](../../reference/settings/production.md#control-plane-audit)
+controls whether covered tools wait for an OCC receipt, queue observations, or
+skip tool audit. It leaves session, turn, and model collection unchanged.
 Use the [tool, approval, and send audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
 to follow a tool request, policy decision, review, and attempt. To inspect
 permitted tool fields, [open the linked event](#open-the-message-for-a-turn).
@@ -191,7 +194,7 @@ SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
 runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-Synchronous tool admission writes (`tool_attempt.admitted` and managed MCP
+With `require_ack`, synchronous tool admission writes (`tool_attempt.admitted` and managed MCP
 request, policy, and approval writes) hit that 90 % tier, so covered tool
 dispatches are blocked even while `accepts_new_events` is still `true`. When
 `accepts_new_events` is `false`, the API also blocks covered control-plane

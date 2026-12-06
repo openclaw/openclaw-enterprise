@@ -450,6 +450,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
     revisionId,
     emit(event) {
       if (closing) {
+        process.emitWarning("Runtime audit is closing. The record is missing.");
         return;
       }
       try {
