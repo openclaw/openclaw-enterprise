@@ -16,6 +16,7 @@ each Namespace Read or Write through that Client and GitHub account. Write
 can include pull request creation if the administrator explicitly allows it.
 Changing a grant here leaves other Clients alone.
 
+<a id="issue-creation" class="anchor-alias"></a>
 On a Console-managed account using OCC TokenService, **Read/write Git** also
 allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
 Issues write, every repository on the token has Write, and the runtime supports
@@ -230,7 +231,6 @@ grant to remove the rule.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
-<a id="issue-creation"></a>
 <a id="cut-over-existing-registrations"></a>
 <a id="known-limits"></a>
 
