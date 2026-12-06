@@ -4,6 +4,52 @@ Each installation setup page creates a private `RUN_DIR`, stages the shared help
 
 The operator needs Pod read and `pods/exec` access in `PLATFORM_NS` for the API and worker helpers. REST calls still authenticate with the service key and require the corresponding OCC permissions.
 
+## Resume a Kubernetes or EKS installation
+
+These steps apply to the walkthroughs that install both releases in `oce-system`.
+For a [separately managed Gateway](deploy-first-agent.md#prepare-an-existing-openshell-gateway), keep its verified namespace and use that procedure instead.
+
+Keep the current setup shell if it holds newer values. Otherwise, open a fresh Bash shell and source the trusted `session.sh` from the run directory. Verify the kubeconfig, context and OCE Namespace ID against your records. Check the OCE release against its [installation receipt](production-handoff.md#resume-an-installation-in-progress). Confirm separately that this installation owns the Gateway in `oce-system`. Stop if you cannot verify the installation.
+
+An early checkpoint can predate tenant selection. After tenant preparation, look up the backing namespace with the saved cluster settings.
+
+```bash
+tenant=$(kube get ns -l "openclaw.dev/namespace=${namespace:?}" -o json |
+  jq -er '.items|select(length==1)|first.metadata.name') || exit 1
+printf 'Backing namespace: %s\n' "$tenant"
+```
+
+Match the result to the tenant records and any saved `TENANT_NAMESPACE`. Stop on disagreement. If setup is incomplete, establish the last completed step before continuing. Do not repeat installation, bindings or a submitted deployment to reconstruct session values.
+
+Older sessions can omit the Gateway namespace or retain an earlier value. A checkout update leaves staged files and loaded functions unchanged. From the corrected checkout for the installed release, refresh each verified run directory before continuing.
+
+```bash
+TENANT_NAMESPACE="$tenant"
+source docs/snippets/openshell-quickstart/stage-fixed-gateway.sh || exit 1
+install -m 600 docs/snippets/openshell-quickstart/kubernetes/service-policies.py \
+  "$RUN_DIR/kubernetes/service-policies.py" || exit 1
+save_session
+```
+
+If refresh fails, stop and complete it before proceeding. Reopen the saved session in a fresh shell. Confirm the same tenant and check that `openshell_gateway_namespace` prints `oce-system`. The staged helper checks the Gateway again before preparing deployment or repository policies.
+
+Ask the installation owner to compare previously applied policies with the retained manifests and current requirements. Keep those records. Regenerate the policies for the verified Agent with `deployment_network` or for repository access with `repository_network` when that step is required. Both helpers apply the regenerated policies. Reconcile any obsolete grants individually with their owners.
+
+## Save a separately managed Gateway
+
+Use these commands only after you [verify the separately managed Gateway](deploy-first-agent.md#prepare-an-existing-openshell-gateway). In the same Bash shell, set `OPENSHELL_NAMESPACE` to its verified namespace. OCE stays in `oce-system`.
+
+From the matching checkout, stage the general helper and save your selection for future sessions.
+
+```bash
+: "${OPENSHELL_NAMESPACE:?Set the verified Gateway namespace}"
+install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh" || exit 1
+source "$RUN_DIR/platform.sh" || exit 1
+save_session
+```
+
+Return to [the Gateway checks](deploy-first-agent.md#prepare-an-existing-openshell-gateway) and continue with step 2.
+
 ## Session values
 
 | Value                                   | Meaning                                                                                                                                                      |
@@ -97,7 +143,7 @@ The explicit restart replaces Pods that may have loaded the candidate before Hel
 | `CONSOLE_ORIGIN`, `NATIVE_ADMIN_DOMAIN`                    | Step 4                                            | Steps 2–3                                                                               | Agent origin and browser onboarding                             |
 | `modelSource`, `MODEL`                                     | Model and source selected during Agent deployment | Same as local k3d                                                                       | Agent authentication and Linear catalog                         |
 | `agent`, `principal`, `name`, `role`                       | Deploy your first Agent                           | Deploy your first Agent                                                                 | Update and redeploy the same Agent                              |
-| `platform.sh`                                              | Step 4; launcher owns network preparation         | Step 1; uses `ENVOY_IMAGE`, `TENANT_NAMESPACE`, `trusted-peers.json` saved in steps 1–3 | Deployment preflight, Gateway Service wait and network policies |
-| `session.sh`                                               | Before first update; after Agent onboarding       | Before first update; after Agent onboarding                                             | Resume in a fresh Bash shell                                    |
+| `platform.sh`                                              | Step 4; launcher owns network preparation         | Step 3 stages the fixed wrapper and `platform-kubernetes.sh` after step 1 copies assets | Deployment preflight, Gateway Service wait and network policies |
+| `session.sh`                                               | Before first update; after Agent onboarding       | Before first update, after tenant preparation and after Agent onboarding                | Resume in a fresh Bash shell                                    |
 
 Both capability guides load `session.sh` before using these inputs. Add Git supplies its own App, repository, registry and commit inputs. Add Plugin discovers its plugin ID and creates its prompt marker and result files. Neither requires the other capability's files or identifiers.

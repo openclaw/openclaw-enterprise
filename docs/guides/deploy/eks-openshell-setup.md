@@ -94,7 +94,6 @@ install -d -m 700 "$run_root"
 RUN_DIR=$(mktemp -d "$run_root/eks.XXXXXXXX")
 source docs/snippets/openshell-quickstart/stage-session.sh
 cp -R docs/snippets/openshell-quickstart/kubernetes "$RUN_DIR/kubernetes"
-install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh"
 PLATFORM=eks
 CLUSTER_NAME="${EKS_CLUSTER:?Set the target cluster name}"
 STORAGE_CLASS=encrypted-gp3
