@@ -312,11 +312,7 @@ function createComputeConfigurationPolicy(
       requireChannelSecretBindings(
         values,
         enabledChannelEntries(values),
-        secretBindings === undefined
-          ? undefined
-          : (name, requiresSource) =>
-              Object.hasOwn(secretBindings, name) &&
-              (!requiresSource || secretBindings[name]?.source.kind === "credential_source"),
+        secretBindings === undefined ? undefined : (name) => Object.hasOwn(secretBindings, name),
         (setting, requirement) =>
           new ConfigurationHarnessError(configurationSettingMessage(setting, requirement)),
       );
@@ -650,7 +646,6 @@ export function createControllerComposition(
     selectDriver: () => publicController.selectedDriver("configuration"),
     validateComputeConfiguration,
     requireBundledChannelBindings,
-    ownedSecretDriver: secretOperations.ownedSecretDriver,
     ownedTokenServiceDriver: (instanceId) =>
       managedCredentialSources.ownedTokenServiceDriver(instanceId),
     nextIdentifier: resourceValues.nextIdentifier,
@@ -673,7 +668,7 @@ export function createControllerComposition(
   const agentCredentialRetry = createAgentCredentialRetry({
     transactions,
     authority,
-    proxy: () => publicController.selectedDriver("credential_proxy"),
+    proxyOwner: () => drivers.selectedCredentialDeliveryOwner(),
     tokenService: (instanceId) => managedCredentialSources.ownedTokenServiceDriver(instanceId),
     timeoutMs: CONNECTION_OPERATION_TIMEOUT_MS,
   });
@@ -873,6 +868,12 @@ export function createControllerComposition(
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     tokenServiceDriver: () =>
       drivers.hasSelection("token_service") ? drivers.selectedDriver("token_service") : undefined,
+    supportsEmbeddedModelSources(owner) {
+      const compute = drivers.selection("compute")?.driver as ComputeDriver | undefined;
+      return (
+        compute !== undefined && options.gatewayStartupSourceDelivery?.(compute, owner) === true
+      );
+    },
     modelCredentialSourcePresets,
     enabledPluginDrivers: () => drivers.enabledPluginDrivers(),
   });
@@ -1061,7 +1062,6 @@ export function createControllerComposition(
     ownedTokenServiceDriver: (id) => managedCredentialSources.ownedTokenServiceDriver(id),
     selectedCredentialDeliveryOwner: () => drivers.selectedCredentialDeliveryOwner(),
     credentialAccess: agentCredentialAccess,
-    secretDriver: secretOperations.secretDriver,
     authorizeNetworkProxySource,
     validateComputeConfiguration,
     timestamp: resourceValues.timestamp,
@@ -1074,13 +1074,7 @@ export function createControllerComposition(
     if (builtInRepository !== undefined) {
       selected.repo = builtInRepository;
     }
-    validateSelectedBackendDrivers(
-      backends,
-      selected,
-      drivers.hasSelection("credential_proxy")
-        ? drivers.selectedCredentialDeliveryOwner()
-        : undefined,
-    );
+    validateSelectedBackendDrivers(backends, selected);
   }
   function getInstallationDeploymentInventory(
     principalId: string,

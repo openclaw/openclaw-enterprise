@@ -40,8 +40,8 @@ and per-tool sandboxes are deferred.
 
 Select `drivers.sandbox` with Kubernetes Compute. The [`openshell` Backend](../backends.md#openshell-gateway)
 must list the Sandbox ID. Configure the Gateway service connection and WSS CA
-(`rootCertificatePath`) on that Backend. The Sandbox registration supplies
-`credential_proxy` for managed Sources.
+(`rootCertificatePath`) on that Backend. For managed Sources, select the
+[OpenShell Credential Proxy](selection.md#select-a-credential-proxy).
 
 ```yaml
 drivers:

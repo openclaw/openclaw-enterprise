@@ -69,10 +69,12 @@ the console. Use the operator workflow for those Agents.
 | **None**                         | No binding; deployment remains blocked.                                                                           |
 | **API key**                      | Select a Namespace Secret containing the API key, or create one through the picker.                               |
 | **Service Accounts**             | Select a Namespace Secret containing a service account token; available for the Codex Harness.                    |
-| **Credential Source**            | Select a compatible, readable, ready model Source for Dedicated execution. Built-in ChatGPT OAuth requires Codex. |
+| **Credential Source**            | Select a compatible ready Source; Embedded OpenClaw requires supported static Source delivery.                    |
 | **ChatGPT OAuth (Experimental)** | Codex Harness only: sign in through a device code; see [credential lifecycle](../deploy/credential-lifecycle.md). |
 | **Operator-managed credentials** | Credentials configured on the runtime host; OCC does not validate them.                                           |
 | **ChatGPT service account**      | Select an already issued account in this Namespace. This selector does not create an account.                     |
+
+For Embedded OpenClaw, use a ready static Credential Source in the Agent Namespace. This option appears only when the Installation reports support for direct model Source delivery. Source `read` permits discovery; saving the binding requires exact Source `operate`. Embedded is a testing mode: the Gateway and its tools can read the usable model key, and Connection Template routes do not restrict its use. A credential update requires a managed redeployment. Renewable Sources are unavailable in this mode.
 
 In any Secret picker, typing a Secret's exact name selects it when you press
 Enter or leave the field, as choosing its suggestion does; other text restores
@@ -102,8 +104,8 @@ warning. If a grant request is refused or its outcome is lost, the console says
 so and offers **Retry credential access**.
 The retry checks the saved binding and does not resave it. If the
 binding changed, or the save outcome is unknown, use **Reload authentication source** first.
-Deploying needs Secret `operate` on each Secret the draft binds. When your access
-does not include it, **Deploy new version** is disabled and names those Secrets.
+Deploying needs exact `operate` on each referenced Source and any direct Harness Secret.
+A denied Harness Secret disables **Deploy new version** and names the readable Secret.
 A bound Secret you cannot read is not named: the button is disabled and asks for
 Secret `read` and `operate` on it. The Secret field says its name is unavailable.
 Other deployment authorization failures remain visible beside **Deploy new version**;
@@ -129,6 +131,19 @@ Limits:
 - [Withdrawal](../../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) covers the active version. It also covers earlier versions that may still run with the Source and later versions already admitted with it. Check for **Revoked** to confirm withdrawal. To keep the Source out of future deployments, remove it from the draft and save.
 - The status does not update by itself; select **Refresh status**. If the Agent no longer serves that revision, the row shows **Not deployed**.
 - A request already sent cannot be recalled. To stop a leaked credential, also revoke it at the provider. See [withdrawal](../../reference/credential-sources/withdrawal.md).
+
+### Gateway Configuration credential bindings
+
+On Kubernetes, open **Configuration** on Create Agent or **Edit Configuration** on the draft.
+Under **Gateway credential bindings**, enter the environment variable used by `${NAME}`.
+Select **Add binding** and choose or create a ready static Source. Discovery needs Source
+`read`. Saving requires exact `operate` on every Source you keep. If you lose access,
+replace or remove the binding before saving.
+
+OCC checks the selected owner and delivery at admission. The Gateway can use the value
+outside Connection Template and Credential Proxy restrictions. In Embedded testing,
+the Harness and its tools share the Gateway Pod and can read the value. Channels require
+Dedicated execution. Deploy a new version after a Source update. Renewable Sources are not supported here.
 
 ### Channel credentials
 

@@ -18,7 +18,7 @@ import {
   type ModelKubectl,
 } from "../../scripts/first-agent-model.ts";
 import {
-  registerFirstAgentFailureAdviceCases,
+  registerFirstAgentDeploymentCases,
   registerFirstAgentLockAndRecordCases,
 } from "./first-agent-startup-lifecycle-cases.ts";
 import { listen } from "../helpers/listen.ts";
@@ -502,15 +502,19 @@ test("first-Agent admits a native admin origin on the default HTTPS port", async
   }
 });
 
-// A k3d development state whose controller answers the reads first-agent makes before it
-// touches the database: the Installation, a ready default Namespace and its (empty) Agent list.
-// kubectl records the PostgreSQL exec and fails by default.
+// The k3d fixture refuses embedded Source discovery and fails the direct Codex
+// PostgreSQL lookup unless the case supplies its own response.
 async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?: RequestListener) {
   const fixtureState = await fixture(t, sandboxDriver);
   const { directory } = fixtureState;
   const server = createServer(
     handleRequest ??
       ((request, response) => {
+        if (request.url === "/namespaces/ns_test/credential-sources") {
+          response.writeHead(403, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { code: "FORBIDDEN" } }));
+          return;
+        }
         const routes: Fields = {
           "/installation": { id: "ins_test" },
           "/namespaces": [{ id: "ns_test", name: "default" }],
@@ -608,12 +612,12 @@ async function runFirstAgentAsync(env: NodeJS.ProcessEnv, ...args: string[]): Pr
 }
 
 const lifecycleDependencies = { k3dFixture, runFirstAgentAsync, firstAgent, repository };
-registerFirstAgentFailureAdviceCases(lifecycleDependencies);
+registerFirstAgentDeploymentCases(lifecycleDependencies);
 
 test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) => {
   const { engineLog, env, context } = await k3dFixture(t);
 
-  const output = await runFirstAgentAsync(env);
+  const output = await runFirstAgentAsync(env, "--harness", "codex");
   assert.match(output, /kubectl did not complete successfully \(exit 23\)/);
   assert.match(
     await readFile(engineLog, "utf8"),
@@ -625,14 +629,18 @@ test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) =
 
 test("first-Agent stops before credential enrollment when a successful PostgreSQL exec returns nothing", async (t) => {
   const { engineLog, env, requests } = await k3dFixture(t);
-  const output = await runFirstAgentAsync({
-    ...env,
-    FIRST_AGENT_TEST_DROP_PSQL_REPLY: "1",
-    OPENAI_API_KEY: "test-model-key",
-    OPENAI_API_KEY_FILE: undefined,
-    CODEX_ACCESS_TOKEN: undefined,
-    CODEX_ACCESS_TOKEN_FILE: undefined,
-  });
+  const output = await runFirstAgentAsync(
+    {
+      ...env,
+      FIRST_AGENT_TEST_DROP_PSQL_REPLY: "1",
+      OPENAI_API_KEY: "test-model-key",
+      OPENAI_API_KEY_FILE: undefined,
+      CODEX_ACCESS_TOKEN: undefined,
+      CODEX_ACCESS_TOKEN_FILE: undefined,
+    },
+    "--harness",
+    "codex",
+  );
 
   assert.match(await readFile(engineLog, "utf8"), /exec -i statefulset\/postgres/);
   assert.deepEqual(
@@ -831,6 +839,18 @@ test("model verification retains safe failure metadata without forwarding probe 
         return true;
       },
     );
+
+  // Only embedded OpenClaw expects the Gateway to receive the model key at startup.
+  await assert.rejects(
+    verifyFirstAgentModel(kubectl, {
+      namespaceId: "namespace",
+      agentId: "agent",
+      revisionId: "revision",
+    }),
+    { code: "missing_provider_key", message: /Credential Source/ },
+  );
+  assert.equal(requests, 0);
+
   await verify("upstream", 503, null);
   assert.deepEqual(selectedGateway, { pod: "gateway", uid: "gateway-uid", restartCount: 2 });
   assert.equal(requests, 2, "one unauthenticated check and one authorized request; no replay");

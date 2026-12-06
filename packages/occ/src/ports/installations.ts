@@ -25,4 +25,6 @@ export interface InstallationRepository extends InstallationReadRepository {
    * while OCC applies the `iam` configuration, so the two commit one after the other.
    */
   holdIAMConfiguration(mode: "shared" | "exclusive"): Promise<void>;
+  /** Serialize admission of Proxy-backed revisions across the Installation. */
+  holdCredentialProxyAdmission(): Promise<void>;
 }
