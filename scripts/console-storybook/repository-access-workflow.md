@@ -36,6 +36,27 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 
+## Retry after removing the last GitHub repository
+
+Open **Pages / Create Agent / Retry after removing the last GitHub repository**
+(`createAssignedGitHubRecovery`). The simulated API saved the Configuration and
+refused the first Agent save. The preview reloaded the choices and removed
+`acme/site`, the only selected repository.
+
+1. Check that `acme` is still selected and **Assign this account…** is absent.
+   Tab to **Save Agent draft**. Its explanation should tell you to select a
+   repository or start a new draft. Press Enter and check that the preview sends
+   no new save request.
+2. Select **Undo**. Check that `acme/site` returns with **Read-only Git** and
+   **Save Agent draft** becomes available. Save the draft. In the preview frame,
+   `window.__consoleStory.requests` should show one Configuration POST and two
+   Agent POSTs to the collection, including the first refusal.
+3. Reset the story. Select **Start a new draft** and accept the reminder that
+   the original Configuration will remain saved. Choose the **Research assistant**
+   Preset, fill in its name and model, then select **Use Preset**.
+   In **Repositories**, select `acme` and leave both repositories unchecked.
+   **Assign this account…** should now let you save just the account on the draft.
+
 ## Reload after a stale Clear
 
 In **Pages / Agent detail / Reload after a stale GitHub account Clear**
