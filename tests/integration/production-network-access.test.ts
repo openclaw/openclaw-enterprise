@@ -1,11 +1,116 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+
 import { explicitK3dSelection } from "../helpers/kubernetes-real.ts";
 import { createProductionNetworkAccess } from "../helpers/production-network-access.mjs";
+import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 const selection = explicitK3dSelection();
 const image = process.env.OCC_TEST_KUBERNETES_IMAGE;
 const requested = [...Object.values(selection), image].some(Boolean);
 const probeConcurrency = 4;
+
+test("saved cluster sessions check the Gateway before preparing network policies", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-gateway-session-");
+  const helpers = fileURLToPath(
+    new URL("../../docs/snippets/openshell-quickstart/", import.meta.url),
+  );
+  await copyFile(join(helpers, "operator-session.sh"), join(directory, "operator-session.sh"));
+
+  function shell(script: string) {
+    return spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", script], {
+      cwd: join(helpers, "../../.."),
+      env: { PATH: process.env.PATH, RUN_DIR: directory, PLATFORM_NS: "oce-system" },
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+  }
+
+  const load = 'source "$RUN_DIR/session.sh"';
+  const stage = "source docs/snippets/openshell-quickstart/stage-fixed-gateway.sh";
+  const general = `install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh"`;
+  const setup = `
+    source "$RUN_DIR/operator-session.sh"
+    namespace=example
+    agent=example
+  `;
+  // Observe the renderer arguments and the file handed to apply. Never contact a cluster.
+  const record = `
+    kube() {
+      if [[ $1 == apply ]]; then cat "$3"; else echo discovery >&2; fi
+    }
+    python3() {
+      echo render >&2
+      local tenant="" gateway=""
+      while (( $# >= 2 )); do
+        case $1 in
+          --tenant) tenant=$2 ;;
+          --openshell-namespace) gateway=$2 ;;
+        esac
+        shift
+      done
+      printf '%s %s\\n' "$tenant" "$gateway"
+    }
+  `;
+  function check(script: string, gateway: string | null) {
+    const commands = gateway
+      ? ["deployment_network", "repository_network"]
+      : ["deployment_preflight", "deployment_network", "repository_network"];
+    for (const command of commands) {
+      const result = shell(`${script}\n${record}\n${command}`);
+      const detail = `${command}: ${result.stderr}`;
+      if (gateway) {
+        assert.equal(result.status, 0, detail);
+        assert.equal(result.stdout, `selected-tenant ${gateway}\n`);
+      } else {
+        assert.equal(result.status, 1, detail);
+        assert.match(result.stderr, /Both namespaces must be oce-system/);
+        assert.doesNotMatch(result.stderr, /discovery|render/);
+        assert.equal(result.stdout, "");
+      }
+    }
+  }
+  function run(script: string) {
+    const result = shell(script);
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  // The early recovery save precedes tenant discovery. Only the later save has the tenant.
+  run(`${setup}\n${stage}\nsave_session\nTENANT_NAMESPACE=selected-tenant\nsave_session`);
+  check(`${load}\n[[ $OPENSHELL_NAMESPACE == oce-system ]]`, "oce-system");
+  check(`${load}\nPLATFORM_NS=stale`, null);
+  run(`${load}\nunset OPENSHELL_NAMESPACE\nsave_session`);
+  check(load, "oce-system");
+  check(`OPENSHELL_NAMESPACE=stale\n${load}`, null);
+
+  for (const previous of ["", "OPENSHELL_NAMESPACE=stale"]) {
+    run(`${setup}\n${general}\n${previous}\nsave_session`);
+    const failed = shell(`${load}\ninstall() { return 1; }\n${stage} || exit 1\necho continued`);
+    assert.equal(failed.status, 1);
+    assert.equal(failed.stdout, "");
+
+    // Recover the original tenant once, before saving. Check both the active shell and
+    // the next shell so merely updating a variable or copying a file cannot pass.
+    const refresh = `${load}\nTENANT_NAMESPACE=selected-tenant\n${stage}\nsave_session >/dev/null`;
+    check(`${refresh}\nOPENSHELL_NAMESPACE=stale`, null);
+    check(`${load}\n[[ $OPENSHELL_NAMESPACE == oce-system ]]`, "oce-system");
+    check(`${load}\nOPENSHELL_NAMESPACE=stale`, null);
+    run(`${load}\nOPENSHELL_NAMESPACE=stale\nsave_session`);
+    check(load, null);
+  }
+
+  run(`${setup}
+    ${general}
+    TENANT_NAMESPACE=selected-tenant
+    OPENSHELL_NAMESPACE=managed
+    save_session
+  `);
+  check(load, "managed");
+});
 
 async function runBounded<T>(
   items: readonly T[],

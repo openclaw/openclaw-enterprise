@@ -18,9 +18,11 @@ OpenShell Sandbox that provides native Credential Proxy delivery.
 
 Before selecting a model credential, confirm that its account policy allows the [OpenShell permission profile](../../reference/drivers/openshell-sandbox.md#codex-permission-profile).
 
+If you started with an older Kubernetes or EKS walkthrough, [refresh the saved session](quickstart-session.md#resume-a-kubernetes-or-eks-installation) before deploying through the Console or API. This also applies if your original shell is still open. For a separately managed Gateway, follow the next section instead.
+
 ## Prepare an existing OpenShell Gateway
 
-The Kubernetes network helper defaults to `oce-system`. If you use an existing Gateway in another namespace, complete these steps before you start in the Console or call the API.
+The Kubernetes and EKS walkthroughs install the Gateway in `oce-system`. Skip this section for those installations. If you use a separately managed Gateway in another namespace, complete these steps before you start in the Console or call the API.
 
 1. Confirm that the Installation references that Gateway. The command prints the Gateway endpoint, the Harness peer namespace and Service ClusterIP, and the namespaces in the workspace policies and RoleBinding. All must match that Gateway. OCE creates Agent and workspace NetworkPolicies from these fields.
 
@@ -32,7 +34,14 @@ The Kubernetes network helper defaults to `oce-system`. If you use an existing G
      "$INSTALLATION_FILE"
    ```
 
-   Set `OPENSHELL_NAMESPACE` in the operator shell to the Gateway's namespace, if the installation did not already save it. The helper uses it for OpenShell Service discovery and policy placement. OCE stays in `oce-system`, and `save_session` retains the setting.
+   Only for this separately managed Gateway, set `OPENSHELL_NAMESPACE` to the verified namespace. OCE stays in `oce-system`. Stage the general helper from the matching checkout so that this session uses your selection on each resume.
+
+   ```bash
+   : "${OPENSHELL_NAMESPACE:?Set the verified Gateway namespace}"
+   install -m 600 docs/snippets/openshell-quickstart/platform-kubernetes.sh "$RUN_DIR/platform.sh" || exit 1
+   source "$RUN_DIR/platform.sh" || exit 1
+   save_session
+   ```
 
 2. Confirm that the operator can read the Services used by the helper and manage NetworkPolicies in the affected namespaces.
 3. Check that the API and worker Pods can reach the `openshell-gateway` Service on TCP 8080. The chart permits their outbound connections; the Gateway's ingress policy must admit them.
