@@ -17,7 +17,7 @@ Use stock `gh api` to create a pull request through one explicit GitHub REST all
 
 ## Motivation
 
-[The earlier GitHub App delivery path](https://github.com/openclaw/openclaw-enterprise/pull/7135) let a Dedicated Agent publish a pull request with the bundled `gh` executable. The shared TokenService Source currently supplies credentials for Git transport. Repository policy can separately allow credential-free public metadata reads for selected repositories. An Agent can push a branch, but the current policy does not let it publish a pull request with the bundled GitHub CLI. The existing Credential Proxy policy already supports matches by executable, destination, method, and path.
+[The earlier GitHub App delivery path](https://github.com/openclaw/openclaw-enterprise/pull/7135) let a Dedicated Agent publish a pull request with the bundled `gh` executable. When the shared TokenService Source first supported Git transport, an Agent could push a branch but could not use that Source to publish a pull request. Repository policy could separately allow credential-free public metadata reads.
 
 GitHub accepts a head repository in the [create pull request body](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request). An exact target URL cannot prevent a request from naming another private repository that the shared token can read. A Source covering repositories A and B must therefore provide no publication authority to an Agent granted only A, even when the Agent can push to A.
 
@@ -43,7 +43,7 @@ OCC freezes the exact network and credential-injection matches at admission. The
 
 The Agent uses stock `gh api` for the REST operation and the managed Supervisor trust bundle for TLS. Dedicated Codex already projects the binding's inert `GITHUB_TOKEN`, which `gh` accepts. Dedicated OpenClaw can pass the same placeholder from its trusted worker data as `GH_TOKEN` for one command. Credential Proxy substitutes the current installation token from the same Source and Provider used by Git. The token remains in the Proxy. This proposal covers one REST operation.
 
-For revisions using the shared Source, the Gateway makes one managed Repository skill available to Dedicated Codex and Dedicated OpenClaw only when the saved revision admits pull request creation. The skill guides the Agent to the approved `gh api` command and payload.
+For Dedicated Codex and Dedicated OpenClaw, the managed Repository skill explains the `gh api` command and payload. The same skill also supports issue creation and repository reads. An Agent can have the skill and still lack the saved rule to create a pull request.
 
 Stock OpenShell can inject the installation token on matching plaintext HTTP on port 443. This temporary exception is accepted for this exact publication route. `gh` uses verified HTTPS in the supported flow. Track its removal against native TLS-only enforcement. Qualify the selected Proxy against the exact route before enabling it on that pair.
 
@@ -59,7 +59,7 @@ A revision admitted earlier with the `gh` rule keeps that rule. It deploys, rene
 
 ### APIs, IAM, and database entities
 
-Reuse the Agent repository grants, exact Source operation authorization, Namespace repository configuration, and frozen deployment policy. The existing PostgreSQL validator accepts only smart Git requests for a Repository binding. Update it in a forward migration to accept the exact publication match for a frozen Write grant. No new resource, API operation, IAM action, or database column is planned.
+Reuse the Agent repository grants, exact Source operation authorization, Namespace repository configuration, and frozen deployment policy. The original migration added publication to the Git rules that the PostgreSQL validator accepted. The amendment extends that publication check to accept `/**` on OpenShell. It adds no resource, API operation, IAM action, or database column.
 
 ### Driver contracts
 
