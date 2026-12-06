@@ -1911,7 +1911,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   const engineering = access.getByLabel("Repository grants", { exact: true });
   const save = access.getByRole("button", { name: "Save repository access" });
   await search.fill("site");
-  await access.getByRole("button", { name: /acme\/site.*No access/ }).click();
+  await access.getByRole("button", { name: /acme\/site.*No grant/ }).click();
   await assign.selectOption(namespaceId);
   await engineering.selectOption("read");
   await assign.selectOption(operations.id);
@@ -1930,10 +1930,10 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await engineering.selectOption("read");
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
-  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No grant", "Read"]);
   await engineering.selectOption("none");
   await save.click();
-  await access.getByRole("button", { name: /acme\/payroll.*No access/ }).waitFor();
+  await access.getByRole("button", { name: /acme\/payroll.*No grant/ }).waitFor();
   // OCC checks GitHub on new grants. Returning to this list needs no second discovery.
   assert.equal(pathRequests(requests, "GET", shared).length, 1);
 
@@ -1943,7 +1943,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   assert.equal(await access.getByRole("button", { name: /acme\/payroll/ }).count(), 0);
   github.setRepositories([site, payroll, { repositoryId: "79", repository: "acme/docs" }]);
   await access.getByRole("button", { name: "Check GitHub again" }).click();
-  await access.getByRole("button", { name: /acme\/docs.*No access/ }).waitFor();
+  await access.getByRole("button", { name: /acme\/docs.*No grant/ }).waitFor();
   const restricted = { ...payroll, installationLimit: "read", namespaces: [] };
   assert.deepEqual((await read(scoped)).limits, [original, restricted]);
   assert.deepEqual((await read(shared)).limits, [

@@ -318,7 +318,7 @@ test("an Agent editor without operate on the bound Secrets sees the Agent-side s
   await assertAgentSavesDisabled(member, AGENT_SOURCES_DENIED, agentSaves());
   await member.page
     .getByText(
-      "The version draft selects no repositories. The Agent runs without repository access.",
+      "This draft selects no repositories. Network policy may still allow the Agent to clone and fetch public repositories.",
     )
     .waitFor();
   // The answer the page showed: Agent update, but not the bound sources.

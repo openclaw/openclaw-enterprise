@@ -505,7 +505,7 @@ test("Agent creation distinguishes unavailable repository choices from denied Ag
         hasText: REPOSITORY_ACCESS_NOT_CONFIGURED,
       })
       .innerText(),
-    /You can continue without repository access/,
+    /You can continue without repository grants/,
   );
   // Without repository access the intro offers only what the form has (finding 2423).
   await unavailablePage
