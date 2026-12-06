@@ -208,51 +208,45 @@ starting states prevent isolating channel cost. Pod timestamps have whole-second
 precision and can come from differing clocks; missing, invalid, or out-of-range
 (0–60 min) offsets are omitted.
 
-The `workspace reads` lines check Agent A's saved `USER.md` sequentially every
-two seconds during `channel-proxy-initial-deploy` (A and B deploy together) and
-`channel-proxy-move-deploy` (A moves from HTTP to HTTPS), requiring
-`baselineConfirmed=1` before starting and up to three post-deployment reads
-(retrying only unconfirmed reads):
-
-- `duringConfirmed` / `afterConfirmed`: exact matches.
-- `duringUnconfirmed` / `afterUnconfirmed`: the request failed or the script could not read the response body.
-- `duringMismatch` / `afterMismatch`: malformed successes or wrong name/content (any mismatch fails the phase).
-
-`firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
-record completion times after baseline (`-1` when absent).
-
-If Agent A has unconfirmed reads, see `workspace unconfirmed HTTP status`.
-It counts those reads by status code and when they start (`during` or `after`
-deployment). For 409, check whether A had an active revision. For 503, check
-workspace dependencies. A status can arrive even if the body is unreadable.
-`unknown` means the script has no usable status. These counts do not measure downtime.
-
-For a 503 during the move, compare A's `Gateway EndpointSlices` samples.
-The script lists slices with A's Service label in the previous Gateway's
-Kubernetes namespace. It checks before deployment and after A's final
-post-deployment read. The first unconfirmed read that finishes during
-deployment starts one more lookup. Compare the read and lookup times.
-`completion=late` means the lookup finished after deployment.
-
-If `slices=0`, the list was empty. A listed slice can also have zero endpoints.
-`readyNonTerminating` counts entries with `ready=true` and `terminating=false`.
-For missing or null fields, the script uses those defaults and reports
-how many fields were unset. Entries can repeat across slices.
-`state=unknown` includes failed or incomplete lists and lookups that exceed
-two seconds or 64 KiB. These samples do not change the verdict or identify
-which backend, if any, served the earlier request.
-
-During the move, `peer file check` verifies B's original marker before
-deployment and runs one B read on A's first unconfirmed read while deployment
-is running (any unconfirmed or mismatched B read fails). If B matches before
-deployment ends, `peer save check` sends one non-retried PUT for a new B-only
-marker and reads it back (`confirmed-inside-action`, `confirmed-late`, or
-`not-attempted`; `failed` fails the phase). `peerReadCompletedMs` and
-`peerSaveCompletedMs` use A's clock and `-1` rule; after deployment, B must
-return its expected marker. Deployment failure remains the primary error.
-
 For real model providers and browser checks, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
+
+### Investigate workspace interruptions
+
+`workspace reads` checks A's saved `USER.md` during joint deployment
+(`channel-proxy-initial-deploy`) and A's HTTP-to-HTTPS move
+(`channel-proxy-move-deploy`). The sampler waits two seconds between reads.
+Both phases require `baselineConfirmed=1` and a fresh match afterward.
+Only unconfirmed reads get retries (three attempts total after deployment).
+Malformed successes and incorrect names or contents fail the phase.
+
+- `during` and `after` group matches, unconfirmed reads and mismatches by
+  start time. For unconfirmed reads,
+  `workspace unconfirmed HTTP status` counts received statuses, even for
+  unreadable bodies. Missing statuses count as `unknown`. For 409, check
+  the active revision. For 503, check workspace dependencies.
+- `firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
+  measure completion from the start of sampling. Their difference cannot
+  establish downtime. Missing times use `-1`.
+- During the move, A's first unconfirmed read triggers `peer file check`.
+  If B's read matches before deployment ends, `peer save check` writes once
+  and verifies the edit. Check `peerReadCompletedMs` and `peerSaveCompletedMs`
+  on A's clock for late results. A skipped save reports `not-attempted`. B must
+  match before and after deployment. Failed checks fail the phase. The
+  deployment error takes precedence.
+
+Compare the `Gateway EndpointSlices` samples before and after the move.
+The first unconfirmed read that finishes during deployment starts one extra
+lookup. `completion=late` means it finished after deployment. Each lookup
+uses A's Service label in the previous Gateway's Kubernetes namespace.
+
+- `state=unknown` includes incomplete lists and failures (limits of two
+  seconds and 64 KiB). An empty list differs from a slice without endpoints.
+- `readyNonTerminating` counts entries, including duplicates. Missing or
+  null fields default to ready and nonterminating. Check the unset counts.
+
+These optional observations do not affect the verdict or identify which
+backend, if any, served a request.
 
 ### Audit results
 
