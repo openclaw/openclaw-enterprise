@@ -15542,10 +15542,11 @@
                                     },
                                     "apiLimits": {
                                       "additionalProperties": false,
+                                      "minProperties": 1,
                                       "properties": {
+                                        "actions": { "const": "read", "type": "string" },
                                         "pull_requests": { "const": "write", "type": "string" }
                                       },
-                                      "required": ["pull_requests"],
                                       "type": "object"
                                     },
                                     "namespaceId": {
@@ -15757,10 +15758,11 @@
                                   },
                                   "apiLimits": {
                                     "additionalProperties": false,
+                                    "minProperties": 1,
                                     "properties": {
+                                      "actions": { "const": "read", "type": "string" },
                                       "pull_requests": { "const": "write", "type": "string" }
                                     },
-                                    "required": ["pull_requests"],
                                     "type": "object"
                                   },
                                   "namespaceId": {
@@ -19468,7 +19470,7 @@
                               "plugins": { "$ref": "#/components/schemas/def-6" },
                               "repositoryAccess": {
                                 "additionalProperties": false,
-                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                                "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                                 "properties": {
                                   "defaultProfile": {
                                     "maxLength": 128,
@@ -20013,7 +20015,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -20349,7 +20351,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -22509,7 +22511,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -23578,7 +23580,7 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. If apiLimits includes actions, selecting only this repository allows job logs and storage downloads. Do not copy apiLimits into the Agent request. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -23588,10 +23590,11 @@
                               },
                               "apiLimits": {
                                 "additionalProperties": false,
+                                "minProperties": 1,
                                 "properties": {
+                                  "actions": { "const": "read", "type": "string" },
                                   "pull_requests": { "const": "write", "type": "string" }
                                 },
-                                "required": ["pull_requests"],
                                 "type": "object"
                               },
                               "repository": {
@@ -24472,7 +24475,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -24942,7 +24945,7 @@
                             "plugins": { "$ref": "#/components/schemas/def-6" },
                             "repositoryAccess": {
                               "additionalProperties": false,
-                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                              "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                               "properties": {
                                 "defaultProfile": {
                                   "maxLength": 128,
@@ -25487,7 +25490,7 @@
                   "plugins": { "$ref": "#/components/schemas/def-6" },
                   "repositoryAccess": {
                     "additionalProperties": false,
-                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                    "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                     "properties": {
                       "defaultProfile": {
                         "maxLength": 128,
@@ -25853,7 +25856,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -37377,7 +37380,7 @@
                           },
                           "githubSelection": {
                             "additionalProperties": false,
-                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
+                            "description": "For Console-managed Git, access is the most the editor can select. If apiLimits includes pull_requests, choosing Write also permits opening pull requests. Read never does. If apiLimits includes actions, selecting only this repository allows job logs and storage downloads. Do not copy apiLimits into the Agent request. Save the chosen access, repositoryRef, canonical repository path and unchanged review value. OCC checks the permissions again.",
                             "properties": {
                               "access": {
                                 "anyOf": [
@@ -37387,10 +37390,11 @@
                               },
                               "apiLimits": {
                                 "additionalProperties": false,
+                                "minProperties": 1,
                                 "properties": {
+                                  "actions": { "const": "read", "type": "string" },
                                   "pull_requests": { "const": "write", "type": "string" }
                                 },
-                                "required": ["pull_requests"],
                                 "type": "object"
                               },
                               "repository": {
@@ -41262,7 +41266,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,
@@ -42029,7 +42033,7 @@
                         "plugins": { "$ref": "#/components/schemas/def-6" },
                         "repositoryAccess": {
                           "additionalProperties": false,
-                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Stay within each grant and use the same permissions, including pull request creation, for every selected repository.",
+                          "description": "An omitted profile inherits defaultProfile. For a GitHub App Client use github-repository and specify read or write per repository. For Console-managed Git, select one installation. Keep repositoryRef and copy repository and review from githubSelection. Use the same Git access for all selected repositories. For Write, pull request creation permission must also match. Actions may differ. Job logs require selecting just one eligible repository.",
                           "properties": {
                             "defaultProfile": {
                               "maxLength": 128,

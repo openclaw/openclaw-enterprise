@@ -250,6 +250,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 123 && completedCount > 123) {
     return "prePullRequestCreationAnyExecutable";
   }
+  if (count === 124 && completedCount > 124) {
+    return "preGitHubActionsJobLogs";
+  }
   if (count === completedCount) {
     return "completed";
   }

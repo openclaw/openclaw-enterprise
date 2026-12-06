@@ -373,7 +373,8 @@ function repositoryEditor(
       (namespace(grant.namespaceId)?.name ?? grant.namespaceId) +
       " · " +
       (grant.access === "read" ? "Read" : "Write") +
-      (grant.apiLimits?.pull_requests === "write" ? " and pull request creation" : "")
+      (grant.apiLimits?.pull_requests === "write" ? " and pull request creation" : "") +
+      (grant.apiLimits?.actions === "read" ? " and Actions job logs" : "")
     );
   }
   const search = element("input", {
@@ -451,7 +452,13 @@ function repositoryEditor(
       (permissions.contents === "read" || permissions.contents === "write");
     const assignments = element("div", { className: "github-list" });
     const prior = new Map(previous?.namespaces.map((entry) => [entry.namespaceId, entry]));
-    const rows = new Map<string, { level: HTMLSelectElement; publish: HTMLInputElement }>();
+    const canGrantLogs =
+      canAssign && (permissions.actions === "read" || permissions.actions === "write");
+    const savedLogs = previous?.namespaces.some((entry) => entry.apiLimits?.actions === "read");
+    const rows = new Map<
+      string,
+      { level: HTMLSelectElement; publish: HTMLInputElement; logs: HTMLInputElement }
+    >();
     const add = element("select", {}, option("", "Choose a Namespace"));
     const addField = field({ label: "Assign a Namespace", control: add });
     const changedName = !!previous?.namespaces.length && previous.repository !== item.repository;
@@ -469,15 +476,18 @@ function repositoryEditor(
     });
     function change(): GitHubRepositoryChange {
       const selected: GitHubNamespaceAccess[] = [];
-      for (const [namespaceId, { level, publish }] of rows) {
+      for (const [namespaceId, { level, publish, logs }] of rows) {
         if (level.value === "none") {
           continue;
         }
+        const apiLimits = {
+          ...(level.value === "write" && publish.checked && { pull_requests: "write" as const }),
+          ...(logs.checked && { actions: "read" as const }),
+        };
         selected.push({
           namespaceId,
           access: level.value === "write" ? "write" : "read",
-          ...(level.value === "write" &&
-            publish.checked && { apiLimits: { pull_requests: "write" as const } }),
+          ...(Object.keys(apiLimits).length > 0 && { apiLimits }),
         });
       }
       return {
@@ -532,7 +542,16 @@ function repositoryEditor(
       const hadPublication = savedAccess?.apiLimits?.pull_requests === "write";
       const publish = element("input", { type: "checkbox", checked: hadPublication });
       const canPublish = hadPublication || (canWrite && permissions.pull_requests === "write");
-      rows.set(id, { level, publish });
+      const hadLogs = savedAccess?.apiLimits?.actions === "read";
+      const logs = element("input", { type: "checkbox", checked: hadLogs });
+      const canReadLogs = hadLogs || (canRead && canGrantLogs);
+      const logsField = element(
+        "label",
+        { className: "github-check", hidden: level.value === "none" },
+        logs,
+        "Allow reading Actions job logs for " + name,
+      );
+      rows.set(id, { level, publish, logs });
       const publishField = element(
         "label",
         { className: "github-check", hidden: level.value !== "write" },
@@ -545,9 +564,14 @@ function repositoryEditor(
           { className: fixedNamespaceId ? "" : "github-item" },
           field({ label: name, control: level }),
           canPublish ? publishField : null,
+          canReadLogs ? logsField : null,
         ),
       );
       level.addEventListener("change", () => {
+        logsField.hidden = level.value === "none";
+        if (logsField.hidden) {
+          logs.checked = false;
+        }
         publishField.hidden = level.value !== "write";
         if (publishField.hidden) {
           publish.checked = false;
@@ -555,6 +579,7 @@ function repositoryEditor(
         update();
       });
       publish.addEventListener("change", update);
+      logs.addEventListener("change", update);
       add.querySelector(`option[value="${CSS.escape(id)}"]`)?.remove();
       return level;
     }
@@ -598,6 +623,23 @@ function repositoryEditor(
             )
           : null,
         element("h3", {}, "Namespace access"),
+        canGrantLogs || savedLogs
+          ? element(
+              "p",
+              { className: "hint" },
+              "With OCC TokenService on OpenShell, an Agent using only this repository can read its job logs. Every process can also GET any path on the ",
+              element(
+                "a",
+                {
+                  href: "https://github.com/openclaw/openclaw-enterprise/blob/main/docs/reference/repository-credentials/access-levels.md#signed-actions-downloads",
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                },
+                "approved storage hosts",
+              ),
+              " without a GitHub redirect. Clearing job access withdraws Git from revisions using it. Review and deploy again to restore Git.",
+            )
+          : null,
         cap === "none" ? hint("Installation policy blocks access to this repository.") : null,
         cap === "read" && permissions.contents === "write"
           ? hint(

@@ -1888,6 +1888,7 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "prePullRequestCreationAnyExecutable"],
+      [124, "preGitHubActionsJobLogs"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3653,6 +3654,7 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "prePullRequestCreationAnyExecutable"],
+      [124, "preGitHubActionsJobLogs"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3818,13 +3820,29 @@ test(
                 installations: [approval],
                 allowedTokenUrls: [approval.tokenUrl],
               });
-              await unit.credentialClients.setGitHubAssignments(
-                clientId,
-                approval.installationId,
-                grant,
-              );
-              await unit.credentialClients.advanceGitHubPolicy();
             });
+            // Prefix 121 predates read_actions. Seed and inspect the assignment
+            // using that schema, then exercise the current adapter after migration.
+            const assignment = [
+              clientId,
+              approval.installationId,
+              grant.repositoryId,
+              grant.repository,
+              namespace,
+            ];
+            await db.app.query(
+              `INSERT INTO occ.github_repository_assignments
+                 (client_id,installation_id,repository_id,repository,namespace_id,access,publish_pull_request)
+               VALUES ($1,$2,$3,$4,$5,'read',false)`,
+              assignment,
+            );
+            await state.transact((unit) => unit.credentialClients.advanceGitHubPolicy());
+            const legacy = await db.app.query(
+              `SELECT access,publish_pull_request FROM occ.github_repository_assignments
+               WHERE client_id=$1 AND installation_id=$2 AND repository_id=$3 AND repository=$4 AND namespace_id=$5`,
+              assignment,
+            );
+            assert.deepEqual(legacy.rows, [{ access: "read", publish_pull_request: false }]);
             await db.app.query(
               "UPDATE occ.agents SET repository_access = $1::jsonb WHERE namespace_id = $2 AND id = $3",
               [JSON.stringify(legacyAssignment), namespace, agent],
@@ -3834,11 +3852,6 @@ test(
               assert.deepEqual(saved, legacyAssignment);
               const client = await view.credentialClients.find(saved.githubAppClientId);
               assert.deepEqual(client?.installations, [approval]);
-              const policy = await view.credentialClients.githubPolicy(
-                saved.githubAppClientId,
-                saved.githubInstallationId,
-              );
-              assert.deepEqual(policy.repositories, [grant]);
             });
           });
           // A configured-Git row without githubInstallationId must not receive assignmentVersion.
@@ -3921,6 +3934,14 @@ test(
           assert.deepEqual(await runHistoryMigration(db, "production"), {
             ok: true,
             history: "preGitHubAssignmentVersion",
+          });
+          await withPool(db.applicationUrl, async (pool) => {
+            const state = new PostgresPlatformState(pool);
+            const policy = await state.read((view) =>
+              view.credentialClients.githubPolicy(clientId, approval.installationId),
+            );
+            // No Actions grant was present before the upgrade.
+            assert.deepEqual(policy.repositories, [grant]);
           });
           const upgraded = await readAccess(agent);
           assert.match(upgraded.assignmentVersion, /^[a-f0-9]{32}$/);
@@ -6547,6 +6568,7 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "prePullRequestCreationAnyExecutable"],
+      [124, "preGitHubActionsJobLogs"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6716,6 +6738,7 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "prePullRequestCreationAnyExecutable"],
+      [124, "preGitHubActionsJobLogs"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7387,6 +7410,7 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "prePullRequestCreationAnyExecutable"],
+      [124, "preGitHubActionsJobLogs"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7482,9 +7506,10 @@ test(
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
         } else if (
           history === "preStrandsBoxGitHubRepositoryReads" ||
-          history === "prePullRequestCreationAnyExecutable"
+          history === "prePullRequestCreationAnyExecutable" ||
+          history === "preGitHubActionsJobLogs"
         ) {
-          // Both migrations replace the same validator. Abort after the replacement
+          // These migrations replace the same validator. Abort after the replacement
           // so rollback must restore the previous definition.
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (

@@ -93,6 +93,7 @@ export function admitStrandsBoxRepositoryCredentials(
     const sandbox = input.sandbox;
     if (
       !(sandbox instanceof StrandsBoxSandboxDriver) ||
+      input.source.scope.permissions.actions !== undefined ||
       !sandbox.agentResponsesGrant?.allowRepositoryAccess
     ) {
       return undefined;

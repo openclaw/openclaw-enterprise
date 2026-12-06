@@ -2898,6 +2898,7 @@ export const githubRepositoryAssignments = occSchema.table(
       .references(() => namespaces.id, { onDelete: "cascade" }),
     access: text("access").notNull(),
     publishPullRequest: boolean("publish_pull_request").notNull(),
+    readActions: boolean("read_actions").notNull().default(false),
   },
   (t) => [
     primaryKey({ columns: [t.clientId, t.installationId, t.repositoryId, t.namespaceId] }),

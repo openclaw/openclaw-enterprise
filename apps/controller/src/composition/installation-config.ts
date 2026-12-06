@@ -1630,6 +1630,7 @@ async function composeInstallationConfiguration(
       repositoryRuntime = composeLiveRepositoryPolicy(
         { backend: repositoryBackend, selection: repoSelection },
         supportsGitHubApi,
+        supportsGitHubApi && nativeCredentialDelivery?.kind === "openshell",
       );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");

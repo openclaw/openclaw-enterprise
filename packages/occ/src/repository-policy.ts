@@ -133,6 +133,8 @@ export type StagedRepositoryCredentialAdmission = (input: {
   | {
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      /** Network access approved with the repository binding and needed without its credential. */
+      readonly requiredNetworkRequests?: readonly DeploymentRequestMatch[];
     }
   | undefined;
 

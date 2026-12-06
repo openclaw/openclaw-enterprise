@@ -666,6 +666,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly requiredNetworkRequests?: readonly DeploymentRequestMatch[];
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
@@ -807,8 +808,15 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
             sandboxNetworkGrantsWithinCeiling([request], dependencies.sandboxNetworkPolicyCeiling),
           );
       addPublicRequests("repository", publicRepositoryRequests);
+      // These requests share the repository approval, like the authenticated requests above.
+      // Keep them out of injectionPolicies so the destination never receives the credential.
+      const required = repository.requiredNetworkRequests ?? [];
+      addPublicRequests("repository", required);
+      for (const request of required) {
+        anyExecutableNetwork.add(request);
+      }
       if (wholeAgent) {
-        agentCeiling.push(...repositoryNetwork, ...publicRepositoryRequests);
+        agentCeiling.push(...repositoryNetwork, ...publicRepositoryRequests, ...required);
       }
     }
     for (const { environment, source, destinations } of directBindings) {

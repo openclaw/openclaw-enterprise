@@ -561,9 +561,10 @@ RUN /usr/bin/git config --system --add include.path /run/oce/repository-credenti
     && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
 # Podman can reuse a cached bind-mounted RUN after a skill changes.
 COPY --chmod=0444 deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /usr/local/lib/oce/skills/github-repository-rest/SKILL.md
+COPY --chmod=0444 apps/controller/src/drivers/repo/github/actions-storage.ts deploy/runtime/repository-credentials/github-repository-rest/read-job-log.ts /usr/local/lib/oce/skills/github-repository-rest/
 COPY --chmod=0444 deploy/runtime/direct-credentials/SKILL.md /usr/local/lib/oce/skills/direct-credentials/SKILL.md
 RUN cd /usr/local/lib/oce/skills \
-    && touch -d @0 github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
+    && touch -d @0 github-repository-rest/*.ts github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
 
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""

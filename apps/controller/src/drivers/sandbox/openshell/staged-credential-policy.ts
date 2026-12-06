@@ -23,6 +23,7 @@ import {
   openShellNetworkRouteMayOverlap,
   sameOpenShellPolicy,
 } from "./policy.ts";
+import { downloadRuleName, isDownloadTarget, removeDownloads } from "./repository-downloads.ts";
 import { OpenShellSandboxConfigurationFailure } from "./errors.ts";
 
 export function stagedCredentialPolicies(
@@ -36,11 +37,11 @@ export function stagedCredentialPolicies(
   if (!deployment) {
     credentialPolicyFailure();
   }
-  const { credentialRoutes: routes, publicRoutes } = compileOpenShellCredentialPolicy(
-    deployment,
-    snapshot.defaults,
-    nativeSourceOwner,
-  );
+  const {
+    credentialRoutes: routes,
+    publicRoutes,
+    downloads,
+  } = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, nativeSourceOwner);
   const httpDestinations = [...routes, ...publicRoutes];
   const networks = asRecord(policy.network_policies);
   const defaults = asRecord(snapshot.defaults);
@@ -159,6 +160,10 @@ export function stagedCredentialPolicies(
     ...publicRoutes,
   ];
   for (const [index, route] of compiled.entries()) {
+    // The Proxy attaches storage only with the authenticated job route.
+    if (downloads && isDownloadTarget(route)) {
+      continue;
+    }
     // Repository delivery is compiled by the selected Proxy with exact Git query rules.
     if ("provider" in route && route.binding.consumer.kind === "repository") {
       continue;
@@ -297,6 +302,23 @@ export function reduceStagedCredentialPolicy(
     }
   }
   const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
+  if (Object.hasOwn(networks, downloadRuleName)) {
+    // A previous withdrawal can have removed the entire repository grant.
+    const withdrawing = selected.some((route) => route.binding.consumer.kind === "repository");
+    const retaining = retained.some((route) => route.binding.consumer.kind === "repository");
+    if (!withdrawing && retaining !== Object.hasOwn(loaded, downloadRuleName)) {
+      throw new SandboxNetworkPolicyConflictError(
+        "The loaded download rule must match the remaining repository access.",
+      );
+    }
+    if (!Object.hasOwn(loaded, downloadRuleName)) {
+      delete expected[downloadRuleName];
+      delete remaining[downloadRuleName];
+    }
+    if (withdrawing) {
+      removeDownloads(remaining);
+    }
+  }
   if (
     matched.size !== routes.length ||
     selected.length === 0 ||

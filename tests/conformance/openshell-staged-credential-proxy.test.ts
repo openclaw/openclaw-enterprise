@@ -16,11 +16,14 @@ import {
   resolveOpenShellRepositoryBinding,
   stagedRepositoryRequestsApproved,
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
+import { githubActionsDownloadRequests } from "../../apps/controller/src/drivers/sandbox/openshell/repository-downloads.ts";
+import { githubActionsStorageHosts } from "../../apps/controller/src/drivers/repo/github/actions-storage.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   githubCredentialRule,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
+  githubJobLogRequest,
   resolveGitHubRepositoryBinding,
   type GitHubRepositoryRegistry,
 } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
@@ -3160,7 +3163,7 @@ test("staged OpenShell Proxy removes the last target binding and its delivery co
   assert.equal(f.state.updates.length, 0);
 });
 
-test("Kubernetes Stop detaches native Git and model Providers from a retained managed Sandbox", async (t) => {
+test("Kubernetes Stop removes signed downloads and detaches native Git and model Providers from a retained managed Sandbox", async (t) => {
   const kubernetesNamespace = kubernetesNamespaceName(namespace.id);
   const f = await fixture(t, kubernetesNamespace);
   const sandboxOptions = openShellWorkspaceHarnessConfiguration();
@@ -3194,7 +3197,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
     { credentialDeliveryRegistration: owner, sandboxDriver: sandbox },
   );
   const grants = [{ repository: "fixture/repository", access: "read" }] as const;
-  const gitRequests = openShellRepositoryCredentialRequests(grants);
+  const gitRequests = [...openShellRepositoryCredentialRequests(grants), githubJobLogRequest("42")];
   const git = {
     bindingRef: "repository",
     sourceRef: { kind: "credential_source", id: "cs_github", namespaceId: namespace.id },
@@ -3263,7 +3266,9 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
       ...deployment,
       driver: owner.ref,
       proxyDriverId: proxy.id,
-      networkAccessPolicy: { allowed: [request, ...gitRequests] },
+      networkAccessPolicy: {
+        allowed: [request, ...gitRequests, ...githubActionsDownloadRequests()],
+      },
       bindings: [binding, git],
       injectionPolicies: [
         injection,
@@ -3301,8 +3306,39 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   const providers = [...target.spec.providers];
   assert.equal(providers.length, 2);
   assert.ok(providers.every((provider) => policyUsesProvider(target.spec.policy, provider)));
+  assert.equal(storageRules(target.spec.policy).length, 1);
   // OpenShell retains the original creation policy separately from its latest pushed policy.
   target.spec.policy = structuredClone(baseline);
+  // Stop must not confirm removal if an unexpected rule still serves storage.
+  const stored = record(record(f.state.policyStatus!.revision).policy);
+  const networks = record(stored.network_policies);
+  const group = storageRules(stored)[0]!;
+  const name = String(group.name);
+  const writes = f.state.policyUpdates.length;
+  target.status.phase = "SANDBOX_PHASE_STOPPED";
+  for (const changed of ["renamed", "duplicate", "wildcard", "modified"]) {
+    if (changed === "renamed") {
+      delete networks[name];
+    }
+    if (changed === "modified") {
+      networks[name] = { ...group, endpoints: (group.endpoints as Wire[]).slice(1) };
+    } else {
+      networks.extra =
+        changed === "wildcard"
+          ? { name: "extra", endpoints: [{ host: "*.blob.core.windows.net", ports: [443] }] }
+          : { ...group, name: "extra" };
+    }
+    await assert.rejects(
+      proxy.removeDeployment(context, { targetRef: configuration.targetRef }),
+      CredentialWithdrawalRefusedError,
+      changed,
+    );
+    assert.equal(f.state.policyUpdates.length, writes);
+    assert.deepEqual(target.spec.providers, providers);
+    delete networks.extra;
+    networks[name] = group;
+  }
+
   const runtimeProvider = sandbox.gitRuntimeProviderName(revision);
   target.spec.providers.push(runtimeProvider);
   target.status.phase = "SANDBOX_PHASE_READY";
@@ -6483,7 +6519,17 @@ for (const [label, directExecutable] of [
     checkDirectCoexistence(t, directExecutable));
 }
 
-test("OpenShell preserves Read-only issue and PR families beside a disjoint direct Source through withdrawal", (t) =>
+function storageRules(policy: unknown) {
+  return Object.values(record(record(policy).network_policies))
+    .map(record)
+    .filter((rule) =>
+      (rule.endpoints as Wire[] | undefined)?.some(
+        ({ host }) => host === "results-receiver.actions.githubusercontent.com",
+      ),
+    );
+}
+
+test("OpenShell preserves Read-only issue and PR families and removes Actions downloads with the repository", (t) =>
   checkDirectCoexistence(t, ANY_EXECUTABLE, true));
 
 async function checkDirectCoexistence(t: TestContext, directExecutable: string, readOnly = false) {
@@ -6509,7 +6555,10 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     requestPolicy: { type: "http", method: "GET", path: `${base}/**` },
   }));
   const gitRequests = openShellRepositoryCredentialRequests(grants);
-  const currentRequests = [...gitRequests, ...(readOnly ? reads : [publish])];
+  const currentRequests = [
+    ...gitRequests,
+    ...(readOnly ? [...reads, githubJobLogRequest("74")] : [publish]),
+  ];
   // Recheck the saved policy against today's admission. Older revisions used curl
   // for the direct Source, individual Git executables, and gh for publication.
   const repoRequests: DeploymentRequestMatch[] =
@@ -6556,6 +6605,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: "/user" },
   };
+  const downloads = readOnly ? githubActionsDownloadRequests() : [];
   const authorization = { header: "authorization" as const };
   const directRule = { ...directRequest, presentation: authorization };
   const baselineRule = {
@@ -6599,7 +6649,9 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
       },
       credentialDeployment: {
         ...f.context.revision.credentialDeployment!,
-        networkAccessPolicy: { allowed: [request, ...repoRequests, metadata, directRequest] },
+        networkAccessPolicy: {
+          allowed: [request, ...repoRequests, metadata, directRequest, ...downloads],
+        },
         bindings: [binding, repository, directBinding],
         injectionPolicies: [
           injection,
@@ -6678,6 +6730,86 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   );
   const fullCombined = openShellRepositoryDeploymentPolicy(context.revision, baseline, allRoutes);
   if (readOnly) {
+    const groups = storageRules(fullCombined.combined);
+    assert.equal(groups.length, 1);
+    assert.deepEqual(groups[0]!.binaries, [{ path: ANY_EXECUTABLE }]);
+    const storage = groups[0]!.endpoints as Wire[];
+    assert.equal(storage.length, 141);
+    assert.deepEqual(
+      storage.map(({ host }) => host),
+      githubActionsStorageHosts,
+    );
+    for (const endpoint of storage) {
+      assert.deepEqual(endpoint, {
+        host: endpoint.host,
+        ports: [443],
+        path: "/**",
+        protocol: "rest",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+        rules: [{ allow: { method: "GET", path: "/**" } }],
+        deny_rules: [{ method: "HEAD", path: "/**" }],
+      });
+    }
+    assert.deepEqual(storageRules(fullCombined.idle), []);
+    assert.deepEqual(storageRules(fullCombined.generic), []);
+
+    // Replaying the same API grant without its storage destinations cannot add them.
+    const withoutStorage = withDirectPath("/user", "api.github.com");
+    const older = { ...context.revision, credentialDeployment: withoutStorage };
+    assert.deepEqual(
+      storageRules(openShellRepositoryDeploymentPolicy(older, baseline, allRoutes).combined),
+      [],
+    );
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy({
+          ...policy,
+          networkAccessPolicy: { allowed: policy.networkAccessPolicy.allowed.slice(0, -1) },
+        }),
+      /download grant/,
+    );
+    const missingJob = {
+      ...policy,
+      injectionPolicies: policy.injectionPolicies.map((entry) => ({
+        ...entry,
+        allowedRequests: entry.allowedRequests.filter(
+          (rule) => !rule.requestPolicy?.path.includes("/actions/jobs/"),
+        ),
+      })),
+    };
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(missingJob),
+      /admitted repository job request/,
+    );
+    // A direct Source on storage must not turn a public download into credential delivery.
+    const withStorageCredential = withDirectPath("/user", githubActionsStorageHosts[0]!);
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy({
+          ...withStorageCredential,
+          networkAccessPolicy: {
+            allowed: [...withStorageCredential.networkAccessPolicy.allowed, ...downloads],
+          },
+        }),
+      /unsupported|overlaps a credential/,
+    );
+    const wildcard = {
+      ...policy,
+      networkAccessPolicy: {
+        allowed: [
+          ...policy.networkAccessPolicy.allowed,
+          {
+            binary: "/usr/bin/curl",
+            host: "*.blob.core.windows.net",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ],
+      },
+    };
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(wildcard),
+      /staged native credential policy is unsupported/,
+    );
     const endpoints = Object.values(record(fullCombined.combined.network_policies)).flatMap(
       (rule) => (record(rule).endpoints as Wire[] | undefined) ?? [],
     );
@@ -6931,8 +7063,24 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     assert.equal(f.state.updates.length, 1, "a matching retry must never rewrite the Provider");
   }
 
-  // Live withdrawal of directBinding removes ONLY its route and detaches ONLY its Provider,
-  // preserving repository and model without stopping the Agent!
+  if (readOnly) {
+    // Removing another Source must not acknowledge a missing download grant as intact.
+    const loaded = record(record(record(f.state.policyStatus!.revision).policy).network_policies);
+    const group = storageRules({ network_policies: loaded })[0]!;
+    const name = String(group.name);
+    delete loaded[name];
+    const writes = f.state.policyUpdates.length;
+    await assert.rejects(
+      f.proxy.removeDeployment(context, {
+        targetRef: configuration.targetRef,
+        bindingRefs: [directBinding.bindingRef],
+      }),
+      CredentialWithdrawalRefusedError,
+    );
+    assert.equal(f.state.policyUpdates.length, writes);
+    loaded[name] = group;
+  }
+  // Removing the direct Source must retain both repository and model access.
   await f.proxy.removeDeployment(context, {
     targetRef: configuration.targetRef,
     bindingRefs: [directBinding.bindingRef],
@@ -6968,6 +7116,10 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     assert.equal(record(publication[0]!.endpoint.credential_binding).provider, repoProviderName);
   }
 
+  if (readOnly) {
+    const loaded = record(record(f.state.policyStatus!.revision).policy);
+    assert.deepEqual(storageRules(loaded), storageRules(fullCombined.combined));
+  }
   // OpenShell keeps creation baseline in Sandbox.spec across policy updates; restore it before
   // withdrawing repository second, leaving model running live.
   f.sandbox.spec.policy = structuredClone(baseline);
@@ -6976,6 +7128,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     bindingRefs: [repository.bindingRef],
   });
   assert.deepEqual(f.sandbox.spec.providers, [modelProviderName]);
+  assert.deepEqual(storageRules(record(f.state.policyStatus!.revision).policy), []);
 
   // Verify the reverse withdrawal order (repository first, then directBinding second) on a fresh
   // Sandbox also preserves live execution and detaches only the selected Provider each step.
@@ -7024,6 +7177,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     [...(f2.sandbox.spec.providers ?? [])].sort(),
     [directProviderName, modelProviderName].sort(),
   );
+  assert.deepEqual(storageRules(record(f2.state.policyStatus!.revision).policy), []);
   f2.sandbox.spec.policy = structuredClone(baseline);
   await f2.proxy.removeDeployment(context2, {
     targetRef: configuration.targetRef,

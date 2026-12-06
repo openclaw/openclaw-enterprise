@@ -1466,6 +1466,7 @@ async function discoveryConsole(t: TestContext) {
 test("Console approves a discovered GitHub account and saves only assigned repositories by stable identity", async (t) => {
   const setup = await discoveryConsole(t);
   const { github, githubServer, apiOrigin } = setup;
+  github.installations[0]!.permissions.actions = "read";
   const { fixture, namespaceId } = setup;
   const { page } = await newPage(t, fixture);
   await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespaceId);
@@ -1688,7 +1689,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         {
           repositoryId: "73",
           repository: "acme/site",
-          namespaces: [{ namespaceId, access: "write" }],
+          namespaces: [{ namespaceId, access: "write", apiLimits: { actions: "read" } }],
         },
         {
           repositoryId: "74",
@@ -1703,6 +1704,10 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   // Reselect the site because the original review covered Read only.
   await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
   await repositoryCheckbox(memberPage, "acme/site").check();
+  await memberPage
+    .getByText(/deploying only this repository allows Actions job logs/)
+    .first()
+    .waitFor();
   await repositoryCheckbox(memberPage, "acme/payroll").check();
   const siteAccess = memberPage.getByLabel("GitHub access for acme/site");
   const payrollAccess = memberPage.getByLabel("GitHub access for acme/payroll");
@@ -1740,12 +1745,19 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(explicit.status, 200);
   github.setRepositories([{ repositoryId: "73", repository: "acme/renamed" }]);
   await memberPage.goto(draft);
+  const jobWarning = memberPage.getByText(
+    /Deploying one repository may add access to Actions job logs.+GET any path on the approved storage hosts/,
+  );
+  assert.equal(await jobWarning.count(), 0);
   await memberPage.getByRole("button", { name: "Remove acme/payroll" }).click();
+  await jobWarning.waitFor();
   const reduced = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
   await save.click();
   const partial = await reduced;
   assert.equal(partial.status(), 200, await partial.text());
   assert.deepEqual((await partial.json()).data.repositoryAccess.repositories, [retained]);
+  await memberPage.goto(draft);
+  await jobWarning.waitFor();
   await t.test(
     "overlapping removals offer Reload draft on the first refused Save",
     async (child) => {
@@ -1851,6 +1863,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
 
 test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
   const { fixture, namespaceId, github } = await discoveryConsole(t);
+  github.installations[0]!.permissions.actions = "read";
   const operations = await fixture.createNamespace("Operations", { ready: true });
   const key = {
     appId: fixtureAppId,
@@ -1928,14 +1941,38 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await access.getByText(/Installation policy limits this repository to Read/).waitFor();
   await assign.selectOption(namespaceId);
   await engineering.selectOption("read");
+  const logs = access.getByLabel("Allow reading Actions job logs for Repository grants");
+  assert.equal(await logs.isChecked(), false);
+  await logs.check();
   await save.click();
-  await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
-  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
-  await engineering.selectOption("none");
-  await save.click();
-  await access.getByRole("button", { name: /acme\/payroll.*No access/ }).waitFor();
+  const withLogs = access.getByRole("button", { name: /acme\/payroll.*Read and Actions job logs/ });
+  await withLogs.waitFor();
   // OCC checks GitHub on new grants. Returning to this list needs no second discovery.
   assert.equal(pathRequests(requests, "GET", shared).length, 1);
+
+  await page.reload();
+  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+  await access.getByRole("button", { name: "Review saved access" }).click();
+  await access.getByText(/GitHub was not checked/).waitFor();
+  await withLogs.click();
+  assert.equal(await logs.isChecked(), true);
+  await access.getByText(/Clearing job access withdraws Git from revisions using it/).waitFor();
+  assert.match(
+    (await access.getByRole("link", { name: "approved storage hosts" }).getAttribute("href")) ?? "",
+    /access-levels\.md#signed-actions-downloads$/u,
+  );
+  assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
+  await logs.uncheck();
+  await save.click();
+  await access.getByRole("button", { name: /acme\/payroll.*Read.*Saved only/ }).click();
+  assert.equal(await engineering.inputValue(), "read");
+  // Without live discovery, an editor cannot grant the removed access again.
+  assert.equal(await logs.count(), 0);
+  assert.deepEqual((await read(shared)).limits[1].namespaces, [{ namespaceId, access: "read" }]);
+  await engineering.selectOption("none");
+  await save.click();
+  await access.getByRole("button", { name: "Check GitHub again" }).click();
+  await access.getByRole("button", { name: /acme\/payroll.*No access/ }).waitFor();
 
   // The saved view lists this Client's grants. A limit alone gives it no access.
   await access.getByRole("button", { name: "Review saved access" }).click();
