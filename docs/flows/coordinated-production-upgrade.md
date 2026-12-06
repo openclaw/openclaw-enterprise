@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-06
-last_updated_session: authoring-run/53138a6b-663a-4686-8320-df5a0836f13e
+last_updated_session: authoring-run/005e01b4-5648-4853-baf2-8a432b42f677
 ---
 
 # Production image upgrade flow
@@ -112,19 +112,19 @@ copies and preserves the original files for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For split stock Box images, `preview_inputs` rejects fresh runtime selection.
+`check_stock_box_images` checks before allocating evidence and after matching
+the live Secret. Prepared recovery continues.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
-
-`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
-Running revisions need saved Harness settings and an accepted
+`read_restart_inventory` requires complete authorized inventory without nonterminal deployments.
+Retention requires saved Harness settings and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments from the incumbent API block rehearsal.
-Runtime upgrades record replacements and check draft images, sizes, baseline versions
-and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
+Unknown assessments block rehearsal. When the controller digest changes,
+preparation checks each retained revision’s `sandboxDriverId`. Managed Box
+requires retirement with the original API and Worker, even without Git.
+Runtime upgrades exclude stopped or deleting Agents, record replacements and
+check draft images, sizes, baseline versions and Namespace readiness. Repository cleanup may continue.
 
 `deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
 reports unreadable snapshots as unknown and propagates database or identity errors.
@@ -379,6 +379,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 13:22: Check retained Box revisions before controller changes. (authoring-run/005e01b4-5648-4853-baf2-8a432b42f677 - d7063e636bdb98ffb390989c2a9b172f035b8f78)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 

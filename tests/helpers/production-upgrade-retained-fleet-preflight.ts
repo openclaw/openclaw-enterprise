@@ -100,6 +100,7 @@ export function registerRetainedFleetPreflightTests(
       ],
       ["null settings", { ...snapshot, harness: { ...snapshot.harness, configuration: null } }],
       ["array overrides", { ...snapshot, harness: { ...snapshot.harness, overrides: [] } }],
+      ["invalid Sandbox Driver ID", { ...snapshot, sandboxDriverId: [] }],
       ["wrong revision", { ...snapshot, id: "rev_other" }],
       [
         "unreadable snapshot",
@@ -255,11 +256,48 @@ export function registerRetainedFleetPreflightTests(
         false,
       );
     });
-    await t.test("valid snapshot preserves controller-only behavior", async (t) => {
+    const boxNamespace: InstallationDeploymentInventoryNamespace = {
+      ...readyNamespace,
+      agents: [
+        { ...retainedAgent, executionMode: "dedicated", repositoryWorkerRestart: "not-applicable" },
+      ],
+    };
+    for (const rehearsal of [false, true]) {
+      const action = rehearsal ? "rehearsal" : "apply";
+      await t.test(
+        `managed Box blocks controller ${action} even without repository access`,
+        async (t) => {
+          // A model-only revision has no Git handoff, but its managed copies still need retirement.
+          const f = await fixture(t, {
+            controllerOnly: true,
+            inventoryNamespaces: [boxNamespace],
+            activeRevisionResponse: {
+              ...snapshot,
+              sandboxDriverId: "strands-box-sandbox-stock-model-source-v1",
+            },
+          });
+          await assert.rejects(f.run(...(rehearsal ? ["--preflight-only"] : [])), {
+            code: 1,
+            message: /ns_test.*agt_test.*rev_old.*managed Box/u,
+          });
+          assertWritersUntouched(await f.state());
+          assert.deepEqual(await f.events(), ["revision-read rev_old"]);
+          assert.equal(existsSync(join(f.evidence, "prepared")), false);
+          assert.equal(
+            existsSync(join(f.evidence, "preflight-blocked-original-worker")),
+            rehearsal,
+          );
+        },
+      );
+    }
+    await t.test("a dedicated Box key permits controller-only retention", async (t) => {
       const f = await fixture(t, {
-        agent: true,
+        inventoryNamespaces: [boxNamespace],
         controllerOnly: true,
-        activeRevisionResponse: snapshot,
+        activeRevisionResponse: {
+          ...snapshot,
+          sandboxDriverId: "strands-box-sandbox-stock-model-credential-preview-v1",
+        },
       });
       await f.run();
       assert.equal((await f.state()).dispatches, 0);

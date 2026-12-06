@@ -2072,7 +2072,8 @@ read_restart_inventory() {
     fi
     if ((preflight_rehearsal)); then
       if [[ "$original_worker_only" == true ]]; then
-        retained_revision_blockers=$refusals
+        retained_revision_blockers="$refusals
+For these repository assessments, stop and settle the Agents under an authorized interruption or plan a normal revision replacement."
         return
       fi
       # The assessment covers the entire fleet, including revisions beyond the ten listed.
@@ -2666,6 +2667,8 @@ retained_revision_blockers=
 read_restart_inventory "$inventory" "$preflight_only"
 normalize_restart_inventory "$inventory" >"$evidence_dir/inventory/restart-preflight.json"
 
+current_controller=$(yq -er '.images.controller' "$evidence_dir/before-values.yaml")
+selected_controller=${controller_image:-$current_controller}
 if [[ -z "$runtime_image" && "$channel_egress_enabled" != true ]]; then
   # This path does not replace Agent revisions. Read the exact active snapshot,
   # not the current draft, before stopping the worker that will maintain it.
@@ -2673,17 +2676,22 @@ if [[ -z "$runtime_image" && "$channel_egress_enabled" != true ]]; then
     select(.status == "active" and .desiredRuntimeState == "running" and .activeRevisionId != null) |
     {namespaceId: $namespace.id, agentId: .id, revisionId: .activeRevisionId}' \
     "$inventory" >"$evidence_dir/inventory/active-revisions.jsonl"
+  local box_blocker=
   while IFS= read -r active; do
     json_fields "$active" namespace_id=namespaceId agent_id=agentId revision_id=revisionId
     snapshot="$evidence_dir/inventory/$(json_file_name "$namespace_id--$agent_id--$revision_id").json"
-    # Validate in memory; retain no native Configuration or credential references.
+    # The saved Box delivery mode survives edits to the draft and its grants.
+    # Retain no native Configuration or credential references.
     if "${occ_json[@]}" --namespace "$namespace_id" agent revision "$agent_id" "$revision_id" </dev/null |
       jq -es --arg namespaceId "$namespace_id" --arg agentId "$agent_id" --arg revisionId "$revision_id" '
         if length == 1 and (.[0] |
           .namespaceId == $namespaceId and .agentId == $agentId and .id == $revisionId and
+          ((has("sandboxDriverId") | not) or (.sandboxDriverId | type == "string" and length > 0)) and
           (.harness.overrides | type) == "object" and (.harness.configuration | type) == "object")
         then {namespaceId: $namespaceId, agentId: $agentId, revisionId: $revisionId,
-          savedHarnessSettings: "readable"}
+          savedHarnessSettings: "readable"} +
+          (if .[0].sandboxDriverId == "strands-box-sandbox-stock-model-source-v1"
+           then {managedBox: true} else {} end)
         else empty end
       ' >"$snapshot"; then
       :
@@ -2692,9 +2700,21 @@ if [[ -z "$runtime_image" && "$channel_egress_enabled" != true ]]; then
       rm -f -- "$snapshot"
       ((read_status[0] == 0)) ||
         die "cannot read active revision $revision_id of Agent $agent_id; no OCC writer was stopped."
-      die "active revision $revision_id of Agent $agent_id has missing or unreadable saved Harness settings; this upgrade does not replace Agent revisions. Plan an authorized replacement or stop and settle the Agent before upgrading. No OCC writer was stopped."
+      die "cannot verify active revision $revision_id of Agent $agent_id. Check its identity, Sandbox Driver ID and any missing or unreadable saved Harness settings. This upgrade does not replace Agent revisions. Plan an authorized replacement or stop and settle the Agent before upgrading. No OCC writer was stopped."
+    fi
+    # A model-only revision can need the incumbent even when Git does not.
+    if [[ ${selected_controller##*@} != "${current_controller##*@}" && -z "$box_blocker" ]]; then
+      box_blocker=$(jq -er 'if .managedBox then
+        "Namespace \(.namespaceId | tojson), Agent \(.agentId | tojson), revision \(.revisionId | tojson) uses managed Box."
+        else "" end' "$snapshot") ||
+        die "cannot check managed Box retirement for revision $revision_id."
     fi
   done <"$evidence_dir/inventory/active-revisions.jsonl"
+  if [[ -n "$box_blocker" ]]; then
+    box_blocker+=" Stop affected Agents with the original API and Worker. Verify that Stop succeeded, activeRevisionId cleared, and the Pods and managed credential copies are gone before changing controllers. See docs/guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair."
+    ((preflight_only)) || die "$box_blocker No OCC writer was stopped."
+    retained_revision_blockers+="${retained_revision_blockers:+$'\n'}$box_blocker"
+  fi
 fi
 
 if [[ -n "$runtime_image" || "$channel_egress_enabled" == true ]]; then
@@ -2766,7 +2786,6 @@ Stop or delete each running Agent without an active revision (occ --namespace NA
   fi
 fi
 
-current_controller=$(yq -er '.images.controller' "$evidence_dir/before-values.yaml")
 repository_enabled=$(yq -r '.repositoryCredentials.enabled // false' "$evidence_dir/before-values.yaml")
 if [[ -n "$controller_image" && -z "$runtime_image" && "$controller_image" == "$current_controller" ]]; then
   if [[ -z "$broker_image" ]]; then
@@ -2776,7 +2795,6 @@ if [[ -n "$controller_image" && -z "$runtime_image" && "$controller_image" == "$
     die "the controller and broker already select the candidate digests."
   fi
 fi
-selected_controller=${controller_image:-$current_controller}
 if [[ -n "$controller_compatibility_results" ]]; then
   require_regular_file "$controller_compatibility_results"
   cp "$controller_compatibility_results" "$evidence_dir/controller-compatibility-results.json"
@@ -3026,7 +3044,7 @@ if ((preflight_only)) && [[ -n "$retained_revision_blockers" ]]; then
     die "cannot record the original-worker blocker in the evidence directory."
   die "Candidate startup and migration checks passed and temporary resources are gone. The upgrade remains blocked because retained Agent revisions require their original worker:
 $retained_revision_blockers
-Stop and settle these Agents under an authorized interruption, or plan a normal revision replacement. Inspect $inventory for the complete inventory. No OCC writer was stopped. Same-revision continuity is unverified."
+Resolve the reported blockers with the original API and Worker before retrying. Inspect $inventory for the complete inventory. No OCC writer was stopped. Same-revision continuity is unverified."
 fi
 # Inspect the effective candidate after any staged Installation has been adopted.
 if [[ -n "$runtime_image" ]] && yaml_json "$candidate_installation" 2>/dev/null &&

@@ -33,9 +33,9 @@ For the experimental two-cluster profile, first
 
 ## Prepare the release
 
-For managed stock Box, [confirm retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-with the original API and Worker before replacing or rolling back the controller.
-Check the image pair first. Some releases need the matching companion before the controller.
+For managed stock Box, [verify retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+with the original API and Worker before changing controllers. Check stopped
+and deleting Agents too. Some releases need the matching companion first.
 
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
@@ -87,7 +87,11 @@ Use an Installation-scoped OCC service key with Installation `read` and
 Agents with a selected revision and no pending deployment also require Agent
 `deploy` and selected AgentRevision `read`.
 
-Before stopping writers, controller-only upgrades require each retained running Agent's saved Harness settings (`occ agent revision`) and an accepted [repository restart assessment](../../reference/repository-credentials/worker-replacement.md). Missing assessments block retention. The running API assesses; candidate changes apply next upgrade. Prepare again after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state) and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
+Controller-only upgrades require retained running Agents' saved Harness settings
+(`occ agent revision`) and accepted [repository restart assessments](../../reference/repository-credentials/worker-replacement.md)
+from the running API. Candidate changes apply next upgrade. Prepare again
+after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state)
+and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
 For runtime upgrades, review drafts. The OCC key needs Configuration and
 replacement AgentRevision `read`. Doctor needs Kubernetes reads of replacement
@@ -213,12 +217,12 @@ recognized pending history. The separate Helm hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
-Control-plane rehearsal lists up to ten blockers. Check `inventory/deployment-inventory.json`.
-Missing or unknown restart assessments prevent startup and migration checks.
-With only `original-worker-required` blockers, successful checks and cleanup still
-leave the upgrade blocked (exit 1).
+Controller-only rehearsal reports up to ten repository blockers.
+Check `inventory/deployment-inventory.json`. Missing or unknown assessments prevent startup and migration checks.
+For `original-worker-required`, stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
 
-Stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
+Before changing controller digests, retire managed Box revisions marked `managedBox` under `inventory/`.
+If either blocker remains, rehearsal exits 1 despite successful checks and cleanup.
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.

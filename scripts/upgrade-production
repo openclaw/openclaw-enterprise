@@ -364,7 +364,12 @@ def report_status(parser, directory, *, standalone=False):
         if observed[blocker]:
             print("Candidate startup and migration checks passed and temporary resources were removed in this attempt.")
             print("The upgrade was blocked because retained Agent revisions require their original worker.")
-            print("No deployment was prepared in the recorded preflight. Resolve the blocker through an authorized interruption or revision replacement, then recheck inventory with fresh upgrade evidence.")
+            print(
+                "No deployment was prepared in the recorded preflight. "
+                "Check repository assessments and managedBox revision summaries under inventory/. "
+                "Resolve the blocker with the original API and Worker, then recheck inventory with fresh upgrade evidence. "
+                "See docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window."
+            )
         else:
             print("Candidate startup checks passed and temporary resources were removed in this attempt.")
             print("The final preflight outcome is unknown from this marker alone.")
