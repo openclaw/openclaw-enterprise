@@ -118,16 +118,22 @@ graph TD
 
 ### 1. Project choices and resolve Namespace policy during Agent admission
 
-For Console policy, [OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
+[OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
 The [GitHub integration](../../apps/controller/src/connections/github-app-discovery.ts)
-verifies the supplied key. TokenService signs with the saved key.
-[Discovery](../../packages/occ/src/github-discovery.ts) verifies the selected account,
-lists repositories and revokes the temporary token. Reopen to refresh.
+verifies the App key. TokenService signs with the saved key.
+[Discovery](../../packages/occ/src/github-discovery.ts) checks the account,
+lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. After discovery,
-`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM authority through save.
+The picker and OCC require matching token permissions. Before discovery,
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the Agent's
+assignment version. At save, `packages/occ/src/agent-drafts.ts:prepareUpdateAgent`
+holds session and IAM authority through the Agent update. Under the Agent lock,
+`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks assignment
+authority and the version before checking whether the edit only removes repositories.
+A mismatch returns `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`.
+The Console offers **Reload draft** on the first refusal, even if another editor just saved the same removal.
 Deployment rechecks IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -135,18 +141,16 @@ On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHub
 records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
 and active revisions. OpenShell renewal runs independently.
 
-For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or exact Agent `update`
-and reads the catalog if Compute supports it. Installation admins see limits.
-`meta.notConfigured` signals no selection. Discovery failure returns
-`503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
+exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
+`meta.notConfigured` signals no selection. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-The editor allows 16 selections.
-`repositorySettings` resolves explicit and inherited grants. PostgreSQL checks
-bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save, read the Agent
-and Configuration.
+The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
+PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,
+reread the Agent and Configuration.
 
-Requests carry Repository references and optional profiles. TokenService Git saves
-a Client and access per Repository. Legacy GitHub defaults to `git-write`.
+Requests carry refs and optional profiles. TokenService Git saves the Client and
+per-repository access. Legacy GitHub defaults to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
 requires an exact Namespace/ref/profile. Each binding’s grant fingerprint covers provider, App, installation, repository, duration, full
@@ -387,6 +391,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 ## Changelog
 
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
+- 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
 - 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
