@@ -7,6 +7,7 @@ import { lstat, open, readFile, rm, symlink, unlink, writeFile } from "node:fs/p
 import type { RequestListener } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { servedAs } from "../helpers/agent-identity.ts";
 import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
@@ -42,60 +43,129 @@ export function registerFirstAgentDeploymentCases({
   k3dFixture,
   runFirstAgentAsync,
 }: LifecycleDependencies): void {
-  test("first-Agent follows the saved deployment outcome", async (t) => {
-    for (const { code, waitCode, pendingReads } of [
-      { code: undefined, waitCode: undefined, pendingReads: 0 },
+  test("first-Agent follows deployment and key replacement outcomes", async (t) => {
+    const cases = [
+      { code: undefined, pendingReads: 0, replacement: "Embedded Source" },
       {
         code: "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE",
         waitCode: "REVISION_IMAGE_PULL_FAILED",
         pendingReads: 1,
+        replacement: undefined,
       },
       {
         code: "RUNTIME_AUTHENTICATION_FAILED",
         waitCode: "WORKSPACE_NODE_PENDING",
         pendingReads: 2,
+        replacement: undefined,
       },
-      { code: "RUNTIME_STARTUP_FAILED", waitCode: "NAMESPACE_POD_QUOTA_EXCEEDED", pendingReads: 1 },
-    ]) {
-      const embedded = code === undefined;
-      const caseName =
-        code ?? "embedded first-Agent retries Deploy with the replaced Source after a lost reply";
+      {
+        code: "RUNTIME_STARTUP_FAILED",
+        waitCode: "NAMESPACE_POD_QUOTA_EXCEEDED",
+        pendingReads: 1,
+        replacement: undefined,
+      },
+      { code: "RUNTIME_AUTHENTICATION_FAILED", pendingReads: 0, replacement: "Secret" },
+      { code: "RUNTIME_AUTHENTICATION_FAILED", pendingReads: 0, replacement: "Source" },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        dropBeforeApply: true,
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "conflict",
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "conflict-truncated",
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "lost-reply",
+      },
+      {
+        code: "RUNTIME_AUTHENTICATION_FAILED",
+        pendingReads: 0,
+        replacement: "Secret",
+        partialCreate: "after-create-read",
+      },
+    ];
+    for (const {
+      code,
+      waitCode,
+      pendingReads,
+      replacement,
+      dropBeforeApply,
+      partialCreate,
+    } of cases) {
+      const nameConflict = partialCreate === "conflict" || partialCreate === "conflict-truncated";
+      const embedded = replacement === "Embedded Source";
+      const direct = replacement === "Secret";
+      const openShell = !embedded && !direct;
+      const replacementCaseName = embedded
+        ? "embedded first-Agent retries Deploy with the replaced Source after a lost reply"
+        : replacement
+          ? `recovers from a lost ${replacement} PATCH reply ${dropBeforeApply ? "before" : "after"} apply`
+          : code;
+      const caseName = nameConflict
+        ? `does not replace a key after a ${partialCreate === "conflict" ? "complete" : "truncated"} Agent name conflict`
+        : partialCreate === "lost-reply"
+          ? "recovers a committed Agent create before replacing its key"
+          : partialCreate === "after-create-read"
+            ? "saves the confirmed Agent before reading its revisions"
+            : replacementCaseName;
       await t.test(caseName, async (t) => {
         const suffix = "00000000-0000-4000-8000-000000000001";
         const installationId = `ins_${suffix}`;
         const namespaceId = `ns_${suffix}`;
         const agentId = `agt_${suffix}`;
+        const competingAgentId = "agt_00000000-0000-4000-8000-000000000002";
         const configurationId = `cfg_${suffix}`;
-        let revisionId = `rev_${suffix}`;
+        const revisionId = `rev_${suffix}`;
+        const replacementRevisionId = "rev_00000000-0000-4000-8000-000000000002";
+        const concurrentRevisionId = "rev_00000000-0000-4000-8000-000000000003";
         const base = `/namespaces/${namespaceId}`;
         const agentPath = `${base}/agents/${agentId}`;
         const name = "state-contract-test";
         const sourceId = `cs_${suffix}`;
+        const secretId = `sec_${suffix}`;
+        const secretName = "saved-model-key";
+        const secret = { id: secretId, name: secretName };
         const sourceName = "saved-model-source";
         const harness = embedded ? "openclaw" : "codex";
         const mode = embedded ? "embedded" : "dedicated";
-        const sandboxDriver = embedded ? "none" : "openshell";
-        const providerPreset = embedded ? "openai" : "codex-pat";
-        const credential = embedded ? "synthetic-model-key" : "at-synthetic-source-enrollment";
-        const sourceAuth = { method: "credential_source", sourceId };
+        const sandboxDriver = openShell ? "openshell" : "none";
+        const providerPreset = openShell ? "codex-pat" : "openai";
+        const credential = openShell ? "at-synthetic-source-enrollment" : "synthetic-model-key";
+        const patchPath = direct
+          ? `${base}/secrets/${secretId}`
+          : `${base}/credential-sources/${sourceId}`;
+        const replacementValue = "synthetic-replacement-value";
         const resume = code === "RUNTIME_STARTUP_FAILED";
         let configuration: Record<string, unknown> | undefined;
         let agent: Record<string, unknown> | undefined;
         let revision: Record<string, unknown> | undefined;
+        const revisions = new Map<string, Record<string, unknown>>();
         let source: Record<string, unknown> | undefined = resume
           ? {
               id: sourceId,
               name: sourceName,
               type: "static",
-              config: { provider_preset: providerPreset },
+              config: { provider_preset: "codex-pat" },
               state: "ready",
             }
           : undefined;
         let role: Record<string, unknown> | undefined;
         let binding: Record<string, unknown> | undefined;
         let transportConfigured = false;
-        let interruptBeforeTransport = resume;
-        let replaced = false;
+        let interruptBeforeTransport = code === "RUNTIME_STARTUP_FAILED";
         const networkPath = `${agentPath}/sandbox-policy/networking`;
         const modelGrants = ["auth.openai.com", "chatgpt.com"].map((host) => ({
           id: `fixture-${host.replaceAll(".", "-")}`,
@@ -106,6 +176,16 @@ export function registerFirstAgentDeploymentCases({
         let savedGrants: unknown[] | undefined;
         let editingEnabled = false;
         let deploymentReads = 0;
+        let deploys = 0;
+        let replacementPatches = 0;
+        let storedCredentialGeneration = 1;
+        const deploymentGenerations: number[] = [];
+        let agentReads = 0;
+        let agentCreations = 0;
+        let overrideRevisionSummary = false;
+        let overrideRevisionDetail = false;
+        let failNextRevisionList = false;
+        let recordBeforePatch: string | undefined;
         const unexpected: string[] = [];
         // Run the real helper and HTTP client against supported API envelopes. The
         // fixture supplies deployment evidence, not policy or credential decisions;
@@ -139,6 +219,7 @@ export function registerFirstAgentDeploymentCases({
                 data = { id: namespaceId, status: "ready" };
                 break;
               case `GET ${base}/agents`:
+                agentReads++;
                 data = agent ? [agent] : [];
                 break;
               case `GET ${base}/credential-sources`:
@@ -169,16 +250,56 @@ export function registerFirstAgentDeploymentCases({
                 };
                 data = source;
                 break;
-              case `PATCH ${base}/credential-sources/${sourceId}`:
-                assert.deepEqual(body, { secret: "replacement-model-key" });
-                assert.equal(replaced, false);
-                // Another operator deployed the same Agent while the helper collected
-                // the key. That revision could already have staged the old value.
+              case `GET ${base}/secrets/${secretId}`:
+                data = secret;
+                break;
+              case `PATCH ${patchPath}`:
+                assert.ok(replacement);
+                if (embedded) {
+                  assert.deepEqual(body, { secret: "replacement-model-key" });
+                  assert.equal(replacementPatches, 0);
+                  replacementPatches++;
+                  assert.ok(revision);
+                  revision = { ...revision, id: concurrentRevisionId };
+                  revisions.set(concurrentRevisionId, revision);
+                  data = source;
+                  break;
+                }
+                assert.deepEqual(
+                  body,
+                  direct ? { value: replacementValue } : { secret: replacementValue },
+                );
+                replacementPatches++;
+                recordBeforePatch = await readFile(recordPath, "utf8");
+                if (partialCreate) {
+                  storedCredentialGeneration = 2;
+                  data = secret;
+                  break;
+                }
+                if (replacementPatches === 1) {
+                  if (!dropBeforeApply) {
+                    storedCredentialGeneration = 2;
+                  }
+                  response.destroy();
+                  return;
+                }
+                if (replacementPatches === 2) {
+                  response.writeHead(403, { "content-type": "application/json" });
+                  response.end(JSON.stringify({ error: { code: "FORBIDDEN" }, meta }));
+                  return;
+                }
+                if (replacementPatches === 3) {
+                  storedCredentialGeneration = 2;
+                  failNextRevisionList = true;
+                  data = direct ? secret : source;
+                  break;
+                }
+                // A deploy admitted during the replacement could have copied the old key.
                 assert.ok(revision);
-                revisionId = "rev_00000000-0000-4000-8000-000000000002";
-                revision = { ...revision, id: revisionId };
-                replaced = true;
-                data = source;
+                revision = { ...revision, id: concurrentRevisionId };
+                revisions.set(concurrentRevisionId, revision);
+                storedCredentialGeneration = 2;
+                data = direct ? secret : source;
                 break;
               case `POST ${base}/configurations`:
                 status = 201;
@@ -195,8 +316,22 @@ export function registerFirstAgentDeploymentCases({
                 break;
               case `POST ${base}/agents`:
                 assert.equal(body?.executionMode, mode);
-                assert.deepEqual(body?.harnessAuth, sourceAuth);
-                assert.deepEqual(body?.credentialSources, [{ sourceId }]);
+                if (!direct) {
+                  assert.deepEqual(body?.harnessAuth, { method: "credential_source", sourceId });
+                  assert.deepEqual(body?.credentialSources, [{ sourceId }]);
+                } else {
+                  assert.deepEqual(body?.harnessAuth, {
+                    method: "api_key",
+                    source: { kind: "secret", namespaceId, id: secretId },
+                  });
+                  assert.equal(body?.credentialSources, undefined);
+                }
+                agentCreations++;
+                if (partialCreate && agentCreations === 1) {
+                  response.writeHead(503, { "content-type": "application/json" });
+                  response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
+                  return;
+                }
                 status = 201;
                 agent = {
                   ...body,
@@ -207,6 +342,27 @@ export function registerFirstAgentDeploymentCases({
                   activeRevisionId: null,
                   desiredRuntimeState: "stopped",
                 };
+                if (nameConflict) {
+                  // A different owner won the name using the same saved resources.
+                  agent = { ...agent, id: competingAgentId, servicePrincipalId: "sp_competing" };
+                  response.writeHead(409, { "content-type": "application/json" });
+                  if (partialCreate === "conflict-truncated") {
+                    // Deliver the status; then make JSON decoding fail.
+                    response.flushHeaders();
+                    response.write("{");
+                    await delay(50);
+                    response.destroy();
+                  } else {
+                    response.end(JSON.stringify({ error: { code: "RESOURCE_CONFLICT" }, meta }));
+                  }
+                  return;
+                }
+                if (partialCreate === "lost-reply") {
+                  // Creation is committed at the fixture boundary. Drop only the reply.
+                  response.destroy();
+                  return;
+                }
+                failNextRevisionList = partialCreate === "after-create-read";
                 data = agent;
                 break;
               case `GET ${agentPath}`:
@@ -235,8 +391,18 @@ export function registerFirstAgentDeploymentCases({
                 data = { transportConfigured };
                 break;
               case `GET ${agentPath}/revisions?limit=1`:
-                data = revision ? [{ id: revision.id }] : [];
-                meta.nextCursor = replaced ? "v1.2" : null;
+                if (failNextRevisionList) {
+                  failNextRevisionList = false;
+                  response.writeHead(503, { "content-type": "application/json" });
+                  response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
+                  return;
+                }
+                data = overrideRevisionSummary
+                  ? [{ id: "../runtime-credentials" }]
+                  : revision
+                    ? [{ id: revision.id }]
+                    : [];
+                meta.nextCursor = revisions.size > 1 ? "v1.2" : null;
                 break;
               case `GET ${networkPath}`:
                 data = {
@@ -257,10 +423,15 @@ export function registerFirstAgentDeploymentCases({
                 data = { version: 2, additions: savedGrants };
                 break;
               case `POST ${agentPath}/deploy`: {
-                if (replaced) {
+                if (embedded && replacementPatches > 0) {
                   response.writeHead(503, { "content-type": "application/json" });
                   response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
                   return;
+                }
+                deploys++;
+                deploymentGenerations.push(storedCredentialGeneration);
+                if (openShell) {
+                  assert.deepEqual(savedGrants, modelGrants);
                 }
                 status = 202;
                 assert.ok(agent);
@@ -273,8 +444,7 @@ export function registerFirstAgentDeploymentCases({
                   name,
                 );
                 const values = record(withGatewaySecurityDefaults(record(servedConfiguration)));
-                if (!embedded) {
-                  assert.deepEqual(savedGrants, modelGrants);
+                if (openShell) {
                   record(record(values.agents).defaults).workspace = "/sandbox/enterprise";
                   const appServer = record(
                     record(record(record(record(values.plugins).entries).codex).config).appServer,
@@ -282,8 +452,9 @@ export function registerFirstAgentDeploymentCases({
                   appServer.sandbox = "danger-full-access";
                   appServer.approvalsReviewer = "user";
                 }
+                const admittedId = deploys === 1 ? revisionId : replacementRevisionId;
                 revision = {
-                  id: revisionId,
+                  id: admittedId,
                   agentId: agent.id,
                   namespaceId: namespaceId,
                   configurationId: configuration.id,
@@ -298,7 +469,8 @@ export function registerFirstAgentDeploymentCases({
                   harnessAuth: agent.harnessAuth,
                   backendId: null,
                 };
-                if (embedded) {
+                revisions.set(admittedId, revision);
+                if (embedded || (replacement && deploys === 2)) {
                   // The controller accepted this revision but the helper lost the reply.
                   response.destroy();
                   return;
@@ -307,9 +479,15 @@ export function registerFirstAgentDeploymentCases({
                 break;
               }
               case `GET ${agentPath}/revisions/${revisionId}`:
-                data = revision;
+              case `GET ${agentPath}/revisions/${replacementRevisionId}`:
+              case `GET ${agentPath}/revisions/${concurrentRevisionId}`:
+                data = revisions.get(request.url?.split("/").at(-1) ?? "");
+                if (overrideRevisionDetail && data) {
+                  data = { ...data, id: concurrentRevisionId };
+                }
                 break;
-              case `GET ${agentPath}/deployments/${revisionId}`: {
+              case `GET ${agentPath}/deployments/${revisionId}`:
+              case `GET ${agentPath}/deployments/${replacementRevisionId}`: {
                 deploymentReads++;
                 assert.ok(agent);
                 assert.ok(revision);
@@ -317,7 +495,7 @@ export function registerFirstAgentDeploymentCases({
                 data = {
                   namespaceId: namespaceId,
                   agentId: agent.id,
-                  deploymentId: revision.id,
+                  deploymentId: request.url?.split("/").at(-1),
                   status: pending ? "running" : "failed",
                   cleanup: null,
                   progress: pending
@@ -331,12 +509,7 @@ export function registerFirstAgentDeploymentCases({
                       }
                     : null,
                   warnings: [],
-                  error: pending
-                    ? null
-                    : {
-                        code: code ?? "RUNTIME_AUTHENTICATION_FAILED",
-                        message: "private-provider-message",
-                      },
+                  error: pending ? null : { code, message: "private-provider-message" },
                 };
                 break;
               }
@@ -367,14 +540,18 @@ export function registerFirstAgentDeploymentCases({
             JSON.stringify({
               version: 3,
               name,
-              namespaceId: namespaceId,
+              namespaceId,
               model: "fixture-model",
               harness,
               sandboxDriver,
               controlUi: false,
-              authMethod: "codex_pat",
-              credentialSourceName: sourceName,
-              ...(resume ? { credentialSourceId: sourceId } : {}),
+              ...(direct
+                ? { authMethod: "api_key", secretName, secretId }
+                : {
+                    authMethod: "codex_pat",
+                    credentialSourceName: sourceName,
+                    ...(resume ? { credentialSourceId: sourceId } : {}),
+                  }),
             }),
             { mode: 0o600 },
           );
@@ -391,8 +568,9 @@ export function registerFirstAgentDeploymentCases({
         // The operator credential can reach enrollment, while child processes such as kubectl
         // must not inherit it. Resuming does not need the credential file to exist.
         const credentialFile = join(directory, "local-model-token");
-        env[embedded ? "OPENAI_API_KEY_FILE" : "CODEX_ACCESS_TOKEN_FILE"] = credentialFile;
-        if (!resume) {
+        const credentialVariable = openShell ? "CODEX_ACCESS_TOKEN_FILE" : "OPENAI_API_KEY_FILE";
+        env[credentialVariable] = credentialFile;
+        if (!resume && !direct) {
           await writeFile(credentialFile, credential, {
             mode: 0o600,
           });
@@ -420,6 +598,193 @@ export function registerFirstAgentDeploymentCases({
           );
           await unlink(credentialFile);
           assert.match(await runFirstAgentAsync(env), refused);
+          assert.deepEqual(unexpected, []);
+          return;
+        }
+        if (replacement) {
+          const run = (...args: string[]) => runFirstAgentAsync(env, "--harness", harness, ...args);
+          if (partialCreate) {
+            assert.match(await run(), /rejected POST .*\/agents \(HTTP 503/);
+            await writeFile(credentialFile, replacementValue, { mode: 0o600 });
+            const result = await run("--replace-key");
+            assert.equal(agentCreations, 2);
+            assert.equal(replacementPatches, 0, "Agent creation must precede the key PATCH");
+            assert.equal(storedCredentialGeneration, 1);
+            assert.equal(deploys, 0);
+            const bytes = await readFile(recordPath, "utf8");
+            const saved = record(JSON.parse(bytes));
+            if (nameConflict) {
+              assert.equal(saved.agentId, undefined);
+              assert.match(
+                result,
+                partialCreate === "conflict"
+                  ? /rejected POST .*\/agents \(HTTP 409/
+                  : /invalid response \(HTTP 409\)/,
+              );
+              assert.equal(saved.version, 5, "older helpers must refuse the conflict");
+              assert.equal(saved.agentCreateConflict, true);
+              const reads = agentReads;
+              assert.match(
+                await run("--replace-key"),
+                /conflict while creating this Agent.*Check the Namespace and Agent name in OCC/,
+              );
+              assert.match(
+                await run(),
+                /conflict while creating this Agent.*Check the Namespace and Agent name in OCC/,
+              );
+              assert.equal(agentReads, reads);
+              assert.equal(replacementPatches, 0);
+              assert.equal(deploys, 0);
+              assert.equal(await readFile(recordPath, "utf8"), bytes);
+            } else if (partialCreate === "after-create-read") {
+              assert.match(result, /rejected GET .*\/revisions\?limit=1 \(HTTP 503/);
+              assert.equal(saved.version, 3);
+              assert.equal(saved.agentId, agentId);
+              assert.ok(agent);
+              agent = { ...agent, id: competingAgentId, servicePrincipalId: "sp_competing" };
+              assert.match(await run("--replace-key"), /Agent with this name already exists/);
+              assert.match(await run(), /Agent with this name already exists/);
+              assert.equal(replacementPatches, 0);
+              assert.equal(deploys, 0);
+              assert.equal(await readFile(recordPath, "utf8"), bytes);
+            } else {
+              assert.equal(saved.agentId, undefined);
+              assert.match(result, /did not answer POST .*\/agents/);
+              assert.equal(saved.version, 3);
+              assert.equal(agent?.id, agentId);
+              assert.match(
+                await run("--replace-key"),
+                /The Agent deployment failed \(RUNTIME_AUTHENTICATION_FAILED\)/,
+              );
+              const resumed = record(JSON.parse(await readFile(recordPath, "utf8")));
+              assert.equal(resumed.agentId, agentId);
+              assert.equal(resumed.version, 3);
+              assert.equal(resumed.pendingKeyReplacement, undefined);
+              assert.equal(replacementPatches, 1);
+              assert.equal(record(JSON.parse(recordBeforePatch ?? "")).agentId, agentId);
+              assert.deepEqual(deploymentGenerations, [2]);
+            }
+            assert.equal(agentCreations, 2, "retry must not post another Agent create");
+            assert.deepEqual(unexpected, []);
+            return;
+          }
+          assert.match(
+            await run(),
+            /The Agent deployment failed \(RUNTIME_AUTHENTICATION_FAILED\)/,
+          );
+          assert.equal(deploys, 1);
+          assert.deepEqual(deploymentGenerations, [1]);
+          await writeFile(credentialFile, replacementValue, { mode: 0o600 });
+          if (direct && !dropBeforeApply) {
+            const originalRecord = await readFile(recordPath, "utf8");
+            overrideRevisionSummary = true;
+            const refused = await run("--replace-key");
+            overrideRevisionSummary = false;
+            assert.match(refused, /invalid newest Agent revision ID/);
+            assert.doesNotMatch(refused, /\.\.\/runtime-credentials/);
+            overrideRevisionDetail = true;
+            assert.match(await run("--replace-key"), /did not return the requested Agent revision/);
+            overrideRevisionDetail = false;
+            assert.equal(replacementPatches, 0);
+            assert.equal(deploys, 1);
+            assert.equal(await readFile(recordPath, "utf8"), originalRecord);
+          }
+          assert.match(await run("--replace-key"), /Could not confirm the model key replacement/);
+          const pendingBytes = await readFile(recordPath, "utf8");
+          assert.equal(
+            recordBeforePatch,
+            pendingBytes,
+            "persist replacement intent before sending PATCH",
+          );
+          const pending = record(JSON.parse(pendingBytes));
+          assert.equal(pending.version, 4, "older helpers must refuse the pending record");
+          assert.equal(pending.agentId, agentId);
+          assert.equal(pending.pendingKeyReplacement, direct ? secretId : sourceId);
+          assert.equal(storedCredentialGeneration, dropBeforeApply ? 1 : 2);
+          assert.doesNotMatch(pendingBytes, /synthetic-(?:replacement-value|source-enrollment)/);
+          await unlink(credentialFile);
+          delete env[credentialVariable];
+          const readsBeforePendingRetries = agentReads;
+          assert.match(await run(), /previous model key replacement is unconfirmed.*--replace-key/);
+          assert.match(await run("--replace-key"), /when no terminal is available/);
+          assert.equal(agentReads, readsBeforePendingRetries);
+          assert.equal(deploys, 1);
+          assert.equal(deploymentReads, 1);
+          assert.equal(replacementPatches, 1);
+          assert.equal(await readFile(recordPath, "utf8"), pendingBytes);
+
+          await writeFile(credentialFile, replacementValue, { mode: 0o600 });
+          env[credentialVariable] = credentialFile;
+          const invalid = JSON.stringify({ ...pending, pendingKeyReplacement: "wrong-resource" });
+          await writeFile(recordPath, invalid);
+          assert.match(await run("--replace-key"), /saved key replacement is invalid/);
+          assert.equal(await readFile(recordPath, "utf8"), invalid);
+          assert.equal(replacementPatches, 1);
+          const draft = { ...pending };
+          delete draft.agentId;
+          delete draft.revisionId;
+          const unaffiliated = JSON.stringify(draft);
+          await writeFile(recordPath, unaffiliated);
+          // A same-name Agent has the saved Configuration, but this pending retry never
+          // recorded that Agent. It must not adopt it or update its credential.
+          assert.match(await run("--replace-key"), /Agent with this name already exists/);
+          assert.equal(await readFile(recordPath, "utf8"), unaffiliated);
+          assert.equal(replacementPatches, 1);
+          assert.equal(deploys, 1);
+          await writeFile(recordPath, pendingBytes);
+          const agentBeforePendingRetry = agent;
+          assert.ok(agentBeforePendingRetry);
+          agent = { ...agentBeforePendingRetry, id: competingAgentId };
+          assert.match(await run("--replace-key"), /Agent with this name already exists/);
+          agent = agentBeforePendingRetry;
+          assert.equal(await readFile(recordPath, "utf8"), pendingBytes);
+          assert.equal(replacementPatches, 1);
+          assert.equal(deploys, 1);
+
+          // Both a controller refusal and an unavailable post-PATCH revision list must keep
+          // the pending record. Keep the controller's safe diagnostic so the operator can act.
+          const denied = await run("--replace-key");
+          assert.match(denied, /rejected PATCH .*\(HTTP 403 FORBIDDEN; request req_/);
+          assert.match(denied, /Could not confirm the model key replacement/);
+          assert.equal(await readFile(recordPath, "utf8"), pendingBytes);
+          const unavailable = await run("--replace-key");
+          assert.match(
+            unavailable,
+            /rejected GET .*\(HTTP 503 DEPENDENCY_UNAVAILABLE; request req_/,
+          );
+          assert.match(unavailable, /Could not confirm the model key replacement/);
+          assert.equal(await readFile(recordPath, "utf8"), pendingBytes);
+          assert.match(await run(), /previous model key replacement is unconfirmed/);
+          assert.equal(replacementPatches, 3);
+          assert.equal(deploys, 1);
+
+          assert.match(await run("--replace-key"), /did not answer POST .*\/deploy/);
+          const readyToDeploy = record(JSON.parse(await readFile(recordPath, "utf8")));
+          assert.equal(readyToDeploy.version, 3);
+          assert.equal(readyToDeploy.pendingKeyReplacement, undefined);
+          assert.equal(readyToDeploy.previousRevisionId, concurrentRevisionId);
+          await unlink(credentialFile);
+          delete env[credentialVariable];
+          if (direct && !dropBeforeApply) {
+            const beforeRetry = await readFile(recordPath, "utf8");
+            const originalAgent = agent;
+            assert.ok(originalAgent);
+            agent = { ...originalAgent, id: competingAgentId };
+            assert.match(await run(), /Agent with this name already exists/);
+            agent = originalAgent;
+            assert.equal(await readFile(recordPath, "utf8"), beforeRetry);
+            assert.equal(deploys, 2);
+            assert.equal(deploymentReads, 1);
+          }
+          assert.match(
+            await run(),
+            /The Agent deployment failed \(RUNTIME_AUTHENTICATION_FAILED\)/,
+          );
+          const resumed = record(JSON.parse(await readFile(recordPath, "utf8")));
+          assert.equal(resumed.revisionId, replacementRevisionId);
+          assert.equal(deploys, 2, "resume the accepted Deploy without another request");
+          assert.deepEqual(deploymentGenerations, [1, 2]);
+          assert.equal(replacementPatches, 4, "only explicit replacements may send a PATCH");
           assert.deepEqual(unexpected, []);
           return;
         }
@@ -784,7 +1149,8 @@ export function registerFirstAgentLockAndRecordCases({
       ["version 3 without authMethod", beforePat],
       ["version 3 only", { version: 3 }],
       ["string version", { ...current, version: "3" }],
-      ["version 4", { ...current, version: 4 }],
+      ["version 4 without a pending replacement", { ...current, version: 4 }],
+      ["future version", { ...current, version: 5 }],
       [
         "version 1 with a selected model",
         { ...current, version: 1 },

@@ -48,12 +48,29 @@ export function usesModelSource(harness: unknown, sandboxDriver: unknown): boole
   return harness === "openclaw" || sandboxDriver === "openshell";
 }
 
-// Reject an unrecognized record before enrollment can change the saved Agent.
+// Version 4 exists only while a model key replacement needs confirmation.
+export const FIRST_AGENT_REPLACING_KEY_VERSION = 4;
+
+// Older helpers must refuse a known create conflict even when the peer's bindings match.
+export const FIRST_AGENT_CREATE_CONFLICT_VERSION = 5;
+
+// Check the saved record before allowing a repeat run to change its resources.
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
   const saved = optionalFields(existing);
   if (
-    saved?.version !== 3 ||
+    saved?.version === FIRST_AGENT_CREATE_CONFLICT_VERSION &&
+    saved.agentCreateConflict === true
+  ) {
+    throw new Error(
+      "The controller reported a conflict while creating this Agent. Keep the record. Check the Namespace and Agent name in OCC. To start a separate run, choose a different name.",
+    );
+  }
+  if (
+    !saved ||
     saved.authMethod === undefined ||
+    (saved.version !== 3 &&
+      (saved.version !== FIRST_AGENT_REPLACING_KEY_VERSION ||
+        saved.pendingKeyReplacement === undefined)) ||
     (usesModelSource(saved.harness, saved.sandboxDriver) &&
       typeof saved.credentialSourceName !== "string")
   ) {

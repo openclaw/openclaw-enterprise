@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-04
-last_updated_session: authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f
+updated: 2026-12-06
+last_updated_session: authoring-run/827d8469-afe0-49dc-8fc0-e5b895e2400c
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -120,18 +120,17 @@ execution topology.
 `internal/occdev/kubernetes.go:writeInstallation`;
 `scripts/first-agent.ts:ensureModelCredentialGrant`
 
-[First Agent](../../scripts/first-agent.ts) needs this checkout's v3 Kubernetes
-state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
-OCC endpoint. Only OpenShell supports `--control-ui`. It requires `--harness codex`.
+[First Agent](../../scripts/first-agent.ts) reads this checkout's v3 Kubernetes
+state, marker, HTTPS Console origin, browser port, Agent domain and loopback
+OCC endpoint. Only OpenShell supports `--control-ui` and requires `--harness codex`.
 `loadLocalInstallation` clears inherited Docker TLS settings. Compose uses the
-recorded engine socket to find the controller port and run psql. k3d uses the
-saved API port and runs psql through `kubectl`.
+saved engine socket for controller discovery and psql. k3d uses its saved port
+and runs psql through `kubectl`.
 
-First Agent verifies the Installation ID, reads the service key (`data.key`),
-and creates Configuration and Agent through OCC. `OPENCLAW_FIRST_AGENT_MODEL`
-selects the model (default `openai/gpt-6-astra`). Reruns keep the model, Harness,
-and Sandbox Driver. OCC authorizes and audits the Agent service principal's
-exact `operate` grant. Reruns recheck the Role and reuse the binding.
+First Agent checks the Installation ID and reads `data.key` to provision through OCC.
+`OPENCLAW_FIRST_AGENT_MODEL` defaults to `openai/gpt-6-astra`. Reruns keep the
+model, Harness and Sandbox Driver. OCC audits the Agent principal's exact
+`operate` grant. Reruns recheck the Role and reuse the binding.
 
 - Embedded OpenClaw uses a static OpenAI Source. Each Gateway revision gets a copy.
 - Dedicated Codex with OpenShell uses a static OpenAI or Codex PAT Source.
@@ -140,27 +139,25 @@ exact `operate` grant. Reruns recheck the Role and reuse the binding.
   reads Secret metadata from PostgreSQL and enrolls only on `[]`. If output is
   missing or invalid, check Local Setup and retry the same name.
 
-Only a missing record file starts a new record. First Agent leaves any
-unrecognized record intact and stops before credential enrollment.
+First Agent creates only missing records and preserves unrecognized ones.
+It can recover credentials by name without an ID. Malformed IDs block lookup
+and replacement. Keep the record. Check `occ namespace list` and
+`occ --namespace <namespace-id> credential-source list` or, for direct Secrets,
+`occ --namespace <namespace-id> secret list`.
 
-Without a saved ID, First Agent can recover by name. A malformed ID blocks
-lookup and `--replace-key`. Keep the record. Run `occ namespace list` in the same
-Installation. Check the name in the default Namespace with
-`occ --namespace <namespace-id> credential-source list` or, for Codex without
-OpenShell, `occ --namespace <namespace-id> secret list`.
+`withRecord` locks by PID and writes atomically at `0600` regardless of umask.
+Failed writes preserve the record. Only the creator removes the lock. Release
+failure reports the path, fails the command and preserves earlier errors.
+Existing locks block provisioning until [recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
 
-`withRecord` uses a PID lock and atomically replaces the record at `0600`
-regardless of umask. Existing locks block record access and provisioning.
-Only the creator removes the lock, even on initialization failure. Release
-failure prints the path and sets a failing exit status without masking the
-original error. Crashes can require [lock recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
-The helper closes temporary output before renaming and removes it on failure,
-preserving the previous record.
-
-After `--replace-key` updates the Source or Secret, First Agent records the
-latest revision ID. That revision might still use the old key. Retries check
-for drift and reuse only a newer revision or deploy one. For stopped Agents
-the helper exits with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
+Before PATCH, `--replace-key` saves the Agent ID, creating a stopped Agent if
+needed. A create conflict blocks reuse. First Agent records intent
+in v4 without the key. Older v3 helpers refuse v4. Until First Agent confirms
+the update and checks the newest revision, retry with
+[explicit replacement](../guides/operate/local-setup-troubleshooting.md#first-agent-cannot-confirm-a-key-replacement).
+That revision might still use the old key. First Agent saves v3, checks drift
+and reuses only a newer revision or deploys one. For stopped Agents, it exits
+with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
 `/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
 and `approvalsReviewer: "user"` for API-key and PAT sources. Prior PAT revisions
 with `workspace-write` are recognized; new deployments use current policy.
@@ -303,11 +300,13 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-06 00:46: Explain interrupted replacement for Sources and direct Secrets. (authoring-run/827d8469-afe0-49dc-8fc0-e5b895e2400c - 1c61d0da77364795413924b83dc535b303ee9650)
 - 2026-12-04 22:23: Check revisions after key replacement. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-12-04 20:15: Clarify Source access checks and use the standard flow diagram format. (authoring-run/36e000e5-1966-495f-a3be-15cba105f312 - d9aaaeb458a49fe50e54e15e8fd75aed34300c8f)
 - 2026-12-04 20:15: Distinguish the Embedded Source from the direct Dedicated Secret during recovery. (authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b - 7a146e82a0fc6acd8e4d2602f0b78de52558654a)
 - 2026-12-04 20:12: Shorten the entry points and First Agent recovery steps. (authoring-run/03af07bf-a661-4afe-9730-faf1513c3e6e - f6441bcd10f3694b9aa1d727827fd915a02d315b)
 - 2026-12-04 18:56: Keep invalid resume records intact when selecting a model Source. (authoring-run/aa1a5759-d98e-48f8-83b4-13a38fe571c7 - 8d5eaf42a363458fa6442772372a79bdd394947b)
+- 2026-12-04 18:34: Record pending model key replacement before PATCH. (authoring-run/659e87c3-d8c3-40e6-a97b-6d2a3d0df2f4 - ae00f5cb00cf7172c75e178a72ecc47340bb4e87)
 - 2026-12-04 18:13: Preserve unrecognized resume records. (authoring-run/4b681a73-1df8-4782-989d-8ebf76118965 - b9be3836093a44642a59a007e8d865b0ecc82d24)
 - 2026-12-04 18:02: Check saved Source and Secret IDs before First Agent reuses or replaces credentials. (authoring-run/7c6f27aa-2737-406b-8739-64bef71c5657 - 75cc238c9cf9d00bb7f82c67a2e8d5e52677d42c)
 - 2026-12-04 17:29: Explain invalid saved Secret references. (authoring-run/4758b8a4-8580-43fc-856c-2a10fa6f297c - fe05e283cfe630415b2a425b961569143d2492de)

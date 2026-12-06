@@ -54,6 +54,15 @@ first-Agent helper command for the same Agent, adding `--replace-key`. Run
 `node scripts/first-agent.ts --help` for supported options. For other codes,
 inspect the deployment and controller worker logs before choosing a recovery action.
 
+## First Agent cannot confirm a key replacement
+
+Keep the saved record. The previous update may have reached the controller even
+if First Agent could not confirm it. Resolve any reported controller error first.
+Run the same First Agent command with
+`--replace-key` and supply the same intended model credential. Use the same
+Agent name, Harness, and Local Setup directory. If you need a different credential,
+ask the Local Setup operator to verify that the earlier update finished first.
+
 ## First-Agent reports an existing lock
 
 Wait for the command using that Agent name to finish, then retry. The helper
