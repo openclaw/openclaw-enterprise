@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
-import type { Locator, Page, Route, Request } from "playwright";
+import type { Locator, Page, Route, Request, Response } from "playwright";
 import type { TSchema } from "typebox";
 import { IsSchema } from "typebox/schema";
 import { Check } from "typebox/value";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
+import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import type { ControllerWorkspaceFileReadRequest } from "../../apps/controller/src/gateway/contracts.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
@@ -22,6 +23,7 @@ import {
   SecretListResponse,
   IAMAccessBindingListResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { SandboxPolicyViewResponse } from "../../packages/contracts/src/api/sandbox-policy.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, fileConsoleApp } from "../helpers/console-app.mjs";
 import { createReadyComputeDriver } from "../helpers/development.ts";
@@ -32,6 +34,7 @@ import {
   accessibleDescription,
   AGENT_READ,
   apiRequests,
+  CHANNEL_SECRETS_SAVED,
   createSlackSourceConsoleFixture,
   deniedCreateSecretOption,
   detailUrl,
@@ -70,20 +73,25 @@ import {
 import {
   settledFetches,
   trackSettledFetches,
+  waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { responseTo } from "./console-action-helpers.ts";
-import { refocusHeld, tagView, viewTag } from "./console-refocus-helpers.ts";
+import { fulfillPatchedJson } from "./console-patched-response.ts";
+import { refocusHeld, taggedView, tagView, viewTag } from "./console-refocus-helpers.ts";
 import {
   withholdPermissionSummary,
   agentStopRequests,
   replyWithDifferentAgentId,
   configurationPatchRequests,
+  repositoryFixtureOptions,
+  repositoryPolicyDriver,
 } from "./console-agents-test-support.ts";
 import {
   AGENT_DEPLOY_NOT_INCLUDED,
   AGENT_SOURCES_DENIED,
+  AGENT_UPDATE_DENIED,
   CONFIGURATION_EDITS_PENDING,
   CONSOLE_NAMESPACE_NOT_READY,
   GENERIC_DENIAL,
@@ -3594,6 +3602,12 @@ test("Agent save hints name a denied Harness Secret without making Configuration
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("button", { name: "Edit Configuration", exact: true }).waitFor();
   assert.equal(await page.getByText(reason, { exact: true }).count(), 0);
+  const proxy = page.getByRole("button", { name: "Save Network proxy for next deployment" });
+  assert.equal(await proxy.isDisabled(), true);
+  assert.equal(
+    await accessibleDescription(proxy),
+    "This control updates the Agent. Open Credentials to see which grants are missing.",
+  );
 });
 
 // An Agent whose harness key is bound, and a member with every write except Secret operate, which
@@ -4013,54 +4027,616 @@ test("the draft Configuration card paints no stray text beside its controls", as
   assert.deepEqual(await strayText(), []);
 });
 
-// Replacing a denied Source changes the Agent-side permission answer. A previously drawn tab
-// must wait for that answer and become editable when the real reread completes.
-test("a parked Plugins tab becomes editable after a denied Slack Source is replaced", async (t) => {
+const checkingAccess = "Checking access to the saved Credential Sources.";
+const failedCheck =
+  "Could not check access to the saved Credential Sources. Select Refresh to try again.";
+
+const saveDenial = (id: string) =>
+  `${AGENT_SOURCES_DENIED} Missing Credential Source operate on ${id}.`;
+const deployDenial = (id: string) =>
+  `Deploying needs Credential Source operate on ${id}, which your access does not include. Ask an Installation administrator to grant it.`;
+const replaceHint = (id: string) =>
+  `Your access does not include Credential Source operate on ${id} for Slack bot token.`;
+
+type SourceReply = Pick<Response, "status" | "json"> | undefined;
+
+async function openSlackSourceDraft(
+  t: TestContext,
+  denied?: "bot" | "update",
+  {
+    harnessId = "codex",
+    repository = false,
+  }: { harnessId?: "codex" | "openclaw"; repository?: boolean } = {},
+) {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
-    "Slack Source permission refresh",
+    "Source refresh",
+    repository ? repositoryFixtureOptions() : undefined,
   );
+  if (harnessId === "openclaw") {
+    const driver = new OCCPluginDriver();
+    fixture.controller.registerDriver(driver);
+    fixture.controller.selectDriver("plugin", driver.id);
+  }
+  const namespaceId = namespace.id;
   const app = (await enroll("App", "xapp")).source;
-  const denied = (await enroll("Denied bot")).source;
+  const original = (await enroll("Original bot")).source;
   const replacement = (await enroll("Replacement bot")).source;
+  const alternateApp = repository ? (await enroll("Alternate app", "xapp")).source : undefined;
   const agent = await fixture.createAgent(
-    namespace.id,
+    namespaceId,
     "Source permission Agent",
-    nativeValues("source-permissions", {
-      harnessId: "codex",
-      channels: { slack: SOCKET_SLACK },
-    }),
+    nativeValues("source-permissions", { harnessId, channels: { slack: SOCKET_SLACK } }),
     {
       executionMode: "dedicated",
       secretBindings: {
         SLACK_APP_TOKEN: { source: app.ref, delivery: { type: "env" } },
-        SLACK_BOT_TOKEN: { source: denied.ref, delivery: { type: "env" } },
+        SLACK_BOT_TOKEN: { source: original.ref, delivery: { type: "env" } },
       },
     },
   );
-  restrict(fixture.policy, "operate", "credential_source", {
-    namespaceId: namespace.id,
-    resourceId: denied.id,
-  });
+  const deny = (resourceId: string) =>
+    restrict(fixture.policy, "operate", "credential_source", { namespaceId, resourceId });
+  if (denied === "bot") {
+    deny(original.id);
+  }
+  if (denied === "update") {
+    restrict(fixture.policy, "update", "agent", { namespaceId, resourceId: agent.id });
+  }
   const { page } = await newPage(t, fixture);
-  await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "plugins"));
+  const requests = apiRequests(page, fixture.origin);
+  const root = `/namespaces/${namespaceId}`;
+  const path = `${root}/agents/${agent.id}`;
+  const configuration = `${root}/configurations/${agent.configurationId}`;
+  const permissionPath = path + "/permissions";
+  const permissions = fixture.origin + permissionPath;
+  const hold = (url = permissions, method = "GET") =>
+    holdRequests(t, page, url, { method, once: true, afterServer: true });
+  const read = async (act: () => unknown) => {
+    const [response] = await Promise.all([responseTo(page, "GET", permissions), act()]);
+    return response;
+  };
+  async function expectAccess(answer: SourceReply, allowed: boolean) {
+    assert.ok(answer);
+    assert.equal(answer.status(), 200);
+    const data = wireBody(fixture, AgentCallerPermissionsResponse, await answer.json()).data;
+    assert.equal(data.update, denied !== "update");
+    assert.equal(data.deploy, true);
+    assert.equal(data.configurationRead, true);
+    assert.equal(data.configurationUpdate, true);
+    assert.equal(data.configurationSecretsOperate, allowed);
+    assert.equal(data.agentSourcesOperate, allowed && denied !== "update");
+    const keys = data.configurationSecretsOperateDeniedBindings;
+    assert.deepEqual(keys, allowed ? [] : ["SLACK_BOT_TOKEN"]);
+    return data;
+  }
+
+  async function savedConfiguration(response: SourceReply) {
+    assert.ok(response);
+    assert.equal(response.status(), 200);
+    const saved = wireBody(fixture, ConfigurationResponse, await response.json()).data;
+    assert.equal(saved.id, agent.configurationId);
+    assert.equal(saved.namespaceId, namespaceId);
+    assert.deepEqual(saved.secretBindings?.SLACK_APP_TOKEN?.source, app.ref);
+    return saved;
+  }
+
+  await trackSettledFetches(page);
+  const start = denied ? "plugins" : "credentials";
+  const url = detailUrl(fixture, namespaceId, agent.id, "draft", start);
+  await expectAccess(await read(() => login(page, fixture, url)), denied !== "bot");
+
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const tab = (name: string) => page.getByRole("tab", { name, exact: true }).click();
+  const auth = button("Save authentication source");
+  const deploy = button("Deploy new version");
+  const bot = page.getByLabel("Slack bot token", { exact: true });
+  const channel = page.locator("form").filter({ has: bot });
+  const receipt = channel.getByRole("status").filter({ hasText: CHANNEL_SECRETS_SAVED });
+  async function replaceBot(revoke = false) {
+    await bot.selectOption(replacement.id);
+    const patch = await hold(fixture.origin + configuration, "PATCH");
+    await button("Save channel credentials").click();
+    const saved = await savedConfiguration(await patch.requested);
+    assert.equal(saved.generation, 2);
+    assert.deepEqual(saved.secretBindings?.SLACK_BOT_TOKEN?.source, replacement.ref);
+    // Revoke after OCC accepts the save but before the browser asks about the new binding.
+    if (revoke) {
+      deny(replacement.id);
+    }
+    patch.release();
+    await receipt.waitFor();
+    return saved;
+  }
+
+  async function expectOnlySave() {
+    await waitForIdleFetches(page, { except: permissionPath });
+    await settlePageRequests(page);
+    const writes = nonAuthWriteRequests(requests).map(({ method, path }) => [method, path]);
+    assert.deepEqual(writes, [["PATCH", configuration]]);
+  }
+
+  async function replaceAndHold(access: "allow" | "revoke" = "allow") {
+    const answer = await hold();
+    const saved = await replaceBot(access === "revoke");
+    await expectAccess(await answer.requested, access === "allow");
+    assert.equal(await settledFetches(page, permissionPath), 1);
+    return { saved, release: answer.release };
+  }
+
+  return {
+    ui: { page, tab, button, auth, deploy, bot, channel, receipt },
+    fixture,
+    agent,
+    enroll,
+    deny,
+    requests,
+    path,
+    configuration,
+    savedConfiguration,
+    original: original.id,
+    replacement: replacement.id,
+    replacementRef: replacement.ref,
+    alternateApp,
+    replaceBot,
+    replaceAndHold,
+    expectOnlySave,
+    hold,
+    read,
+    expectAccess,
+    permissions,
+    settled: (count: number) => waitForSettledFetches(page, permissionPath, count),
+    capabilities: () => pathRequests(requests, "GET", path + "/plugins/capabilities"),
+  };
+}
+
+type SlackSourceDraft = Awaited<ReturnType<typeof openSlackSourceDraft>>;
+
+async function changeBotInAnotherWindow(
+  draft: SlackSourceDraft,
+  saved: ConfigurationResponse["data"],
+  source: SlackSourceDraft["replacementRef"],
+) {
+  const change = await draft.fixture.request("PATCH", draft.configuration, {
+    body: {
+      expectedGeneration: saved.generation,
+      values: saved.values,
+      secretBindings: {
+        ...saved.secretBindings,
+        SLACK_BOT_TOKEN: { source, delivery: { type: "env" } },
+      },
+    },
+  });
+  assert.equal(change.status, 200);
+}
+
+async function expectBlocked(draft: SlackSourceDraft, reason: string) {
+  const { page, channel, button, bot, auth, deploy } = draft.ui;
+  await expectNoText(page, /Credential Source operate on /, draft.expectOnlySave);
+  await channel.getByText(reason, { exact: true }).waitFor();
+  assert.equal(await bot.inputValue(), draft.replacement);
+  assert.equal(await button("Save channel credentials").count(), 0);
+  for (const control of [bot, auth, deploy]) {
+    assert.equal(await control.isDisabled(), true);
+    assert.equal(await accessibleDescription(control), reason);
+  }
+  // Implicit submission bypasses button activation.
+  const form = page.locator("form").filter({ has: auth });
+  await form.evaluate((node: HTMLFormElement) => node.requestSubmit());
+}
+
+async function expectRecovered(draft: SlackSourceDraft) {
+  const { page, deploy, auth, bot } = draft.ui;
+  for (const control of [deploy, auth, bot]) {
+    await waitForEnabled(control);
+  }
+  assert.equal(await bot.inputValue(), draft.replacement);
+  assert.equal(await page.getByText(failedCheck, { exact: true }).count(), 0);
+  await expectNoText(page, /Credential Source operate on /, draft.expectOnlySave);
+}
+
+async function expectPluginSummary(page: Page, reason: string) {
+  const plugins = page.getByRole("tabpanel", { name: "Plugins", exact: true });
+  await plugins.getByText("No plugins are selected.", { exact: true }).waitFor();
+  assert.equal(await plugins.getByText(reason, { exact: true }).isVisible(), true, reason);
+  assert.equal(await plugins.getByLabel("Plugin selections JSON", { exact: true }).count(), 0);
+  assert.equal(await plugins.getByRole("button", { name: "Save plugin selections" }).count(), 0);
+}
+
+const pluginEdit = JSON.stringify({ "codex-plugin:linear@openai-curated-remote": {} });
+
+async function pluginEditor(page: Page) {
+  const editor = page.getByLabel("Plugin selections JSON", { exact: true });
+  await editor.waitFor({ state: "attached" });
+  if (!(await editor.isVisible())) {
+    await page.getByText("Plugin selections JSON", { exact: true }).click();
+  }
+  return editor;
+}
+
+test("a parked Plugins tab becomes editable after a denied Slack Source is replaced", async (t) => {
+  const draft = await openSlackSourceDraft(t, "bot");
+  const { page, tab, button, deploy, receipt } = draft.ui;
   await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
-  await page.getByRole("tab", { name: "Credentials", exact: true }).click();
-  await page.getByLabel("Slack bot token", { exact: true }).selectOption(replacement.id);
-  const reread = await holdRequests(
-    t,
-    page,
-    `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/permissions`,
+  await expectPluginSummary(page, saveDenial(draft.original));
+  assert.equal(await accessibleDescription(deploy), deployDenial(draft.original));
+  await tab("Credentials");
+  await page.getByText(replaceHint(draft.original)).waitFor();
+  const { release } = await draft.replaceAndHold();
+  assert.equal(await hasFocus(receipt), true);
+  await expectBlocked(draft, checkingAccess);
+  await tab("Plugins");
+  await expectPluginSummary(page, checkingAccess);
+  await expectNoText(page, /Credential Source operate on /, draft.expectOnlySave);
+  assert.equal(await accessibleDescription(deploy), checkingAccess);
+  assert.equal(await deploy.isDisabled(), true);
+  assert.deepEqual(draft.capabilities(), []);
+  release();
+
+  await waitForEnabled(deploy);
+  const editor = await pluginEditor(page);
+  await editor.fill(pluginEdit);
+  await waitForEnabled(button("Save plugin selections"));
+  assert.equal(await page.getByText(checkingAccess, { exact: true }).count(), 0);
+  await expectNoText(page, /Credential Source operate on /, () => draft.settled(2));
+  await button("Discard changes").click();
+  await tab("Credentials");
+  await expectRecovered(draft);
+});
+
+test("Plugins keeps the Agent update denial while checking a saved Slack Source", async (t) => {
+  const draft = await openSlackSourceDraft(t, "update");
+  const { page, tab, deploy } = draft.ui;
+  await expectPluginSummary(page, AGENT_UPDATE_DENIED);
+  await tab("Credentials");
+  const { release } = await draft.replaceAndHold();
+  await tab("Plugins");
+  await expectPluginSummary(page, AGENT_UPDATE_DENIED);
+  await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
+  await page.getByText(READ_ONLY_DRAFT_NOTICE, { exact: true }).waitFor();
+  assert.equal(await accessibleDescription(deploy), checkingAccess);
+  release();
+  await draft.settled(2);
+  await expectPluginSummary(page, AGENT_UPDATE_DENIED);
+  await draft.expectOnlySave();
+  assert.deepEqual(draft.capabilities(), []);
+});
+
+test("a late sharing denial closes Configure plugins and leaves it ready to reopen", async (t) => {
+  const draft = await openSlackSourceDraft(t);
+  const { fixture, agent } = draft;
+  const { page, tab, button } = draft.ui;
+  const configure = button("Configure plugins");
+  const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
+  const modal = dialog.and(page.locator(":modal:focus-within"));
+  await tab("Plugins");
+  await waitForEnabled(configure);
+  await waitForIdleFetches(page);
+  await tab("Access");
+  const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
+  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+
+  // Refresh sharing can finish inside a picker that was opened after the check began.
+  const denied = restrict(fixture.policy, "update", "agent", {
+    namespaceId: agent.namespaceId,
+    resourceId: agent.id,
+  });
+  const held = await draft.hold();
+  try {
+    await button("Refresh sharing").click();
+    const answer = await held.requested;
+    assert.ok(answer);
+    assert.equal(answer.status(), 200);
+    const { data } = wireBody(fixture, AgentCallerPermissionsResponse, await answer.json());
+    assert.equal(data.update, false);
+    await tab("Plugins");
+    await configure.click();
+    await modal.waitFor();
+  } finally {
+    held.release();
+  }
+  await expectPluginSummary(page, AGENT_UPDATE_DENIED);
+  await nextFrames(page);
+  const panel = page.getByRole("tabpanel", { name: "Plugins", exact: true });
+  assert.equal(await panel.locator(":focus").filter({ hasText: AGENT_UPDATE_DENIED }).count(), 1);
+
+  // A detached dialog can still be open when the same editor returns, without being modal.
+  liftRestriction(fixture.policy, denied);
+  const recheck = () => draft.read(() => refocusHeld(t, page));
+  await tagView(page);
+  await draft.expectAccess(await recheck(), true);
+  assert.equal(await viewTag(page), "kept");
+  await waitForEnabled(configure);
+  const openBeforeEnter = await page.locator("dialog[open]").count();
+  await configure.press("Enter");
+  await nextFrames(page);
+  assert.deepEqual(await page.pageErrors(), []);
+  assert.equal(openBeforeEnter, 0, "Restoring access should leave the picker closed");
+  await modal.waitFor();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await nextFrames(page);
+  assert.equal(await hasFocus(configure), true);
+
+  // An open dialog suppresses foreground checks.
+  await draft.expectAccess(await recheck(), true);
+  await settlePageRequests(page);
+  assert.deepEqual(nonAuthWriteRequests(draft.requests), []);
+});
+
+test("Namespace plugin import stays available during a Source check", async (t) => {
+  const draft = await openSlackSourceDraft(t, "bot", { harnessId: "openclaw" });
+  const { page, tab, button } = draft.ui;
+  const toggle = page.getByText("Import plugin", { exact: true });
+  await toggle.waitFor();
+  await tab("Credentials");
+  const { release } = await draft.replaceAndHold();
+  await tab("Plugins");
+  await expectPluginSummary(page, checkingAccess);
+  await toggle.click();
+  await button("Preview package").waitFor();
+  release();
+  await draft.settled(2);
+  await button("Save plugin selections").waitFor();
+  assert.equal(await button("Preview package").isVisible(), true);
+  await draft.expectOnlySave();
+});
+
+test("a late allow for the previous Slack Source cannot override a replacement check", async (t) => {
+  const draft = await openSlackSourceDraft(t);
+  const { page, tab, button, bot, auth, deploy } = draft.ui;
+  await tab("Access");
+  const sharing = page.getByRole("region", { name: "Share Agent", exact: true });
+  await sharing.getByText("Current policy loaded.", { exact: true }).waitFor();
+  const previous = await draft.hold();
+  await button("Refresh sharing").click();
+  await draft.expectAccess(await previous.requested, true);
+  await tab("Credentials");
+  const { release } = await draft.replaceAndHold("revoke");
+  assert.equal(await deploy.isDisabled(), true);
+  // Deliver the old allow and let the page consume it while the current denial is still held.
+  await draft.expectAccess(await draft.read(previous.release), true);
+  await draft.settled(2);
+  await expectBlocked(draft, checkingAccess);
+  release();
+  await page.getByText(replaceHint(draft.replacement)).waitFor();
+  const reason = saveDenial(draft.replacement);
+  assert.equal(await accessibleDescription(auth), reason);
+  await expectReachableReason(page, deploy, deployDenial(draft.replacement));
+  await tab("Configuration");
+  const mode = page.getByRole("button", {
+    name: /^Turn (on|off) managed mode for next deployment$/,
+  });
+  // Managed mode also describes what changing it would allow.
+  const description = await accessibleDescription(mode);
+  assert.ok(description.includes(reason), description);
+  await expectReachableReason(page, mode, description);
+  // A clean proxy form already disables Save. Its URL must also refuse edits.
+  assert.equal(await page.getByLabel("Network proxy URL", { exact: true }).isDisabled(), true);
+  await expectReachableReason(page, button("Save Network proxy for next deployment"), reason);
+  await tab("Credentials");
+  await bot.selectOption(draft.original);
+  await waitForEnabled(button("Save channel credentials"));
+  await draft.expectOnlySave();
+});
+
+async function addFirstRepository({ fixture, agent }: SlackSourceDraft) {
+  const { namespaceId, configurationId } = agent;
+  const driver = repositoryPolicyDriver([
     {
-      method: "GET",
-      once: true,
-      afterServer: true,
+      repositoryRef: "app",
+      repositoryId: "800",
+      repository: "example/app",
+      namespaces: [
+        {
+          namespaceId,
+          profiles: ["github-repository"],
+          permissions: { metadata: "read", contents: "write" },
+        },
+      ],
+    },
+  ]);
+  fixture.controller.registerDriver(driver);
+  fixture.controller.selectDriver("repo", driver.id);
+  await fixture.updateAgent(namespaceId, agent.id, {
+    configurationId,
+    repositoryAccess: {
+      defaultProfile: "git-read",
+      repositories: [{ repositoryRef: "app", profile: "github-repository" }],
+    },
+  });
+}
+
+async function reloadSlackSource(t: TestContext, sequence: "single" | "overlap") {
+  const draft = await openSlackSourceDraft(t, undefined, { repository: true });
+  const { fixture, agent, configuration, requests } = draft;
+  const { page, button, bot, channel, auth, deploy } = draft.ui;
+  await waitForInputValue(bot, draft.original);
+  await waitForEnabled(bot);
+  // Give the original form a real edit. A clean form already refuses implicit submission.
+  assert.ok(draft.alternateApp);
+  const app = page.getByLabel("Slack app token", { exact: true });
+  await app.selectOption(draft.alternateApp.id);
+  await waitForEnabled(button("Save channel credentials"));
+
+  // Adding the first repository makes Reload check policy after reading permissions,
+  // while the original form still shows the bot that another editor just replaced.
+  await addFirstRepository(draft);
+  const before = await fixture.request("GET", configuration);
+  assert.equal(before.status, 200);
+  const saved = wireBody(fixture, ConfigurationResponse, before.body).data;
+  await changeBotInAnotherWindow(draft, saved, draft.replacementRef);
+  draft.deny(draft.replacement);
+
+  const configurationUrl = fixture.origin + configuration;
+  const earlier = sequence === "overlap" ? await draft.hold(configurationUrl) : null;
+  const policyPath = draft.path + "/sandbox-policy/networking";
+  const policy = await draft.hold(fixture.origin + policyPath);
+  try {
+    if (earlier) {
+      await button("Reload direct API credentials").click();
+      assert.ok(await earlier.requested);
+    }
+    const [snapshot, answer, held] = await Promise.all([
+      responseTo(page, "GET", configurationUrl),
+      draft.read(() => button("Reload authentication source").click()),
+      policy.requested,
+    ]);
+    const seen = await draft.savedConfiguration(snapshot);
+    assert.equal(seen.generation, saved.generation + 1);
+    assert.deepEqual(seen.secretBindings?.SLACK_BOT_TOKEN?.source, draft.replacementRef);
+    assert.equal((await draft.expectAccess(answer, false)).sandboxPolicyRead, true);
+    assert.ok(held);
+    assert.equal(held.status(), 200);
+    const view = wireBody(fixture, SandboxPolicyViewResponse, await held.json()).data;
+    assert.equal(view.policy.agentId, agent.id);
+    assert.equal(view.policy.namespaceId, agent.namespaceId);
+    await draft.settled(2);
+    if (earlier) {
+      // Both Reloads read the same draft. Deliver the older reply while the newer
+      // one waits for policy. It must leave the newer editor able to replace the bot.
+      const late = responseTo(page, "GET", configurationUrl);
+      earlier.release();
+      const previous = await draft.savedConfiguration(await late);
+      assert.equal(previous.generation, seen.generation);
+      assert.deepEqual(previous.secretBindings, seen.secretBindings);
+      await waitForIdleFetches(page, { except: policyPath });
+    }
+    assert.equal(await page.getByRole("tab", { name: "Plugins", exact: true }).isDisabled(), true);
+    assert.equal(await bot.isVisible(), true);
+    assert.equal(await bot.inputValue(), draft.original);
+    assert.equal(await app.inputValue(), draft.alternateApp.id);
+    assert.deepEqual(await channel.getByText(/Credential Source operate on /).allInnerTexts(), []);
+    for (const control of [bot, app, auth, deploy]) {
+      assert.equal(await control.isDisabled(), true);
+    }
+    const save = channel.getByRole("button", { name: "Save channel credentials", disabled: false });
+    assert.equal(await save.count(), 0);
+    const reads = pathRequests(requests, "GET", configuration).length;
+    await channel.evaluate((node: HTMLFormElement) => node.requestSubmit());
+    await waitForIdleFetches(page, { except: policyPath });
+    await settlePageRequests(page);
+    assert.equal(pathRequests(requests, "GET", configuration).length, reads);
+    assert.deepEqual(nonAuthWriteRequests(requests), []);
+  } finally {
+    earlier?.release();
+    policy.release();
+  }
+
+  await waitForInputValue(bot, draft.replacement);
+  await waitForIdleFetches(page);
+  await waitForEnabled(page.getByRole("tab", { name: "Plugins", exact: true }));
+  await waitForEnabled(bot);
+  assert.equal(await hasFocus(button("Reload authentication source")), true);
+  await channel.getByText(replaceHint(draft.replacement)).waitFor();
+  assert.equal(await page.getByText(`Credential Source operate on ${draft.original}`).count(), 0);
+  assert.equal(await deploy.isDisabled(), true);
+  assert.equal(await accessibleDescription(deploy), deployDenial(draft.replacement));
+  await bot.selectOption(draft.original);
+  await waitForEnabled(button("Save channel credentials"));
+  await waitForIdleFetches(page);
+  assert.deepEqual(nonAuthWriteRequests(requests), []);
+}
+
+test("Reload keeps a new Slack denial off the previous bot while reading policy", (t) =>
+  reloadSlackSource(t, "single"));
+
+test("Overlapping Reloads keep the denied Slack bot replaceable", (t) =>
+  reloadSlackSource(t, "overlap"));
+
+test("refocus keeps a newer Slack denial separate from the displayed bot", async (t) => {
+  const draft = await openSlackSourceDraft(t);
+  const { page, tab, button, auth, bot, deploy } = draft.ui;
+  const { fixture, configuration } = draft;
+  const current = (await draft.enroll("Concurrent bot")).source;
+  await tab("Plugins");
+  const editor = await pluginEditor(page);
+  await editor.fill(pluginEdit);
+  await waitForEnabled(button("Save plugin selections"));
+  await tab("Credentials");
+  const { saved, release } = await draft.replaceAndHold();
+
+  // A second editor changes the same key while the first permission answer is in flight.
+  await changeBotInAnotherWindow(draft, saved, current.ref);
+  const denied = draft.deny(current.id);
+
+  async function observeCurrent(act: () => Promise<void>, allowed: boolean) {
+    const [snapshot, answer] = await Promise.all([
+      responseTo(page, "GET", fixture.origin + configuration),
+      draft.read(act),
+    ]);
+    const seen = await draft.savedConfiguration(snapshot);
+    assert.equal(seen.generation, saved.generation + 1);
+    assert.deepEqual(seen.secretBindings?.SLACK_BOT_TOKEN?.source, current.ref);
+    await draft.expectAccess(answer, allowed);
+  }
+
+  async function expectMismatch(count: number) {
+    await draft.settled(count);
+    await expectNoText(page, /Credential Source operate on /, draft.expectOnlySave);
+    assert.equal(await bot.inputValue(), draft.replacement);
+    assert.equal(await bot.isDisabled(), true);
+    assert.equal(await auth.isDisabled(), true);
+    assert.match(await accessibleDescription(auth), /Refresh/);
+    assert.equal(await deploy.isDisabled(), true);
+  }
+
+  await observeCurrent(() => refocusHeld(t, page), false);
+  await expectMismatch(2);
+  await draft.expectAccess(await draft.read(release), true);
+  await expectMismatch(3);
+
+  liftRestriction(fixture.policy, denied);
+  await observeCurrent(() => button("Refresh").click(), true);
+  await waitForInputValue(bot, current.id);
+  await waitForEnabled(bot);
+  await waitForEnabled(auth);
+  await tab("Plugins");
+  const restored = await pluginEditor(page);
+  assert.equal(await restored.inputValue(), pluginEdit);
+  await waitForEnabled(button("Save plugin selections"));
+  await button("Discard changes").click();
+  await waitForEnabled(deploy);
+  await draft.expectOnlySave();
+});
+
+test("Refresh keeps a saved Slack Source blocked after a second failed check", async (t) => {
+  const draft = await openSlackSourceDraft(t);
+  const { page, auth, deploy, bot, button, receipt } = draft.ui;
+  await waitForEnabled(deploy);
+  await draft.fixture.withIamOutage(
+    ({ action, resource }) =>
+      action === "delete" && resource.kind === "agent" && resource.id === draft.agent.id,
+    async () => {
+      assert.equal((await draft.read(draft.replaceBot)).status(), 503);
     },
   );
-  await page.getByRole("button", { name: "Save channel credentials" }).click();
-  await reread.requested;
-  await page.getByRole("tab", { name: "Plugins", exact: true }).click();
-  await page.getByText(PLUGINS_READ_ONLY, { exact: true }).waitFor();
-  reread.release();
-  await page.getByRole("button", { name: "Save plugin selections" }).waitFor();
+  await expectBlocked(draft, failedCheck);
+  await receipt.waitFor();
+  for (const control of [bot, auth, deploy]) {
+    await expectReachableReason(page, control, failedCheck);
+  }
+
+  // The first Refresh rebuilds Credentials. A malformed success must keep the restriction.
+  await page.route(
+    draft.permissions,
+    (route) =>
+      fulfillPatchedJson(route, AgentCallerPermissionsResponse, (body) => ({
+        ...body,
+        data: { ...body.data, configurationSecretsOperateDeniedBindings: null },
+      })),
+    { times: 1 },
+  );
+  const refresh = () => button("Refresh").click();
+  await tagView(page);
+  const malformed = await draft.read(refresh);
+  assert.equal(malformed.status(), 200);
+  const data = object(object(await malformed.json()).data);
+  assert.equal(data.agentSourcesOperate, true);
+  assert.equal(data.configurationSecretsOperateDeniedBindings, null);
+  await taggedView(page).waitFor({ state: "detached" });
+  await expectBlocked(draft, failedCheck);
+  await draft.expectOnlySave();
+  await draft.expectAccess(await draft.read(refresh), true);
+  await expectRecovered(draft);
 });

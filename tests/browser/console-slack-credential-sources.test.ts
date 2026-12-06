@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { responseTo } from "./console-action-helpers.ts";
 import {
+  accessibleDescription,
   apiRequests,
   authorizationDenials,
   createSlackSourceConsoleFixture as sourceConsole,
@@ -13,8 +15,10 @@ import {
   holdRequests,
   login,
   newPage,
+  pathRequests,
   revokeAdministratorGrant,
   setSlackSelection,
+  waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import {
   enterManualModel,
@@ -22,6 +26,11 @@ import {
   openCreateTab,
   useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
+import {
+  startedFetches,
+  trackSettledFetches,
+  waitForSettledFetches,
+} from "./console-fetch-accounting.ts";
 
 function grantExactSourceOperate(
   fixture: Awaited<ReturnType<typeof sourceConsole>>["fixture"],
@@ -131,9 +140,22 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
     },
   );
   const configurationPath = `/namespaces/${namespace.id}/configurations/${agent.configurationId}`;
+  const configurationUrl = fixture.origin + configurationPath;
+  const advicePath = `/namespaces/${namespace.id}/agents/${agent.id}/permissions`;
+  const adviceUrl = fixture.origin + advicePath;
   const directoryPath = `/namespaces/${namespace.id}/channel-directory/lookup`;
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
+  const configurationWrites = () => pathRequests(requests, "PATCH", configurationPath).length;
+  const holdReply = (scenario: TestContext, method: string, url: string) =>
+    holdRequests(scenario, page, url, { method, once: true, afterServer: true });
+  const deploy = page.getByRole("button", { name: "Deploy new version", exact: true });
+  const checking = "Checking access to the saved Credential Sources.";
+  async function expectCheckingSources() {
+    assert.equal(await deploy.isDisabled(), true);
+    assert.equal(await accessibleDescription(deploy), checking);
+  }
+
   const directoryResponse = (predicate: (body: Record<string, unknown>) => boolean) =>
     page.waitForResponse(
       (result) =>
@@ -195,7 +217,7 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
       // Give the administrator exact Source operate on app and the replacement, but not the saved bot.
       // The real permission advice must make Disable unavailable and allow replacing only that denied binding.
       grantExactSourceOperate(fixture, namespace.id, [app.id, replacement.id]);
-      const persistedRestore = revokeAdministratorGrant(fixture, ["operate", "credential_source"]);
+      scenario.after(revokeAdministratorGrant(fixture, ["operate", "credential_source"]));
       await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "channels").href);
       const disable = page.getByRole("button", { name: "Disable Slack", exact: true });
       await page
@@ -214,19 +236,12 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
       const requestsBefore = requests.length;
       // Hold the first real refusal while the saved channel and person name lookups queue.
       // Replacing the denied bot must not let its refusal answer the replacement's lookups.
-      const held = await holdRequests(scenario, page, fixture.origin + directoryPath, {
-        once: true,
-        method: "POST",
-        afterServer: true,
-      });
+      const held = await holdReply(scenario, "POST", fixture.origin + directoryPath);
       await page.getByRole("button", { name: "Edit Slack", exact: true }).click();
       const drawer = page.getByRole("dialog", { name: "Edit Slack", exact: true });
       assert.equal((await held.requested)?.status(), 403);
       await drawer.getByLabel("Require a mention").setChecked(false);
-      const writesBefore = requests.filter(
-        ({ method, path }: { method: string; path: string }) =>
-          method === "PATCH" && path === configurationPath,
-      ).length;
+      const writesBefore = configurationWrites();
       await drawer.getByRole("button", { name: "Save configuration", exact: true }).click();
       await drawer
         .getByText(
@@ -237,10 +252,7 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
         )
         .waitFor();
       assert.equal(
-        requests.filter(
-          ({ method, path }: { method: string; path: string }) =>
-            method === "PATCH" && path === configurationPath,
-        ).length,
+        configurationWrites(),
         writesBefore,
         "unchanged denied Source is refused locally with no PATCH",
       );
@@ -267,14 +279,39 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
         1,
         "the denied Source lookup is audited once",
       );
-      const reboundResponse = page.waitForResponse(
-        (result) =>
-          result.url() === fixture.origin + configurationPath &&
-          result.request().method() === "PATCH",
+      // The saved draft arrives first. Keep its receipt and focus when the old denial clears.
+      const permissions = await holdReply(scenario, "GET", adviceUrl);
+      const channels = page.getByRole("tabpanel", { name: "Channels", exact: true });
+      const receipt = channels.getByText("Channels saved.", { exact: true });
+      const edit = channels.getByRole("button", { name: "Edit Slack", exact: true });
+      const focusedOutcome = receipt.or(edit).and(page.locator(":focus"));
+      const [saved] = await Promise.all([
+        responseTo(page, "PATCH", configurationUrl),
+        drawer.getByRole("button", { name: "Save configuration", exact: true }).click(),
+      ]);
+      assert.equal(saved.status(), 200);
+      const answer = await permissions.requested;
+      assert.ok(answer);
+      assert.equal(answer.status(), 200);
+      const { data } = await answer.json();
+      assert.equal(data.configurationSecretsOperate, true);
+      assert.deepEqual(data.configurationSecretsOperateDeniedBindings, []);
+      await receipt.waitFor();
+      await channels.getByText(replacement.id, { exact: true }).waitFor();
+      assert.doesNotMatch(await channels.innerText(), /Credential Source operate on/);
+      assert.equal(await focusedOutcome.count(), 1);
+      assert.equal(
+        await channels.getByRole("button", { name: "Disable Slack", disabled: false }).count(),
+        0,
       );
-      await drawer.getByRole("button", { name: "Save configuration", exact: true }).click();
-      assert.equal((await reboundResponse).status(), 200);
-      persistedRestore();
+      await expectCheckingSources();
+      permissions.release();
+      await waitForEnabled(disable);
+      await waitForEnabled(deploy);
+      assert.equal(await receipt.isVisible(), true);
+      assert.equal(await focusedOutcome.count(), 1);
+      assert.equal(await page.getByText(checking).filter({ visible: true }).count(), 0);
+      assert.equal(configurationWrites(), writesBefore + 1);
       const persisted = await fixture.request("GET", configurationPath);
       assert.deepEqual(persisted.data.secretBindings.SLACK_BOT_TOKEN.source, replacement.ref);
     },
@@ -352,19 +389,15 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
   await t.test(
     "Detail adds a signing reference and carries its Source through reload",
     async (scenario) => {
+      await trackSettledFetches(page);
       await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
       await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
       await openAdvancedSettings(page);
       // A pending generic enrollment loses this destination when the JSON assigns it to Slack.
-      const held = await holdRequests(
+      const held = await holdReply(
         scenario,
-        page,
+        "POST",
         `${fixture.origin}/namespaces/${namespace.id}/credential-sources`,
-        {
-          method: "POST",
-          afterServer: true,
-          once: true,
-        },
       );
       await page.getByLabel("Environment variable", { exact: true }).fill("SLACK_SIGNING_SECRET");
       await page.getByRole("button", { name: "Add binding", exact: true }).click();
@@ -394,19 +427,23 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
         },
       });
       assert.equal(otherEditor.status, 200);
-      const patchesBefore = requests.filter(
-        ({ method, path }) => method === "PATCH" && path === configurationPath,
-      ).length;
+      const patchesBefore = configurationWrites();
       await save.click();
       const reload = page.getByRole("button", { name: "Reload draft", exact: true });
       await reload.waitFor();
       assert.equal(
-        requests.filter(({ method, path }) => method === "PATCH" && path === configurationPath)
-          .length,
+        configurationWrites(),
         patchesBefore,
         "generation preflight refuses stale save without a PATCH",
       );
+      // Reload discovers a binding saved elsewhere. The carried edit must wait for its check.
+      const recheck = await holdRequests(scenario, page, adviceUrl, { method: "GET" });
       await reload.click();
+      await recheck.requested;
+      await reload.waitFor({ state: "hidden" });
+      await expectCheckingSources();
+      assert.equal(await save.isDisabled(), true);
+      recheck.release();
       await page
         .getByText("Your edits are applied over the reloaded Configuration.", { exact: false })
         .waitFor();
@@ -427,14 +464,37 @@ test("Edit Slack Channel credentials and Configuration with Credential Sources",
         replacement.ref,
         "Reload does not overwrite saved Source B",
       );
-      const atomicSave = page.waitForResponse(
-        (result) =>
-          result.url() === fixture.origin + configurationPath &&
-          result.request().method() === "PATCH",
-      );
-      await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
-      const saved = await atomicSave;
+      // Let the write succeed, then remove operate on the new signing Source. The earlier
+      // exact grants still cover both named tokens, including the previous signing Source.
+      const settleStartedChecks = async () =>
+        waitForSettledFetches(page, advicePath, await startedFetches(page, advicePath));
+      await settleStartedChecks();
+      const write = await holdReply(scenario, "PATCH", configurationUrl);
+      await save.click();
+      assert.equal((await write.requested)?.status(), 200);
+      scenario.after(revokeAdministratorGrant(fixture, ["operate", "credential_source"]));
+      const snapshot = await holdReply(scenario, "GET", configurationUrl);
+      async function deliverSaveBeforeSnapshot() {
+        write.release();
+        assert.equal((await snapshot.requested)?.status(), 200);
+        // If the page requested permissions alongside the draft, let it consume the denial.
+        // It may also wait for the draft. Neither order should blame the old signing Source.
+        await settleStartedChecks();
+        await expectCheckingSources();
+        snapshot.release();
+      }
+      const [saved, answer] = await Promise.all([
+        responseTo(page, "PATCH", configurationUrl),
+        responseTo(page, "GET", adviceUrl),
+        deliverSaveBeforeSnapshot(),
+      ]);
       assert.equal(saved.status(), 200);
+      assert.equal(answer.status(), 200);
+      assert.deepEqual((await answer.json()).data.configurationSecretsOperateDeniedBindings, [
+        "SLACK_SIGNING_SECRET",
+      ]);
+      await page.getByText(`Deploying needs Credential Source operate on ${signing.id}`).waitFor();
+      assert.equal(await deploy.isDisabled(), true);
       const payload = saved.request().postDataJSON();
       assert.equal(
         payload.values.channels.slack.accounts.ops.signingSecret,
