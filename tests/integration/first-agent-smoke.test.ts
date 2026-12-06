@@ -854,6 +854,28 @@ esac
     fields:
       "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
   };
+  // Supply a readable node and a slower pass for another revision. Only the move
+  // reads the node log, and each deployment must report its own preparation.
+  const comparison = {
+    ...splitTiming,
+    items: [withOwners(owner), nodePod],
+    harnessFields: [
+      "revisionToHarnessPodCreationMs=13875",
+      "revisionToHarnessPodLatestReadyMs=23875",
+    ],
+    replicaSet: controlledReplicaSet,
+    ownerRead: { stdout: ownerOutput },
+    deployment: measuredDeployment,
+  };
+  const preparation = {
+    stdout:
+      workerPass({
+        revisionId: initialRevision,
+        workId: `agent_revision:${initialRevision}:reconcile`,
+        channelPrepareMs: 9000,
+      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400 }),
+    fields: "channelPrepareMs=1600 channelWaitInstalledMs=1400",
+  };
   const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
     [
       "replacement Deployment at the same time",
@@ -1046,6 +1068,24 @@ esac
       label: "exact controlling ReplicaSet splits the selected Pod's configuration gap",
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: replicaSetOutput + "\t" },
+    },
+    {
+      ...comparison,
+      label: "initial A samples preparation when adding the channel proxy",
+      context: "channel-proxy-initial-deploy-a",
+      worker: preparation,
+    },
+    {
+      ...comparison,
+      label: "clearing A's proxy still samples preparation",
+      context: "channel-proxy-clear-deploy-a",
+      worker: preparation,
+    },
+    { ...comparison, label: "initial B skips logs", context: "channel-proxy-initial-deploy-b" },
+    {
+      ...comparison,
+      label: "TLS control skips logs",
+      context: "channel-proxy-tls-control-deploy-a",
     },
     {
       ...splitTiming,
