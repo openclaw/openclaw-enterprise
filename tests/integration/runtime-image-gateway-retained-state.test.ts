@@ -171,22 +171,27 @@ test("runtime image loads its packaged Gateway audit plugin", imageTestOptions, 
       assert.equal(plugin.id, "oce-runtime-audit");
       assert.equal(typeof plugin.register, "function");
 
-      // The MCP policy is packaged outside /app. Check its binding and real SDK
-      // resolution when the recorder is absent and an allowed call can proceed.
+      // With audit enabled but no recorder, only the opt-in modes may dispatch.
       const { writeFileSync } = await import("node:fs");
-      writeFileSync("/etc/openclaw-runtime-audit/tool-delivery.json",
-        JSON.stringify({ toolDelivery: "async", source: "openclaw", revisionId: "rev_image" }));
       const { default: mcp } = await import("/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/index.mjs");
-      let policy;
-      mcp.register({registerNodeInvokePolicy(value) { policy = value; }});
-      let invocations = 0;
-      const result = await policy.handle({
-        nodeId: "node", params: {server: "srv", tool: "read"},
-        pluginConfig: {nodeId: "node", servers: {srv: {read: "allow"}}},
-        async invokeNode() { invocations++; return {ok: true}; },
-      });
-      assert.equal(result.ok, true);
-      assert.equal(invocations, 1);
+      const config = { plugins: { entries: { [plugin.id]: { enabled: true } } } };
+      for (const toolDelivery of ["async", "none", "require_ack"]) {
+        writeFileSync("/etc/openclaw-runtime-audit/tool-delivery.json",
+          JSON.stringify({ toolDelivery, source: "openclaw", revisionId: "rev_image" }));
+        let policy;
+        mcp.register({ config, registerNodeInvokePolicy(value) { policy = value; } });
+        let invocations = 0;
+        const result = await policy.handle({
+          nodeId: "node",
+          params: { server: "srv", tool: "read" },
+          pluginConfig: { nodeId: "node", servers: { srv: { read: "allow" } } },
+          async invokeNode() { invocations++; return { ok: true }; },
+        });
+        const strict = toolDelivery === "require_ack";
+        assert.equal(result.ok, !strict, toolDelivery);
+        if (strict) assert.equal(result.code, "AUDIT_UNAVAILABLE");
+        assert.equal(invocations, strict ? 0 : 1, toolDelivery);
+      }
     `,
   ]);
 });
