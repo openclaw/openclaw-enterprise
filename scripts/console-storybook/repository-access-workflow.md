@@ -62,6 +62,18 @@ refused the first Agent save. The preview reloaded the choices and removed
    In **Repositories**, select `acme` and leave both repositories unchecked.
    **Assign this account…** should now let you save just the account on the draft.
 
+## Check an unconfirmed Agent save
+
+Open **Pages / Create Agent / Unknown Agent save** (`createAgentSaveUnknown`).
+The preview has reloaded repository choices after a refusal. Select **Save
+Agent draft**. The simulated API saves the Agent but drops the reply.
+
+Check that the alert directs you to **Agents**. The saved Credential Source
+and Configuration IDs appear without the earlier retry advice. Tab to **Save
+Agent draft** and check that its description matches the alert. Press Enter.
+The preview's `window.__consoleStory.requests` should still show two Agent
+save requests. Open **Agents** and find **Research assistant**.
+
 ## Reload after a stale Clear
 
 In **Pages / Agent detail / Reload after a stale GitHub account Clear**

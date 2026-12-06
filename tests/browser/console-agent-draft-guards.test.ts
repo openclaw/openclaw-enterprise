@@ -61,6 +61,7 @@ import {
   createSlackSourceConsoleFixture,
   detailUrl,
   expectNoText,
+  expectReachableReason,
   grantMember,
   grantSecretOperate,
   hasFocus,
@@ -1583,11 +1584,11 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.deepEqual(agent.repositoryAccess.repositories, []);
   await editor.waitForURL(/\/console\/agents\/[^/?]+\?revision=draft/);
 
-  await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
+  async function reloadRejectedSave(t: TestContext, agentName: string) {
     const { page, requests } = await openRepositoryCreate(t, setup);
     const name = page.getByLabel("Agent name", { exact: true });
     await openCreateTab(page, "basics");
-    await name.fill("Site editor");
+    await name.fill(agentName);
     await openCreateTab(page, "repositories");
     const account = page.getByLabel("GitHub account and Client");
     await account.selectOption("0");
@@ -1619,6 +1620,12 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     await page.getByRole("button", { name: "Reload repository choices" }).click();
     await page.getByText(/Repository choices reloaded/).waitFor();
     await openCreateTab(page, "repositories");
+    return { page, requests, account, assign, site, save, configs, url, configurationId };
+  }
+
+  await t.test("an assigned account alone cannot retry a rejected repository save", async (t) => {
+    const { page, requests, account, assign, site, save, configs, url, configurationId } =
+      await reloadRejectedSave(t, "Site editor");
     await page.getByRole("button", { name: "Remove acme/site" }).click();
     assert.equal(await save.isDisabled(), true);
     assert.equal(await assign.isVisible(), false);
@@ -1653,6 +1660,54 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     );
     assert.equal(pathRequests(requests, "POST", configs).length, 1);
     assert.equal(pathRequests(requests, "POST", agents).length, 2);
+  });
+
+  await t.test("a lost Agent save reply replaces the earlier retry advice", async (t) => {
+    const { page, requests, save, url, configurationId } = await reloadRejectedSave(
+      t,
+      "Second editor",
+    );
+    const draftHint = await page.locator("#create-agent-capability-status").innerText();
+    assert.match(draftHint, /draft/);
+    // Let the Controller save the retry with the original Configuration, then lose its 201.
+    const beforeRetry = requests.length;
+    const lost = await holdRequests(t, page, url, {
+      method: "POST",
+      once: true,
+      afterServer: true,
+      loseResponse: true,
+    });
+    await save.click();
+    const reply = await lost.requested;
+    assert.ok(reply);
+    assert.equal(reply.status(), 201);
+    const saved = agentFields(record(await reply.json()).data);
+    assert.equal(saved.name, "Second editor");
+    assert.equal(saved.configurationId, configurationId);
+    const sourceId = text(record(saved.harnessAuth).sourceId);
+    lost.release();
+
+    const warning = page.getByRole("alert").filter({ hasText: "Outcome unknown." });
+    await warning.waitFor();
+    assert.ok(await hasFocus(warning));
+    const reason = await warning.innerText();
+    assert.match(reason, /Check the Agents list before starting a new draft/);
+    assert.equal(await page.getByText(draftHint, { exact: true }).isVisible(), false);
+    const status = page.getByRole("status").filter({ hasText: configurationId });
+    assert.equal(
+      await status.innerText(),
+      `Credential Source saved: ${sourceId}. Configuration saved: ${configurationId}.`,
+    );
+    assert.equal(await page.getByRole("button", { name: "Reload repository choices" }).count(), 0);
+    await expectReachableReason(page, save, reason);
+    await settlePageRequests(page);
+    assert.deepEqual(
+      writeRequests(requests.slice(beforeRetry)).map(({ method, path }) => [method, path]),
+      [["POST", agents]],
+    );
+    const read = await fixture.request("GET", `${agents}/${saved.id}`);
+    assert.equal(read.status, 200);
+    assert.equal(record(read.data).configurationId, configurationId);
   });
 
   await t.test("a stale GitHub Clear offers Reload draft on the first refused Save", async () => {

@@ -761,14 +761,33 @@ test("untrusted Agent denials stay generic and an interrupted retry keeps the dr
     .filter({ hasText: `Configuration saved: ${configuration.id}.` })
     .waitFor();
 
-  // Losing the next Agent response locks the draft even after earlier definitive refusals.
-  await page.route(agentUrl, (route) => route.abort("failed"), { times: 1 });
+  // Even if this request never reaches the Controller, the form cannot tell whether it saved
+  // the Agent. Only the Configuration was saved here. The chosen Secret already existed.
+  const basics = page.getByRole("tab", { name: "Basics", exact: true });
+  await page.route(
+    agentUrl,
+    async (route) => {
+      // The reader moved on while Save was pending. The warning must leave focus there.
+      try {
+        await basics.focus();
+      } finally {
+        await route.abort("failed");
+      }
+    },
+    { times: 1 },
+  );
   await submit.click();
   const unknown = page.getByRole("alert").filter({ hasText: "Outcome unknown." });
   await unknown.waitFor();
+  assert.ok(await hasFocus(basics));
   assert.equal(await submit.isDisabled(), true);
   assert.equal(await alert.isVisible(), false);
   assert.doesNotMatch(await unknown.innerText(), /Create Agent again|No Agent was created/);
+  assert.match(await unknown.innerText(), /Check the Agents list/);
+  assert.equal(
+    await page.getByRole("status").filter({ hasText: configuration.id }).innerText(),
+    `Configuration saved: ${configuration.id}.`,
+  );
   await dismissSavedConfigurationCancel(page, configuration.id);
   assert.equal(await submit.isDisabled(), true);
 });

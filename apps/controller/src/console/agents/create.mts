@@ -2423,15 +2423,20 @@ function renderAgentForm(
   let channelEnrollmentPending = false;
   let createPending = false;
   let outcomeUnknown = false;
+  let agentSaveWarning = "";
   let repositoryRetry: "reload-required" | "reloading" | "current" | undefined;
   let savedSecret = draft.savedSecret;
   let savedConfiguration = draft.savedConfiguration;
   let savedAgent: SavedAgent | undefined;
-  const feedback = element("p", { className: "error", role: "alert" });
+  const feedback = element("p", { id: "create-agent-feedback", className: "error", role: "alert" });
   const savedStatus = element("p", { className: "hint", role: "status" });
   // Create's refusals show in the danger status block (UX plan C1). The line above keeps its
   // markup so open changes to the lines around it still merge.
   setStatusTone(feedback, "danger");
+  function showAgentSaveWarning() {
+    setText(capabilityStatus, "");
+    setText(feedback, agentSaveWarning);
+  }
   const submit = element(
     "button",
     { type: "submit", form: formId, className: "button button--primary" },
@@ -3671,7 +3676,9 @@ function renderAgentForm(
     if (!recovery.hidden && savedConfiguration) {
       setText(recoveryMessage, repositoryRecoveryHint(savedConfiguration.id));
     }
-    if (capabilitiesSettled()) {
+    if (agentSaveWarning) {
+      showAgentSaveWarning();
+    } else if (capabilitiesSettled()) {
       let nextStatus = "";
       if (!savedAgent && namespaceRefusesAgents()) {
         nextStatus = notReady?.missing
@@ -3957,7 +3964,9 @@ function renderAgentForm(
     );
     // Create Agent names why it waits: the status line above says so (finding 2007).
     let submitReason: HTMLElement | null = checkingSecret;
-    if (
+    if (agentSaveWarning) {
+      submitReason = feedback;
+    } else if (
       !savedAgent &&
       capabilitiesSettled() &&
       (namespaceRefusesAgents() ||
@@ -4110,8 +4119,8 @@ function renderAgentForm(
           savedCredentialSource ? `Credential Source saved: ${savedCredentialSource.id}.` : "",
           savedConfiguration ? `Configuration saved: ${savedConfiguration.id}.` : "",
           savedAgent ? `Agent saved: ${savedAgent.id}.` : "",
-          credentialGrantRefused ? "" : "Retries reuse these resources.",
-          "Saved provider and Configuration settings are fixed.",
+          credentialGrantRefused || agentSaveWarning ? "" : "Retries reuse these resources.",
+          agentSaveWarning ? "" : "Saved provider and Configuration settings are fixed.",
         ]
           .filter(Boolean)
           .join(" "),
@@ -4801,6 +4810,7 @@ function renderAgentForm(
     let mutationStarted = false;
     let creatingSecret = false;
     let creatingSource = false;
+    let creatingAgent = false;
     const requestedSecretName = requestedModelSecretName();
     let refusedInConfiguration = false;
     try {
@@ -4944,6 +4954,7 @@ function renderAgentForm(
             ? { nativeAdmin: true, expectedConfigurationGeneration: 1 }
             : {}),
         };
+        creatingAgent = true;
         const created = responseFields(
           await request(`${namespacePath(namespaceId)}/agents`, {
             method: "POST",
@@ -5066,6 +5077,20 @@ function renderAgentForm(
       }
       if (error.status === 401) {
         context.onExpired();
+        return;
+      }
+      if (creatingAgent && !savedAgent && outcomeUnknown) {
+        // A lost reply supersedes any earlier rejection and its offer to retry.
+        agentSaveWarning = withRequestId(
+          "Outcome unknown. This form is locked because the Agent may already be saved. Check the Agents list before starting a new draft.",
+          error.requestId,
+        );
+        repositoryRetry = undefined;
+        showSavedStatus();
+        showAgentSaveWarning();
+        // A fast reply can leave focus on Save until the browser blurs it. Check while
+        // Save is still disabled, before updateControls returns it to the Tab order.
+        focusFeedbackLine(feedback);
         return;
       }
       const confirmedSecretConflict =
