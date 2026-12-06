@@ -3132,9 +3132,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
       }
       if (committing) {
-        if (error instanceof PostgresCommitOutcomeUnknownError) {
-          throw error;
-        }
+        // Even inspecting a failed acknowledgment can throw. Never let that
+        // secondary error authorize compensation for a possibly committed write.
         throw new PostgresCommitOutcomeUnknownError();
       }
       // An observed client error means the connection is broken, whatever code it
