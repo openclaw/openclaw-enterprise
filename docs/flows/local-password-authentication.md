@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-11-18 20:21"
-last_updated_session: "authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9"
+updated: "2026-12-02 19:09"
+last_updated_session: "authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb"
 ---
 
 # Bootstrap and human authentication flow
@@ -40,9 +40,11 @@ graph TD
   Bootstrap -->|Any error| H["Exit unsuccessfully; preserve tracked artifacts for manual repair"]
   subgraph Request["Human controller request"]
     G --> P["Verify password or external identity"]
-    P -->|OIDC enrollment configured| T["Check signed admission; enroll account and grants"]
+    P -->|SCIM enabled| S["Check admission and directory identity"]
+    S --> Q
+    P -->|Other OIDC enrollment| T["Check admission and enroll"]
     T --> Q
-    P -->|External profile enabled| Q["State rechecks account, method and recovery eligibility; commits session and audit"]
+    P -->|Other guarded login| Q["State rechecks account, method and recovery eligibility; commits session and audit"]
     Q --> J["Release session cookie"]
     P -->|Password-only PostgreSQL| V["Commit session and audit"]
     V --> J
@@ -167,12 +169,11 @@ check account, method, version and Principal; sessions expire after eight hours
 without refresh. HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
 session reads and logout reject duplicates.
 
-OIDC start reaches `auth/human-login.ts:oidcProvider`. It binds the five-minute
-attempt to the provider instance, client-secret digest, and enrollment-policy
-digest; `createPostgresControllerAuth` resolves default Groups first. The attempt
-stores state and browser-secret digests, callback, and PKCE verifier. A host-only
-HttpOnly cookie binds the browser. Callback consumption commits before exchange;
-invalid or consumed attempts cannot exchange codes.
+`apps/controller/src/auth/human-login.ts:oidcProvider` binds each five-minute
+attempt to the provider, client-secret digest, resolved enrollment policy, SCIM
+source, identity claim and scope override. It stores state and browser-secret
+digests, callback and PKCE verifier. A host-only HttpOnly cookie binds the browser.
+Consumption commits before exchange, preventing replay.
 
 `auth/oidc.ts:oidcLoginConfiguration` pins the selected HTTPS endpoints.
 `exchangeOidcSubject` sends client authentication only to the token URL, fetches
@@ -183,8 +184,9 @@ the selected JWKS, and checks the issuer exactly;
 when configured, its admission claim. One string is one group. Arrays require
 strings only. Matching is exact and case-sensitive, with no trimming or comma
 splitting. Missing, malformed or unmatched claims fail before account lookup.
-Signed `sub` selects the identity. Only eligible unknown identities reach
-[enrollment profile checks](#6-enroll-an-oidc-identity). No provider token enters State.
+Signed `sub` or validated Entra `oid` selects the identity.
+[SCIM](scim-provisioning.md#5-associate-a-directory-identity) checks directory membership.
+No provider token enters State.
 
 The signed login receipt binds provider, session and attempt. The Console
 [consumes it once](../reference/authentication/external-sign-in.md) with the
@@ -284,20 +286,20 @@ policy. It refuses non-boolean verification claims. With `requireVerifiedEmail: 
 absent or false verification yields `emailVerified: false`. The callback uses
 the profile only for creation. Existing identities keep their saved profile.
 
-`snapshotExternal` distinguishes missing identities from refused existing ones.
-Creation requires a missing identity and valid profile. The callback hashes a random
-password and asks native IAM for the configured initial binding or no direct grant.
+`snapshotExternal` distinguishes missing identities from refused ones.
+For a missing identity with a valid profile, the callback hashes a random
+password and requests the configured initial grant.
 
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.enrollExternal`
-serializes by provider and subject, holds the shared IAM configuration lock,
-validates references and resolves the identity again. Existing identities retain
-attempt-currentness and disabled-status checks; new identities reuse
-`insertPasswordAccount`. Only the inserting transaction can snapshot new methods
-without an older attempt timestamp. State writes the actual verification boolean
-to `email_verified`. Account, Principal, external method, initial Role binding,
-Group memberships and audits commit together. Existing accounts receive only
-missing Group memberships. The session transaction rechecks the proof before
-issuing its cookie.
+locks SCIM configuration and serializes by provider and subject.
+[SCIM](scim-provisioning.md) blocks enrollment and membership changes until
+explicit restoration. Directory accounts remain excluded.
+
+Otherwise, State rechecks references and identity under the shared IAM lock.
+Only the inserting transaction accepts new methods for an older attempt.
+Account, `email_verified`, Principal, method, grants and audits commit together.
+Existing accounts receive only missing memberships. Session issuance rechecks
+the proof.
 
 ## Debugging and Verification
 
@@ -351,6 +353,7 @@ issuing its cookie.
 
 ## Changelog
 
+- 2026-12-02 19:09: Trace the accompanying SCIM sign-in and enrollment checks. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - b7a55a9acefbcd515f2ea3ede84f06bb24b3218b)
 - 2026-11-18 20:21: Trace the PostgreSQL password session and audit commit. (authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9 - 86265b4ed8e8b22ae3882889d4febccdef1b5f65)
 
 - 2026-11-18 14:31: Compose recovery, OIDC transport and account-read traces. (authoring-run/71818c11-eeb5-4a34-8231-ea32f513c574 - 0cdebc5eda71caeb08b5036d15655a1f23f23903)

@@ -29,17 +29,20 @@ Helm `auth.recoveryUserId`, to seed the first local recovery administrator.
 Activation enrolls qualifying existing accounts and reports accounts that cannot
 sign in. Account creation remains available after activation.
 
-A human administrator explicitly attaches the provider's immutable subject to an
-existing OCE account. Attachment keeps its user ID, Principal and grants, advances
-its account version, and invalidates sessions and pending proofs. An identity
-already held by another account returns `409 RESOURCE_CONFLICT`. Email association,
-identity transfer and self-service linking are unsupported. Opt-in
+A human administrator explicitly attaches the provider's immutable subject to a
+manually created OCE account. Attachment keeps its user ID, Principal and grants,
+advances its account version, and invalidates sessions and pending proofs. An identity
+already held by another account returns `409 RESOURCE_CONFLICT`. Opt-in
 [OIDC enrollment](team-enrollment.md) can create unknown identities and assign
-initial access; it never links them by email.
+initial access. [SCIM](../../guides/deploy/scim-users.md#select-the-source-and-identity-mode)
+uses the exact signed identity to take over an eligible existing account.
+The recovery administrator stays outside SCIM. OCC does not support email
+association, identity transfer or self-service linking.
 
 Changing a client ID, or the OIDC issuer, creates a new provider instance and ends
-old-instance sessions on their next request. Attach identities under the intended
-instance explicitly. Client-secret rotation invalidates pending attempts and
+old-instance sessions on their next request. Attach manual identities under the intended
+instance explicitly. A changed SCIM identity claim also changes the provider ID.
+The selected source cannot rebind to another provider. Client-secret rotation invalidates pending attempts and
 preserves attachments. Direct GitHub browser sign-in is retired; follow the
 [upgrade procedure](../../guides/deploy/oidc-upgrade.md) before installing this release.
 Repository GitHub credentials remain separate.
@@ -99,7 +102,7 @@ reports `password: false`. The Console keeps the password form behind
 provider buttons. If all configured providers are unavailable, only the recovery
 account can complete a new sign-in in this mode.
 
-Keep `all` until you can verify access for every enabled, enrolled account.
+For locally managed accounts, keep `all` until you verify access for each enabled, enrolled user.
 
 1. Obtain a complete, current roster of user IDs, including other
    administrators and accounts created at first OIDC sign-in. No API lists
@@ -122,7 +125,8 @@ Keep `all` until you can verify access for every enabled, enrolled account.
    when `skippedUserIdsTruncated` is false. Reconcile against the full roster.
    A quiet log cannot prove access.
 
-If you find gaps after the upgrade, restore `all` and upgrade again. This
+If you find gaps after the upgrade and no SCIM source is configured, restore
+`all` and upgrade again. This
 allows password sign-in for users who know their local password. First-login
 OIDC enrollment gives users no usable password. Attaching a missing identity
 takes effect without a restart.
@@ -133,7 +137,10 @@ even if its password was already verified. If session creation commits first,
 that session remains valid after the move. Lock failure or an uncertain session
 commit returns `503 DEPENDENCY_UNAVAILABLE` without a cookie or session key.
 
-The setting gates new password sign-ins only. Password sessions that already
+For SCIM, set `recovery-only`, upgrade, and verify the recovery administrator's
+password sign-in. Then [enable SCIM and provision directory users](../../guides/deploy/scim-users.md#enable-directory-provisioning).
+
+Without SCIM enabled, the setting gates new password sign-ins only. Password sessions that already
 exist keep working until they expire (at most 8 hours): those of ordinary
 accounts after the switch to `recovery-only`, and the former holder's after
 `POST /api/auth/recovery` moves the designation. To end them at once, call
@@ -141,7 +148,9 @@ accounts after the switch to `recovery-only`, and the former holder's after
 sessions, or run `purge-sessions` with
 [stopped maintenance](../../guides/deploy/auth-maintenance.md).
 
-Attach an identity explicitly to a manually created account, or use OIDC enrollment for a new identity.
+An enabled SCIM source also excludes non-recovery password sessions and
+unprovisioned identities on its OIDC provider. Directory accounts can use only
+their original bound method, including while SCIM is disabled.
 
 ## Session and recovery controls
 
@@ -165,6 +174,8 @@ it. Password login never depends on an external provider.
 user. The caller needs every IAM grant of the current holder's Principal (else
 `403`). The variable, like `auth:maintain activate --recovery-user`, then only
 seeds first activation; a differing value warns, and each start re-checks the holder.
+Disable SCIM before transferring recovery. The successor must be outside the
+directory and have a working local password.
 
 Account and recovery routes require a current human session and Native IAM
 Installation `administer`. For `GET /api/auth/accounts/:userId` and
@@ -188,16 +199,24 @@ successors lacking Installation `administer` return `409 RESOURCE_CONFLICT`.
 
 Send the version just read, such as `{"expectedVersion":1}`:
 
-| Operation                                                  | Effect                                                                                                |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `POST /api/auth/accounts/:userId/disable`                  | Disables the account, invalidating sessions and pending proofs; refuses the recovery user.            |
-| `POST /api/auth/accounts/:userId/enable`                   | Re-enables a disabled account; users sign in again.                                                   |
-| `POST /api/auth/accounts/:userId/revoke`                   | Invalidates all account sessions and pending proofs; fresh sign-in still works.                       |
-| `POST /api/auth/accounts/:userId/methods/:methodId/detach` | Removes one attached external identity and ends every account session; password methods return `409`. |
+| Operation                                                  | Effect                                                                                              |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `POST /api/auth/accounts/:userId/disable`                  | Disables a local account and invalidates sessions and pending proofs. Refuses the recovery account. |
+| `POST /api/auth/accounts/:userId/enable`                   | Re-enables a locally managed account. Users sign in again.                                          |
+| `POST /api/auth/accounts/:userId/revoke`                   | Revokes sessions and pending proofs without changing activation.                                    |
+| `POST /api/auth/accounts/:userId/methods/:methodId/detach` | Removes a locally managed external identity and ends sessions. Password methods return `409`.       |
 
 `POST /api/auth/accounts/:userId/enrol` (no body) enrolls a skipped account holding
 its Principal and one password. These operations serialize with session issuance
 and leave IAM grants unchanged.
+
+Directory accounts reject local activation and method changes. After a
+directory deletion and reprovisioning, read `suspendedBindings` from
+`GET /api/auth/accounts/:userId`. A different administrator can approve one
+binding on the active account with `POST /api/auth/accounts/:userId/bindings/:bindingId/approve`
+and the current `expectedVersion`. The administrator must cover the restored
+grant. Approval ends the target's sessions and records an audit event.
+
 An unknown administrative COMMIT returns `503 DEPENDENCY_UNAVAILABLE` with an
 unknown-outcome message, never success, automatic replay, or compensation. An
 account read shows present state, **not a receipt**: the original transaction may

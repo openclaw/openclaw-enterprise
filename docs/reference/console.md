@@ -1,9 +1,9 @@
 # Platform console
 
-Open `/console/` on your OCC address to manage Agents, Namespace Secrets, and supported Slack settings,
-workspace files, and credentials. Authorized operators can also open an Agent's
-[native admin UI](#open-the-native-admin-ui). The console has no rollback, live
-runtime health, or browser chat through OCE.
+Open `/console/` to manage Agents, Namespace Secrets, Slack settings, workspace files and credentials.
+Installation administrators manage [directory provisioning (SCIM)](../guides/deploy/scim-users.md) in **Settings**.
+Authorized operators can open an Agent's [native admin UI](#open-the-native-admin-ui).
+The Console lacks rollback, live runtime health and browser chat through OCE.
 
 See [Create and deploy Agents](console/create-and-deploy.md) or
 [Understand Agent detail](../guides/console/agent-details.md). Operator setup and

@@ -51,6 +51,7 @@ const CONSOLE_ASSETS = new Map([
       "oauth-client-registration.mts",
       "github-app-access.mts",
       "driver-configurations.mts",
+      "scim-settings.mts",
       "view-lifetime.mts",
       "request-turns.mts",
       "navigation.mts",
