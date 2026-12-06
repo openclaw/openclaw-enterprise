@@ -90,24 +90,32 @@ unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
 per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
-isolation remain controlled by their existing owners. Direct template-associated Credential
-Sources on OpenShell need no Agent addition and no Installation ceiling entry: the Template is
-the only approval. OCC renders each Template destination (`host:443`) as an HTTP rule with
-`binaries: [{ path: "/**" }]`, so every process in the Sandbox can use it. Each saved exact
-addition for that host loses port 443, whatever its executable, so that port carries only the
-HTTP routes OCC renders: the Template routes and any model, `repository` or Plugin routes on
-the same host. A saved wildcard addition that covers the host on port 443 blocks deployment;
-make it exact or remove it. Deployment refuses, naming the binding's environment variable,
-overlapping direct paths on one host and port, a Template host and port already reached by an
-Installation default rule (unless an admitted model route shares them), or the Workspace route
-host and port (kept for node enrollment). OpenShell also rejects IPv4 literals, emits `HEAD`
-`deny_rules` when `GET` is allowed without `HEAD`, and keeps
-`repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
-for a direct host keeps working and can be removed. The OpenShell compile accepts
-`binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
-routes with it. Users cannot submit
-arbitrary provider policy YAML, alter defaults, share policies, or change their
-Agent/Namespace association. Policy identities use `sbp_` and the owner's UUID.
+isolation remain controlled by their existing owners.
+
+On OpenShell, a direct Source needs Template approval but no Agent addition or
+Installation ceiling entry. OCC renders each Template destination (`host:443`)
+as an HTTP rule with `binaries: [{ path: "/**" }]`. Every Sandbox process can use it.
+OCC removes port 443 from each exact addition for that host, regardless of
+executable. Only Template, model, `repository` and Plugin routes remain there.
+You can remove an exact addition for port 443 alone.
+Replace any covering wildcard addition with an exact one or remove it before deployment.
+
+OCC names the binding's environment variable when direct paths overlap on one
+host and port or use the Workspace endpoint reserved for node enrollment.
+It also names the binding if an Installation default covers a direct destination
+outside the model route.
+
+If both routes share the host and port, OCC removes that port from exact-host
+defaults that list it in `ports`. If a default still
+[covers the model host and port](drivers/openshell-sandbox.md#configuration),
+OCC reports a model route conflict.
+
+OpenShell also rejects IPv4 literals, emits `HEAD` `deny_rules` when `GET` is
+allowed without `HEAD`, and keeps `repository` routes on disjoint paths.
+OpenShell accepts `binary: "/**"` on every credentialed route except Plugin routes.
+OCC uses it for model routes. Users cannot submit arbitrary provider policy YAML,
+alter defaults, share policies, or change their Agent/Namespace association.
+Policy identities use `sbp_` and the owner's UUID.
 Policies are created and removed with the Agent; there is no standalone
 create/delete or policy-reference API. Exact policy AccessBindings and
 Restrictions are removed with their policy.

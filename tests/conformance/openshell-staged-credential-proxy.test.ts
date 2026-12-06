@@ -5870,8 +5870,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     "retained pinned-binary model route with unrelated L4 grant",
   );
 
-  // Installation defaults on the model host and port do not refuse the model route; the render
-  // takes that port of the model host away from them, so only the approved path stays reachable.
+  // Rendering removes a listed port from an exact host, leaving only the approved model path.
   const defaults = {
     baseline: {
       name: "baseline",
@@ -5896,6 +5895,8 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   };
   for (const endpoint of [
     { host: wildcard, ports: [443] },
+    // OCC refuses even an inspected default if it still covers the model host and port.
+    { host: wildcard, ports: [443], protocol: "rest", access: "NETWORK_ACCESS_PRESET_READ_ONLY" },
     { host: "a*.openai.com", ports: [443] },
     { host: "a[p_]i.openai.com", ports: [443] },
     { host: "a*[_p]i.openai.com", ports: [443] },
@@ -5915,6 +5916,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
   for (const endpoint of [
     { host: host.toUpperCase(), ports: [443, 8443] },
     { host: wildcard, ports: [8443] },
+    { host: wildcard, ports: [8443], protocol: "rest", access: "NETWORK_ACCESS_PRESET_READ_ONLY" },
     { host: "a[p_]i.openai.com", ports: [8443] },
     { host: "a[q_]i.openai.com", ports: [443] },
     { host: "a[!p_]i.openai.com", ports: [443] },
