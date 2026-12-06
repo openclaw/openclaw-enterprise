@@ -5,9 +5,10 @@ mkdir -p /out
 set -- /archives/*
 [ -f "$1" ] || exit 0
 
-prefix=/opt/devtools
+prefix=/usr/local/lib/oce/devtools
 root=/out$prefix
-mkdir -p "$root/bin" /out/usr/local/bin
+mkdir -p "$root/bin" /out/usr/local/bin /out/opt
+ln -s "$prefix" /out/opt/devtools
 expose() {
   for tool do
     test -x "$root/bin/$tool"
