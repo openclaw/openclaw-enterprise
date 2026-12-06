@@ -17,16 +17,8 @@ type developmentHostPort struct {
 	setting string
 }
 
-// The default Docker-compatible stack's Compose project (compose.yaml) and
-// the Compose control plane's project for Kubernetes Compute.
-const (
-	dockerDevelopmentComposeProject     = "openclaw-enterprise-development"
-	kubernetesDevelopmentComposeProject = "openclaw-enterprise-development-kubernetes"
-)
-
-// developmentStack names the Compose project and k3d cluster of the stack a
-// start creates, so the port preflight can tell that stack, already running,
-// from another one. An empty field matches nothing.
+// A matching name means a different port alone cannot resolve the conflict.
+// Labels identify names in use, but cannot tell us which stack dev down would stop.
 type developmentStack struct {
 	composeProject string
 	cluster        string
@@ -35,8 +27,7 @@ type developmentStack struct {
 // checkDevelopmentHostPorts refuses a start whose loopback host ports a
 // container on the selected engine already publishes. k3d would otherwise
 // fail several seconds later with only "port is already allocated" in its
-// output; the likely holder is another development stack, or the one being
-// started, so the message names the container and how to stop that stack.
+// output. Name the container and the settings the caller can change.
 // The probe is best effort: when the engine cannot list containers, k3d's own
 // error still reports the clash. A process outside the engine is not
 // detected here.
@@ -131,30 +122,31 @@ func composeProjectLabel(labels string) (string, bool) {
 }
 
 func developmentHostPortHeld(starting developmentStack, wanted developmentHostPort, container, labels string) error {
-	prefix := fmt.Sprintf("host port 127.0.0.1:%d (%s) is already published by container %s", wanted.port, wanted.setting, container)
-	move := fmt.Sprintf("or set %s to a free port", wanted.setting)
-	// The stack being started is already running: another port would only start
-	// a second copy of the same Compose project or cluster, so stopping it is the fix.
-	if cluster, ok := containerLabel(labels, "k3d.cluster"); ok && cluster != "" && cluster == starting.cluster {
-		return fmt.Errorf("%s: the Kubernetes development stack being started (k3d cluster %s) is already running; stop it with occ dev down using the state directory it printed, then start it again", prefix, cluster)
+	setting := wanted.setting
+	remedy := "Set " + setting + " to a free port"
+	if starting.composeProject != "" && setting == "OPENCLAW_DEV_PORT" {
+		// A Compose override can publish a fixed port regardless of the shell.
+		setting = "controller"
+		remedy = "Choose a free host port for the controller in Compose (OPENCLAW_DEV_PORT by default)"
 	}
-	if project, ok := composeProjectLabel(labels); ok && project == starting.composeProject {
-		return fmt.Errorf("%s: the Compose control plane being started (Compose project %s) is already running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, then start it again", prefix, project)
-	}
+	holder := fmt.Sprintf("host port 127.0.0.1:%d (%s) is already published by container %s", wanted.port, setting, container)
+	var conflicts []string
 	if cluster, ok := containerLabel(labels, "k3d.cluster"); ok && cluster != "" {
-		return fmt.Errorf("%s: another Kubernetes development stack (k3d cluster %s) may be running; stop it with occ dev down using the state directory it printed, %s", prefix, cluster, move)
-	}
-	if project, ok := composeProjectLabel(labels); ok {
-		switch project {
-		case kubernetesDevelopmentComposeProject:
-			return fmt.Errorf("%s: a Compose control plane with Kubernetes Compute (Compose project %s) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes occ dev down, %s", prefix, project, move)
-		case dockerDevelopmentComposeProject:
-			return fmt.Errorf("%s: a Docker-compatible development stack (Compose project %s) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down, %s", prefix, project, move)
-		default:
-			return fmt.Errorf("%s (Compose project %s); stop that container, %s", prefix, project, move)
+		holder += " (k3d cluster " + cluster + ")"
+		if cluster == starting.cluster {
+			conflicts = append(conflicts, "OCC_DEVELOPMENT_KUBERNETES_CLUSTER")
 		}
 	}
-	return fmt.Errorf("%s; stop that container, %s", prefix, move)
+	if project, ok := composeProjectLabel(labels); ok {
+		holder += " (Compose project " + project + ")"
+		if project == starting.composeProject {
+			conflicts = append(conflicts, "OCC_DEVELOPMENT_COMPOSE_PROJECT")
+		}
+	}
+	if len(conflicts) == 0 {
+		return fmt.Errorf("%s. %s or ask the owner to release this port", holder, remedy)
+	}
+	return fmt.Errorf("%s. %s. For a separate stack, also change %s. Before stopping the existing stack, verify ownership and follow its original shutdown instructions", holder, remedy, strings.Join(conflicts, " and "))
 }
 
 // k3dRolledBackCleanly reports whether a failed k3d cluster create left
