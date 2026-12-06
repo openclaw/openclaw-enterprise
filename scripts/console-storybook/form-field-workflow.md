@@ -83,6 +83,14 @@ each story at 1440 and at 390.
     and that the request log shows no validation or save. Once composition
     ends, press Enter again. The simulated draft opens with the finished name.
 
+## Focus while the default Preset loads
+
+In **Pages / Create Agent / Focus while the default Preset loads**, select
+**Start with default Preset**, then **Agent name**. Once **From Preset ·
+default-codex** appears, type `Reports` without clicking again. The name
+should read `Reports`. Repeat without selecting the field. Focus should
+move to the **Create Agent** heading.
+
 ## Stored Preset refusal
 
 Open **Pages / Create Agent / Preset with a non-text primary** at 1440 and 390 px.

@@ -2772,6 +2772,18 @@ export const createAgentProvisioningScenarios = {
     description:
       "The form is usable while the authorized Namespace Preset list loads. Preset is disabled and the status under it says the Presets are loading.",
   },
+  createDefaultPresetFocus: {
+    group: "Pages/Create Agent",
+    name: "Focus while the default Preset loads",
+    path: create,
+    rules: [{ suffix: "/presets/pre_default_codex", delayMs: 8000 }],
+    description: "The simulated default Preset takes eight seconds to load.",
+    steps: [
+      "Select Start with default Preset. While Loading Preset… shows, select Agent name and wait.",
+      "When From Preset · default-codex appears, type Reports without moving focus. Agent name should contain Reports.",
+      "Reset the story. Select Start with default Preset and wait without moving focus. The Create Agent heading should receive focus.",
+    ],
+  },
   createDefaultPresetDenied: {
     group: "Pages/Create Agent",
     name: "Default Preset access denied",

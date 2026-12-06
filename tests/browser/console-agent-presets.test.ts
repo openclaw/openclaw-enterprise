@@ -1510,8 +1510,14 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   await page.setViewportSize({ width: 1280, height: 720 });
   // Unavailable guidance stays out of the row layout and is reachable without opening details.
   const unavailableRow = dialog.locator(".plugin-list-row").filter({
-    has: page.getByRole("button", { name: "Admin-disabled", exact: true }),
+    has: page.getByRole("button", {
+      name: "Admin-disabled",
+      description:
+        /^Unavailable Disabled by a ChatGPT workspace administrator.*Manage workspace plugins$/,
+      exact: true,
+    }),
   });
+  assert.equal(await unavailableRow.count(), 1);
   const rowReason = unavailableRow.locator(".plugin-unavailable");
   assert.equal(await rowReason.isVisible(), false);
   const rowPopover = unavailableRow.locator(".plugin-unavailable-popover");
@@ -4545,6 +4551,7 @@ test("a default starter creation form survives every exit but a confirmed Cancel
   // An untouched form has nothing to lose: Start over and Cancel leave without asking.
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await useDefaultPreset(page);
+  assert.equal(await hasFocus(page.getByRole("heading", { level: 1, name: "Create Agent" })), true);
   await page.getByLabel("Agent name", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Start over", exact: true }).click();
   await page.getByLabel("Preset", { exact: true }).waitFor();
@@ -4645,6 +4652,30 @@ test("a restored default starter chooser keeps its applied form across navigatio
   assert.equal(await agentName.inputValue(), "Restored starter");
   await reopenCreateAgent(page);
   assert.equal(await agentName.inputValue(), "Restored starter");
+});
+
+test("Agent name keeps the first keystroke when the default Preset finishes loading", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Pending name");
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/presets/${starter.id}`, {
+    method: "GET",
+    afterServer: true,
+  });
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  assert.equal((await held.requested)?.status(), 200);
+  const name = page.getByLabel("Agent name", { exact: true });
+  await name.click();
+  assert.equal(await hasFocus(name), true);
+  held.release();
+
+  // Type into whatever has focus after the form changes. Targeting the field would refocus it.
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  await page.keyboard.type("Reports");
+  assert.equal(await name.inputValue(), "Reports");
+  assert.equal(await hasFocus(name), true);
+  assert.equal(await inViewport(name), true);
 });
 
 test("a default Preset choice restored after a pending Preset read keeps its form", async (t) => {
@@ -5243,10 +5274,22 @@ test("the Preset chooser fills the form through Use Preset, and from the default
   assert.equal(await name.inputValue(), "Kept draft");
   assert.equal(await use.isVisible(), false);
 
-  // One action fills the form from default-codex.
-  page.once("dialog", (dialog) => void dialog.accept());
+  // Confirming discard starts at the heading even if the reader returned to the name.
+  const held = await holdPresetRead(t, page, `**/namespaces/${namespace.id}/presets/${starter.id}`);
+  let confirmation = "";
+  page.once("dialog", (dialog) => {
+    confirmation = dialog.message();
+    void dialog.accept();
+  });
   await startDefault.click();
+  await held.requested();
+  await name.click();
+  assert.equal(await hasFocus(name), true);
+  held.release();
   await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  assert.equal(confirmation, "Discard this draft and fill the form again?");
+  assert.equal(await name.inputValue(), "");
+  assert.equal(await hasFocus(page.getByRole("heading", { level: 1, name: "Create Agent" })), true);
   assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), starter.id);
   assert.equal(await startDefault.isVisible(), false);
   assert.deepEqual(nonAuthWriteRequests(requests), []);

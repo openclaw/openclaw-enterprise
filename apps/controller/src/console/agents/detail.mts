@@ -15,7 +15,12 @@ import type {
   RepositoryRevisionStateSchema,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import { namedDenial, requestFailure, responseFields } from "../api-client.mjs";
+import {
+  namedDenial,
+  requestErrorDetails,
+  requestFailure,
+  responseFields,
+} from "../api-client.mjs";
 import { readCredentialSourceMetadata } from "../credential-source-metadata.mjs";
 import type { AgentRecheck, ConsolePageContext, LeaveGuard } from "../page-context.mjs";
 import { renderAgentDriverConfigurations } from "../driver-configurations.mjs";
@@ -236,8 +241,11 @@ type DeploymentOutcome = Parameters<typeof outcomeLabel>[0];
 type Snapshot = Configuration | AgentRevisionRead;
 type AgentMetadataOnly = Extract<AgentRead, { configurationReadError: unknown }>;
 type PageAgent =
-  | (Agent & { configurationReadError?: never })
-  | (AgentMetadataOnly & Partial<Record<Exclude<keyof Agent, keyof AgentMetadataOnly>, never>>);
+  | (Agent & { configurationReadError?: never; repositoryAssignmentVersion?: string })
+  | (AgentMetadataOnly &
+      Partial<Record<Exclude<keyof Agent, keyof AgentMetadataOnly>, never>> & {
+        repositoryAssignmentVersion?: never;
+      });
 type Credentials = ReturnType<typeof createChannelCredentialsPanel>;
 type SaveState = "idle" | "saving" | "uncertain";
 type VersionControl = HTMLButtonElement | HTMLSelectElement;
@@ -461,50 +469,7 @@ const DRAFT_CONFIGURATION_NEED: AccessNeed = {
   grant: "Configuration read",
 };
 
-function errorPanel(
-  cause: unknown,
-  context: DetailContext,
-  retry: () => void,
-  { version = false, exists = false } = {},
-) {
-  const error = requestFailure(cause);
-  if (error.status === 401) {
-    context.onExpired();
-    return element("div");
-  }
-  // Revision read is granted per version; Agent access alone does not cover new versions. A
-  // version not known to exist, such as one from an edited link, is answered as one the caller
-  // may not read (403) or as missing (404), so the text says either may be true (finding D750).
-  let heading = "Configuration unavailable";
-  let reason = message(cause, false, DRAFT_CONFIGURATION_NEED);
-  // A refused or missing version is settled, not retryable: the panel names the grant and offers
-  // no Retry or request ID, and the page Refresh checks access again (finding D753).
-  const settled = version && (error.status === 403 || error.status === 404);
-  if (error.code === "SAVED_CONFIGURATION_UNREADABLE") {
-    heading = "Saved configuration unreadable";
-  } else if (version && exists && error.status === 403) {
-    heading = "You cannot read this version";
-    reason = VERSION_READ_DENIED;
-  } else if (version && !exists && (error.status === 403 || error.status === 404)) {
-    heading = "Version not found or not shared";
-    reason = VERSION_UNAVAILABLE;
-  }
-  return element(
-    "section",
-    { className: "state-panel", role: "alert" },
-    element("h2", {}, heading),
-    element("p", {}, reason),
-    !settled && responseFields(cause).remembered === true
-      ? element(
-          "p",
-          { className: "hint" },
-          "This tab remembers the earlier denial. Retry checks your access again.",
-        )
-      : null,
-    !settled && error.requestId ? requestIdLine(error.requestId) : null,
-    settled ? null : button("Retry", retry),
-  );
-}
+const UNLISTED_VERSION_HEADING = "Version not found or not shared";
 
 // Summary values longer than this many characters take a whole row of the grid.
 const SUMMARY_WIDE_VALUE = 48;
@@ -1508,7 +1473,11 @@ export async function renderAgentDetail(
     element("strong", { className: "stat-value" }, "Stop requested"),
     runtimeNote,
   );
-  const viewSelectionLabel = document.createTextNode("View current version");
+  const viewSelection = button("View current version", () => {
+    if (currentRevisionId) {
+      change(currentRevisionId, "configuration");
+    }
+  });
   // The facts are a stat row (spec 3.5); what they cannot tell the reader is said once, in the
   // disclosure under them, rather than under each fact (spec 3.6, plan D5).
   const currentSummary = element(
@@ -1616,7 +1585,7 @@ export async function renderAgentDetail(
     setText(currentVersionValue, currentRevisionId ? currentVersionLabel() : "None");
     setText(selectionFactLabel, selectionLabel());
     setText(
-      viewSelectionLabel,
+      viewSelection,
       agentRereadFailed ? "View last known selection" : "View current version",
     );
     setText(
@@ -1702,6 +1671,15 @@ export async function renderAgentDetail(
   const detailPane = element("div", { className: "agent-version-detail" });
   const detailHeading = element("div", { className: "agent-version-heading" });
   const versionEvidence = element("div", { className: "version-evidence" });
+  // Configuration and Deployment show the same refusal for this selection.
+  const denialHeading = element("h2");
+  const denialReason = element("p");
+  const versionDenial = element(
+    "section",
+    { className: "state-panel", role: "alert" },
+    denialHeading,
+    denialReason,
+  );
   // Keep the viewed version and draft actions above the full-width tabs.
   const versionSummary = element("div", { className: "agent-version-summary" });
   // Agent-wide tabs do not imply a selected version, so hide their version controls.
@@ -1919,12 +1897,16 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
-  function inUseTabStripTop() {
-    if (!detailShown || !tabs.querySelector("button:hover, button:focus-visible")) {
+  function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
+    if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
     }
     const bounds = tabs.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < window.innerHeight ? bounds.top : null;
+  }
+  function fullyVisibleTop(node: Element) {
+    const { top, bottom } = node.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight ? top : null;
   }
   function inUseSnapshotAction() {
     // Keep a tab under the pointer even if a snapshot link still has keyboard focus.
@@ -2652,14 +2634,14 @@ export async function renderAgentDetail(
               : "Loading version details…",
       ),
     );
-    const detailsOpen =
-      detailHeading.querySelector<HTMLDetailsElement>(".agent-version-metadata")?.open ?? false;
-    const metadata = element(
-      "details",
-      { className: "agent-version-metadata", ...(detailsOpen ? { open: true } : {}) },
-      element("summary", {}, "Version details"),
-    );
     if (snapshot) {
+      const metadata = element(
+        "details",
+        { className: "agent-version-metadata" },
+        element("summary", {}, "Version details"),
+      );
+      metadata.open =
+        detailHeading.querySelector<HTMLDetailsElement>(".agent-version-metadata")?.open ?? false;
       if (selected !== "draft") {
         metadata.append(element("p", { className: "resource-id" }, snapshot.id));
       }
@@ -2675,20 +2657,16 @@ export async function renderAgentDetail(
       }
       heading.append(metadata);
     }
-    detailHeading.replaceChildren(
+    // History can arrive after the reader has tabbed to either heading control.
+    patchChildren(detailHeading, [
       heading,
-      ...(selected !== "draft" &&
+      selected !== "draft" &&
       currentRevisionId &&
       selected !== currentRevisionId &&
       visibleRevisions.some((revision) => revision.id === currentRevisionId)
-        ? [
-            button(
-              viewSelectionLabel,
-              () => currentRevisionId && change(currentRevisionId, "configuration"),
-            ),
-          ]
-        : []),
-    );
+        ? viewSelection
+        : null,
+    ]);
   }
 
   // Disconnecting an open native select can commit the highlighted option. Keep the
@@ -2709,6 +2687,12 @@ export async function renderAgentDetail(
   });
   trackRevisionControl(chooser);
   const versionDate = element("span", { className: "agent-version-date" });
+  const readDenied = element(
+    "span",
+    { id: `${tabIds}-read-denied`, className: "badge", "data-tone": "warning", hidden: true },
+    "Read denied",
+  );
+  const versionInfo = element("span", { className: "agent-version-info" }, readDenied, versionDate);
   const versionToolbar = element(
     "div",
     { className: "agent-version-toolbar" },
@@ -2718,7 +2702,7 @@ export async function renderAgentDetail(
       element("label", { for: chooser.id }, "Viewing version"),
       chooser,
     ),
-    versionDate,
+    versionInfo,
   );
 
   function markVersionOutcomes() {
@@ -2961,7 +2945,7 @@ export async function renderAgentDetail(
           )
         : null;
     if (older) {
-      versionDate.before(older);
+      versionInfo.before(older);
       trackRevisionControl(older);
     }
     const viewed = revisions.find((revision) => revision.id === selected);
@@ -2970,6 +2954,13 @@ export async function renderAgentDetail(
       viewing = viewed ? displayDate(viewed.createdAt) : "";
     }
     setText(versionDate, viewing);
+    const denied = selected !== "draft" && viewed !== undefined && selectedSnapshotDenied;
+    setHidden(readDenied, !denied);
+    setDescription(chooser, readDenied.id, denied);
+    // An older page can identify the version without retrying the snapshot read.
+    if (selected !== "draft" && selectedSnapshotDenied) {
+      updateVersionDenial();
+    }
     patchChildren(selector, [
       versionToolbar,
       ...(!limited || selected === "draft"
@@ -3273,19 +3264,42 @@ export async function renderAgentDetail(
   }
 
   function renderLatestDeployment() {
-    // Recovery can change when the outcome arrives, or later when permissions or revision details
-    // arrive. Keep an in-use tab in place while that content above it is rendered.
-    const stripTop =
-      latestDeploymentStatus !== null && !deploymentPending(latestDeploymentStatus)
-        ? inUseTabStripTop()
-        : null;
     const active = document.activeElement;
+    const keyboardFocus = active?.matches(":focus-visible") ? active : null;
+    const focusOutsideTabs = keyboardFocus !== null && !tabs.contains(keyboardFocus);
+    const pending = deploymentPending(latestDeploymentStatus);
+    let stripTop: number | null = null;
+    let focusedTop: number | null = null;
+    if (!pending && latestDeploymentStatus !== null) {
+      // Recovery can move an in-use tab as the outcome, permissions or revision details arrive.
+      stripTop = inUseTabStripTop();
+      if (stripTop !== null && focusOutsideTabs) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    } else if (pending && deploymentAttention.hidden && detailShown && !focusOutsideTabs) {
+      // Keep a parked pointer on its tab unless keyboard focus is elsewhere on the page.
+      stripTop = inUseTabStripTop("button:enabled:hover");
+      if (stripTop === null && keyboardFocus) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    }
     const shortcut =
       active instanceof HTMLAnchorElement && deploymentAttention.contains(active) ? active : null;
     const shortcutBounds = shortcut?.getBoundingClientRect();
 
     updateLatestDeployment();
-    restoreVerticalPosition(stripTop);
+    if (!pending || !deploymentAttention.hidden) {
+      restoreVerticalPosition(stripTop);
+      // Follow the same control only if the update or the tab scroll pushed it out of view.
+      if (
+        focusedTop !== null &&
+        active &&
+        document.activeElement === active &&
+        fullyVisibleTop(active) === null
+      ) {
+        restoreVerticalPosition(focusedTop, active);
+      }
+    }
 
     if (
       !shortcut ||
@@ -6078,25 +6092,62 @@ export async function renderAgentDetail(
     }
   }
 
+  function selectedVersionExists() {
+    // After a stop or redeploy the page still knows its former current version existed.
+    return (
+      selected === currentRevisionId ||
+      listedRevisions.has(selected) ||
+      deployedHere(selected) ||
+      formerCurrent.has(selected)
+    );
+  }
+
+  function updateVersionDenial() {
+    const exists = selectedVersionExists();
+    setText(denialHeading, exists ? "Access to this version was denied" : UNLISTED_VERSION_HEADING);
+    setText(denialReason, exists ? VERSION_READ_DENIED : VERSION_UNAVAILABLE);
+  }
+
   function snapshotErrorPanel(cause: unknown, tabContext: DetailContext) {
-    return errorPanel(
-      cause,
-      tabContext,
-      () => {
-        context.deniedReads?.forget(snapshotPath);
-        context.navigate(target(selected, selectedTab), namespaceId, true);
-      },
-      {
-        version: selected !== "draft",
-        // The current version, every listed one, one this tab deployed and one this page showed
-        // as selected for service are known to exist. A tab built after a stop or redeploy made
-        // elsewhere called a former current version one that may not exist (finding 3004).
-        exists:
-          selected === currentRevisionId ||
-          listedRevisions.has(selected) ||
-          deployedHere(selected) ||
-          formerCurrent.has(selected),
-      },
+    const error = requestFailure(cause);
+    if (error.status === 401) {
+      tabContext.onExpired();
+      return element("div");
+    }
+    // A 403 or 404 alone cannot tell the reader whether a linked version exists.
+    // Page Refresh rechecks access. Neither response offers Retry or a request ID.
+    const settled = selected !== "draft" && (error.status === 403 || error.status === 404);
+    let heading = "Configuration unavailable";
+    let reason = message(cause, false, DRAFT_CONFIGURATION_NEED);
+    if (error.code === "SAVED_CONFIGURATION_UNREADABLE") {
+      heading = "Saved configuration unreadable";
+    } else if (settled && error.status === 403) {
+      updateVersionDenial();
+      return versionDenial;
+    } else if (settled && !selectedVersionExists()) {
+      heading = UNLISTED_VERSION_HEADING;
+      reason = VERSION_UNAVAILABLE;
+    }
+
+    function retry() {
+      context.deniedReads?.forget(snapshotPath);
+      context.navigate(target(selected, selectedTab), namespaceId, true);
+    }
+
+    return element(
+      "section",
+      { className: "state-panel", role: "alert" },
+      element("h2", {}, heading),
+      element("p", {}, reason),
+      !settled && responseFields(cause).remembered === true
+        ? element(
+            "p",
+            { className: "hint" },
+            "This tab remembers the earlier denial. Retry checks your access again.",
+          )
+        : null,
+      !settled && error.requestId ? requestIdLine(error.requestId) : null,
+      settled ? null : button("Retry", retry),
     );
   }
 
@@ -8050,6 +8101,7 @@ export async function renderAgentDetail(
         }
         if (
           fresh.configurationId !== agent.configurationId ||
+          fresh.repositoryAssignmentVersion !== agent.repositoryAssignmentVersion ||
           !sameValue(fresh.repositoryAccess, agent.repositoryAccess)
         ) {
           saveState = "conflict";
@@ -8058,15 +8110,19 @@ export async function renderAgentDetail(
           );
           return;
         }
-        // TODO: enforce an expected Agent version in PATCH when draft concurrency
-        // is implemented; this preflight cannot prevent a write between requests.
+        // Fence repository saves against changes after the preflight read.
         const repositoryAccess = fields.access();
+        const expectedRepositoryAssignmentVersion = agent.repositoryAssignmentVersion;
         mutationStarted = true;
         const savedAgent = agentForPage(
           await request(path, {
             method: "PATCH",
             expectedStatus: 200,
-            body: { configurationId: fresh.configurationId, repositoryAccess },
+            body: {
+              configurationId: fresh.configurationId,
+              repositoryAccess,
+              ...(expectedRepositoryAssignmentVersion && { expectedRepositoryAssignmentVersion }),
+            },
           }),
         );
         if (
@@ -8086,8 +8142,20 @@ export async function renderAgentDetail(
         if (!context.isCurrent()) {
           return;
         }
-        if (requestFailure(error).status === 401) {
+        const failure = requestFailure(error);
+        if (failure.status === 401) {
           context.onExpired();
+        } else if (
+          mutationStarted &&
+          failure.status === 409 &&
+          failure.code === "RESOURCE_CONFLICT" &&
+          requestErrorDetails(error).some(
+            ({ path, code }) =>
+              path === "/expectedRepositoryAssignmentVersion" && code === "INVALID_VALUE",
+          )
+        ) {
+          saveState = "conflict";
+          refuse("The GitHub account assignment changed. Reload this draft before saving.");
         } else {
           refuse(
             rejectionMessage(
@@ -8095,7 +8163,7 @@ export async function renderAgentDetail(
               mutationStarted,
             ),
           );
-          if (mutationStarted && !refusedWriteStatuses.includes(requestFailure(error).status)) {
+          if (mutationStarted && !refusedWriteStatuses.includes(failure.status)) {
             saveState = "uncertain";
           }
         }

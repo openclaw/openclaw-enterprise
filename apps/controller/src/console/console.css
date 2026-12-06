@@ -2572,6 +2572,22 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 290px;
   max-width: 100%;
 }
+/* Let the refusal wrap beside the date without pushing the tabs down. */
+.agent-version-info {
+  display: contents;
+}
+.agent-version-info:has(.badge:not([hidden])) {
+  display: flex;
+  flex: 1 1 min-content;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-3);
+  white-space: nowrap;
+}
+/* Keep a stacked badge and creation date within the height of the picker. */
+.agent-version-info .badge {
+  padding-block: 0;
+}
 .agent-version-date,
 .agent-version-context {
   font-size: var(--text-sm);
