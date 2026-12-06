@@ -16,7 +16,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`plugin-model`](../../scripts/ci/test-suites/plugin-model.json): requires a disposable cluster with Envoy Gateway and cert-manager, its Gateway CA certificate and key, an authorized Codex account, an immutable Agent image and three distinct scenario databases. See [plugin tests](plugins.md#native-runtime-prerequisites).
 - Run [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json) on a disposable Installation with OCC TokenService, native Credential Proxy, OpenShell, a managed Workspace route, and the selected Dedicated Codex runtime and Gateway images. Prepare a ready Codex OAuth Source, a GitHub App Client, and two approved private repositories. Authorize the test to create and remove a unique branch in the selected disposable repository. The selected repository needs an initial commit, and its registry entry and installation must allow Contents write. Set `DISPOSABLE_WRITE_REPOSITORY` (with the manifest prefix) to its exact `owner/name`.
 
-  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
+  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears managed Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
 
   For the TCP check, choose a free port on a private IPv4 address of the test runner, reachable from the Sandbox. Configure a DNS name resolving to that address and allow `/usr/bin/curl` to reach that exact name and port in the Installation network ceiling. Supply the three `TCP_CONTROL_*` manifest inputs. The test opens a credential-free listener, confirms an admitted request reaches it, and checks whether a direct workload socket reaches the same listener.
 
@@ -26,6 +26,23 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   node scripts/ci/run-tests.ts run openshell-token-service-git-agent --lifecycle complete \
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
+
+  The test first deploys an Agent with only its model Source. By default,
+  this Agent clones `octocat/Hello-World` and deepens its history using URLs
+  with and without `.git`. The test deletes that Agent before assigning Git
+  access. The Reader and Contributor repeat the public reads alongside their
+  private repository. The Contributor checks that OpenShell denies a dry-run
+  push to the public dependency. The Reader loses private access on withdrawal
+  and can still fetch public commits. Use a controlled origin to verify headers.
+
+  To choose another public repository, set
+  `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
+  `owner/name` outside the grants with at least two commits on its default
+  branch. To test strict access, remove any overlapping GitHub passthrough
+  and set `policy.allowPublicGitReads: false` in the OpenShell Sandbox Driver
+  before deployment. Set the test variable to `off`. The test requires fresh
+  OpenShell denials for public discovery on the first Agent and for the
+  omitted private repository on the Reader.
 
 - For the read-only public Repository metadata case, use two public repositories
   in the same prepared Installation and add `/usr/bin/curl` and `api.github.com:443`
@@ -38,7 +55,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     tests/integration/openshell-token-service-git-agent-real.test.ts
   ```
 
-- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable service-mode Installation. Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Inspect the native allow and denial for that revision. Use the prefixed variables in the manifest.
+- Run [`openshell-token-service-openclaw-git-agent`](../../scripts/ci/test-suites/openshell-token-service-openclaw-git-agent.json) on a disposable service-mode Installation. Pin the Gateway image for the Dedicated OpenClaw worker. Enroll a static OpenAI model Source and a GitHub App Client in the same Namespace. Approve two private repositories and allow the test identity to enroll the read-only Source. The test selects one repository for the Agent, checks a model turn, and runs Git for both repositories through the paired OpenClaw worker. Use the prefixed variables in the manifest. This lane and the renewal lane below also accept the public repository setting for mixed reads.
 
 - Run [`openshell-token-service-git-renewal-agent`](../../scripts/ci/test-suites/openshell-token-service-git-renewal-agent.json)
   to check automatic renewal in a running Dedicated OpenClaw Sandbox. Allow
@@ -48,7 +65,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   1. Configure [OpenShell custody](../reference/credential-sources/openshell.md#github-app-custody)
      on a disposable Installation with `integrationMode: service`. Check
      [Sandbox storage permissions](../reference/drivers/kubernetes-openshell-compute.md#lifecycle-and-retained-files)
-     and remove any default network rule that overlaps the managed GitHub
+     and remove any custom network rule that overlaps the managed GitHub
      routes. If a private CA signs the [Envoy certificate](../reference/gateway-routing.md#native-node-endpoint),
      make sure the Sandbox supervisor trusts that CA.
   2. Use an isolated Namespace with a static OpenAI model Source, a registered
@@ -70,11 +87,11 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
   After the original token expires, the test checks that the same Sandbox
   applied the renewed Provider version. It repeats the allowed and denied
-  Git reads, withdraws Git, then checks that Git fails and the model still
-  works. Cleanup removes the test Agent, Configuration and Source. It keeps
-  the model Source and the App Client. If a run fails or stops early, check
-  the disposable Namespace before retrying. Remove any Agent, Configuration
-  or Git Source left by that run.
+  Git reads, withdraws managed Git, then checks that private access fails
+  and the model still works. Cleanup removes the test Agent, Configuration
+  and Source. It keeps the model Source and the App Client. If a run fails
+  or stops early, check the disposable Namespace before retrying. Remove
+  any Agent, Configuration or Git Source left by that run.
 
   To use controlled servers, set the optional variables below with the
   `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix. Record that result
@@ -88,6 +105,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     `127.0.0.1` with TLS verification for `github.com`. Set
     `NODE_EXTRA_CA_CERTS` for the fixture CA. Configure fixture routing and
     trust separately for the installed controller, Gateway and Sandbox.
+    Serve the public repository on the fixture too, or use the strict setup above.
 
 - Run [`openshell-token-service-pull-request-agent`](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json) once per Dedicated Harness on an approved disposable Installation and GitHub repository. Use the selected Harness runtime image. Set the prefixed `PR_HARNESS` to `codex` with a ready Codex OAuth Source or `openclaw` with a ready static OpenAI Source. For Codex also set the prefixed `MODEL_BINARY` and `MODEL_HOST` from the native Git lane.
 

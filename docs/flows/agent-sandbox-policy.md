@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-03"
-last_updated_session: "authoring-run/90ae7158-257c-416f-9617-c3d64a444480"
+updated: "2026-12-05"
+last_updated_session: "authoring-run/3db349b4-1d71-4e8a-a3a0-ff0b542a0514"
 ---
 
 # Agent sandbox policy flow
@@ -75,19 +75,17 @@ with nonempty additions and allows authorized callers to clear additions. It
 also refuses live application to that revision. Unreadable scoped revisions
 report `protectedExecution: null`.
 
-Deployment admits saved additions against the Installation ceiling and the
-Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
-general network grants that overlap an admitted Repository credential route.
+Deployment rechecks the ceiling and Driver policy. The Proxy refuses general
+grants overlapping managed Git. OpenShell freezes [public Git reads](../reference/repository-credentials/access-levels.md#public-git-reads)
+by default. Only the exact `publicGitReadRule` in
+`apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts` can share
+managed Git routes. It survives withdrawal without a Provider binding.
 
 `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate repository network policy before Source enrollment. OCC derives
-Repository grants from Agent selections, the registry, the repository ceiling,
-and verified Source identities. `admitCredentialPolicy` saves public requests
-separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
-retains this public rule during Git Source withdrawal.
-[Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+a separate policy before Source enrollment. Selections, registry, ceiling and
+verified Sources determine grants. If the ceiling permits `/usr/bin/curl` on
+`api.github.com:443`, `admitCredentialPolicy` separates [public metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+from injection. `stagedCredentialPolicies` retains the metadata GET during withdrawal.
 
 `apps/controller/src/http/sandbox-policy.ts` audits the approved additions
 and version in the save transaction. The only facet is `networking`.
@@ -111,20 +109,21 @@ revision policy snapshots. PUT uses Read Committed
 to observe revocations during IAM lock waits. Live application refuses
 explicit lists.
 
-On the Source-backed path, an authorized operator edits Git access in the Agent
-draft. Removing the selections requests withdrawal from the active revision
-and leaves independently admitted model access in place. OCC and the Worker
-reject earlier unscoped Git history through `supportsScopedRepositoryHistory`.
-A supported standalone model-only history can add Git after Stop.
-Deployment rechecks the scope and enforcing Driver identities before saving
-the revision. Git uses a repository-scoped HTTPS credential helper with
-OpenShell's placeholder.
+Removing Git selections from the draft requests withdrawal and preserves
+independent model access. `supportsScopedRepositoryHistory` rejects unscoped
+Git history. Supported standalone model-only Agents can add Git after Stop.
+Deployment rechecks scope and Driver identities. Git scopes OpenShell's HTTPS
+placeholder by repository.
 
 ### 2. Freeze deployment or enqueue live application
 
 `packages/occ/src/sandbox-policy.ts:admitDeploymentSnapshot` freezes Driver
 defaults and additions in `AgentRevision.sandboxPolicy`. The OpenShell Driver
-provisions from that snapshot.
+provisions from that snapshot. When a stopped service Sandbox is reused,
+its creation spec can describe an earlier revision. The Proxy checks the
+current policy against the replacement revision's baseline before composing
+managed Git routes. OpenClaw workers use the Supervisor CA for inspected
+GitHub reads, even without a Git credential.
 
 For a saved repository policy and a bound Channel Secret,
 `packages/occ/src/deployment-channels.ts:startDeploymentValidation` checks
@@ -262,6 +261,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-05 19:00: Trace public Git alongside managed grants. (authoring-run/3db349b4-1d71-4e8a-a3a0-ff0b542a0514 - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

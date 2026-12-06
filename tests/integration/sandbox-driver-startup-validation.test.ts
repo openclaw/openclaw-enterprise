@@ -365,6 +365,116 @@ test("startup refuses OpenShell endpoint protocols the gateway refuses", async (
   }
 });
 
+test("OpenShell freezes default public Git reads and respects explicit Installation routes", async (t) => {
+  const load = async (configuration: SandboxInstallation) => {
+    const driver = (await loadInstallationFile(t, configuration))?.sandboxDriver;
+    assert.ok(driver instanceof OpenShellSandboxDriver);
+    return driver;
+  };
+  const optedOut = sandboxInstallation();
+  Object.assign(sandboxOf(optedOut).policy, { allowPublicGitReads: false });
+  const original = (await load(optedOut)).admitNetworkPolicy([], 1).defaults;
+  assert.deepEqual(Object.keys(original), ["model-egress"]);
+  const legacy = sandboxInstallation();
+  policiesOf(legacy)[0]!.name = "oce-public-git-reads";
+  const retained = (await load(legacy)).admitNetworkPolicy([], 1).defaults;
+  assert.deepEqual(asRecord(retained["oce-public-git-reads"])?.endpoints, [endpointOf(legacy)]);
+  policiesOf(legacy)[0]!.name = "source-control";
+  Object.assign(endpointOf(legacy), { host: "github.com", tls: "skip" });
+  const priorLocal = (await load(legacy)).admitNetworkPolicy([], 1).defaults;
+  assert.deepEqual(Object.keys(priorLocal), ["source-control"]);
+  assert.deepEqual(asRecord(priorLocal["source-control"])?.endpoints, [
+    { host: "github.com", ports: [443], tls: "NETWORK_TLS_MODE_SKIP" },
+  ]);
+  const configuration = sandboxInstallation();
+  const policy = sandboxOf(configuration).policy;
+  const enabled = await load(configuration);
+  const admitted = enabled.admitNetworkPolicy([], 1).defaults;
+  assert.deepEqual(admitted, {
+    ...original,
+    "oce-public-git-reads": {
+      name: "oce-public-git-reads",
+      binaries: [{ path: "/**" }],
+      endpoints: [
+        {
+          host: "github.com",
+          ports: [443],
+          protocol: "rest",
+          enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+          rules: [
+            {
+              allow: {
+                method: "GET",
+                path: "/*/*/info/refs",
+                query: { service: { glob: "git-upload-pack" } },
+              },
+            },
+            { allow: { method: "POST", path: "/*/*/git-upload-pack" } },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(enabled.admitNetworkPolicy([], 2, original).defaults, original);
+
+  policy.networkPolicies = [];
+  const publicOnly = (await load(configuration)).admitNetworkPolicy([], 1);
+  assert.deepEqual(Object.keys(publicOnly.defaults), ["oce-public-git-reads"]);
+  Object.assign(policy, { allowPublicGitReads: true });
+  assert.deepEqual((await load(configuration)).admitNetworkPolicy([], 1), publicOnly);
+  Object.assign(policy, { allowPublicGitReads: false });
+  const disabled = await load(configuration);
+  assert.deepEqual(disabled.admitNetworkPolicy([], 1).defaults, {});
+  assert.deepEqual(disabled.admitNetworkPolicy([], 2, admitted).defaults, admitted);
+
+  const grant = {
+    id: "git",
+    binary: "/usr/bin/git",
+    host: "github.com",
+    ports: [{ from: 442, to: 444 }],
+  };
+  assert.throws(() => disabled.admitNetworkPolicy([grant], 2, admitted), /public Git/i);
+  assert.deepEqual(
+    enabled.admitNetworkPolicy([{ ...grant, host: "api.github.com" }], 2).defaults,
+    admitted,
+  );
+});
+
+test("OpenShell rejects missing policies, ambiguous public Git settings and conflicting routes", async (t) => {
+  await rejectsAtStartup(t, (c) => Reflect.deleteProperty(sandboxOf(c).policy, "networkPolicies"), [
+    {
+      path: "/policy/networkPolicies",
+      code: "REQUIRED",
+      message: "This configuration field is required.",
+    },
+  ]);
+  await rejectsAtStartup(
+    t,
+    (c) => Object.assign(sandboxOf(c).policy, { allowPublicGitReads: "false" }),
+    structuralRefusal("/policy/allowPublicGitReads", "type", "INVALID_TYPE"),
+  );
+  const conflict = invalidValue(
+    "/policy/networkPolicies",
+    "Remove conflicting policy names or routes to github.com:443 before enabling public Git reads.",
+  );
+  await rejectsAtStartup(
+    t,
+    (c) => {
+      Object.assign(sandboxOf(c).policy, { allowPublicGitReads: true });
+      policiesOf(c)[0]!.name = "oce-public-git-reads";
+    },
+    conflict,
+  );
+  await rejectsAtStartup(
+    t,
+    (c) => {
+      Object.assign(sandboxOf(c).policy, { allowPublicGitReads: true });
+      Object.assign(endpointOf(c), { host: "GitHub.com.", tls: "skip" });
+    },
+    conflict,
+  );
+});
+
 test("OpenShell network policy compiles tls: terminate by omitting tls while preserving tls: skip", async (t) => {
   for (const [configuredTls, expectedWireTls] of [
     [undefined, undefined],

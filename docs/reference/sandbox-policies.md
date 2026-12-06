@@ -184,6 +184,9 @@ on its OIDC gateway; these permissions are separate from OCE resource authority.
 
 ## Repository network policy
 
+Repository grants govern managed access. OpenShell separately allows
+[public Git reads](repository-credentials/access-levels.md#public-git-reads) by default.
+
 For [Console-managed Git](repository-credentials/access-levels.md#console-managed-access),
 omit `repositoryNetworkPolicyCeiling`. Use Namespace grants. Keep the Sandbox network ceiling.
 

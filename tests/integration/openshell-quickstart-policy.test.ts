@@ -110,7 +110,7 @@ async function quickstartSandbox(
 }
 
 test(
-  "the Kubernetes quickstart loads Console repository policy without a default Git grant",
+  "the Kubernetes quickstart combines public Git reads with Console repository policy",
   {
     skip: openShellWorkspaceChartSkip,
   },
@@ -119,20 +119,22 @@ test(
     const { modelOnly } = await quickstartSandbox(t, renderOpenShellQuickstartInstallation(), {
       OCC_CHART_GATEWAY_ROUTING: profileChartRouting,
     });
-    // The only permitted default is the package rule, in OpenShell's wire format.
+    // Public reads must leave the package rule intact and add no private grants.
     const artifacts = example.networkPolicies[0]!;
-    for (const rule of Object.values(modelOnly.defaults)) {
-      assert.deepEqual(rule, {
-        ...artifacts,
-        endpoints: artifacts.endpoints.map(({ host }) => ({
-          host,
-          ports: [443],
-          protocol: "rest",
-          enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
-          access: "NETWORK_ACCESS_PRESET_READ_ONLY",
-        })),
-      });
-    }
+    assert.deepEqual(Object.keys(modelOnly.defaults).sort(), [
+      "codex-plugin-artifacts",
+      "oce-public-git-reads",
+    ]);
+    assert.deepEqual(modelOnly.defaults["codex-plugin-artifacts"], {
+      ...artifacts,
+      endpoints: artifacts.endpoints.map(({ host }) => ({
+        host,
+        ports: [443],
+        protocol: "rest",
+        enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+        access: "NETWORK_ACCESS_PRESET_READ_ONLY",
+      })),
+    });
     assert.deepEqual(modelOnly.additions, []);
   },
 );

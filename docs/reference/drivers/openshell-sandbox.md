@@ -71,15 +71,7 @@ drivers:
         process:
           runAsUser: "1000"
           runAsGroup: "1000"
-        networkPolicies:
-          - name: source-control
-            binaries:
-              - path: /usr/bin/git
-            endpoints:
-              - host: github.com
-                ports: [443]
-                protocol: tcp
-                tls: skip
+        networkPolicies: []
 ```
 
 Without `policy.filesystem`, read-only paths include `/bin`, `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/var/log`, `/app`, and `/opt/devtools`. Writable paths include `/tmp`, `/dev/null`, the image workdir, approved mounts, and `/sandbox/.openclaw-runtime`.
@@ -101,6 +93,16 @@ The credential provider already configures TLS inspection for `api.openai.com`.
 An uninspected rule for that host conflicts.
 
 Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
+
+### Public Git reads
+
+New revisions allow [public GitHub reads](../repository-credentials/access-levels.md#public-git-reads).
+Opt out with `policy.allowPublicGitReads: false`. Conflicting Installation
+rules take precedence by default. Explicit `true` rejects conflicts.
+Remove overlapping Agent additions or opt out before saving or deploying.
+
+Before downgrading, retire affected revisions. Restore a nonempty
+`networkPolicies` list and remove `allowPublicGitReads`.
 
 ### Codex Plugin artifact rules
 

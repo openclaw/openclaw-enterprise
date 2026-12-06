@@ -3,7 +3,7 @@ import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { getCACertificates } from "node:tls";
@@ -47,6 +47,7 @@ import {
   sandboxCommand,
 } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { openShellRepositoryMetadataRequest } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -55,6 +56,9 @@ import {
   type DeploymentCredentialBinding,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
+import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
+import { run } from "../fixtures/repository-credentials/process.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/qa-wait.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
@@ -418,12 +422,20 @@ export async function verifyManagedCodexModelPolicy(): Promise<void> {
   assert.equal(live.version, version, "a conflicting policy must never be overwritten");
 
   live.policy = admitted;
-  gateway.getSandboxConfig = async (workspace) => ({
-    workspace,
-    policy: live.policy,
-    version: live.version,
-    configuration_admitted: true,
-  });
+  let omitPublicReads = true;
+  gateway.getSandboxConfig = async (workspace) => {
+    const policy = structuredClone(live.policy);
+    if (omitPublicReads) {
+      delete (policy.network_policies as Record<string, unknown>)["oce-public-git-reads"];
+    }
+    return { workspace, policy, version: live.version, configuration_admitted: true };
+  };
+  // The reduced source policy alone cannot prove the public rule survived Provider expansion.
+  await assert.rejects(
+    driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef),
+    /public Git/i,
+  );
+  omitPublicReads = false;
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
   assert.deepEqual(live.policy, idle);
   await driver.withdrawStagedCredentialRoute(context, modelTarget.sandboxId, binding.bindingRef);
@@ -435,6 +447,12 @@ export async function verifyStagedModelPolicyObservation(
   mode: "service" | "legacy",
   nativeSourceOwner = false,
 ): Promise<void> {
+  // The captured pre-direct command belongs to a revision without public reads.
+  // Exercise that frozen policy alongside the current TokenService default.
+  const configuration = openShellWorkspaceHarnessConfiguration();
+  if (mode === "service" && !nativeSourceOwner) {
+    Object.assign(configuration.policy, { allowPublicGitReads: false });
+  }
   const {
     gateway,
     driver,
@@ -452,12 +470,15 @@ export async function verifyStagedModelPolicyObservation(
     nativeSourceOwner,
     harnessId: mode === "service" ? "openclaw" : "codex",
     agentGrant: true,
+    configuration,
   });
   if (mode === "service") {
-    assertRetainedCommand(
-      sandbox.spec!.command,
-      "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
-    );
+    if (!nativeSourceOwner) {
+      assertRetainedCommand(
+        sandbox.spec!.command,
+        "75de41052399dd8e92105559b7cb38cab5a183a5c22c9e85543e1b3c4ad9fdc8",
+      );
+    }
     assert.deepEqual(await driver.provisionStagedHarness(context), modelTarget);
     assert.strictEqual(gateway.sandboxes.get(sandbox.name), sandbox);
   }
@@ -591,6 +612,11 @@ export async function verifyStagedModelPolicyObservation(
         allowed: [
           ...revision.credentialDeployment!.networkAccessPolicy.allowed,
           ...repositoryRequests,
+          // Also exercise an Installation ceiling that admits the optional public
+          // metadata GET. Its generated HTTP rule belongs to the idle policy.
+          ...(nativeSourceOwner
+            ? [openShellRepositoryMetadataRequest(repositoryGrants[0].repository)]
+            : []),
         ],
       },
       injectionPolicies: [
@@ -831,9 +857,14 @@ ${NATIVE_WORKER_ENTRYPOINT}
     false,
   );
 
-  // The creation annotation still binds fixed Sandbox policy independently of dynamic rules.
+  // A disjoint rule passes the Git overlap check. Only the revision's fixed
+  // policy digest can reject it on a managed Sandbox.
   const changedBaseline = structuredClone(combined);
-  changedBaseline.network_policies["unadmitted-fixed"] = structuredClone(discoveryEntry[1]);
+  changedBaseline.network_policies["unadmitted-fixed"] = {
+    name: "unadmitted-fixed",
+    binaries: [{ path: "/usr/bin/curl" }],
+    endpoints: [{ host: "unapproved.example.org", ports: [443] }],
+  };
   live.policy = changedBaseline;
   await assertBaselineMismatch(repositoryContext, repositoryRevision.sandboxPolicy!);
 
@@ -1053,6 +1084,53 @@ require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
     pluginAliasPresent: false,
     aliasMapPresent: false,
   });
+}
+
+async function verifyPublicWorkerClone(t: TestContext, gitConfigFile: string): Promise<void> {
+  const directory = await temporaryDirectory(t, "public-worker-git-");
+  const { cert, key, certPath, keyPath } = await selfSigned(directory);
+  const origin = await startGitSmartHttpFixture(t, {
+    authorize: (header) => header === undefined,
+    tls: {
+      cert: Buffer.from(cert),
+      key: Buffer.from(key),
+      ca: Buffer.from(cert),
+      keyFile: keyPath,
+      certFile: certPath,
+    },
+  });
+  const url = `${origin.origin}/${origin.repository}.git`;
+  const config = join(directory, "worker.gitconfig");
+  const bundle = join(directory, "ca-bundle.crt");
+  // The dedicated worker drops GIT_SSL_CAINFO and supplies GIT_CONFIG_SYSTEM.
+  // Map the image's GitHub origin and Supervisor bundle to this private TLS fixture.
+  const imageConfig = new URL(`../../deploy/runtime/${basename(gitConfigFile)}`, import.meta.url);
+  writeFileSync(
+    config,
+    readFileSync(imageConfig, "utf8")
+      .replaceAll("https://github.com", origin.origin)
+      .replace("/run/openshell-supervisor-ca/material/ca-bundle.crt", bundle),
+  );
+  const env = {
+    HOME: directory,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: config,
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  // Change only the CA. Disabling verification would now fail the negative control.
+  writeFileSync(bundle, getCACertificates("bundled")[0]!);
+  const untrusted = await run("git", ["ls-remote", url], {
+    cwd: directory,
+    env,
+    allowFailure: true,
+  });
+  assert.notEqual(untrusted.code, 0);
+  assert.ok(origin.traffic().connections > 0);
+  assert.equal(origin.traffic().requests, 0);
+  writeFileSync(bundle, cert);
+  await run("git", ["clone", url, "public"], { cwd: directory, env });
+  const head = await run("git", ["rev-parse", "HEAD"], { cwd: join(directory, "public") });
+  assert.equal(head.stdout.trim(), await origin.ref("refs/heads/main"));
 }
 
 async function verifyWorkerGitActivation(
@@ -1529,6 +1607,8 @@ export async function verifyStagedHarnessActivation(
 require("node:fs").writeFileSync(process.env.MARKER, JSON.stringify({
   credential: process.env.OPENAI_API_KEY,
   pluginCredential: process.env.GOG_ACCESS_TOKEN,
+  workerExecution: JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "null"),
+  hasGitToken: Object.hasOwn(process.env, "GITHUB_TOKEN"),
   aliases: JSON.parse(process.env[${JSON.stringify(managedCredentialAliasesEnvironment)}]),
 }));
 setInterval(() => {}, 1000);
@@ -2269,11 +2349,17 @@ ${NATIVE_WORKER_ENTRYPOINT}
   assert.equal(existsSync(marker), false, "preparation must not run the Harness");
   await driver.activateStagedHarness(context);
   await waitFor("Harness marker", () => existsSync(marker), 5000, { interval: 10 });
-  assert.deepEqual(JSON.parse(readFileSync(marker, "utf8")), {
+  const launch = JSON.parse(readFileSync(marker, "utf8"));
+  assert.deepEqual(launch, {
     credential: fresh,
     pluginCredential: freshPlugin,
+    workerExecution: { gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig" },
+    hasGitToken: false,
     aliases: { GOG_ACCESS_TOKEN: pluginKey },
   });
+  if (nativeSourceOwner) {
+    await verifyPublicWorkerClone(t, launch.workerExecution.gitConfigFile);
+  }
   delete fixture.requirements.workspaceSetup;
   await driver.prepareStagedHarness(context, projections);
   await driver.activateStagedHarness(context);
