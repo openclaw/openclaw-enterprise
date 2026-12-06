@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da
+updated: 2026-12-06
+last_updated_session: authoring-run/528edd82-f0a7-4ce8-b179-af9689a264c4
 ---
 
 # Credential source lifecycle flow
@@ -106,18 +106,18 @@ GitHub App Sources follow the [issuance and renewal flow](#issue-and-renew-a-git
 
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`, `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`, `packages/occ/src/agent-deployment-admission.ts:createAgentDeploymentAdmission`, `apps/controller/src/composition/model-credential-presets.ts:resolveModelCredentialPreset`
 
-OCC checks Source readiness, owner, Namespace, and caller and Agent permissions.
+OCC checks Source readiness, owner, Namespace and caller and Agent permissions.
 
-OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding order. For [custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints), OpenShell requires a Static Template and a DNS host. Dedicated Codex supports Responses on an approved HTTPS port. Dedicated OpenClaw supports Responses or Chat Completions on port 443. OCC derives the exact inference POST from the selected protocol and base URL. Saved grants must fit the ceiling; on OpenShell derived routes need not, and plaintext requests can still receive the key.
+`harnessAuth.sourceId` selects the model Source. Protocol and base URL determine the inference POST. [Custom OpenShell endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints) require a Static Template and DNS host. Dedicated Codex supports Responses on approved HTTPS ports. Dedicated OpenClaw supports Responses or Chat Completions on 443. Plaintext requests can still receive keys.
 
-[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a distinct Source, Sandbox, and Static or configured manual OAuth Template with explicit methods and DNS hosts on port 443. Each names its Source and environment variable. OCC rejects reserved or duplicate `credentialSources[].environment` names, collisions with Secret bindings or normalized Configuration variables, and direct requests matching public Plugin or repository requests; OAuth also requires active matching consent.
+[Direct bindings](../reference/credential-sources.md#bind-a-source-to-an-agent) require a Sandbox, distinct Sources and explicit Template methods for DNS hosts on 443. Use Static Templates or manual OAuth with matching consent. OCC rejects reserved or duplicate environment names, Secret or normalized Configuration collisions, and requests matching public Plugin or repository routes.
 
-OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants:
+`admitCredentialPolicy` separates [credential headers](../reference/drivers/credential-proxy.md#properties) from network grants. [Guided provisioning](agent-provisioning.md) immediately checks model policy support. Deployment builds policy first. OCC checks the selected Sandbox and Credential Proxy with the draft’s optional Compute Gateway endpoint before saving the revision or queuing work.
 
-- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
+- [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) reserves the Workspace host and port for node enrollment. OCC rejects matching direct routes regardless of path (`409`, naming the environment variable). Every Sandbox process can use model and direct routes without Agent network rules or ceiling entries. [HTTP rules](../reference/sandbox-policies.md#authority-and-admission) replace matching exact-host grants. Admission rejects covering wildcards and conflicting `HEAD` grants. Proxy verifies direct and Plugin `GET`-only routes deny `HEAD`, including subtree bases. Public Plugin discovery carries no binding.
 - [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
 
-OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
+OCC rechecks model, Plugin and direct Template versions, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks versions through commit (`409` on mismatch). Redeploy to change versions or approved requests.
 
 <a id="4-resolve-the-source-at-dispatch"></a>
 <a id="pending-native-integration"></a>
@@ -248,6 +248,7 @@ For retry failures, audit and `credential.resolution_failed` or `credential.deli
 
 ## Changelog
 
+- 2026-12-06 02:00: Trace qualification and Workspace refusals. (authoring-run/528edd82-f0a7-4ce8-b179-af9689a264c4 - b1f4ff78a964f3164aabdead3a2ab81073602c92)
 - 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
 - 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 - 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
