@@ -155,7 +155,9 @@ async function lifecycleFixture(
   // if a failed assertion leaves one of this fixture's processes alive.
   t.after(async () => {
     const { paths } = setup;
-    if (!paths) {
+    // The detached test case owns its coordinator and verified descendants. Its short
+    // preparation has no held child, and its stale ready PID cannot authorize a signal.
+    if (!paths || (running && !hold && !descendant)) {
       return;
     }
     for (const path of [paths.ready, paths.child]) {
@@ -381,7 +383,7 @@ async function startLifecycleFixture(
     const { runner } = owned;
     if (runner && runner.exit() === undefined) {
       runner.child.kill("SIGKILL");
-      await waitFor(() => runner.exit() !== undefined, 2_000);
+      assert.ok(await waitFor(() => runner.exit() !== undefined, 2_000), runner.stderr());
     }
   });
   const fixture = await lifecycleFixture(t, options);
@@ -391,13 +393,57 @@ async function startLifecycleFixture(
     runnerEnv(env),
   );
   owned.runner = runner;
+  const pid = runner.child.pid;
+  const coordinator = options.running && isProcessId(pid) ? readyProcess(pid) : undefined;
   return {
     ...fixture,
     ...runner,
-    remember: (records: readonly DetachedProcess[]) => {
-      owned.processes = records;
+    admit(records: readonly DetachedProcess[]) {
+      assert.ok(coordinator && runner.exit() === undefined, "expected a live coordinator");
+      const group = detachedGroup(records, coordinator);
+      // No partial cleanup list on failure. The child handle owns the coordinator.
+      owned.processes = records.slice(0, -1);
+      return group;
     },
   };
+}
+
+// A process can keep its start time and group when a supervisor adopts it. Read
+// the parent from the same /proc observation, before the test disrupts the tree.
+function readyProcess(pid: number): DetachedProcess {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  // Skip the parenthesized name. Require the start time's trailing delimiter
+  // so a short read cannot supply an identity.
+  const fields = stat.slice(stat.lastIndexOf(")") + 1);
+  const match = /^ [RSDTtPI] (\d+) (\d+) (?:-?\d+ ){16}(\d+) /u.exec(fields);
+  assert.ok(stat.startsWith(`${pid} (`) && match?.[3], "expected a live fixture process");
+  return { pid, ppid: Number(match[1]), pgid: Number(match[2]), start: match[3] };
+}
+
+function detachedGroup(records: readonly DetachedProcess[], spawned: DetachedProcess) {
+  const body = records[0];
+  const anchor = records.at(-3);
+  const phase = records.at(-2);
+  const coordinator = records.at(-1);
+  assert.ok(body && anchor && phase && coordinator, "expected a full test group");
+  assert.notEqual(body.pid, anchor.pid, "expected a test body below the detached group owner");
+  assert.deepEqual(coordinator, spawned, "expected the spawned lifecycle coordinator");
+  const testRunner = readyProcess(process.pid);
+  const seen = new Set([process.pid]);
+  for (const [index, record] of records.entries()) {
+    assert.ok(!seen.has(record.pid), "expected distinct fixture processes");
+    seen.add(record.pid);
+    assert.equal(record.ppid, records[index + 1]?.pid ?? process.pid, "broken fixture parent link");
+    const group: number = record === phase || record === coordinator ? record.pid : anchor.pid;
+    assert.equal(record.pgid, group, "expected separate test, phase and coordinator groups");
+    assert.notEqual(group, testRunner.pgid);
+    assert.deepEqual(
+      readyProcess(record.pid),
+      record,
+      "fixture process changed identity or parent",
+    );
+  }
+  return { body, phase };
 }
 
 export function registerCompleteLifecycleCases() {
@@ -1208,35 +1254,25 @@ test(${JSON.stringify(name)}, () => writeFile("ran", "ran"));
             }
           }, 7_000);
           assert.ok(isJsonArray(records), fixture.stderr());
-          fixture.remember(records.filter(isDetachedProcess));
           assert.ok(records.every(isDetachedProcess), fixture.stderr());
-          const coordinator = records.at(-1);
-          const body = records[0];
-          assert.ok(coordinator && body, "expected recorded coordinator and test body");
-          const coordinatorPid = fixture.child.pid;
-          assert.ok(isProcessId(coordinatorPid), "expected a lifecycle coordinator PID");
-          assert.equal(coordinator.pid, coordinatorPid);
-          assert.equal(coordinator.ppid, process.pid);
-          const anchor = records.find((record) => record.pid === body.pgid);
-          assert.ok(anchor, "the detached Node test group has an observed live owner");
-          const phase = records.find((record) => record.pid === anchor.ppid);
-          assert.ok(phase, "the group owner belongs to the lifecycle run phase");
-          assert.equal(phase.ppid, coordinatorPid);
+          const { body, phase } = fixture.admit(records);
           const live = (record: DetachedProcess) => detachedProcessLive(record, "assert");
-          const testRunner = readProcStat(process.pid);
-          assert.ok(testRunner, "expected to observe the test runner process group");
-          assert.notEqual(body.pgid, testRunner.pgid);
-          assert.ok(records.every(live), "readiness records live fixture processes");
           if (cause === "deadline") {
             // Stop only the phase, leaving its detached Node group live. Its own
             // timer cannot hide a failure of the outer owner's deadline cleanup.
+            assert.deepEqual(readyProcess(phase.pid), phase);
             process.kill(phase.pid, "SIGSTOP");
             assert.equal(await waitFor(() => readProcStat(phase.pid)?.state === "T", 1_000), true);
             assert.ok(live(body));
           } else {
+            // All identities are live, but one recorded parent is wrong.
+            const broken = records.map((record, index) =>
+              index === 1 ? { ...record, ppid: record.pid } : record,
+            );
+            assert.throws(() => fixture.admit(broken), /broken fixture parent link/u);
             // Killing the real coordinator closes IPC naturally; no synthetic
             // disconnect event or replacement handler supplies the behavior.
-            process.kill(coordinatorPid, "SIGKILL");
+            assert.ok(fixture.child.kill("SIGKILL"));
           }
           assert.equal(
             await waitFor(() => records.every((record) => !live(record)), 15_000),

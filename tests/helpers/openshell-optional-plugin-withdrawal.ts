@@ -61,7 +61,10 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
+export async function verifyOpenShellOptionalPluginWithdrawal(
+  t: TestContext,
+  reportAt: "read" | "cleanup" = "read",
+): Promise<void> {
   assert.ok(
     databaseUrl,
     "The native withdrawal scenario requires a migrated disposable PostgreSQL database.",
@@ -95,6 +98,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const resources: {
     tenantNamespace?: string;
     worker?: ReturnType<typeof createControllerWorker>;
+    finishActivation?: () => void;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
@@ -114,6 +118,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       "--ignore-not-found=true",
       "--wait=false",
     );
+    if (!t.signal.aborted) {
+      resources.finishActivation?.();
+    }
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -520,6 +527,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       revisionId: revision.id,
       reportDeploymentStatusOnTimeout: true,
     },
+    reportAt === "cleanup"
+      ? (report) => {
+          resources.finishActivation = report;
+        }
+      : undefined,
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
   const target = runtime.sandboxDriver.harnessResource({

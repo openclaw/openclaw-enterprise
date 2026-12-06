@@ -374,7 +374,13 @@ export function createRepositoryFields(
   let clients: GitHubAppClient[] = [];
   const clientSelect = element("select", { id: "github-app-client" });
   const clientStatus = element("p", { className: "hint", role: "status" });
-  const retryClients = button("Retry GitHub App Clients", () => void loadClients());
+  const retryClients = button("Retry GitHub App Clients", () => {
+    void loadClients();
+    // Refresh the draft's Save explanation as soon as Retry starts.
+    if (!initial.agentId) {
+      onChange(false);
+    }
+  });
   const clientField = element(
     "div",
     {},
@@ -1462,17 +1468,56 @@ export function createRepositoryFields(
       details.open = expandedDetails.includes(details.dataset.accessCustomize);
     }
   }
+  function validRepositories() {
+    return (
+      (state.selected.size > 0 || keepPair.checked) &&
+      [...state.selected.keys()].every((ref) => !invalid(ref))
+    );
+  }
   function hasValidSelection() {
     if (withdrawing()) {
       return true;
     }
     return (
       state.discovery === "ready" &&
-      (state.selected.size > 0 || keepPair.checked) &&
       !permissionConflict() &&
-      [...state.selected.keys()].every((ref) => !invalid(ref)) &&
+      validRepositories() &&
       (!scoped() || validClient())
     );
+  }
+  function clientStep() {
+    if (installations) {
+      return "Review the GitHub account in Repositories.";
+    }
+    if (context.installationAdmin !== true) {
+      return "An Installation administrator must select a GitHub App Client for this draft.";
+    }
+    if (clientState === "failed") {
+      return "Retry the GitHub App Client list in Repositories.";
+    }
+    if (clientState !== "ready") {
+      return "Waiting for the GitHub App Client list.";
+    }
+    return clients.length
+      ? "Select a GitHub App Client in Repositories to save this draft."
+      : "No GitHub App Client is available for this draft. See Repositories for setup.";
+  }
+  // Save stays visible on every tab. Name only the choices that still need attention.
+  function draftSelectionHint() {
+    if (permissionConflict()) {
+      return "Resolve the permission mismatch in Repositories before saving the Agent draft.";
+    }
+    if (state.discovery !== "ready") {
+      return "Check repository availability on the Repositories tab.";
+    }
+    const steps: string[] = [];
+    if (!validRepositories()) {
+      steps.push("Fix or remove unavailable selections in Repositories.");
+    }
+    if (!validClient()) {
+      steps.push(clientStep());
+    }
+    return steps.join(" ");
   }
   function validate({ required = false } = {}) {
     validation.hidden = true;
@@ -1857,7 +1902,7 @@ export function createRepositoryFields(
     access: accessIntent,
     recordSuccessfulSave,
     validate,
-    permissionConflict,
+    draftSelectionHint,
     hasValidSelection,
     setDisabled,
     // Keep scoped intent for comparison with the refreshed catalog. Clearing it

@@ -65,7 +65,7 @@ type CreateAgentScenario = {
   presetAgent?:
     | { executionMode: "turbo" }
     | {
-        executionMode: "embedded";
+        executionMode?: "embedded";
         harnessAuth: { method: "credential_source"; sourceId: string };
       };
   presetAuth?: "codex_pat";
@@ -2022,6 +2022,10 @@ export const createAgentProvisioningScenarios = {
     name: "GitHub repository access",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0]],
+    presetAgent: {
+      harnessAuth: { method: "credential_source", sourceId: previewModelSources[0].id },
+    },
     oauthCatalog: "ready",
     repositoryDescriptionsPending: false,
     repositoryOptions: ["application", "tooling"].map((name) => ({
@@ -2035,18 +2039,20 @@ export const createAgentProvisioningScenarios = {
       allowedProfiles: ["github-repository"],
     })),
     actions: [
-      ...managedStaticForm.slice(0, -1),
+      { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
+      { selector: "#preset-variable-name", value: "Research assistant" },
+      { selector: "#preset-variable-model", value: "codex/gpt-5.6-sol" },
+      click("Use Preset"),
       { selector: 'input[data-repository-ref="application"]', click: true },
       { selector: 'input[data-repository-ref="tooling"]', click: true },
-      { selector: "#provider-credential-secret", value: "sec_demo_model" },
     ],
     description:
-      "Selecting a GitHub repository shows the registered App Client picker and changes the action to Save Agent draft. Application allows only Read-only Git; tooling starts at Read/write Git. Change tooling to Read-only Git, remove it and undo removal to confirm the narrower choice is retained. Saving and deployment require a supporting Installation.",
+      "The Research assistant Preset supplies the model credential. With repositories selected, save a draft. Clear both to see the warning before deployment.",
     steps: [
-      "With application and tooling selected, check that the action says Save Agent draft and the deployment warning is absent.",
-      "Switch tooling to Read-only Git and back. Check the hint for public metadata reads and the additional pull request requirements.",
-      "Uncheck both repositories. Before Create Agent, read the warning about deployment without a repository policy and the need for a new Agent to add Per-repository access later.",
-      "Switch to Access profiles and check its existing warning. Return to Per-repository access and select application again; Save Agent draft returns and the deployment warning disappears.",
+      "Check that application allows only Read-only Git and tooling starts at Read/write Git. Read the hint about public metadata and pull requests.",
+      "Choose Repository automation as the GitHub App Client. Check that Save Agent draft becomes available, but leave the form open.",
+      "Change tooling to Read-only Git. Remove it and select Undo. Check that it returns with Read-only Git.",
+      "Uncheck both repositories. Read the warning beside Create Agent. Switch to Access profiles and back, then reselect application. Save Agent draft returns and the warning disappears.",
     ],
   },
   createGitHubClient: {

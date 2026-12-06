@@ -833,19 +833,25 @@ test("optional activation binds the Gateway observation to the failed deployment
     cause: "PrivateName",
   };
   const original = `OpenShell revision r deployment failed (${code}).`;
-  async function check(events: (typeof final)[], expected = original, status = deployment) {
+  async function check(
+    events: (typeof final)[],
+    expected = original,
+    status = deployment,
+    duringCleanup?: (typeof final)[],
+  ) {
     const activation = observeOptionalActivation({ ...identity, maxAttempts: 2 });
     for (const event of events) {
       activation.emit(event);
     }
     let thrown: unknown;
+    let finish: (() => void) | undefined;
     await assert.rejects(
       activation.wait(
         (_, read) =>
           read().catch((error: unknown) => {
             thrown = error;
-            if (!events.length) {
-              // Too late to explain this response.
+            if (!events.length && !duringCleanup) {
+              // Too late for the QA stage's snapshot.
               activation.emit(final);
             }
             throw error;
@@ -858,19 +864,55 @@ test("optional activation binds the Gateway observation to the failed deployment
             data: path.endsWith("/deployments/r") ? status : {},
           }),
         },
+        duringCleanup
+          ? (report) => {
+              finish = report;
+            }
+          : undefined,
       ),
       (error) => {
         assert.ok(error instanceof OpenShellDeploymentFailedError);
         assert.equal(error, thrown);
         assert.equal(error.code, code);
-        assert.equal(error.message, expected);
+        assert.equal(error.message, duringCleanup ? original : expected);
         return true;
       },
     );
+    if (duringCleanup) {
+      assert.ok(thrown instanceof OpenShellDeploymentFailedError);
+      for (const event of duringCleanup) {
+        activation.emit(event);
+      }
+      finish?.();
+      assert.equal(thrown.message, expected);
+    }
   }
   const earlier = { ...final, attempt: 1, method: "AttachSandboxProvider" };
   const reported = original + " Worker observed CreateSandbox (gRPC 9).";
   await check([earlier, final], reported);
+  await check([], reported, deployment, [final]);
+  // Only the standalone failure can describe what was observed through cleanup.
+  await check(
+    [earlier],
+    original + " At cleanup, the test had seen no matching Worker completion at the attempt limit.",
+    deployment,
+    [],
+  );
+  await check(
+    [final],
+    original +
+      " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+    deployment,
+    [final],
+  );
+  await check(
+    [],
+    original +
+      " At cleanup, one Worker completion matched the attempt limit, but it lacked a reportable Gateway method and status.",
+    deployment,
+    [{ ...final, method: "CreateSandbox\nprivate" }],
+  );
+  await check([final], original, { ...deployment, agentId: "other" }, []);
   await check(
     [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
     original + " Worker observed AttachSandboxProvider (gRPC 9).",

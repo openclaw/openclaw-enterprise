@@ -177,21 +177,30 @@ stays checked and focused. Press Space to uncheck it. Press Enter on
 ## First-deployment warning
 
 Open **GitHub repository access** under **Pages / Create Agent**
-(`createGitHubRepositoryGrants`). The story starts with two repositories
-selected. Change one from **Read/write Git** to **Read-only Git** and back.
-Check that the hint describes public metadata reads without credentials and
-the additional requirements for opening pull requests. Choose a registered
-**GitHub App Client** before saving the draft. The
-Client and selected repository access are saved on the Agent; the Console does
-not create a GitHub credential Source. Uncheck both. Before **Create Agent**,
-check the warning about deployment without a repository policy. Select a repository
-again. The warning disappears and **Save Agent draft** returns. **Access profiles**
-retains its existing hint. Open **GitHub repository access with a registered App**
-(`createGitHubClient`) to inspect the selected application repository. The
-**GitHub App Client** list offers the Installation-wide Client and the Client
-registered in Engineering. Select **Engineering repository App** and save the
-draft. This story simulates the Console. It does not mint a token or deploy a
-Source.
+(`createGitHubRepositoryGrants`). The **Research assistant** Preset supplies
+the model credential. Leave the form open while you compare these choices.
+
+1. Choose **Repository automation** as the **GitHub App Client**. Check that
+   **Save Agent draft** becomes available. Read the hint about public metadata
+   and pull requests. Only **Read-only Git** is available for `example/application`.
+   Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
+   Check that it returns with the narrower access.
+2. Uncheck both repositories. **Create Agent** now requests deployment. Check
+   the warning that adding per-repository access later may require a new Agent.
+   Switch to **Access profiles** and read its hint. Return to **Per-repository
+   access** and check that the warning returns. Select `example/application`
+   again. The warning disappears and **Save Agent draft** returns.
+
+To try the simulated save, reset the story, repeat step 1 and save the draft.
+The Agent request carries the Client and repository grants. In the preview
+frame, check `window.__consoleStory.requests` for the Agent creation request
+and no Credential Source creation request.
+
+Open **GitHub repository access with a registered App** (`createGitHubClient`)
+to inspect the selected application repository. The **GitHub App Client** list
+offers the Installation-wide Client and the Client registered in Engineering.
+Select **Engineering repository App** and save the draft. This story simulates
+the Console. It does not mint a token or deploy a Source.
 
 Open **Set permissions on a saved draft** under **Pages / Agent detail**
 (`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new
