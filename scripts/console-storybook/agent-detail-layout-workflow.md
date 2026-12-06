@@ -122,6 +122,10 @@ delayed record load; both then show **Failed**. v1 stays in view, no version is
 selected for service, and neither refresh button is touched. Storybook simulates
 the maintenance failure.
 
+Open **Plugins while deployment status loads** separately. At desktop and phone
+widths, hover over **Plugins** until **Queued** appears. Click without moving.
+The tab should open.
+
 In **Bootstrap failure with cleanup pending**, hover over **Deployment** (scroll
 sideways on phones). When v7 fails, the tab stays put. Click without moving.
 Check v7’s failed record, pending cleanup and v6 selection. One check changes

@@ -4446,6 +4446,120 @@ test("Workspace preserves focus on Deployment when the first version activates",
   assert.deepEqual(writeRequests(writes), []);
 });
 
+for (const [action, target, viewport] of [
+  ["click", "the pointer on Plugins", consoleViewports[0]],
+  ["move", "the pointer on Refresh", consoleViewports[0]],
+  ["tab", "keyboard focus on Refresh", consoleViewports[1]],
+  // The tab fits before the notice and would fall below the window afterward.
+  ["enter", "the focused Plugins tab in view", { width: 1440, height: 530 }],
+  ["scroll", "the reader's position away from Plugins", { width: 390, height: 600 }],
+] as const) {
+  test(`A late queued deployment keeps ${target}`, async (t) => {
+    const { fixture, namespace, agent, page } = await agentPage(t, "Late deployment", "Queued", {
+      recordOperations: true,
+    });
+    await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+    const pending = await fixture.deployAgent(namespace.id, agent.id);
+    const url = deploymentRecordUrl(fixture, namespace.id, agent.id, pending.id);
+    const held = await holdRequests(t, page, url, { method: "GET", once: true, afterServer: true });
+    await page.setViewportSize(viewport);
+    await trackSettledFetches(page);
+    const expected = detailUrl(fixture, namespace.id, agent.id, pending.id, "configuration");
+    await login(page, fixture, expected);
+    assert.equal(required(await held.requested).status(), 200);
+
+    // The bounded wait exposes Configuration before the first record arrives.
+    const configuration = page.getByRole("tab", { name: "Configuration", exact: true });
+    const plugins = page.getByRole("tab", { name: "Plugins", exact: true });
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    const notice = page.getByText("A deployment is queued or in progress.", { exact: true });
+    await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+    await waitForIdleFetches(page, { except: new URL(url).pathname });
+    await page.evaluate(() => globalThis.document.fonts.ready);
+    const requests = apiRequests(page, fixture.origin);
+    assert.equal(await notice.isVisible(), false);
+    assert.ok(await plugins.isEnabled());
+    if (action === "enter" || action === "scroll") {
+      await page.mouse.move(0, 0);
+    } else {
+      await plugins.hover();
+      assert.ok(await plugins.evaluate((node) => node.matches(":hover")));
+    }
+    let focused: Locator | undefined;
+    if (action === "tab") {
+      // Leave the pointer on Plugins while moving keyboard focus back to the header.
+      await refresh.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await plugins.evaluate((node) => node.matches(":hover")));
+      focused = refresh;
+    } else if (action !== "click") {
+      await configuration.press("ArrowRight");
+      focused = plugins;
+      if (action === "move") {
+        await refresh.hover();
+      } else if (action === "scroll") {
+        // Read the header without moving keyboard focus back from Plugins.
+        assert.ok(await page.evaluate(() => globalThis.scrollY > 0));
+        await page.mouse.wheel(0, -1000);
+        await page.waitForFunction(() => globalThis.scrollY === 0);
+        const below = await plugins.evaluate(
+          (node) => node.getBoundingClientRect().top >= globalThis.innerHeight,
+        );
+        assert.ok(below);
+      }
+    }
+    const checkReader = async () => {
+      if (focused) {
+        assert.ok(await focused.evaluate((node) => node.matches(":focus-visible")));
+        assert.equal(await inViewport(focused), action !== "scroll");
+      }
+      if (action === "move") {
+        assert.ok(await refresh.evaluate((node) => node.matches(":hover")));
+      }
+    };
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    await checkReader();
+    const reply = responseTo(page, "GET", url);
+    held.release();
+    const response = await reply;
+    assert.equal(response.status(), 200);
+    const deployment = record(record(await response.json()).data);
+    assert.equal(deployment.deploymentId, pending.id);
+    assert.equal(deployment.status, "queued");
+    await notice.waitFor();
+    await waitForIdleFetches(page);
+    await nextFrames(page);
+    assert.equal(await configuration.getAttribute("aria-selected"), "true");
+    await checkReader();
+    if (action === "click" || action === "enter") {
+      if (action === "click") {
+        // A locator click would follow a moved tab. Use the pointer parked before the notice.
+        const clicks = await plugins.evaluateHandle((node) => {
+          const trusted: boolean[] = [];
+          node.addEventListener("click", (event) => trusted.push(event.isTrusted));
+          return trusted;
+        });
+        await page.mouse.down();
+        await page.mouse.up();
+        assert.deepEqual(await clicks.jsonValue(), [true], "the parked click reaches Plugins");
+      } else {
+        await page.keyboard.press("Enter");
+      }
+      assert.equal(await plugins.getAttribute("aria-selected"), "true");
+      await page.getByRole("tabpanel", { name: "Plugins", exact: true }).waitFor();
+      const actual = new URL(page.url());
+      expected.searchParams.set("tab", "plugins");
+      actual.searchParams.sort();
+      expected.searchParams.sort();
+      assert.equal(actual.href, expected.href);
+      await waitForIdleFetches(page);
+    } else {
+      assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
+    }
+    assert.deepEqual(writeRequests(requests), []);
+  });
+}
+
 test("A failed deployment keeps a parked click on its Deployment tab", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { page, recordUrl, pending, open } = await pendingDeploy(
