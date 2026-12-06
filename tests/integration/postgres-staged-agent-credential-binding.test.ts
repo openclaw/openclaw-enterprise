@@ -5096,19 +5096,9 @@ test(
           [{ sourceId: baselineSource.id, environment: "BASELINE_TOKEN" }],
           409,
         );
-        for (const cause of ["Installation default", "BASELINE_TOKEN"]) {
-          assert.ok(
-            shadowedByDefault.error.message.includes(cause),
-            shadowedByDefault.error.message,
-          );
-        }
-        for (const hidden of ["Baseline Host Source", "baseline.example.test"]) {
-          assert.equal(
-            shadowedByDefault.error.message.includes(hidden),
-            false,
-            shadowedByDefault.error.message,
-          );
-        }
+        const reachedByDefault = (environment: string) =>
+          `An Installation default network rule already reaches a destination that the direct credential Source bound to ${environment} approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.`;
+        assert.equal(shadowedByDefault.error.message, reachedByDefault("BASELINE_TOKEN"));
         // A wildcard default rule reaches every host under it.
         const wildcardSource = await directSourceFor(
           "Wildcard Host Source",
@@ -5119,19 +5109,7 @@ test(
           [{ sourceId: wildcardSource.id, environment: "WILDCARD_TOKEN" }],
           409,
         );
-        for (const cause of ["Installation default", "WILDCARD_TOKEN"]) {
-          assert.ok(
-            shadowedByWildcard.error.message.includes(cause),
-            shadowedByWildcard.error.message,
-          );
-        }
-        for (const hidden of ["Wildcard Host Source", "api.wild.example.test"]) {
-          assert.equal(
-            shadowedByWildcard.error.message.includes(hidden),
-            false,
-            shadowedByWildcard.error.message,
-          );
-        }
+        assert.equal(shadowedByWildcard.error.message, reachedByDefault("WILDCARD_TOKEN"));
 
         // A delegated deployer with exact credential_source:operate (and without
         // credential_source:read or Template administration) gets the same 409 diagnostics

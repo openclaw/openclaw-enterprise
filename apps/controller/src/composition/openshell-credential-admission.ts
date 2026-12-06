@@ -116,7 +116,7 @@ function directRouteDefaultsReason(
   );
   return (
     reached &&
-    `An Installation default network rule already reaches a destination that the direct credential Source bound to ${reached.environment} approves. Remove that destination from the Source's Template, or ask an Installation administrator to remove it from the Sandbox defaults.`
+    `An Installation default network rule already reaches a destination that the direct credential Source bound to ${reached.environment} approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.`
   );
 }
 
