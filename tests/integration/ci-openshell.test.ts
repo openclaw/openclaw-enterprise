@@ -891,7 +891,28 @@ test("optional activation binds the Gateway observation to the failed deployment
   const reported = original + " Worker observed CreateSandbox (gRPC 9).";
   await check([earlier, final], reported);
   await check([], reported, deployment, [final]);
-  await check([final], original, deployment, [final]);
+  // Only the standalone failure can describe what was observed through cleanup.
+  await check(
+    [earlier],
+    original + " At cleanup, the test had seen no matching Worker completion at the attempt limit.",
+    deployment,
+    [],
+  );
+  await check(
+    [final],
+    original +
+      " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+    deployment,
+    [final],
+  );
+  await check(
+    [],
+    original +
+      " At cleanup, one Worker completion matched the attempt limit, but it lacked a reportable Gateway method and status.",
+    deployment,
+    [{ ...final, method: "CreateSandbox\nprivate" }],
+  );
+  await check([final], original, { ...deployment, agentId: "other" }, []);
   await check(
     [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
     original + " Worker observed AttachSandboxProvider (gRPC 9).",
