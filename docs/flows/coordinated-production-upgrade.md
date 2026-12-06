@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-05
+last_updated_session: authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a
 ---
 
 # Production image upgrade flow
@@ -223,7 +223,10 @@ Recheck Helm status and terminal initializers before submission.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
 `scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
-Job and Pod, and security contexts. `pod_matches` compares resource quantities.
+Job and Pod, and security contexts. `pod_matches` compares resource quantities
+and the ordered environment entries. Kubernetes omits `value` for an empty
+string. Both `pod_matches` and `verify_workload_changes` accept that spelling
+only on the same entry. Removing the variable can expose a value from `envFrom`.
 Reads use manifest namespaces and release ownership. `check-recovery` checks the
 original attempt before preflight and both application identities before rollback.
 Repeat admission before exclusive intent and dispatch. Accepted or uncertain
@@ -377,6 +380,7 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-05 00:00: Compare empty environment values as Kubernetes serializes them. (authoring-run/4effca0d-ab31-4bb9-aacc-26a6a096655a - 75de38be88c9c451b162e32906ebeaa245062f57)
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
