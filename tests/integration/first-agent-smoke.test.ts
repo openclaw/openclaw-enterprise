@@ -585,6 +585,7 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const deploymentProjection = join(directory, "deployment-projection");
   const workerLog = join(directory, "worker-log");
   const nodeLog = join(directory, "node-log");
+  const gatewayLog = join(directory, "gateway-log");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
@@ -596,7 +597,18 @@ case "$6" in
     /bin/cat "$SMOKE_NODE_LOG"
     if [ -n "$SMOKE_NODE_ERROR" ]; then exit 1; fi
     ;;
-  pod) printf '%s' "$SMOKE_NODE_CURRENT" ;;
+  pod/unlogged-pod)
+    printf '%s' 'unlogged gateway diagnostic' >&2
+    /bin/cat "$SMOKE_GATEWAY_LOG"
+    if [ -n "$SMOKE_GATEWAY_ERROR" ]; then exit 1; fi
+    ;;
+  pod)
+    if [ "$7" = unlogged-pod ]; then
+      printf '%s' "$SMOKE_GATEWAY_CURRENT"
+    else
+      printf '%s' "$SMOKE_NODE_CURRENT"
+    fi
+    ;;
   deployment/openclaw-enterprise-worker)
     printf '%s' "unlogged worker diagnostic" >&2
     /bin/cat "$SMOKE_WORKER_LOG"
@@ -772,6 +784,54 @@ esac
     ...pod,
     status: { ...pod.status, containerStatuses },
   });
+  const containerID = "containerd://unlogged-gateway";
+  const startupPod = {
+    ...withContainers(sidecar, { ...gateway, containerID }),
+    metadata: { ...pod.metadata, uid: "unlogged-gateway-uid", resourceVersion: "345" },
+  };
+  const currentGateway = [
+    pod.metadata.name,
+    pod.metadata.namespace,
+    startupPod.metadata.uid,
+    "",
+    agentId,
+    revision,
+    "gateway",
+    "Running",
+    startupPod.metadata.resourceVersion,
+    containerID,
+    "0",
+    gateway.state.running.startedAt,
+  ].join("\t");
+  // The wrapper starts after the container. Its elapsed time cannot split the Pod interval.
+  const marker =
+    '2026-03-02T07:00:21.345678901Z {"event":"runtime.startup_phase","container":"gateway","phase":"native-spawn","outcome":"ok","ms":1234,"sinceStartMs":1234}\n';
+  const startup = {
+    // A busy Gateway can write more than 64 lines after its startup marker.
+    stdout: marker + "2026-03-02T07:00:22Z unlogged gateway output\n".repeat(80),
+    current: currentGateway,
+    fields:
+      "gatewayStartToSpawnMarkerMs=2345 spawnMarkerToLatestPodReadyMs=19655 gatewayWrapperToSpawnMarkerMs=1234",
+  };
+  const invalidStartup: [label: string, stdout: string, current?: string][] = [
+    ["replacement Pod", marker, currentGateway.replace(startupPod.metadata.uid, "other")],
+    ["changed container", marker, currentGateway.replace(containerID, "containerd://other")],
+    ["Gateway restarted", marker, currentGateway.replace("\t0\t", "\t1\t")],
+    ["Pod changed during log read", marker, currentGateway.replace("345", "346")],
+    ["failed marker", marker.replace('"ok"', '"failed"')],
+    ["wrong container", marker.replace('"gateway"', '"agent"')],
+    ["duplicate marker", startup.stdout + marker],
+    ["duplicate field", marker.replace('"ok"', '"failed","outcome":"ok"')],
+    ["inconsistent elapsed times", marker.replace("1234", "1235")],
+    ["wrapper predates container", marker.replaceAll("1234", "2346")],
+    [
+      "before container start",
+      marker.replace("21.345678901", "18.999999999").replaceAll("1234", "0"),
+    ],
+    ["after Ready by one nanosecond", marker.replace("21.345678901", "41.000000001")],
+    ["native respawn", marker + marker.replace("native-spawn", "gateway-respawn")],
+    ["unterminated marker", marker.trimEnd()],
+  ];
   const scheduledMs = "createdToScheduledMs=7000";
   const startMs = "scheduledToGatewayStartMs=12000";
   const readyMs = "gatewayStartToLatestPodReadyMs=22000";
@@ -956,6 +1016,7 @@ esac
   ];
   type GatewayTimingContext =
     ChannelProxyDeployment | "reader-successor" | "codex-after-stop" | undefined;
+  type LogSample = { stdout: string; error?: string; current?: string; fields?: string };
   const observations: {
     label: string;
     items: unknown[];
@@ -976,8 +1037,9 @@ esac
       stopMs?: number;
       passes?: string[];
     };
-    node?: { stdout: string; error?: string; current?: string; fields?: string };
-    expireAfterReplicaSet?: boolean;
+    node?: LogSample;
+    startup?: LogSample;
+    expireAfter?: string;
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -1098,11 +1160,37 @@ esac
       snapshot: validSnapshot,
       ...control,
     })),
+    ...[
+      { label: "Gateway startup without a Harness sample", startup },
+      { label: "failed Gateway read", startup: { stdout: marker, error: "unlogged failure" } },
+      { label: "oversized Gateway log", startup: { stdout: marker + "x".repeat(65536) } },
+      ...invalidStartup.map(([label, stdout, current = currentGateway]) => ({
+        label,
+        startup: { stdout, current },
+      })),
+    ].map((control) => ({ ...movedGatewayTiming, items: [oldPod, startupPod], ...control })),
+    ...[
+      { label: "split at the wrapper's pre-launch log timestamp", startup },
+      {
+        label: "node observation exhausts the shared budget",
+        expireAfter: "sampled file node connection",
+      },
+    ].map((control) => ({
+      ...movedGatewayTiming,
+      items: [startupPod, nodePod],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      node: {
+        stdout: connected,
+        current: currentNode,
+        fields: "revisionToEarliestSampledHelloMs=11998",
+      },
+      ...control,
+    })),
     // Compare the same bounded fields before channel setup, even with a stale Ready Pod present.
     ...(["reader-successor", "codex-after-stop"] as const).map((context) => ({
       ...movedGatewayTiming,
       label: context,
-      items: [oldPod, pod, nodePod],
+      items: [oldPod, startupPod, nodePod],
       context,
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
@@ -1218,7 +1306,7 @@ esac
       ...splitTiming,
       label: "an expired sample preserves the ReplicaSet split and skips the owner read",
       replicaSet: controlledReplicaSet,
-      expireAfterReplicaSet: true,
+      expireAfter: "sampled gateway ReplicaSet offsets",
     },
     ...[
       {
@@ -1519,6 +1607,7 @@ esac
       SMOKE_POD_CALLS: calls,
       SMOKE_WORKER_LOG: workerLog,
       SMOKE_NODE_LOG: nodeLog,
+      SMOKE_GATEWAY_LOG: gatewayLog,
       SMOKE_POD_LIST: podList,
       SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
       SMOKE_SNAPSHOT_ERROR: undefined,
@@ -1532,12 +1621,12 @@ esac
       // Advance only between the two reads, without a slow or racy wall-clock assertion.
       const now = performance.now.bind(performance);
       let offset = 0;
-      let expireAfterReplicaSet = false;
+      let expireAfter: string | undefined;
       const clock = t.mock.method(performance, "now", () => now() + offset);
       // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
       const lines: string[] = [];
       const write = t.mock.method(process.stdout, "write", (chunk: string) => {
-        if (expireAfterReplicaSet && chunk.includes("sampled gateway ReplicaSet offsets")) {
+        if (expireAfter && chunk.includes(expireAfter)) {
           offset += 2_000;
         }
         lines.push(chunk);
@@ -1550,13 +1639,14 @@ esac
       });
       try {
         for (const observation of observations) {
-          expireAfterReplicaSet = observation.expireAfterReplicaSet === true;
+          expireAfter = observation.expireAfter;
           await writeFile(podList, JSON.stringify({ items: observation.items }));
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
           await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
           await writeFile(deploymentProjection, observation.deployment?.stdout ?? "");
           await writeFile(workerLog, observation.worker?.stdout ?? "");
           await writeFile(nodeLog, observation.node?.stdout ?? "");
+          await writeFile(gatewayLog, observation.startup?.stdout ?? "");
           const stallMarker = observation.replicaSet?.stall
             ? join(directory, "stalled-replicaset.pid")
             : undefined;
@@ -1572,6 +1662,8 @@ esac
               SMOKE_WORKER_LOG_ERROR: observation.worker?.error,
               SMOKE_NODE_CURRENT: observation.node?.current,
               SMOKE_NODE_ERROR: observation.node?.error,
+              SMOKE_GATEWAY_CURRENT: observation.startup?.current,
+              SMOKE_GATEWAY_ERROR: observation.startup?.error,
             },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
@@ -1626,6 +1718,9 @@ esac
           if (observation.node?.fields !== undefined) {
             expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);
           }
+          if (observation.startup?.fields !== undefined) {
+            expected.push(`${prefix} sampled gateway startup ${observation.startup.fields}\n`);
+          }
           assert.deepEqual(lines.splice(0), expected, observation.label);
           assert.deepEqual(warnings, [], observation.label);
           if (stallMarker) {
@@ -1672,7 +1767,8 @@ esac
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
   const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
   assert.equal(actual.shift(), listPods);
-  for (const { label, snapshot, replicaSet, ownerRead, deployment, worker, node } of observations) {
+  for (const observation of observations) {
+    const { label, snapshot, replicaSet, ownerRead, deployment, worker } = observation;
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
     if (snapshot !== undefined) {
@@ -1701,19 +1797,26 @@ esac
         label,
       );
     }
-    if (node) {
+    for (const [sample, role, { name, namespace }] of [
+      [observation.node, "agent", nodePod.metadata],
+      [observation.startup, "gateway", startupPod.metadata],
+    ] as const) {
+      if (!sample) {
+        continue;
+      }
       assert.equal(
         actual.shift(),
-        `--kubeconfig ${stack.kubeconfig} --context fixture logs pod/unlogged-node -n unlogged-node-ns -c agent --timestamps --tail=64 --limit-bytes=65537`,
+        `--kubeconfig ${stack.kubeconfig} --context fixture logs pod/${name} -n ${namespace} -c ${role} --timestamps${role === "agent" ? " --tail=64" : ""} --limit-bytes=65537`,
         label,
       );
-      if (node.current !== undefined) {
-        assert.ok(
-          actual
-            .shift()
-            ?.startsWith(`${command} pod unlogged-node -n unlogged-node-ns -o jsonpath=`),
-          label,
-        );
+      if (sample.current !== undefined) {
+        const read = actual.shift();
+        assert.ok(read);
+        assert.ok(read.startsWith(`${command} pod ${name} -n ${namespace} -o jsonpath=`), label);
+        assert.ok(read.includes(`@.name=="${role}"`), label);
+        if (role === "gateway") {
+          assert.ok(read.includes("{.metadata.resourceVersion}"), label);
+        }
       }
     }
     // The next observation (or the final refusal) starts with a Pod list.
