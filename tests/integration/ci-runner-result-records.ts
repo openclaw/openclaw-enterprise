@@ -21,6 +21,18 @@ export function runnerRecords(value: unknown, label: string) {
   return runnerArray(value, label).map((row) => runnerRecord(row, label));
 }
 
+export function parseRunnerSummary(text: string): Record<string, unknown> & {
+  files: Record<string, unknown>[];
+  issues: Record<string, unknown>[];
+} {
+  const summary = parseRunnerRecord(text, "run summary");
+  return {
+    ...summary,
+    files: runnerRecords(summary.files, "summary files"),
+    issues: runnerRecords(summary.issues, "summary issues"),
+  };
+}
+
 export function runnerNamedRows(
   value: unknown,
   label: string,
