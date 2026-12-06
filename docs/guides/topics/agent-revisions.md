@@ -73,23 +73,37 @@ The commands below also use `jq`.
    administrator to inspect the result. Do not retry while the outcome is
    uncertain. A second accepted request creates another version.
 
-4. Check the deployment until it reports `succeeded` or `failed`:
+4. Check the Agent revision ID you saved in step 3.
 
    ```bash
-   occ agent deployment-status "$AGENT_ID" '<revision-id>'
-   occ agent get "$AGENT_ID" --output json |
-     jq '{desiredRuntimeState, activeRevisionId}'
+   REVISION_ID='<revision-id>'
+   occ agent deployment-status "$AGENT_ID" "$REVISION_ID" --output json
    ```
 
-   `queued` and `running` are not final; run the command again. The
-   [deployment status reference](../../reference/agents.md#deployment-status)
-   defines each result. After `succeeded`, `activeRevisionId` should equal the
-   Agent revision ID. This field identifies the selected version. The worker can
-   set it before the runtime or its route is ready, and a failed
-   deployment can leave it set to the failed version
-   ([details](../../reference/agents/deployment.md#the-active-revision-after-a-failed-deployment)).
-   A succeeded deployment does not prove that the model responds; use the
-   [runtime verification guide](../deploy/production-agents.md#verify-production-workloads).
+   A successful read exits zero even when the deployment failed. In a script,
+   check the exit code, confirm that `deploymentId` matches `REVISION_ID`,
+   and inspect the [top-level `status`](../../reference/agents.md#deployment-status).
+   If the read fails or you reach your deadline without a final status, the
+   outcome is unknown. Keep the revision ID and check again before redeploying.
+
+   - `queued` or `running` — Repeat only the status read.
+   - `failed` — Inspect `error`. The
+     [failed revision can remain selected](../../reference/agents/deployment.md#the-active-revision-after-a-failed-deployment).
+   - `succeeded` — Review any warnings or repository access notices, then
+     check which revision the Agent has selected.
+
+   ```bash
+   agent_json="$(occ agent get "$AGENT_ID" --output json)" &&
+     jq '{status, desiredRuntimeState, activeRevisionId}' <<<"$agent_json"
+   ```
+
+   Here `status` describes the Agent's lifecycle. Confirm it is `active`,
+   `desiredRuntimeState` is `running`, and `activeRevisionId` matches
+   `REVISION_ID`. Selection alone does not establish readiness.
+   If your Installation uses private Gateway routing,
+   [check routing and workspace access](../deploy/production-agents.md#verify-workspace-access).
+   In either case, [verify a model response](../deploy/production-agents.md#verify-production-workloads)
+   from the selected revision.
 
 ## Choose a Harness destination
 
