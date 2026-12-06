@@ -2279,7 +2279,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       await advance(60_000);
       await boxOwner.maintainGitSources(100);
       assert.equal(github.issuesOfTokens.length, issuedBeforeWaitEnds + 1);
-      assert.equal(readRefreshSecretToken()?.version, (await readLatestMint()).version);
+      const resumed = await readLatestMint();
+      assert.equal(readRefreshSecretToken()?.version, resumed.version);
 
       const revocations = () =>
         github.trace.filter(
@@ -2307,7 +2308,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.ok(stillProjected?.value === earlier.credential);
         assert.equal(stillProjected.version, earlier.version);
         const seed = await rotateWithLifetime(300_000);
-        assert.ok(Date.parse(seed.expiresAt) < Date.parse(retried.expiresAt));
+        assert.ok(Date.parse(seed.expiresAt) < Date.parse(resumed.expiresAt));
         assert.equal(seed.renewalLeadMs, 120_000);
         assert.notEqual(seed.version, earlier.version);
         assert.equal(seed.deliveryPending, undefined);
