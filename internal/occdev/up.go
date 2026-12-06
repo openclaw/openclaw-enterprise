@@ -1,6 +1,7 @@
 package occdev
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -696,15 +697,23 @@ func (r *runner) checkComposeNames(ctx context.Context, project, kind string, ke
 	if len(keys) == 0 {
 		return nil
 	}
-	prefix := project + "_"
-	data, err := r.output(ctx, r.engine, kind, "ls", "--filter", "name="+prefix, "--format", "{{.Name}}")
-	if err != nil {
-		return fmt.Errorf("cannot check %s names for Compose project %s: %w", kind, project, err)
+	listingError := func(cause error) error {
+		return fmt.Errorf("cannot check %s names for Compose project %s: %w\n"+
+			"Check that you can list %s on the selected engine, then retry occ dev up.", kind, project, cause, kind+"s")
 	}
-	names := strings.Fields(string(data))
-	for _, key := range keys {
-		if slices.Contains(names, prefix+key) {
-			return fmt.Errorf("Compose resource already exists: %s", prefix+key)
+	prefix := project + "_"
+	// A network name can contain spaces or newlines. Keep each name in one record.
+	data, err := r.output(ctx, r.engine, kind, "ls", "--filter", "name="+prefix, "--format", "{{json .Name}}")
+	if err != nil {
+		return listingError(err)
+	}
+	for line := range bytes.Lines(data) {
+		var name string
+		if err := json.Unmarshal(line, &name); err != nil || name == "" {
+			return listingError(errors.New("invalid name in engine listing"))
+		}
+		if key, ok := strings.CutPrefix(name, prefix); ok && slices.Contains(keys, key) {
+			return fmt.Errorf("Compose resource already exists: %s", name)
 		}
 	}
 	return nil

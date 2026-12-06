@@ -2,7 +2,9 @@ package occdev
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,14 +82,37 @@ func TestComposeKubernetesStartupLetsAnEnvFileMoveTheDefaultAPIPort(t *testing.T
 }
 
 func TestComposeKubernetesStartupChecksProjectResources(t *testing.T) {
-	for _, tc := range []struct{ name, kind, reply, want string }{
-		{"failed network listing", "network", "echo demo_neighbor; exit 7", "cannot check network names for Compose project demo"},
-		{"default volume", "volume", "echo demo_occ_postgres_data", "Compose resource already exists: demo_occ_postgres_data"},
-		{"additional volume", "volume", "echo demo_audit", "Compose resource already exists: demo_audit"},
-		{"neighbor", "volume", "echo demo_audit_backup", ""},
+	for _, tc := range []struct {
+		name, kind, reply, want string
+		wantExit                int
+	}{
+		{
+			"failed network listing", "network",
+			"echo private_engine_stdout; echo private_engine_stderr >&2; exit 7",
+			"cannot check network names for Compose project demo", 7,
+		},
+		{
+			"trailing garbage", "volume", `echo '"demo_other" private_engine_garbage'`,
+			"invalid name in engine listing", 0,
+		},
+		{
+			"null after a name", "network", `printf '%s\n' '"demo_other"' null`,
+			"invalid name in engine listing", 0,
+		},
+		{
+			"default volume", "volume", `echo '"demo_occ_postgres_data"'`,
+			"Compose resource already exists: demo_occ_postgres_data", 0,
+		},
+		{
+			"additional volume", "volume", `printf '%s\n' '"demo_other"' '"demo_audit"'`,
+			"Compose resource already exists: demo_audit", 0,
+		},
+		{"neighbor", "volume", `echo '"demo_audit_backup"'`, "", 0},
+		// Splitting on spaces or trimming a decoded name would invent a collision.
+		{"network neighbors", "network", `printf '%s\n' '"spare demo_development copy"' '"demo_development\n"'`, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			list := shellQuote(tc.kind + " ls --filter name=demo_ --format {{.Name}}")
+			list := shellQuote(tc.kind + " ls --filter name=demo_ --format {{json .Name}}")
 			commands := composeAPIPortCollisionFixture(t, "", "4000", "6443", map[string]string{
 				"docker": list + ") " + tc.reply + " ;;\n",
 			})
@@ -108,11 +133,23 @@ func TestComposeKubernetesStartupChecksProjectResources(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err == nil {
+				t.Fatal("expected startup to refuse the project")
+			}
+			if strings.Contains(err.Error(), "private_engine_") {
+				t.Fatal("engine output appeared in the startup error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("want %q, got %v", tc.want, err)
 			}
-			if strings.Contains(err.Error(), "demo_neighbor") {
-				t.Fatal("partial engine output appeared in the startup error")
+			if tc.wantExit != 0 {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != tc.wantExit {
+					t.Fatal("startup lost the engine failure")
+				}
+				if !strings.Contains(err.Error(), "list networks on the selected engine, then retry occ dev up") {
+					t.Fatal("missing listing recovery advice")
+				}
 			}
 			if _, err := os.Stat(os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")); !os.IsNotExist(err) {
 				t.Fatalf("unexpected startup state: %v", err)
