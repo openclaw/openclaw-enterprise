@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-06
+last_updated_session: authoring-run/2048317b-c286-4aea-8b17-818402eb7f4c
 ---
 
 # Production image upgrade flow
@@ -104,18 +104,21 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
-`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
-before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
-Other exceptions cover curated Codex plugins, registration wrapping and
-retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
+and live mappings. Both commands reject retired Slack settings.
+`scripts/upgrade-gateway-routing.py:upgrade_baseline` compares copies, preserving
+recovery inputs. After equivalent Gateway conversion, an operator can
+[name the existing managed Box Proxy](../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery)
+without other Driver changes. `require_box_projection` checks the controller’s
+YAML decoding against yq, including placement labels. Immutable switches
+also require string keys. `upgrade-evidence.py` binds `box-proxy-conversion` to preparation. Before shutdown,
+including on resume, both application Jobs use `requireCredentialProxySelection`
+in the read-only Installation identity transaction. The operator verifies retirement.
+Other exceptions cover curated plugins, registration wrapping and retired
+`agentNativeAdmin.sharedCookieDomain`.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For separate stock Box images, `preview_inputs` and `check_stock_box_images`
+refuse runtime replacement. The native helper rechecks the live Secret.
+Controller-only upgrades and prepared recovery continue.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
@@ -376,6 +379,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 03:16: Verify the retained managed Box Proxy before shutdown. (authoring-run/2048317b-c286-4aea-8b17-818402eb7f4c - d6c8ea17f3f58f45b3fec2752c21c1d26d125245)
 
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)

@@ -39,39 +39,17 @@ const draftRefusal = "Agent draft refused:";
 // Kubernetes refuses a Secret whose values exceed 1 MiB in total.
 const secretLimitBytes = 1024 * 1024;
 
-const identityCheck = `
-// Use the candidate's connection owner, including its TLS and credential handling.
-// This module predates the upgrade helper. Do not bootstrap or construct State:
-// this check must also work before the candidate's migrations have been applied.
-let identityPool;
-let identityClient;
-let identityMismatch = false;
-// True while the Pod opens its connection: a failure or the deadline then means the database
-// was not reached (or refused the session), not that its contents are wrong. A dropped
-// connection, such as egress that does not admit the database address, otherwise looks
-// exactly like an unreadable Installation table (finding 3255).
-let identityConnecting = false;
-const identityFailure = () => {
-  process.stderr.write(identityMismatch
-    ? "Candidate application database does not identify the incumbent Installation.\\n"
-    : identityConnecting
-      ? "Candidate application database Installation identity could not be verified: this Pod could not open a connection to the database. Check that PostgreSQL is running and that the chart's database egress (database.cidrs) admits its current address; a refused sign-in or a failed TLS handshake also stops here.\\n"
-      : "Candidate application database Installation identity could not be verified.\\n");
-  process.exit(1);
-};
-// Older pool helpers do not honor every timeout option. Bound the whole operation,
-// including authentication and cleanup, independently of that historical ABI.
-const identityDeadline = setTimeout(identityFailure, 15000);
-try {
-  const expectedId = JSON.parse(process.env.${idVariable});
-  if (typeof expectedId !== "string" || expectedId.length === 0 ||
-      typeof process.env.OCC_DATABASE_URL !== "string" || !process.env.OCC_DATABASE_URL.trim()) {
-    throw new Error();
-  }
-  if (!["postgres:", "postgresql:"].includes(new URL(process.env.OCC_DATABASE_URL).protocol)) {
-    throw new Error();
-  }
-  const { createPostgresPool } = await import("/app/packages/occ/src/state/postgres-pool.ts");
+const loadDrivers = `
+  const { loadInstallationConfiguration, loadStartupConfigurationSnapshot } = await import(
+    "/app/apps/controller/src/composition/installation-config.ts"
+  );
+  const startupConfiguration = await loadStartupConfigurationSnapshot({ mode: "production" });
+  drivers = await loadInstallationConfiguration({ mode: "production", startupConfiguration });
+`;
+
+// Ordinary upgrades can start before the candidate schema exists. Keep their
+// identity check independent of the candidate State implementation.
+const identityRead = `
   identityPool = await createPostgresPool(process.env.OCC_DATABASE_URL, { max: 1 });
   identityConnecting = true;
   identityClient = await identityPool.connect();
@@ -89,6 +67,63 @@ try {
   await identityClient.query("ROLLBACK");
   identityClient.release(true);
   identityClient = undefined;
+`;
+
+// Managed Box already records owners on both releases. Check the Installation
+// and all retained revisions in the same read-only snapshot, including on resume.
+const boxIdentityRead = `
+  const owner = drivers.credentialDeliveryRegistration;
+  if (!owner || owner !== drivers.sandboxRegistration || owner.ref.implementation !== "strands-box") {
+    throw new Error();
+  }
+  const { PostgresPlatformState } = await import("/app/packages/occ/src/state/postgres-state.ts");
+  const { requireCredentialProxySelection } = await import("/app/apps/controller/src/composition/sandbox-drivers.ts");
+  identityPool = await createPostgresPool(process.env.OCC_DATABASE_URL, { max: 1, statement_timeout: 5000 });
+  await new PostgresPlatformState(identityPool).read(async ({ installations, revisions }) => {
+    if ((await installations.getInstallation())?.id !== expectedId) {
+      identityMismatch = true;
+      throw new Error();
+    }
+    await requireCredentialProxySelection(revisions, owner.ref);
+  });
+`;
+
+const identityCheck = (mode: "ordinary" | "box" | "box-resume") => `
+// Use the candidate's connection owner, including its TLS and credential handling.
+// Do not bootstrap. The identity check must work before migrations.
+let identityPool;
+let identityClient;
+let identityMismatch = false;
+// True while the Pod opens its connection: a failure or the deadline then means the database
+// was not reached (or refused the session), not that its contents are wrong. A dropped
+// connection, such as egress that does not admit the database address, otherwise looks
+// exactly like an unreadable Installation table (finding 3255).
+let identityConnecting = false;
+const identityFailure = () => {
+  process.stderr.write(identityMismatch
+    ? "Candidate application database does not identify the incumbent Installation.\\n"
+    : ${mode !== "ordinary"}
+      ? "Cannot verify the existing Strands Box Credential Proxy against retained revisions. Preserve the evidence and check the selected controller, settings and database access.\\n"
+      : identityConnecting
+        ? "Candidate application database Installation identity could not be verified: this Pod could not open a connection to the database. Check that PostgreSQL is running and that the chart's database egress (database.cidrs) admits its current address; a refused sign-in or a failed TLS handshake also stops here.\\n"
+        : "Candidate application database Installation identity could not be verified.\\n");
+  process.exit(1);
+};
+// Older pool helpers do not honor every timeout option. Bound the whole operation,
+// including authentication and cleanup, independently of that historical ABI.
+const identityDeadline = setTimeout(identityFailure, 15000);
+try {
+  const expectedId = JSON.parse(process.env.${idVariable});
+  if (typeof expectedId !== "string" || expectedId.length === 0 ||
+      typeof process.env.OCC_DATABASE_URL !== "string" || !process.env.OCC_DATABASE_URL.trim()) {
+    throw new Error();
+  }
+  if (!["postgres:", "postgresql:"].includes(new URL(process.env.OCC_DATABASE_URL).protocol)) {
+    throw new Error();
+  }
+  const { createPostgresPool } = await import("/app/packages/occ/src/state/postgres-pool.ts");
+  ${mode === "box-resume" ? `let drivers; ${loadDrivers}` : ""}
+  ${mode === "ordinary" ? identityRead : boxIdentityRead}
   await identityPool.end();
 } catch {
   // Never include connection details, database rows, or internal error messages.
@@ -104,7 +139,7 @@ clearTimeout(identityDeadline);
 // preflight, which reads the Kubernetes version and Namespaces with the Pod's
 // service account; it refuses, for example, single-cluster split-layout storage.
 // Other Compute Drivers keep the load-only check.
-const startupCheck = `
+const startupCheck = (checkBoxOwner: boolean) => `
 let drivers;
 let kubernetesCompute;
 let formatConfigurationFailure;
@@ -116,11 +151,7 @@ try {
     const { loadConsoleTheme } = await import("/app/apps/controller/src/composition/console-theme.ts");
     await loadConsoleTheme(process.env.OCC_CONSOLE_THEME_DIR);
   }
-  const { loadInstallationConfiguration, loadStartupConfigurationSnapshot } = await import(
-    "/app/apps/controller/src/composition/installation-config.ts"
-  );
-  const startupConfiguration = await loadStartupConfigurationSnapshot({ mode: "production" });
-  drivers = await loadInstallationConfiguration({ mode: "production", startupConfiguration });
+${loadDrivers}
   const auth = drivers?.installation?.backend?.find(({ type }) => type === "openshell")?.configuration.auth;
   if (auth?.mode === "bearerTokenFile") {
     const { access, constants, stat } = await import("node:fs/promises");
@@ -264,7 +295,7 @@ if (process.env.${draftsVariable} !== undefined) {
     process.stdout.write("agent-drafts-accepted\\n");
   }
 }
-${identityCheck}
+${identityCheck(checkBoxOwner ? "box" : "ordinary")}
 process.stdout.write("installation-startup-ready\\n");
 `;
 
@@ -982,7 +1013,7 @@ function job(
     storedInstallationPath,
     withDrafts,
   ]: JobArguments,
-  check = startupCheck,
+  check: string,
 ): JobManifest {
   if (component === "migration") {
     return migrationJob(renderedPath, name, namespace, release, image, timeoutSeconds);
@@ -1358,7 +1389,7 @@ function podWarning([eventsPath, podUid]: [string, string]): string {
 type Command =
   | { action: "drafts"; input: Parameters<typeof drafts>[0] }
   | { action: "secret"; input: Parameters<typeof secret>[0] }
-  | { action: "job" | "identity-job"; input: JobArguments }
+  | { action: "job" | "box-job" | "identity-job" | "box-identity-job"; input: JobArguments }
   | { action: "migration-mode"; input: Parameters<typeof migrationMode>[0] }
   | { action: "migration-database"; input: Parameters<typeof migrationDatabase>[0] }
   | { action: "migration-job"; input: Parameters<typeof migrationJob> }
@@ -1372,6 +1403,8 @@ type Command =
 function parseCommand([action, ...input]: string[]): Command {
   switch (action) {
     case "job":
+    case "box-job":
+    case "box-identity-job":
     case "identity-job": {
       const [
         rendered,
@@ -1443,7 +1476,7 @@ function parseCommand([action, ...input]: string[]): Command {
 
 function failUsage(): never {
   return fail(
-    "expected drafts, secret, job, identity-job, migration-mode, migration-database, migration-job, child, remaining, refusals, networkpolicy, or phase with its arguments.",
+    "expected drafts, secret, job, identity-job, box-job, box-identity-job, migration-mode, migration-database, migration-job, child, remaining, refusals, networkpolicy, or phase with its arguments.",
   );
 }
 
@@ -1466,14 +1499,19 @@ function run(command: Command): string | number {
     case "secret":
       return JSON.stringify(secret(command.input));
     case "job":
-      return JSON.stringify(job(command.input));
+    case "box-job":
+      return JSON.stringify(job(command.input, startupCheck(command.action === "box-job")));
     case "identity-job":
-      return JSON.stringify(
-        job(
-          command.input,
-          identityCheck + 'process.stdout.write("installation-startup-ready\\n");',
-        ),
+    case "box-identity-job": {
+      // Resume has no loaded Drivers. Load just the frozen selection inside
+      // the same deadline, without rerunning the rest of startup.
+      const check = identityCheck(
+        command.action === "box-identity-job" ? "box-resume" : "ordinary",
       );
+      return JSON.stringify(
+        job(command.input, check + 'process.stdout.write("installation-startup-ready\\n");'),
+      );
+    }
     case "child":
       return child(command.input);
     case "migration-mode":

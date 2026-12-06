@@ -62,8 +62,45 @@ rejects startup if the selected Drivers require a Proxy and
 [Credential Proxy selection reference](../../reference/drivers/selection.md#select-a-credential-proxy)
 to configure staged delivery.
 
-The incumbent controller rejects the explicit selector at startup. The
-production upgrade commands also reject adding it to an existing implicit
-configuration. Keep the incumbent controller and settings together while the
-original owner has bindings or copies to retire. The original owner must
-confirm their retirement at the original placement before any owner change.
+For the bundled Strands Box Sandbox with an existing managed Agent grant,
+bundled Kubernetes Compute and OCC TokenService, you can name the same Proxy
+during a [controller upgrade](production-upgrade.md). Keep the deployed
+Installation file for recovery. Add this selection under `drivers` in
+`--candidate-installation` only. The incumbent controller rejects it.
+
+```yaml
+credential_proxy:
+  id: strands-box-sandbox
+  implementation: strands-box
+```
+
+Keep the Namespace, Agent grant, Source, network settings and storage unchanged.
+You can combine this selection with
+[equivalent Gateway conversion](gateway-routing-upgrade.md). Make other Driver
+changes separately. For separate Gateway and companion images, omit
+`--runtime-image`.
+
+Run `pnpm install --frozen-lockfile` in the reviewed candidate checkout before
+planning this conversion. Keep those dependencies for resume. The commands
+use the controller’s YAML decoder to check that the upgrade comparison preserves
+the settings the controller will load. Quote ambiguous labels, including numeric
+keys and values. If the deployed file is ambiguous, reconcile it with the
+original controller before upgrading.
+
+Before replacing or rolling back controller software,
+[retire running managed revisions](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Keep the original API, Worker, companion and grants available until Stop
+succeeds, the active revision clears, and the Pods and managed copies are gone.
+Check outstanding cleanup even for stopped Agents.
+
+Review the plan and run preflight. Before shutdown, including on resume, both
+candidate connections check the Installation identity and the recorded Proxy
+ID and implementation on retained revisions with credential delivery. This
+includes stopped history. Verify placement, authority and retirement separately.
+If a check fails, preserve the evidence and reconcile history and database
+access before proceeding. To return to the old controller, restore its implicit
+settings and verify [database compatibility](production-upgrade-recovery.md).
+
+Other implicit selections require separate planning. Before changing owners,
+keep the original controller and settings together until the recorded owner
+confirms retirement of bindings and copies at their original placement.

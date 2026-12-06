@@ -1,4 +1,4 @@
-"""Compare the two files of a Gateway migration before the ordinary upgrade guards."""
+"""Project equivalent settings for the production upgrade comparisons."""
 
 from copy import deepcopy
 import hashlib
@@ -24,7 +24,7 @@ def require(condition, message):
 
 
 def mapping(value):
-    require(isinstance(value, dict), "expected Gateway routing settings to be mappings")
+    require(isinstance(value, dict), "expected upgrade settings to be mappings")
     return value
 
 
@@ -157,6 +157,70 @@ def validated_baseline(before_values, before_installation, values, installation,
     return converted, stripped
 
 
+def names_existing_box_proxy(before, candidate):
+    # Only the bundled staged launcher already selected this shared registration.
+    # Candidate startup validates the full Driver configuration and retained owner.
+    proxy = {"id": "strands-box-sandbox", "implementation": "strands-box"}
+    drivers = mapping(before.get("drivers", {}))
+    if "credential_proxy" in drivers or "credential_proxy" not in mapping(candidate.get("drivers", {})):
+        return False
+    if not equal({**before, "drivers": {**drivers, "credential_proxy": proxy}}, candidate):
+        return False
+    if drivers.get("token_service") != {"id": "occ", "configuration": {}}:
+        return False
+    compute = compute_driver(before)
+    sandbox = mapping(drivers.get("sandbox", {}))
+    if (not isinstance(compute.get("id"), str) or not compute["id"] or compute["id"] == "compute-ssh"
+            or "package" in compute or sandbox.get("id") != proxy["id"] or "package" in sandbox):
+        return False
+    config = mapping(sandbox.get("configuration", {}))
+    kubernetes = mapping(config.get("kubernetes", {}))
+    launcher = mapping(kubernetes.get("stockLauncher", {}))
+    grants = launcher.get("agentGrants")
+    if (not isinstance(launcher.get("namespace"), str) or not launcher["namespace"]
+            or not isinstance(grants, list) or len(grants) != 1):
+        return False
+    grant = mapping(grants[0])
+    return (grant.get("profile") == "openai-responses"
+            and all(isinstance(grant.get(k), str) and grant[k] for k in ("agentId", "sourceId"))
+            and isinstance(grant.get("allowRepositoryAccess", False), bool))
+
+
+def upgrade_baseline(before_values, before_installation, values, installation, namespace, release):
+    # The separate channel transition permits Gateway conversion only.
+    chart, original = validated_baseline(
+        before_values, before_installation, values, installation, namespace, release
+    )
+    converting_box = names_existing_box_proxy(original, installation)
+    return chart, installation if converting_box else original, converting_box
+
+
+def require_box_projection(contents):
+    # yq can collapse distinct Kubernetes labels, including values as well as
+    # keys. Compare every original document with what the controller will load.
+    check = """
+        import { readFileSync } from 'node:fs';
+        import { isDeepStrictEqual } from 'node:util';
+        import { loadYaml } from '@kubernetes/client-node';
+        for (const [source, projection] of JSON.parse(readFileSync(0, 'utf8'))) {
+            if (!isDeepStrictEqual(loadYaml(source), JSON.parse(projection))) process.exit(1);
+        }
+    """
+    try:
+        inputs = []
+        for content in contents:
+            projected = subprocess.check_output(["yq", "-p=yaml", "-o=json", ".", "-"],
+                                                input=content, stderr=subprocess.DEVNULL)
+            inputs.append((content.decode(), projected.decode()))
+        subprocess.run(["node", "--input-type=module", "-e", check], check=True,
+                       cwd=Path(__file__).resolve().parents[1] / "apps/controller",
+                       input=json.dumps(inputs).encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        raise ValueError("Cannot match the controller startup YAML to the upgrade comparison. "
+                         "Run pnpm install --frozen-lockfile in the candidate checkout and quote "
+                         "ambiguous keys and values in the Installation inputs.") from None
+
+
 def canonical(document):
     encoded = json.dumps(document, allow_nan=False).encode()
     return subprocess.check_output(["jq", "-S", "."], input=encoded)
@@ -170,6 +234,16 @@ def update_guards(directory, namespace, release):
     documents = [json.loads(subprocess.check_output(["jq", "-s", ".", path])) for path in paths]
     if any(len(stream) != 1 for stream in documents):
         values, installation, candidate_values, candidate_installation = documents
+        # A stream must never introduce a selector through the later plugin comparison.
+        def selectors(stream):
+            drivers = (mapping(doc.get("drivers", {})) for doc in stream)
+            return [{"credential_proxy": d["credential_proxy"]} if "credential_proxy" in d else {}
+                    for d in drivers]
+
+        before, after = selectors(installation), selectors(candidate_installation)
+        if any(before) or any(after):
+            require(equal(before, after),
+                    "Credential Proxy conversion requires one mapping in each upgrade input")
         require(all(documents)
                 and not any(FLAT_FIELDS.intersection(mapping(doc.get("gatewayRouting", {})))
                             for doc in values + candidate_values)
@@ -179,20 +253,25 @@ def update_guards(directory, namespace, release):
         return
 
     inputs = [stream[0] for stream in documents]
-    baselines = validated_baseline(*inputs, namespace, release)
+    *baselines, converting_box = upgrade_baseline(*inputs, namespace, release)
     for path, original, converted in zip(paths[:2], inputs[:2], baselines):
         if not equal(original, converted):
             # jq can preserve decimals more precisely than Python. Never let a
             # lossy round trip hide an unrelated edit in a protected setting.
             require(canonical(original) == path.read_bytes(), "cannot safely convert protected settings")
             path.write_bytes(canonical(converted))
+    if converting_box:
+        (directory / "box-proxy-conversion").touch(exist_ok=False)
 
 
 if __name__ == "__main__":
     try:
-        directory, namespace, release = sys.argv[1:]
-        update_guards(Path(directory), namespace, release)
+        if sys.argv[1:2] == ["--box-projection"]:
+            require_box_projection(Path(path).read_bytes() for path in sys.argv[2:])
+        else:
+            directory, namespace, release = sys.argv[1:]
+            update_guards(Path(directory), namespace, release)
     except (OSError, TypeError, json.JSONDecodeError, RecursionError, subprocess.CalledProcessError):
-        sys.exit("Cannot compare Gateway settings in the protected upgrade inputs.")
+        sys.exit("Cannot compare settings in the protected upgrade inputs.")
     except ValueError as error:
         sys.exit(str(error))
