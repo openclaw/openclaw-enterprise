@@ -974,7 +974,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     const ref = source.sourceRef;
     const stored = this.storageRef(ref);
     const waiting = mode === "due" && (this.mintRetryAt.get(ref.id) ?? 0) > Date.now();
-    const attempt = this.state.transact(async (view) => {
+    const committed = await this.state.transact(async (view) => {
       const { namespaces, credentialClients, credentialSources } = view;
       const namespace = await namespaces.findNamespace(ref.namespaceId);
       if (typeof this.githubApp === "function") {
@@ -1002,7 +1002,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         if (waiting && error instanceof ResourceStateConflictError) {
           return undefined;
         }
-        throw error;
+        this.waitAfterRefusal(ref.id, error);
       }
       const projectedDelivery = this.projectedDelivery;
       const previous = await withComputeAbortSignal(signal, () =>
@@ -1059,7 +1059,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
             mode,
           ),
         ),
-      );
+      ).catch((error: unknown) => this.waitAfterRefusal(ref.id, error));
       this.mintRetryAt.delete(ref.id);
       if (installationToken.disposition === "defer") {
         if (receipt && receipt.renewalLeadMs !== minimumGitHubAppRenewalLeadMs) {
@@ -1102,19 +1102,6 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         minted: installationToken.disposition === "mint",
         rejected,
       };
-    });
-    const committed = await attempt.catch((error: unknown) => {
-      // A refusal cannot clear on its own, unlike a network or 5xx failure: wait before the next mint.
-      const wait =
-        error instanceof GitHubTokenRefusedError
-          ? error.retryAfterMs
-          : error instanceof ResourceStateConflictError
-            ? refusedMintRetryMs
-            : undefined;
-      if (wait !== undefined) {
-        this.mintRetryAt.set(ref.id, Date.now() + wait);
-      }
-      throw error;
     });
     if (committed && this.credentialProxy !== undefined) {
       const { version } = committed;
@@ -1211,6 +1198,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     if (current) {
       await this.retireStoredGitHubGrant(stored, current, signal);
     }
+  }
+
+  /** A refusal cannot clear on its own, unlike a network or 5xx failure: wait before the next mint. */
+  private waitAfterRefusal(id: string, error: unknown): never {
+    if (error instanceof GitHubTokenRefusedError || error instanceof ResourceStateConflictError) {
+      const wait =
+        error instanceof GitHubTokenRefusedError ? error.retryAfterMs : refusedMintRetryMs;
+      this.mintRetryAt.set(id, Date.now() + wait);
+    }
+    throw error;
   }
 
   private async retireStoredGitHubGrant(
