@@ -1621,8 +1621,8 @@ esac
   ].join('{"\\t"}');
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
   const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
+  assert.equal(actual.shift(), listPods);
   for (const { label, snapshot, replicaSet, ownerRead, deployment, worker, node } of observations) {
-    assert.equal(actual.shift(), listPods, label);
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
     if (snapshot !== undefined) {
@@ -1666,8 +1666,11 @@ esac
         );
       }
     }
+    // The next observation (or the final refusal) starts with a Pod list.
+    // Attribute any intervening log read to the case that issued it.
+    assert.equal(actual.shift(), listPods, label);
   }
-  assert.deepEqual(actual, [listPods]);
+  assert.deepEqual(actual, []);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {
