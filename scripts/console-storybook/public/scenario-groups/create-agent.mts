@@ -2366,14 +2366,17 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...repositoryForm,
       { selector: 'input[data-repository-ref="application"]', click: true },
-      { selector: "#repository-default-git-full", click: true },
-      { selector: ".repository-customize summary", click: true },
-      { selector: "#repository-default-issues", click: true },
+      { selector: "#repository-default-git-read", click: true },
       click("Create Agent"),
-      click("Reload repository choices"),
+      { selector: "#create-recovery-message" },
     ],
     description:
-      "A rejected save retains its Configuration. Reload clears stale choices; retry requires a current repository and access level. Starting a new draft explicitly leaves repository-scoped recovery.",
+      "The simulated API saved the Configuration and refused the Agent save. Reload the locked repository choices to review the current options.",
+    steps: [
+      "Check that example/application is selected and locked with Read-only access.",
+      "Select Reload repository choices. Check that the selection clears and the message about adding the repository disappears. The default returns to Contributor.",
+      "Select the repository and Read-only again to retry with the saved Configuration. To continue without repositories, select Start a new draft.",
+    ],
   },
   createRosterModelSelection: {
     group: "Pages/Create Agent",

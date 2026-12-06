@@ -36,6 +36,21 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 
+## Reload access profiles after a rejected save
+
+Open **Pages / Create Agent / Reselect repositories after rejection**
+(`pages-create-agent--repository-recovery`). The simulated API saved the
+Configuration and refused the Agent save.
+
+1. In **Repositories**, check that `example/application` is selected and locked.
+   The status describes the lock. The recovery message offers a reload or a new draft.
+2. Select **Reload repository choices**. Check that the selection and the
+   “example/application added.” message clear. The default returns to **Contributor**.
+   **Create Agent** stays unavailable until you select a repository.
+3. Select `example/application` again. Check that the message returns. Choose
+   **Read-only** again to retry with the saved Configuration. To continue without
+   repositories, choose **Start a new draft**.
+
 ## Retry after removing the last GitHub repository
 
 Open **Pages / Create Agent / Retry after removing the last GitHub repository**

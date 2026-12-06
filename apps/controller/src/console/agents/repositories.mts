@@ -1626,6 +1626,7 @@ export function createRepositoryFields(
       grants.clear();
       newCollaborators.clear();
       state.undo = undefined;
+      announcements.textContent = "";
       state.expanded.clear();
       state.showAll = false;
       state.profile = "git-full";
@@ -1830,6 +1831,9 @@ export function createRepositoryFields(
       status.textContent = `No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories.${next}`;
     } else if (scoped()) {
       status.textContent = "Select approved repositories and choose Git read or write access.";
+    } else if (!initial.agentId && state.disabled) {
+      // A refused or unconfirmed save can keep the picker locked. The form owns recovery.
+      setText(status, "Repository choices are locked.");
     } else {
       status.textContent = requiresRepositories()
         ? "Select current repositories and an authorization level."
