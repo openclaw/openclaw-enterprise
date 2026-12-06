@@ -97,6 +97,15 @@ should still be selected and its focus ring should be visible, even at 390 px.
 Press **Left** without clicking. **Repositories** should open. Press **Left**
 again and check that **Channels** shows the same Preset name.
 
+At 1440 and 390 px, reset the story and start the default Preset again.
+While it loads, select **Configuration** and press **Tab**. In the
+**Configuration JSON** editor, select the spaces before the first `"enabled"`.
+Wait without typing. This Preset leaves the text unchanged. When its name
+appears, check that the editor keeps focus and the same selection. Its
+accessible description should include the field help and the Preset name.
+Press **Enter** without clicking. A blank line should appear and `"enabled"`
+should move to the left edge. Undo the edit.
+
 ## Stored Preset refusal
 
 Open **Pages / Create Agent / Preset with a non-text primary** at 1440 and 390 px.

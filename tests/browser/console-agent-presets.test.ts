@@ -4676,6 +4676,11 @@ for (const viewport of consoleViewports) {
       await page.getByRole("button", { name: "Start with default Preset" }).click();
       assert.equal((await held.requested)?.status(), 200);
       await tab("Basics").click();
+      // Moving on from the editor before the reply must leave focus on the chosen tab.
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Tab");
+      assert.equal(await hasFocus(page.getByLabel("Configuration JSON", { exact: true })), true);
+      await page.keyboard.press("Shift+Tab");
       // The last tab starts outside the visible strip on a phone.
       await page.keyboard.press("End");
       assert.equal(await hasFocus(workspace), true);
@@ -4713,6 +4718,118 @@ for (const viewport of consoleViewports) {
     assert.equal(await badge.isVisible(), true);
   });
 }
+
+async function enterConfigurationWhileLoading(
+  t: TestContext,
+  fixture: ConsoleFixture,
+  namespaceId: string,
+  presetId: string,
+) {
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const tab = page.getByRole("tab", { name: "Configuration", exact: true });
+  const origin = "From Preset · default-codex";
+  const held = await holdRequests(t, page, `**/namespaces/${namespaceId}/presets/${presetId}`, {
+    method: "GET",
+    afterServer: true,
+  });
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  assert.equal((await held.requested)?.status(), 200);
+  await tab.click();
+  await page.keyboard.press("Tab");
+  assert.equal(await hasFocus(editor), true);
+  const apply = async () => {
+    held.release();
+    const badge = page.getByText(origin, { exact: true });
+    await badge.waitFor({ state: "attached" });
+    assert.equal(await tab.getAttribute("aria-selected"), "true");
+    assert.equal(await badge.isVisible(), true);
+  };
+  return { page, editor, tab, origin, apply };
+}
+
+test("Configuration JSON keeps the selection and first edit when the default Preset leaves the text unchanged", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Pending editor");
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const { page, editor, origin, apply } = await enterConfigurationWhileLoading(
+    t,
+    fixture,
+    namespace.id,
+    starter.id,
+  );
+  const original = await editor.inputValue();
+  const hint = await accessibleDescription(editor);
+  assert.match(hint, /Provider and model selections/);
+  // Select the newline before the final brace backwards, well below the first screen.
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  const selection = () =>
+    editor.evaluate((field: HTMLTextAreaElement) => ({
+      start: field.selectionStart,
+      end: field.selectionEnd,
+      direction: field.selectionDirection,
+      scroll: field.scrollTop,
+      top: Math.round(field.getBoundingClientRect().top),
+    }));
+  const before = await selection();
+  assert.equal(original.slice(before.start, before.end), "\n");
+  assert.equal(before.direction, "backward");
+  assert.ok(before.scroll > 0);
+  await apply();
+  assert.equal(await hasFocus(editor), true);
+  assert.deepEqual(await selection(), before);
+  const description = await accessibleDescription(editor);
+  assert.ok(description.includes(hint) && description.includes(origin));
+
+  // Targeting a locator here would hide a lost first key.
+  await page.keyboard.press("Space");
+  assert.equal(
+    await editor.inputValue(),
+    original.slice(0, before.start) + " " + original.slice(before.end),
+  );
+  await page.keyboard.press("Control+z");
+  assert.equal(await editor.inputValue(), original);
+});
+
+test("Configuration JSON waits for Tab before editing different default Preset text of the same length", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Changed editor");
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const template = await presetTemplate(fixture, namespace.id, starter.id);
+  const values = template.configuration?.values;
+  assert.ok(isRecord(values) && isRecord(values.gateway) && isRecord(values.gateway.controlUi));
+  // Change just one port. A caret offset can still fit in a different document.
+  values.gateway.controlUi.allowedOrigins = ["http://127.0.0.1:18789", "http://localhost:18790"];
+  const updated = await fixture.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/presets/${starter.id}`,
+    {
+      body: { template },
+    },
+  );
+  assert.equal(updated.status, 200);
+
+  const { page, editor, tab, origin, apply } = await enterConfigurationWhileLoading(
+    t,
+    fixture,
+    namespace.id,
+    starter.id,
+  );
+  const original = await editor.inputValue();
+  const changed = original.replace("localhost:18789", "localhost:18790");
+  assert.notEqual(changed, original);
+  await apply();
+  assert.equal(await hasFocus(tab), true);
+  assert.equal(await accessibleDescription(tab), origin);
+  await page.keyboard.press("x");
+  assert.equal(await editor.inputValue(), changed);
+  await page.keyboard.press("Tab");
+  assert.equal(await hasFocus(editor), true);
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Space");
+  assert.equal(await editor.inputValue(), " " + changed);
+});
 
 test("Agent name keeps the first keystroke when the default Preset finishes loading", async (t) => {
   const { fixture, namespace } = await presetNamespace(t, "Pending name");
