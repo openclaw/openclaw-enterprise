@@ -6,14 +6,10 @@ last_verified: "2026-11-04"
 
 # What the OpenShell Sandbox suite proves
 
-The [OpenShell workflow fixture](../../tests/helpers/openshell-sandbox-workflows.mjs)
-uses OCC TokenService for Gateway tool policy, Scratch, and model Source withdrawal.
-Namespace bootstrap also uses OCC TokenService. The upstream outage scenario still uses the retired
-Credential Gateway Driver and requires a matching pre-cutover release.
-The [archived scenarios](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/docs/testing/openshell-coverage.md)
-describe the former Gateway OAuth refresh, generic credential injection, and
-in-place network policy tests.
-See [current Source verification](../reference/credential-sources.md#implementation-status).
+Use [OpenShell tests](openshell.md#openshell) to run the files in
+[advisory coverage](ci/qa-advisory.md#openshell-file-coverage). They share
+[workflow fixtures](../../tests/helpers/openshell-sandbox-workflows.mjs).
+Unless stated otherwise, checks use the default Codex scenario.
 
 ## Gateway tool policy
 
