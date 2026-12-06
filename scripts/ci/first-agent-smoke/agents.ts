@@ -843,7 +843,11 @@ async function logGatewayDeploymentOffsets(
       ["gatewayConfigMapToDeploymentCreationMs", before],
       ["gatewayDeploymentToReplicaSetCreationMs", after],
     ]);
-    if (context === "channel-proxy-move-deploy-a") {
+    if (
+      context === "channel-proxy-initial-deploy-a" ||
+      context === "channel-proxy-move-deploy-a" ||
+      context === "channel-proxy-clear-deploy-a"
+    ) {
       await logWorkerTimings(sample, context, agentId, revisionId);
     }
   }

@@ -93,6 +93,11 @@ type AgentDetailScenario = {
   configurationChangedElsewhere?: { values: OpenClawConfigurationDocument };
   policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
   repositoryAccess?: RepositoryAccess;
+  repositoryAssignmentVersion?: string;
+  repositoryAssignmentChangedOnSave?: {
+    repositoryAccess: RepositoryAccess;
+    repositoryAssignmentVersion: string;
+  };
   repositoryOptions?: RepositoryOption[];
   repositoryNotConfigured?: true;
   observabilityDenied?: true;
@@ -4570,5 +4575,71 @@ export function createAgentDetailRepositoryScenarios(
       "Reset, remove example/application, and select example/handbook. Save succeeds with inherited Read-only access.",
     ],
   } satisfies AgentDetailScenario;
-  return { repositoryCollaborator, repositoryCollaboratorSaved, repositoryCollaboratorReadOnly };
+  const staleGitHubAccountClear = {
+    ...repositoryEditor,
+    name: "Reload after a stale GitHub account Clear",
+    oauthCatalog: "discovery-agent",
+    repositoryAccess: {
+      defaultProfile: "github-repository",
+      githubAppClientId: "ccr_00000000-0000-4000-8000-000000000008",
+      githubInstallationId: "67890",
+      repositories: [],
+    },
+    repositoryAssignmentVersion: "a".repeat(32),
+    rules: [
+      {
+        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+        method: "PATCH",
+        status: 409,
+        code: "RESOURCE_CONFLICT",
+        details: [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
+        once: true,
+      },
+    ],
+    description:
+      "The server refuses an account Clear after another editor replaces the assignment. Reload draft appears after the first Save, so you can review the current account before clearing it.",
+    steps: [
+      "Clear Assign this account to the Agent, then select Save repository access.",
+      "Read the assignment change message. Check that Save is disabled and Reload draft is visible.",
+      "Select Reload draft. Check that the assignment is shown and the pending Clear was discarded.",
+    ],
+    gap: "Simulated API refusal. The controller-backed browser test covers the race and saved assignment.",
+  } satisfies AgentDetailScenario;
+  const competingRepositoryAccess = {
+    ...staleGitHubAccountClear.repositoryAccess,
+    repositories: [
+      { repositoryRef: "7102", repository: "acme/docs", access: "read", review: "b".repeat(64) },
+    ],
+  } satisfies RepositoryAccess;
+  const staleRepositorySelection = {
+    ...staleGitHubAccountClear,
+    name: "Reload after a stale repository selection Save",
+    repositoryAccess: {
+      ...competingRepositoryAccess,
+      repositories: [
+        { repositoryRef: "7101", repository: "acme/site", access: "read", review: "a".repeat(64) },
+        ...competingRepositoryAccess.repositories,
+      ],
+    },
+    rules: [],
+    repositoryAssignmentChangedOnSave: {
+      repositoryAccess: competingRepositoryAccess,
+      repositoryAssignmentVersion: "b".repeat(32),
+    },
+    description:
+      "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
+    steps: [
+      "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
+      "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
+    ],
+    gap: "Simulated API state. The Controller-backed browser test checks the conflict, winning saved selection, and version sent on retry.",
+  } satisfies AgentDetailScenario;
+  return {
+    repositoryCollaborator,
+    repositoryCollaboratorSaved,
+    repositoryCollaboratorReadOnly,
+    staleGitHubAccountClear,
+    staleRepositorySelection,
+  };
 }

@@ -9,12 +9,20 @@ revision before deploying. OCC derives the Git rules from those choices.
 Clear the repository selections to withdraw running Git access.
 
 If the Agent has a separately saved repository policy, open **Manage rules**
-under **Policy denials**. If there are saved grants, choose **Withdraw saved
-repository grants** and confirm with **Save deny-all policy**. If the Agent is
-running, stop it. Wait for any Stop to succeed, then clear the Agent's saved
-Git access in **Repositories**.
-In the draft's **Policy denials** tab, open **Manage rules** and choose
-**Reset legacy repository policy**. Confirm with **Reset policy**. Before
+under **Policy denials**.
+
+1. If the saved grant list is empty, skip to step 2. Otherwise, withdrawing
+   the grants also clears ordinary network rules. Review those rules and
+   confirm you have permission to remove them. If prompted, remove and save
+   them first. Choose **Withdraw saved repository grants** and confirm with
+   **Save deny-all policy**.
+2. Stop the Agent if it is running. Wait for any Stop to succeed, then clear
+   the Agent's saved Git access in **Repositories**.
+3. In the draft, return to **Policy denials** and open **Manage rules**.
+   Choose **Reset legacy repository policy** and confirm with **Reset policy**.
+   Reset preserves the ordinary rules saved at that point.
+
+Before
 adding native Git, check the [Agent's deployment history](../../reference/sandbox-policies.md#source-backed-native-git).
 If an earlier revision had unscoped Git access, configure native Git on a new Agent.
 [GitHub App setup and access levels](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)

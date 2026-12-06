@@ -40,7 +40,7 @@ which require successful CI for their source.
 The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
 it does not use a suite manifest.
 
-| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Source                                                                              |
+| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Build the checkout images and run Kubernetes-only Local Setup.                     | Installation becomes available with the selected images.                                                                                                                                  | Smoke script: `buildImages` and `startLocalSetup`.                                  |
 | Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows runtime turn and model events and linked messages.                                                       | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
@@ -182,9 +182,16 @@ and Pod, an optional lookup logs `gatewayConfigMapToReplicaSetCreationMs` and
 and Deployment reads share a two-second deadline, log only timings, and omit
 failed or out-of-order reads.
 
-For `channel-proxy-move-deploy-a`, two log samples cover the remaining wait:
-`channelPrepareMs` (longest Worker channel preparation, including
-`channelWaitInstalledMs`) and Harness workspace-node timings:
+Compare `gatewayConfigMapToDeploymentCreationMs` across Agent A's first channel proxy
+deployment (HTTP), move to HTTPS, and redeployment after clearing the upstream
+proxy. A already has a running revision before the first channel proxy deployment.
+When the script reports Deployment offsets for these three cases, it uses the
+remaining time to sample the Worker log for that Agent and revision.
+`channelPrepareMs` is the longest sampled channel preparation. It includes
+`channelWaitInstalledMs` from the same pass when available. The log tail can
+miss a pass. These durations alone cannot explain the gap or measure downtime.
+
+Only `channel-proxy-move-deploy-a` also samples the Harness workspace-node log.
 
 - `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
 - `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).
