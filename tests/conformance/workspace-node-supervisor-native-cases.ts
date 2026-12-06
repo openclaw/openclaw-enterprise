@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { NATIVE_WORKER_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import {
+  MANAGED_OPENSHELL_NATIVE_WORKER_ENTRYPOINT,
+  NATIVE_WORKER_ENTRYPOINT,
+} from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { reservePort } from "../helpers/available-port.ts";
 import {
   maximumSetupEnvelope,
@@ -38,7 +41,7 @@ export async function refusesInvalidPrivatePort(t: TestContext) {
 // provider Gateway CA. Both must survive in the real child's environment.
 export async function preservesNativeCas(
   t: TestContext,
-  topology: "Compute-owned" | "provider-owned",
+  topology: "Compute-owned" | "OpenShell service mode",
 ) {
   const directory = await mkdtemp(join(tmpdir(), "oce-native-worker-ca-"));
   const inheritedCaPath = join(directory, "model-proxy-ca.pem");
@@ -82,10 +85,16 @@ export async function preservesNativeCas(
     t,
     directory,
     {
-      entrypoint: NATIVE_WORKER_ENTRYPOINT,
+      entrypoint:
+        topology === "OpenShell service mode"
+          ? MANAGED_OPENSHELL_NATIVE_WORKER_ENTRYPOINT
+          : NATIVE_WORKER_ENTRYPOINT,
       statusReservation,
       child: [
-        'const { appendFileSync } = require("node:fs");',
+        'const { appendFileSync, readFileSync } = require("node:fs");',
+        'const config = JSON.parse(readFileSync(process.env.OPENCLAW_CONFIG_PATH, "utf8"));',
+        `require("node:assert/strict").equal(config.nodeHost.workerRuns.isolation, ${JSON.stringify(topology === "OpenShell service mode" ? "filesystem" : "none")});`,
+        `require("node:assert/strict").deepEqual(JSON.parse(process.env.OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS ?? "[]"), ${JSON.stringify(topology === "OpenShell service mode" ? ["/sandbox"] : [])});`,
         "const [events, kind, args] = process.argv.slice(2);",
         "appendFileSync(events, JSON.stringify({ kind, pid: process.pid, args: JSON.parse(args),",
         "caPath: process.env.NODE_EXTRA_CA_CERTS }) + '\\n');",
@@ -104,6 +113,9 @@ export async function preservesNativeCas(
         OPENCLAW_NATIVE_INFERENCE_CONFIG: JSON.stringify(inference),
         OPENCLAW_NATIVE_WORKER_CAPACITY: "8",
         ...(statusPort === undefined ? {} : { OPENCLAW_RUNTIME_STATUS_PORT: String(statusPort) }),
+        ...(topology === "OpenShell service mode" && {
+          OPENCLAW_NODE_TRUSTED_WRITABLE_ANCESTORS: '["/tmp"]',
+        }),
         OPENCLAW_NODE_SETUP_ENVELOPE: setupEnvelopePath,
         OPENCLAW_NODE_CA_PATH: providerCaPath,
         NODE_EXTRA_CA_CERTS: inheritedCaPath,

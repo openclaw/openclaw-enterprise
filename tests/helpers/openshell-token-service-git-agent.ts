@@ -268,6 +268,25 @@ export async function verifyNativeGitAgent(
       await request("DELETE", `${base}/configurations/${configuration.id}`, 204)
     ).body?.cancel();
   });
+  async function waitForDeployment(agentPath: string, revisionId: string) {
+    await waitUntil(
+      "native Git Agent deployment",
+      async () => {
+        const result = await data<{ status: string; error?: { code: string } }>(
+          "GET",
+          `${agentPath}/deployments/${revisionId}`,
+          200,
+        );
+        assert.ok(
+          !["failed", "cancelled"].includes(result.status),
+          `Deployment ${result.status} (${result.error?.code ?? "unknown"}).`,
+        );
+        return result.status === "succeeded";
+      },
+      poll,
+    );
+  }
+
   async function deploy(access: "read" | "write") {
     const agent = await data<Agent>("POST", `${base}/agents`, 201, {
       name: `native-git-${access}-${randomUUID()}`,
@@ -317,22 +336,7 @@ export async function verifyNativeGitAgent(
     if (gitSourceId && !previous.has(gitSourceId)) {
       newGitSources.add(gitSourceId);
     }
-    await waitUntil(
-      "native Git Agent deployment",
-      async () => {
-        const result = await data<{ status: string; error?: { code: string } }>(
-          "GET",
-          `${agentPath}/deployments/${deployed.id}`,
-          200,
-        );
-        assert.ok(
-          result.status !== "failed",
-          `Deployment failed (${result.error?.code ?? "unknown"}).`,
-        );
-        return result.status === "succeeded";
-      },
-      poll,
-    );
+    await waitForDeployment(agentPath, deployed.id);
     assert.ok((await data<Agent>("GET", agentPath, 200)).activeRevisionId === deployed.id);
     const revision = await data<AgentRevisionWire>(
       "GET",
@@ -627,33 +631,37 @@ export async function verifyNativeGitAgent(
     return result.choices[0].message.content?.trim() ?? "";
   }
 
-  // The Harness runs the probes in its native shell. Management exec stages
-  // the script and checks its exit marker without supplying a token.
+  function execInSandbox(sandbox: string, command: string[], stdin = "") {
+    return gateway.execSandbox(
+      { workspace, sandbox, command, environment: {}, stdin, timeoutSeconds: 20 },
+      rpc(),
+    );
+  }
+
+  // Management checks the completion marker independently of the model reply.
   async function runInHarness(runtime: typeof reader, script: string) {
-    const file = `${runtime.workspacePath}/.occ-git-${randomUUID()}`;
+    const basename = `.occ-git-${randomUUID()}`;
+    const file = openClaw ? basename : `${runtime.workspacePath}/${basename}`;
     const nonce = randomUUID();
     const exec = (command: string[], stdin = "") =>
-      gateway.execSandbox(
-        {
-          workspace,
-          sandbox: runtime.sandboxName,
-          command,
-          environment: {},
-          stdin,
-          timeoutSeconds: 20,
-        },
-        rpc(),
-      );
+      execInSandbox(runtime.sandboxName, command, stdin);
     const marker = openClaw
       ? `printf '%s %s %s %s' '${nonce}' "$(command -v git)" "$(readlink -f "$(git --exec-path)/git-remote-https")" "$(git --version)" > "${file}.ok"\ncat "${file}.ok"`
       : `printf '%s' '${nonce}' > "${file}.ok"`;
     const input = `set -eu\n(\n${script}\n)\n${marker}\n`;
-    assert.equal(await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input), 0);
+    // The native worker can write only its assigned session workspace. Deliver
+    // its script in the turn and leave the marker there for management to check.
+    if (!openClaw) {
+      assert.equal(
+        await exec(["sh", "-ceu", 'cat > "$1" && chmod 0444 "$1"', "sh", file], input),
+        0,
+      );
+    }
     try {
       const reply = await chat(
         runtime.agentId,
         openClaw
-          ? `Use your native exec tool to run sh ${file} exactly once. Reply with only its final output line.`
+          ? `Use your native exec tool to run the following shell script once in your assigned workspace. Reply with only its final output line.\n\n${input}`
           : `Use your native shell tool to run sh ${file} exactly once. Reply when the command finishes.`,
       );
       // Compare the bounded version and paths in the reply with the exec output in the
@@ -673,7 +681,9 @@ export async function verifyNativeGitAgent(
         await exec([
           "sh",
           "-ceu",
-          'test "$(cat "$1.ok")" = "$2"',
+          openClaw
+            ? 'test -n "$(find /sandbox/oce -type f -name "$1.ok" -exec grep -Fxl -- "$2" {} +)"'
+            : 'test "$(cat "$1.ok")" = "$2"',
           "sh",
           file,
           evidence ? evidence[0] : nonce,
@@ -687,7 +697,9 @@ export async function verifyNativeGitAgent(
         );
       }
     } finally {
-      await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok"', "sh", file]);
+      if (!openClaw) {
+        await exec(["sh", "-ceu", 'rm -f "$1" "$1.ok"', "sh", file]);
+      }
     }
   }
   async function expectNativeDecisions(
@@ -798,7 +810,7 @@ export async function verifyNativeGitAgent(
   }
   const url = `https://github.com/${allowedName}.git`;
   const read = `git ls-remote --exit-code ${url} HEAD`;
-  async function readFromOpenClaw() {
+  async function readFromOpenClaw(workerCheck = "") {
     // Only the Agent's exec runs Git. Its script and completion marker are checked in
     // the revision Sandbox, and the Supervisor must deny this specific omitted path.
     await expectNativeDecisions(
@@ -816,6 +828,7 @@ export async function verifyNativeGitAgent(
         runInHarness(
           reader,
           [
+            workerCheck,
             'test -x "$(git --exec-path)/git-remote-https"',
             // The worker's Git config must resolve to the Supervisor's readable trust bundle.
             `ca_bundle=$(git config --get-urlmatch http.sslCAInfo ${url})`,
@@ -864,7 +877,32 @@ export async function verifyNativeGitAgent(
         "The attached Provider must be the selected Proxy's versioned copy of this Source.",
       );
     }
-    await readFromOpenClaw();
+    // Confirm the outer Sandbox permits this operation. The worker must deny it
+    // even on a volume whose ordinary permissions would allow it.
+    assert.equal(
+      await execInSandbox(sandboxName, [
+        "sh",
+        "-ec",
+        'probe=$(mktemp /sandbox/.occ-write-XXXXXXXX) && rm "$probe"',
+      ]),
+      0,
+      "The Sandbox must allow its trusted process to write the volume root.",
+    );
+    // The same worker that can write its workspace must be denied a fresh file at
+    // the volume root. Use an exclusive create and clean up even on regression.
+    const checkRoot = `node -e '
+      const fs = require("node:fs");
+      const path = "/sandbox/.occ-worker-${randomUUID()}";
+      try {
+        fs.writeFileSync(path, "", { flag: "wx" });
+      } catch (error) {
+        if (error.code === "EACCES" || error.code === "EPERM") process.exit(0);
+        throw error;
+      }
+      fs.unlinkSync(path);
+      process.exit(1);
+    '`;
+    await readFromOpenClaw(checkRoot);
     await (await request("POST", `${agentPath}/stop`, 202)).body?.cancel();
     await waitUntil(
       "managed Sandbox stopped and its model and Git Providers detached",
@@ -882,6 +920,13 @@ export async function verifyNativeGitAgent(
       },
       poll,
     );
+    // Restart the retained Sandbox and repeat the denial from a new model turn.
+    const successor = await data<AgentRevisionWire>("POST", `${agentPath}/deploy`, 202);
+    await waitForDeployment(agentPath, successor.id);
+    const replacement = await gateway.getSandbox({ workspace, name: sandboxName }, rpc());
+    assert.equal(replacement?.id, sandbox.id);
+    assert.equal(replacement?.annotations["openclaw.dev/revision-id"], successor.id);
+    await runInHarness(reader, checkRoot);
     return;
   }
   assert.ok(tcpProbe);
