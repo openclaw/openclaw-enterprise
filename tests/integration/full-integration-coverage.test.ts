@@ -671,7 +671,7 @@ async function verifyReleaseAncestor(
   git("commit", "-qm", "Selected source");
   const selected = git("rev-parse", "HEAD");
   await writeFile(
-    join(directory, file),
+    join(directory, present(sourcePaths[0])),
     'import test from "node:test"; test("source test", () => { throw Error("main tip ran"); });',
   );
   await rm(join(suite, "run-tests.ts"));
