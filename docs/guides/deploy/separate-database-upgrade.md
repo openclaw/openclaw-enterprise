@@ -47,18 +47,28 @@ the recorded Installation before running SQL. A separate verification Job
 checks the same Installation and requires completed history. Use a candidate
 image that supports both guarded commands.
 
-Keep writers stopped. Wait for the command to succeed and confirm cleanup.
-If it reports **No new verification Job was submitted**, the result comes
-from an earlier Job.
+Keep the API and Worker stopped. Wait for `migration apply` to succeed and
+confirm that its Jobs and Pods are gone.
 
-If resume reports pending migrations, check which database the migrator and
-writers use. Repeating a completed apply reuses the recorded result. Follow the
-[selected-image procedure](#run-a-selected-image-migration) and choose only
-`--require-current-for-installation` to check the original Installation.
+Check the database again if `migration apply` reports **No new verification
+Job was submitted** or if resume reports that an earlier Job verified the
+history. A restored database can have the original Installation ID and still
+need migrations. Before you resume, complete both steps.
+
+1. Confirm that the migrator, API and Worker all target the intended database.
+2. Follow the [selected-image procedure](#run-a-selected-image-migration).
+   Select `--require-current-for-installation` with the original Installation
+   ID. This read-only check must report completed history. Confirm that the
+   check Job and its Pods are gone.
+
+If the check or resume reports pending migrations, keep both writers stopped.
+Reconcile the database target and history, then repeat the read-only check
+before you resume. Repeating a completed `migration apply` returns the earlier
+result.
 
 ### Resume the original upgrade
 
-After verification and cleanup, use the original options and
+After verification and cleanup, resume with the original options and
 `--migration-history-checked`.
 
 ```sh
