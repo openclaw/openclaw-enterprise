@@ -2669,30 +2669,43 @@ normalize_restart_inventory "$inventory" >"$evidence_dir/inventory/restart-prefl
 
 current_controller=$(yq -er '.images.controller' "$evidence_dir/before-values.yaml")
 selected_controller=${controller_image:-$current_controller}
-if [[ -z "$runtime_image" && "$channel_egress_enabled" != true ]]; then
-  # This path does not replace Agent revisions. Read the exact active snapshot,
-  # not the current draft, before stopping the worker that will maintain it.
-  jq -c '.namespaces[] as $namespace | $namespace.agents[] |
-    select(.status == "active" and .desiredRuntimeState == "running" and .activeRevisionId != null) |
-    {namespaceId: $namespace.id, agentId: .id, revisionId: .activeRevisionId}' \
+local controller_changed=false
+if [[ ${selected_controller##*@} != "${current_controller##*@}" ]]; then
+  controller_changed=true
+fi
+# The channel transition settles all Agents before replacing writers. Elsewhere,
+# Stop or deletion can leave managed copies behind while a revision is selected.
+if [[ "$channel_egress_enabled" != true && ( -z "$runtime_image" || "$controller_changed" == true ) ]]; then
+  jq -c --argjson changed "$controller_changed" --arg runtime "$runtime_image" '
+    .namespaces[] as $namespace | $namespace.agents[] |
+    ($runtime == "" and .status == "active" and .desiredRuntimeState == "running") as $retain |
+    select(.activeRevisionId != null and ($changed or $retain)) |
+    {namespaceId: $namespace.id, agentId: .id, revisionId: .activeRevisionId, retainHarness: $retain}' \
     "$inventory" >"$evidence_dir/inventory/active-revisions.jsonl"
-  local box_blocker=
+  local box_blocker= retain_harness
   while IFS= read -r active; do
-    json_fields "$active" namespace_id=namespaceId agent_id=agentId revision_id=revisionId
+    json_fields "$active" namespace_id=namespaceId agent_id=agentId revision_id=revisionId retain_harness=retainHarness
     snapshot="$evidence_dir/inventory/$(json_file_name "$namespace_id--$agent_id--$revision_id").json"
     # The saved Box delivery mode survives edits to the draft and its grants.
     # Retain no native Configuration or credential references.
     if "${occ_json[@]}" --namespace "$namespace_id" agent revision "$agent_id" "$revision_id" </dev/null |
-      jq -es --arg namespaceId "$namespace_id" --arg agentId "$agent_id" --arg revisionId "$revision_id" '
-        if length == 1 and (.[0] |
-          .namespaceId == $namespaceId and .agentId == $agentId and .id == $revisionId and
-          ((has("sandboxDriverId") | not) or (.sandboxDriverId | type == "string" and length > 0)) and
-          (.harness.overrides | type) == "object" and (.harness.configuration | type) == "object")
-        then {namespaceId: $namespaceId, agentId: $agentId, revisionId: $revisionId,
-          savedHarnessSettings: "readable"} +
-          (if .[0].sandboxDriverId == "strands-box-sandbox-stock-model-source-v1"
+      jq -es --arg namespaceId "$namespace_id" --arg agentId "$agent_id" --arg revisionId "$revision_id" \
+        --argjson retain "$retain_harness" '
+        def identifier: type == "string" and length > 0;
+        # Older APIs identify the Sandbox but omit both saved Harness objects.
+        # That descriptor suffices for retirement when no running settings must survive.
+        def descriptor: type == "object" and (has("overrides") or has("configuration") | not) and
+          (.id | identifier) and (.version | identifier) and (.mode | IN("embedded", "dedicated"));
+        select(length == 1) | .[0] |
+        select(.namespaceId == $namespaceId and .agentId == $agentId and .id == $revisionId and
+          (has("configurationReadError") | not) and
+          ((has("sandboxDriverId") | not) or (.sandboxDriverId | identifier))) |
+        ((.harness.overrides | type) == "object" and (.harness.configuration | type) == "object") as $saved |
+        select($saved or (($retain | not) and (.harness | descriptor))) |
+        {namespaceId, agentId, revisionId: .id} +
+          (if $saved then {savedHarnessSettings: "readable"} else {} end) +
+          (if .sandboxDriverId == "strands-box-sandbox-stock-model-source-v1"
            then {managedBox: true} else {} end)
-        else empty end
       ' >"$snapshot"; then
       :
     else
@@ -2700,10 +2713,10 @@ if [[ -z "$runtime_image" && "$channel_egress_enabled" != true ]]; then
       rm -f -- "$snapshot"
       ((read_status[0] == 0)) ||
         die "cannot read active revision $revision_id of Agent $agent_id; no OCC writer was stopped."
-      die "cannot verify active revision $revision_id of Agent $agent_id. Check its identity, Sandbox Driver ID and any missing or unreadable saved Harness settings. This upgrade does not replace Agent revisions. Plan an authorized replacement or stop and settle the Agent before upgrading. No OCC writer was stopped."
+      die "cannot verify active revision $revision_id of Agent $agent_id. Check its identity, Sandbox Driver ID and any missing or unreadable saved Harness settings. Resolve the read failure or settle the Agent with the original controller before upgrading. No OCC writer was stopped."
     fi
     # A model-only revision can need the incumbent even when Git does not.
-    if [[ ${selected_controller##*@} != "${current_controller##*@}" && -z "$box_blocker" ]]; then
+    if [[ "$controller_changed" == true && -z "$box_blocker" ]]; then
       box_blocker=$(jq -er 'if .managedBox then
         "Namespace \(.namespaceId | tojson), Agent \(.agentId | tojson), revision \(.revisionId | tojson) uses managed Box."
         else "" end' "$snapshot") ||
@@ -2711,7 +2724,7 @@ if [[ -z "$runtime_image" && "$channel_egress_enabled" != true ]]; then
     fi
   done <"$evidence_dir/inventory/active-revisions.jsonl"
   if [[ -n "$box_blocker" ]]; then
-    box_blocker+=" Stop affected Agents with the original API and Worker. Verify that Stop succeeded, activeRevisionId cleared, and the Pods and managed credential copies are gone before changing controllers. See docs/guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair."
+    box_blocker+=" Finish Stop or deletion with the original API and Worker. Verify cleanup succeeded, no active revision remains, and the Pods and managed credential copies are gone before changing controllers. See docs/guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair."
     ((preflight_only)) || die "$box_blocker No OCC writer was stopped."
     retained_revision_blockers+="${retained_revision_blockers:+$'\n'}$box_blocker"
   fi

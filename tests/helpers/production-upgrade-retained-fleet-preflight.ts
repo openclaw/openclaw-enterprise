@@ -10,7 +10,7 @@ import type {
   InstallationDeploymentInventoryNamespace,
 } from "@openclaw-enterprise/contracts";
 import { optionalField, record, type RecoveryState } from "./production-upgrade-recovery-state.ts";
-import { execute } from "./production-upgrade-recovery-tools.ts";
+import { execute, newController } from "./production-upgrade-recovery-tools.ts";
 
 // The command fixture also accepts deliberately malformed JSON and raw stdout.
 // Undefined object fields are omitted when the fixture serializes its state.
@@ -85,6 +85,26 @@ export function registerRetainedFleetPreflightTests(
 ): void {
   // Run the actual upgrade shell with independent command responses and real JSON tools.
   // This protects refusal before quiescence; it does not prove a live cluster upgrade.
+  test("combined replacement accepts a revision from before saved Harness overrides", async (t) => {
+    const f = await fixture(t, {
+      agent: true,
+      activeRevisionResponse: {
+        namespaceId: "ns_test",
+        agentId: "agt_test",
+        id: "rev_old",
+        harness: { id: "openclaw", version: "1", mode: "embedded" },
+      },
+    });
+    await f.run("--controller-image", newController, "--preflight-only");
+    assertWritersUntouched(await f.state());
+    const summary = join(f.evidence, "inventory", "ns_test--agt_test--rev_old.json");
+    assert.deepEqual(JSON.parse(await readFile(summary, "utf8")), {
+      namespaceId: "ns_test",
+      agentId: "agt_test",
+      revisionId: "rev_old",
+    });
+  });
+
   test("controller-only upgrades refuse incompatible active Harness snapshots before writes", async (t) => {
     const snapshot = {
       id: "rev_old",
@@ -262,19 +282,22 @@ export function registerRetainedFleetPreflightTests(
         { ...retainedAgent, executionMode: "dedicated", repositoryWorkerRestart: "not-applicable" },
       ],
     };
-    for (const rehearsal of [false, true]) {
+    // Stop and deletion can leave a Pod and credential copy without a Git assessment.
+    const stopping = { ...agent, id: snapshot.agentId };
+    const managed = { ...snapshot, sandboxDriverId: "strands-box-sandbox-stock-model-source-v1" };
+    for (const [name, target, rehearsal] of [
+      ["running", boxNamespace, false],
+      ["stopping", { ...readyNamespace, agents: [stopping] }, false],
+      ["deleting", { ...readyNamespace, agents: [{ ...stopping, status: "deleting" }] }, true],
+    ] as const) {
       const action = rehearsal ? "rehearsal" : "apply";
       await t.test(
-        `managed Box blocks controller ${action} even without repository access`,
+        `managed Box blocks controller ${action} for a ${name} Agent without Git`,
         async (t) => {
-          // A model-only revision has no Git handoff, but its managed copies still need retirement.
           const f = await fixture(t, {
             controllerOnly: true,
-            inventoryNamespaces: [boxNamespace],
-            activeRevisionResponse: {
-              ...snapshot,
-              sandboxDriverId: "strands-box-sandbox-stock-model-source-v1",
-            },
+            inventoryNamespaces: [target],
+            activeRevisionResponse: managed,
           });
           await assert.rejects(f.run(...(rehearsal ? ["--preflight-only"] : [])), {
             code: 1,
@@ -290,6 +313,28 @@ export function registerRetainedFleetPreflightTests(
         },
       );
     }
+    await t.test(
+      "a requested runtime replacement happens too late to retire managed Box",
+      async (t) => {
+        const f = await fixture(t, {
+          inventoryNamespaces: [boxNamespace],
+          activeRevisionResponse: managed,
+        });
+        await assert.rejects(f.run("--controller-image", newController), /uses managed Box/u);
+        assertWritersUntouched(await f.state());
+        assert.deepEqual(await f.events(), ["revision-read rev_old"]);
+      },
+    );
+    await t.test("a retained revision must be readable while Stop is pending", async (t) => {
+      const f = await fixture(t, {
+        controllerOnly: true,
+        inventoryNamespaces: [{ ...readyNamespace, agents: [stopping] }],
+        activeRevisionResponse: "denied",
+      });
+      await assert.rejects(f.run(), /cannot read active revision/u);
+      assertWritersUntouched(await f.state());
+      assert.deepEqual(await f.events(), ["revision-read rev_old"]);
+    });
     await t.test("a dedicated Box key permits controller-only retention", async (t) => {
       const f = await fixture(t, {
         inventoryNamespaces: [boxNamespace],

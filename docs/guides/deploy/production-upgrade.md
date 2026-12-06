@@ -34,8 +34,8 @@ For the experimental two-cluster profile, first
 ## Prepare the release
 
 For managed stock Box, [verify retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-with the original API and Worker before changing controllers. Check stopped
-and deleting Agents too. Some releases need the matching companion first.
+with the original API and Worker before changing controllers. Check for surviving Pods and credential
+copies even for stopped or deleting Agents. Some releases need the matching companion first.
 
 For retained conversations, send a unique nonsecret marker through the approved
 interface. Privately record its Agent and location.
@@ -82,15 +82,16 @@ release namespace ReplicaSets and runs a read-only worker exec check. Local pref
 admission, image trust, database durability and session disposal separately.
 
 Check [operator access before the freeze](upgrade-checklist.md#check-operator-access).
-Use an Installation-scoped OCC service key with Installation `read` and
-`administer` and `read` on every Namespace and Agent. Active, desired-running
-Agents with a selected revision and no pending deployment also require Agent
-`deploy` and selected AgentRevision `read`.
+The service key needs Installation `read` and `administer`, plus
+`read` on all Namespaces and Agents. Active, desired-running Agents with a
+selected revision and no pending deployment require Agent `deploy` and selected
+AgentRevision `read`. Changing controller digests requires reading every
+selected revision, including during Stop and deletion.
 
-Controller-only upgrades require retained running Agents' saved Harness settings
+Controller-only upgrades require retained running Agents’ saved Harness settings
 (`occ agent revision`) and accepted [repository restart assessments](../../reference/repository-credentials/worker-replacement.md)
-from the running API. Candidate changes apply next upgrade. Prepare again
-after inventory changes. Check [Git continuity](upgrade-checklist.md#record-the-starting-state)
+from the API. Repeat preparation after inventory changes. Check
+[Git continuity](upgrade-checklist.md#record-the-starting-state)
 and [release order](upgrade-checklist.md#apply-the-release-in-dependency-order).
 
 For runtime upgrades, review drafts. The OCC key needs Configuration and
@@ -217,12 +218,12 @@ recognized pending history. The separate Helm hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
-Controller-only rehearsal reports up to ten repository blockers.
-Check `inventory/deployment-inventory.json`. Missing or unknown assessments prevent startup and migration checks.
-For `original-worker-required`, stop and settle affected Agents during authorized downtime or plan [replacement](#upgrade-agent-runtimes).
+Controller-only rehearsal lists up to ten repository blockers.
+Missing or unknown assessments in `inventory/deployment-inventory.json` prevent startup and migration checks.
+For `original-worker-required`, schedule downtime for Stop and cleanup or plan [replacement](#upgrade-agent-runtimes).
 
-Before changing controller digests, retire managed Box revisions marked `managedBox` under `inventory/`.
-If either blocker remains, rehearsal exits 1 despite successful checks and cleanup.
+Before changing controller digests, retire revisions marked `managedBox` under `inventory/`.
+Either blocker makes rehearsal exit 1 after cleanup.
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.

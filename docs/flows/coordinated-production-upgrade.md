@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-06
-last_updated_session: authoring-run/005e01b4-5648-4853-baf2-8a432b42f677
+last_updated_session: authoring-run/0ff66eac-cf41-4041-a359-39a1c0729f10
 ---
 
 # Production image upgrade flow
@@ -112,19 +112,17 @@ copies and preserves the original files for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
-For split stock Box images, `preview_inputs` rejects fresh runtime selection.
-`check_stock_box_images` checks before allocating evidence and after matching
-the live Secret. Prepared recovery continues.
+For split stock Box images, `preview_inputs` and `check_stock_box_images` reject
+fresh runtime selection. Recheck against the live Secret. Preserve prepared recovery.
 
-Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
-`read_restart_inventory` requires complete authorized inventory without nonterminal deployments.
-Retention requires saved Harness settings and an accepted
+Reject extra active Deployments or StatefulSets matching the drain selector.
+`read_restart_inventory` rejects incomplete inventory and pending deployments.
+Retained running Agents need readable Harness settings and an accepted
 [restart assessment](../reference/repository-credentials/worker-replacement.md).
-Unknown assessments block rehearsal. When the controller digest changes,
-preparation checks each retained revision’s `sandboxDriverId`. Managed Box
-requires retirement with the original API and Worker, even without Git.
-Runtime upgrades exclude stopped or deleting Agents, record replacements and
-check draft images, sizes, baseline versions and Namespace readiness. Repository cleanup may continue.
+Unknown assessments block rehearsal. Before switching controller digests,
+check each selected revision’s `sandboxDriverId`, including during Stop and deletion.
+Older Harness descriptors suffice for retirement. Original writers retire managed Box. Enabled channel migration settles Agents separately.
+Runtime upgrades check running replacements’ drafts, images, sizes, versions and Namespace readiness. Repository cleanup may continue.
 
 `deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
 reports unreadable snapshots as unknown and propagates database or identity errors.
@@ -379,6 +377,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 14:21: Check revisions during Stop and deletion. (authoring-run/0ff66eac-cf41-4041-a359-39a1c0729f10 - 8846ff074881dd46977f82168fc7b8dce77bb177)
 
 - 2026-12-06 13:22: Check retained Box revisions before controller changes. (authoring-run/005e01b4-5648-4853-baf2-8a432b42f677 - d7063e636bdb98ffb390989c2a9b172f035b8f78)
 
