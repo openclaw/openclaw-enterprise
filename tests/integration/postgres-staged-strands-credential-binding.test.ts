@@ -2054,7 +2054,7 @@ test(
         );
         const late = await readLate();
         assert.ok(late);
-        const latest = await pool.query<StopWork>(
+        const latest = await pool.query<{ id: string; state: string; reason_code: string | null }>(
           `SELECT idempotency_key AS id, state, reason_code FROM occ.controller_work
            WHERE namespace_id=$1 AND agent_id=$2 AND revision_id=$3
              AND agent_target='credentials_withdrawn' ORDER BY created_at DESC LIMIT 1`,
