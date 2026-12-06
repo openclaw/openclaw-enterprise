@@ -16,7 +16,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`plugin-model`](../../scripts/ci/test-suites/plugin-model.json): requires a disposable cluster with Envoy Gateway and cert-manager, its Gateway CA certificate and key, an authorized Codex account, an immutable Agent image and three distinct scenario databases. See [plugin tests](plugins.md#native-runtime-prerequisites).
 - Run [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json) on a disposable Installation with OCC TokenService, native Credential Proxy, OpenShell, a managed Workspace route, and the selected Dedicated Codex runtime and Gateway images. Prepare a ready Codex OAuth Source, a GitHub App Client, and two approved private repositories. Authorize the test to create and remove a unique branch in the selected disposable repository. The selected repository needs an initial commit, and its registry entry and installation must allow Contents write. Set `DISPOSABLE_WRITE_REPOSITORY` (with the manifest prefix) to its exact `owner/name`.
 
-  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
+  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears managed Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
 
   For the TCP check, choose a free port on a private IPv4 address of the test runner, reachable from the Sandbox. Configure a DNS name resolving to that address and allow `/usr/bin/curl` to reach that exact name and port in the Installation network ceiling. Supply the three `TCP_CONTROL_*` manifest inputs. The test opens a credential-free listener, confirms an admitted request reaches it, and checks whether a direct workload socket reaches the same listener.
 
@@ -31,17 +31,18 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   this Agent clones `octocat/Hello-World` and deepens its history using URLs
   with and without `.git`. The test deletes that Agent before assigning Git
   access. The Reader and Contributor repeat the public reads alongside their
-  private repository. The Contributor checks that OpenShell
-  denies a dry-run push there. The Reader loses private access on withdrawal
+  private repository. The Contributor checks that OpenShell denies a dry-run
+  push to the public dependency. The Reader loses private access on withdrawal
   and can still fetch public commits. Use a controlled origin to verify headers.
 
   To choose another public repository, set
   `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
   `owner/name` outside the grants with at least two commits on its default
-  branch. To test strict access, set `policy.allowPublicGitReads: false` in
-  the OpenShell Sandbox Driver before deployment and set the test variable
-  to `off`. The test then requires fresh OpenShell denials for public
-  discovery on the first Agent and the omitted private repository on the Reader.
+  branch. To test strict access, remove any overlapping GitHub passthrough
+  and set `policy.allowPublicGitReads: false` in the OpenShell Sandbox Driver
+  before deployment. Set the test variable to `off`. The test requires fresh
+  OpenShell denials for public discovery on the first Agent and for the
+  omitted private repository on the Reader.
 
 - For the read-only public Repository metadata case, use two public repositories
   in the same prepared Installation and add `/usr/bin/curl` and `api.github.com:443`

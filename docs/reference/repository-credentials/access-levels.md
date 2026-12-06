@@ -23,8 +23,9 @@ only selected repositories, set `drivers.sandbox.configuration.policy.allowPubli
 to `false` before deployment, check other network grants and retire previous
 revisions. This setting applies to OpenShell on local and cluster installations.
 
-An Installation rule covering `github.com:443` or named `oce-public-git-reads`
-takes precedence when you omit the setting. Explicit `true` reports a conflict.
+When you omit the setting, an Installation rule takes precedence if it may
+overlap `github.com:443` or uses the name `oce-public-git-reads`. For example,
+a numeric destination on port 443 can overlap. Explicit `true` reports a conflict.
 If your local launcher generated a `source-control` TLS passthrough, remove it
 to combine inspected reads with managed grants. Setting `false` preserves
 that passthrough and any other operator rules.
@@ -226,7 +227,7 @@ Read/write also permits push.
 
 Stop a running Agent before deploying changed grants. Removing repositories,
 downgrading Read/write to Read-only, or changing the GitHub App Client
-[withdraws running Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
+[withdraws managed Git access](../../guides/credential-proxy.md#withdraw-repository-access) without
 replacing its model credential. [Git token renewal](../../guides/repository-credentials/openshell-git-renewal.md)
 can continue for other Agents sharing the Source.
 

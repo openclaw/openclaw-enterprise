@@ -179,8 +179,9 @@ Remove the disposable test branch through GitHub after checking that it still
 points to your test commit. Then stop the Agent and wait for it to have no
 active revision. To retain read access,
 change the repository setting to **Read-only Git**, save the draft, and deploy
-again. To remove all repository access, clear the repository selection and
-save the draft.
+again. To remove managed repository access, clear the selection and save the
+draft. Before you deploy again, review [public Git reads](../../reference/repository-credentials/access-levels.md#public-git-reads)
+and other network rules if the Agent must also lose access to public repositories.
 
 If an operator has prepared a development workspace, [use the Agent to check
 code changes](../topics/repository-development.md).
