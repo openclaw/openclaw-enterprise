@@ -10,10 +10,7 @@ Enable Linear on the Codex Agent you created during setup (`fred` in this exampl
 
 ## Before you start
 
-Use a ready Codex account Source with hosted Apps enabled and an authorized
-Linear connection. A Source from Codex OAuth or a Codex PAT can browse the
-account catalog. An OpenAI API key cannot access hosted Apps. A real PAT-backed
-turn and a hosted App tool call remain unverified on the managed delivery path.
+Use a dedicated Codex Agent with a ready Codex PAT Source, hosted Apps enabled, and an authorized Linear connection for that account. The quickstart uses the recorded `openai-curated` catalog. Finding Linear in this catalog identifies the plugin. The Agent uses its own PAT to install it and access the connected account.
 
 Complete [Deploy your first Agent](../deploy/deploy-first-agent.md), including browser onboarding and reopening the same conversation. Continue in its Bash shell or source the private `session.sh` printed at the end of the guide. Use the same Agent and ready TokenService account Source. Selecting a plugin does not authorize a new connection.
 
@@ -29,25 +26,15 @@ Save the plugin selections, then continue below to stop and redeploy the Agent.
 </Accordion>
 <Accordion title="CLI">
 
-### Discover Linear in the account catalog
+### Find Linear in the recorded catalog
 
-Use the ready TokenService account Source for Codex. The saved session supplies its Namespace Source ID as `modelSource`. Search its account catalog for an available Linear plugin. Follow the continuation cursor until you find it. Select the plugin with human approval for write actions.
+Search the quickstart catalog without a discovery credential. For an Installation that selects the `hosted` catalog, see [Codex Plugin Driver configuration](../../reference/drivers/codex-plugin.md#configuration).
 
 ```bash
-# Read the Source reference for the existing Agent's account.
-request GET "$base/credential-sources/${modelSource:?}" |
-  jq -e '.data | select(.state=="ready") | .ref' > "$RUN_DIR/catalog-source-ref"
-cursor=""
-while true; do
-  jq --arg cursor "$cursor" '{credentialSource:.,q:"linear"} +
-    (if $cursor=="" then {} else {cursor:$cursor} end)' "$RUN_DIR/catalog-source-ref" |
-    request POST "$base/agents/$agent/plugins" --data-binary @- > "$RUN_DIR/plugins"
-  plugin=$(jq -r 'first(.data.plugins[]|select((.name|ascii_downcase)=="linear" and .available!=false)|.id) // empty' "$RUN_DIR/plugins")
-  if [[ -n $plugin ]]; then break; fi
-  cursor=$(jq -r '.data.nextCursor // empty' "$RUN_DIR/plugins")
-  if [[ -z $cursor ]]; then echo 'Linear is unavailable for this account.' >&2; exit 1; fi
-done
-printf 'Linear plugin ID: %s\n' "$plugin"
+request POST "$base/agents/$agent/plugins" --data '{"q":"linear"}' > "$RUN_DIR/plugins"
+plugin=$(jq -r '[.data.plugins[] | select(.name=="Linear" and .available!=false)] |
+  select(length==1) | first | .id' "$RUN_DIR/plugins")
+printf 'Linear plugin ID: %s\n' "${plugin:?Linear is unavailable in this catalog}"
 ```
 
 ### Enable Linear on the existing Agent
@@ -66,30 +53,39 @@ request GET "$base/agents/$agent" |
 </Accordion>
 </AccordionGroup>
 
-Managed credential delivery cannot replace an active revision directly. Stop
-the Agent in the operator session:
+Stop the Agent in the operator session. Wait for the worker to clear the active revision, then deploy the saved draft. This interrupts the running Agent.
 
 ```bash
 request POST "$base/agents/$agent/stop" > "$RUN_DIR/plugin-stop"
+for ((attempt=0; attempt<90; attempt++)); do
+  if request GET "$base/agents/$agent" |
+    jq -e '.data.desiredRuntimeState=="stopped" and .data.activeRevisionId==null' >/dev/null; then
+    break
+  fi
+  sleep 2
+done
+if (( attempt < 90 )); then
+  deploy_and_wait
+else
+  echo 'Stop is incomplete. Check the Agent before deploying.' >&2
+  false
+fi
 ```
 
-Repeat this check until it succeeds, then run `deploy_and_wait` to deploy the saved draft:
-
-```bash
-request GET "$base/agents/$agent" |
-  jq -e '.data.desiredRuntimeState=="stopped" and .data.activeRevisionId==null'
-```
+Continue after `deploy_and_wait` confirms the new revision is active.
 
 <a id="verify-a-linear-read-through-openclaw"></a>
 
 ## 2. Verify a Linear read through OpenClaw
 
-In your operator shell, save a unique marker so you can find this turn in fred’s transcript if needed.
+In your operator shell, prepare a read-only prompt with a unique marker so you can find this turn in fred’s transcript.
 
 ```bash
 linear_marker="linear-$(openssl rand -hex 8)"
 printf '%s\n' "$linear_marker" | tee "$RUN_DIR/linear-marker"
 : > "$RUN_DIR/linear-run-id"
+printf 'Use the Linear plugin to list teams with limit 3. Make no changes. Return the tool name, team IDs and result, and include marker %s in your reply.\n' \
+  "$linear_marker" > "$RUN_DIR/linear-prompt"
 ```
 
 <AccordionGroup>
@@ -103,9 +99,6 @@ printf '%s\n' "$linear_marker" | tee "$RUN_DIR/linear-marker"
 <Accordion title="CLI">
 
 ```bash
-printf 'Use the Linear plugin to list teams with limit 3. Make no changes. Return the tool name, team IDs and result, and include marker %s in your reply.\n' \
-  "$linear_marker" > "$RUN_DIR/linear-prompt"
-
 # chat.send over wss://<private-gateway-host>/namespaces/$namespace/agents/$agent.
 turn "$RUN_DIR/linear-prompt" > "$RUN_DIR/linear-result"
 jq -er .runId "$RUN_DIR/linear-result" > "$RUN_DIR/linear-run-id"
@@ -150,4 +143,4 @@ cat "$RUN_DIR/linear-transcript.json"
 
 The [transcript reader](../../snippets/openshell-quickstart/inspect-linear-transcript.mts) opens the database read-only, finds the marked prompt, and matches a direct `codex_apps.linear.list_teams` call or its `dispatch_action` envelope to a successful result by tool-call ID in the same run. It returns that result and the terminal reply. Compare the team count (Console) or IDs (CLI) in `results[].content` with `reply`. Keep this file private because it contains connected-account data. Code Mode calls are not decoded by this reader. Missing evidence is not success; check the selected Pod and marker without replaying the turn.
 
-A successful turn includes `codex_apps.linear.list_teams` and a reply matching its result. If plugin installation fails, check the [plugin installation requirements](../../testing/openshell.md#codex-plugin-installation). You can now [add Git](../repository-credentials/openshell-git-push.md) to this same Agent, or [delete the Agent](../deploy/quickstart-delete-agent.md) and clean up the selected Installation.
+A successful turn includes `codex_apps.linear.list_teams` and a reply matching its result. If plugin installation fails, check the [plugin installation requirements](../../reference/drivers/openshell-sandbox/harness-providers.md#codex-plugin-installation). You can now [add Git](../repository-credentials/openshell-git-push.md) to this same Agent, or [delete the Agent](../deploy/quickstart-delete-agent.md) and clean up the selected Installation.

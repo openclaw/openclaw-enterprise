@@ -1066,6 +1066,20 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         } else {
           out(kind === "pod" ? preflightPodStatus(object) : object);
         }
+      } else if (args.includes("get") && args.includes("events")) {
+        // A scripted Pod's `events` are Warning events the kubelet recorded against it.
+        const selector = requiredArg("--field-selector");
+        const uid = selector.slice("involvedObject.uid=".length);
+        const pod = Object.values(record(field(preflight, "pods"), "preflight Pods")).find(
+          (item) => optionalResourceField(item, "uid") === uid,
+        );
+        out({
+          items: list(optionalField(pod, "events") ?? [], "preflight Pod events").map((event) => ({
+            ...properties(event),
+            type: "Warning",
+            involvedObject: { uid },
+          })),
+        });
       } else if (
         args.includes("get") &&
         args.includes("pods") &&
@@ -1082,17 +1096,33 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
               "batch.kubernetes.io/controller-uid",
             ) === ownerUid,
         );
+        const changeMode = optionalField(state.preflightFault, "mode");
         const changing = pods.find(
           (pod) =>
-            optionalField(state.preflightFault, "mode") === "replace-after-observation" &&
+            (changeMode === "replace-after-observation" ||
+              changeMode === "deadline-after-observation") &&
             field(state.preflightFault, "target") === requiredContainerName(field(pod, "spec")),
         );
         if (changing) {
           const observations = record(preflight, "preflight observations");
           if (observations.childObserved && !observations.childReplaced) {
-            // The previously observed running Pod disappeared; its name now selects a new UID.
-            record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
-            record(changing, "changing Pod").phase = "Succeeded";
+            if (changeMode === "replace-after-observation") {
+              // The previously observed running Pod disappeared; its name now selects a new UID.
+              record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
+              record(changing, "changing Pod").phase = "Succeeded";
+            } else {
+              // The Job deadline passes while its original Pod is still visible.
+              const jobUid = field(
+                field(field(changing, "metadata"), "labels"),
+                "batch.kubernetes.io/controller-uid",
+              );
+              const job = Object.values(record(field(preflight, "jobs"), "preflight Jobs")).find(
+                (item) => optionalResourceField(item, "uid") === jobUid,
+              );
+              record(job, "preflight Job").status = {
+                conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }],
+              };
+            }
             observations.childReplaced = true;
           }
           observations.childObserved = true;
@@ -1208,6 +1238,15 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
         save();
         log("scale-" + component);
+        if (component === "api" && take("replace-api-after-scale")) {
+          // The PATCH succeeded. The next GET sees a different Deployment with the same name.
+          identities.api = {
+            uid: "replacement-api-uid",
+            resourceVersion: String(Number(identity.resourceVersion) + 1),
+            generation: 1,
+          };
+          save();
+        }
         if (component === "worker" && args.includes("--output")) {
           assert.equal(
             fileArg("--output"),

@@ -2,6 +2,8 @@
 // (scripts/render-installation-profile.ts) loads it straight from a checkout, before
 // `pnpm install` has run. `api/common.ts` re-exports it for everything else.
 
+export const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+
 /**
  * The text rule shared by Names and Backend IDs: no leading or trailing whitespace, and no
  * control character (C0, DEL or C1) and no line or paragraph separator (U+2028, U+2029)
@@ -21,8 +23,17 @@ export const PLAIN_TEXT_PATTERN = /^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\
 export const BACKEND_ID_PATTERN = PLAIN_TEXT_PATTERN;
 export const BACKEND_ID_MAX_CHARACTERS = 200;
 
+export const CREDENTIAL_SOURCE_ID_PATTERN = `^cs_${UUID_V4}$`;
+export const SECRET_ID_PATTERN = `^sec_${UUID_V4}$`;
+
+const SECRET_ID = new RegExp(SECRET_ID_PATTERN, "u");
 const PLAIN_TEXT = new RegExp(PLAIN_TEXT_PATTERN, "u");
 const LONE_SURROGATE = /\p{Cs}/u;
+
+/** True when the ID matches the Secret path parameter's schema. */
+export function isSecretId(value: unknown): value is string {
+  return typeof value === "string" && SECRET_ID.test(value);
+}
 
 /**
  * True when `value` is 1 to `maxCharacters` code points that follow the plain text rule,

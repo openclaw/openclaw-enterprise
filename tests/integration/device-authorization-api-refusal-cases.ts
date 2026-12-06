@@ -5,7 +5,7 @@ import { InMemoryAuditSink, type AuditEvent } from "../../packages/audit/src/ind
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import { CredentialSourceListResponse } from "../../packages/contracts/src/api/resources.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
   assertNoCredentials,

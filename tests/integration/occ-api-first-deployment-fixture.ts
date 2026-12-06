@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import {
   ConfigurationResponse,
@@ -9,7 +9,7 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { InMemoryPlatformState } from "../../packages/occ/src/index.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   bindHarnessKey,
   bootstrapInstallation,
@@ -48,7 +48,7 @@ export async function prepareFixture({
   const fixture = await createInjectedControllerFixture(
     {
       recordOperations: true,
-      channelDriver,
+      channelDrivers: [{ provider: "slack", driver: channelDriver }],
       secretDriver,
       gatewayStartupSourceDelivery: (compute, owner) =>
         compute.id === "compute-integration" && owner instanceof OCCTokenServiceDriver,

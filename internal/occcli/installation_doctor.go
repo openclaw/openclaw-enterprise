@@ -401,10 +401,18 @@ func initializationEvidence(data []byte, namespace, name, release, expectedUID, 
 	return initializationResult{state: state, message: message, original: original}
 }
 
-// Recognize only this release's chart program. The real-chart CLI tests require
-// this digest to move with deploy/helm/openclaw-enterprise/files/check-installation.mjs.
+// Match the exact chart programs so a retained Job remains readable after an upgrade.
 func supportedInstallationCheck(script string) bool {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(script))) == "c7af073c69b22fb132011d0167e65725f8b29182588e519ef812f035fe15fdde"
+	switch fmt.Sprintf("%x", sha256.Sum256([]byte(script))) {
+	case "97aa996f8a12849316b306be19a5f7cfed31cc43a1d7ef602401cf0c4bc64ede": // Current Helm chart.
+		return true
+	case "05c8a4081001e15f750ac1c098d63253c54e748b0ce5731f8843b0c9d79ff741": // Before shared public Gateway routing.
+		return true
+	case "c7af073c69b22fb132011d0167e65725f8b29182588e519ef812f035fe15fdde": // Before legacy egress removal.
+		return true
+	default:
+		return false
+	}
 }
 
 func (status initializationJobStatus) state() initializationState {

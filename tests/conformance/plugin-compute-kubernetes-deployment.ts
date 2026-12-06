@@ -1,5 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  canonicalPluginPackageContent,
+  type InspectedPluginPackage,
+} from "../../packages/contracts/src/index.ts";
+import { IMPORTED_PLUGIN_DIRECTORY } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
+import { runRuntime } from "./plugin-compute-runtime-helper.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT,
@@ -12,6 +31,10 @@ import {
   codexLinearPluginState,
   codexNoPluginState,
   harnessAuthContext,
+  items,
+  openClawPluginState,
+  parseJson,
+  property,
   record,
   required,
   revision,
@@ -30,6 +53,163 @@ import {
 } from "./plugin-compute-kubernetes-fixture.ts";
 
 export function registerKubernetesDeployment(): void {
+  test("a dedicated Gateway loads verified imported skills and rejects corrupt or mismatched release material", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "oce-skill-release-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const input = join(directory, "input");
+    const output = join(directory, "output");
+    mkdirSync(input);
+    mkdirSync(output);
+    const resource = Buffer.alloc(680 * 1024, 0xab);
+    const script = "#!/bin/sh\ncat references/example.bin\n";
+    const file = (path: string, data: Buffer | string, executable = false) => ({
+      path,
+      contentBase64: Buffer.from(data).toString("base64"),
+      executable,
+    });
+    const content = {
+      format: "agent-plugins" as const,
+      name: "sample",
+      skills: [
+        {
+          name: "sample",
+          files: [
+            file("SKILL.md", "---\nname: sample\ndescription: Read an example.\n---\n"),
+            file("references/example.bin", resource),
+            file("scripts/read.sh", script, true),
+          ],
+        },
+      ],
+      mcpServers: [],
+      unsupported: [],
+    };
+    const digest = createHash("sha256")
+      .update(canonicalPluginPackageContent(content))
+      .digest("hex");
+    const id = "occ-import:" + digest;
+    const release: InspectedPluginPackage = { ...content, digest, archiveSha256: "0".repeat(64) };
+    const driver = dedicatedPluginDriver();
+    const candidate = revision({
+      harness: { id: "openclaw", version: "1.0.0", mode: "dedicated" },
+      plugins: {
+        driver: openClawPluginState().driver,
+        plugins: { [id]: { enabled: true } },
+        importedReleases: { [id]: { name: release.name, digest, mcpServers: release.mcpServers } },
+      },
+    });
+    admitRevisionHarness(driver, candidate);
+    const snapshot = required(driver.pluginRuntimeSnapshot(candidate));
+    const project = (releases: Record<string, InspectedPluginPackage> | undefined) =>
+      driver.withImportedPluginMaterial(snapshot, {
+        loadImportedPluginReleases: async () => releases,
+      });
+    await assert.rejects(project(undefined), /does not match the admitted release pins/);
+    await assert.rejects(
+      project({
+        [id]: {
+          ...release,
+          mcpServers: [{ name: "other", url: "https://mcp.example.test/tools" }],
+        },
+      }),
+      /does not match the admitted release pins/,
+    );
+    const prepared = required(await project({ [id]: release }));
+    const material = required(prepared.importedMaterial);
+    assert.ok(material.chunks.length > 1);
+    for (const [index, chunk] of material.chunks.entries()) {
+      writeFileSync(join(input, "chunk-" + index), chunk.content);
+    }
+    const target = {
+      name: kubernetesNamespaceName(candidate.namespaceId),
+      plane: "control" as const,
+    };
+    const deployment = driver.deployment({
+      name: "gateway-imported-skills",
+      ownership: {
+        namespaceId: candidate.namespaceId,
+        agentId: candidate.agentId,
+        revisionId: candidate.id,
+      },
+      namespace: target,
+      images: { runtime: "gateway:local", workspaceSetup: "gateway:local" },
+      serviceAccountName: "gateway-plugin-compute",
+      role: "gateway",
+      environment: {},
+      loggingLevel: "info",
+      configuration: driver.gatewayConfiguration(candidate, undefined, target),
+      pluginRuntime: prepared,
+    });
+    const spec = record(property(deployment, "spec", "template", "spec"));
+    const init = required(
+      items(spec.initContainers)
+        .map(record)
+        .find((value) => value.name === "prepare-imported-plugins"),
+    );
+    const pod = renderedPod(deployment);
+    assert.equal(
+      pod.container.volumeMounts?.find((mount) => mount.mountPath === IMPORTED_PLUGIN_DIRECTORY)
+        ?.readOnly,
+      true,
+    );
+    const launch = () =>
+      spawnSync(
+        process.execPath,
+        [...items(init.command).map(text).slice(1), input, output, text(items(init.args)[2])],
+        { encoding: "utf8" },
+      );
+    const first = launch();
+    assert.equal(first.status, 0, first.stderr);
+    const path = join(output, "skills/sample");
+    assert.deepEqual(readFileSync(join(path, "references/example.bin")), resource);
+    assert.equal(readFileSync(join(path, "scripts/read.sh"), "utf8"), script);
+    assert.equal(statSync(join(path, "scripts/read.sh")).mode & 0o111, 0o111);
+    // A restarted init container sees the old emptyDir. Rebuild its contents from the approved chunks.
+    writeFileSync(join(path, "orphan.txt"), "not in release");
+    const restart = launch();
+    assert.equal(restart.status, 0, restart.stderr);
+    assert.equal(readdirSync(path).includes("orphan.txt"), false);
+    const releaseMetadata = readFileSync(join(output, "release.json"), "utf8");
+    const options = {
+      env: { OPENCLAW_PLUGIN_RUNTIME_JSON: JSON.stringify({ manifest: prepared.runtime }) },
+      workspaceNodeBindingPath: true as const,
+      baseConfig: {
+        gateway: { port: 8080 },
+        skills: { load: { extraDirs: ["/preconfigured/skills"] } },
+      },
+      files: [[IMPORTED_PLUGIN_DIRECTORY + "/release.json", releaseMetadata] as const],
+    };
+    const started = await runRuntime({ manifest: prepared.runtime }, [], options);
+    const config = parseJson(started.files.get("/home/node/.openclaw/openclaw.json"));
+    assert.deepEqual(property(config, "skills", "load", "extraDirs"), [
+      "/preconfigured/skills",
+      IMPORTED_PLUGIN_DIRECTORY + "/skills",
+    ]);
+    await assert.rejects(
+      async () =>
+        runRuntime({ manifest: prepared.runtime }, [], {
+          ...options,
+          files: [
+            [
+              IMPORTED_PLUGIN_DIRECTORY + "/release.json",
+              JSON.stringify({ ids: [], hasSkills: true }),
+            ],
+          ],
+        }),
+      /does not match this Agent revision/,
+    );
+    // Corrupt a projected chunk while retaining its release ID. The init must reject it before exposing files.
+    const bytes = Buffer.from(required(material.chunks[0]).content, "base64");
+    const offset = bytes.indexOf("sample");
+    assert.ok(offset >= 0);
+    bytes[offset] = 0x74;
+    writeFileSync(join(input, "chunk-0"), bytes.toString("base64"));
+    rmSync(output, { recursive: true });
+    mkdirSync(output);
+    const corrupt = launch();
+    assert.notEqual(corrupt.status, 0);
+    assert.match(corrupt.stderr, /failed digest verification/);
+    assert.deepEqual(readdirSync(output), []);
+  });
   test("Kubernetes dedicated Codex agent mounts plugin-free runtime without plugin status auth", async () => {
     const driver = pluginComputeDriver();
     const candidate = revision({ plugins: codexNoPluginState() });

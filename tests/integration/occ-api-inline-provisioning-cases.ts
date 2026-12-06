@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { Check } from "typebox/value";
 
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import {
@@ -13,14 +12,14 @@ import {
   ErrorResponse,
   PresetResponse,
   SecretResponse,
-  SecretSchema,
   type ComputeDriver,
+  type CredentialSourceReference,
   type SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { DependencyUnavailableError } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { requireLogRecord } from "../helpers/json-lines.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
@@ -81,19 +80,18 @@ function checkedProvision(state: Pick<InlineProvisioningState, "provision">) {
   return async (body: unknown) => checkedErrorReply(await state.provision(body));
 }
 
-function exactSecretRef(namespaceId: string, id: string): SecretReference {
-  const ref = { kind: "secret", namespaceId, id };
-  assert(Check(SecretSchema.properties.ref, ref), "Expected an exact Secret reference.");
-  return ref;
+export async function createHarnessKey(controller: Controller, namespaceId: string) {
+  const result = await controller.request("POST", `/namespaces/${namespaceId}/secrets`, {
+    body: { name: "model-api-key", value: "synthetic-model" },
+  });
+  return checkedInjectedBody(result, 201, SecretResponse).data.ref;
 }
 
 export function provisioningRequestBody(
-  namespaceId: string,
-  secrets: { modelApiKey: unknown; toolApiKey: unknown },
-  { configuration, ...overrides }: ProvisioningOverrides = {},
+  modelRef: SecretReference,
+  configuration: object,
+  overrides: Record<string, unknown> = {},
 ): ProvisioningBody {
-  assert(Check(SecretSchema, secrets.modelApiKey), "Expected the model Secret response data.");
-  assert(Check(SecretSchema, secrets.toolApiKey), "Expected the tool Secret response data.");
   return {
     requestId: `req_${randomUUID()}`,
     name: `Provisioned Agent ${randomUUID().slice(0, 8)}`,
@@ -101,25 +99,19 @@ export function provisioningRequestBody(
     configuration: {
       kind: "agent",
       values: createHarnessConfiguration("codex", "gpt-6-astra"),
-      secretBindings: {
-        TOOL_API_KEY: { source: exactSecretRef(namespaceId, secrets.toolApiKey.id) },
-      },
       ...configuration,
     },
-    harnessAuth: { method: "api_key", source: exactSecretRef(namespaceId, secrets.modelApiKey.id) },
+    harnessAuth: { method: "api_key", source: modelRef },
     ...overrides,
   };
 }
 
 export function invalidInlinePlans(
   requestBody: (overrides?: ProvisioningOverrides) => ProvisioningBody,
-  modelRef: unknown,
-  toolRef: unknown,
+  modelRef: SecretReference,
+  toolRef: CredentialSourceReference,
   foreignNamespaceId: string,
 ): readonly InvalidPlan[] {
-  assert(Check(SecretSchema.properties.ref, modelRef), "Expected the model Secret reference.");
-  assert(Check(SecretSchema.properties.ref, toolRef), "Expected the tool Secret reference.");
-  const foreignSecretId = `sec_${randomUUID()}`;
   const oversizedBindings = Object.fromEntries(
     Array.from({ length: 65 }, (_, index) => [`TOOL_${index}`, { source: toolRef }]),
   );
@@ -134,7 +126,7 @@ export function invalidInlinePlans(
         "The request does not match the operation contract: body /secrets is not an accepted field.",
     },
     {
-      description: "request-local Secret binding sources",
+      description: "request-local Configuration credentials",
       body: requestBody({
         configuration: {
           secretBindings: {
@@ -145,7 +137,7 @@ export function invalidInlinePlans(
         },
       }),
       message:
-        "The request does not match the operation contract: body /configuration/secretBindings/TOOL_API_KEY/source/namespaceId is required; body /configuration/secretBindings/TOOL_API_KEY/source has an unsupported value.",
+        "The request does not match the operation contract: body /configuration/secretBindings/TOOL_API_KEY/source/namespaceId is required.",
     },
     {
       description: "request-local Harness Secret source",
@@ -216,17 +208,17 @@ export function invalidInlinePlans(
         'The request does not match the operation contract: body /configuration/secretBindings/TOOL_API_KEY/delivery/type has an unsupported value (expected "env").',
     },
     {
-      description: "cross-Namespace Secret references",
+      description: "cross-Namespace Configuration Source",
       body: requestBody({
         configuration: {
           secretBindings: {
             TOOL_API_KEY: {
-              source: { kind: "secret", namespaceId: foreignNamespaceId, id: foreignSecretId },
+              source: { ...toolRef, namespaceId: foreignNamespaceId },
             },
           },
         },
       }),
-      message: "Secret references cannot cross Namespaces.",
+      message: "Credential Source references cannot cross Namespaces.",
     },
     {
       // executionMode is optional and defaults to embedded; the Compute Driver provisions only
@@ -670,10 +662,6 @@ export async function createSlackValidationFixture(controller: Controller, names
   await bootstrap(controller);
   const namespace = await createReadyNamespace(controller, namespaceName);
   const base = `/namespaces/${namespace.id}`;
-  const makeSecret = async (name: string, value: string) => {
-    const result = await controller.request("POST", `${base}/secrets`, { body: { name, value } });
-    return checkedInjectedBody(result, 201, SecretResponse).data;
-  };
   const { source: app } = await enrollStaticSource(
     controller,
     namespace.id,
@@ -686,8 +674,7 @@ export async function createSlackValidationFixture(controller: Controller, names
     "bot",
     "xoxb-synthetic-bot",
   );
-  const model = await makeSecret("model", "synthetic-model");
-  const secrets = { modelApiKey: model, toolApiKey: model };
+  const modelRef = await createHarnessKey(controller, namespace.id);
   return {
     fixture,
     namespace,
@@ -717,7 +704,7 @@ export async function createSlackValidationFixture(controller: Controller, names
     },
     provision(configuration: object) {
       return controller.request("POST", `${base}/agents/provision`, {
-        body: provisioningRequestBody(namespace.id, secrets, { configuration }),
+        body: provisioningRequestBody(modelRef, configuration),
       });
     },
   };
@@ -736,8 +723,7 @@ export async function runChannelReferenceRefusals(
     return new Response(JSON.stringify({ ok: true, bot_id: "B123", team_id: "T123" }));
   });
   assert(fixture.controller, "Bootstrap must create the controller.");
-  fixture.controller.registerDriver(channel);
-  fixture.controller.selectDriver("channel", channel.id);
+  fixture.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
   const form = (name: "otherText" | "inline" | "fallback" | "shorthand") =>
     referenceFormRefusal("channels.slack.botToken", name);
   const unbound = unboundReferenceRefusal("channels.slack.botToken", "SLACK_SPARE_TOKEN");

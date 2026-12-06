@@ -1,10 +1,33 @@
 // Feed a rendered Agent Pod or Deployment on stdin. Run on the dedicated lab
 // context as an operator authorized to impersonate the ReplicaSet controller.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { text } from "node:stream/consumers";
+
+const usage =
+  "Usage: kubectl get deployment <name> -n <namespace> -o json | node deploy/runtime/strands-box/admission/check.mjs [controller-service-account]";
+
+if (process.argv[2] === "-h" || process.argv[2] === "--help") {
+  console.error(usage);
+  process.exit(0);
+}
+if (process.stdin.isTTY) {
+  console.error(
+    "Expected a JSON-encoded rendered Agent Pod or Deployment on stdin (stdin is a TTY).",
+  );
+  console.error(usage);
+  process.exit(1);
+}
+const input = await text(process.stdin);
+if (input.trim().length === 0) {
+  console.error(
+    "Expected a JSON-encoded rendered Agent Pod or Deployment on stdin (received empty input).",
+  );
+  console.error(usage);
+  process.exit(1);
+}
 
 const controller = process.argv[2] ?? "system:serviceaccount:kube-system:replicaset-controller";
-const resource = JSON.parse(readFileSync(0, "utf8"));
+const resource = JSON.parse(input);
 const template = resource.spec.template ?? resource;
 const approved = {
   apiVersion: "v1",
@@ -46,6 +69,39 @@ check("wrong launcher", (c) => (c.command = ["/bin/true"]));
 check("lifecycle hook", (c) => (c.lifecycle = { postStart: { exec: { command: ["/bin/true"] } } }));
 check("injected environment", (c) => c.env.push({ name: "UNEXPECTED", value: "test" }));
 check("mount over launcher", (c) => (c.volumeMounts[0].mountPath = "/opt/oce"));
+if (approved.spec.containers[1].env[0].name === "OCE_STRANDS_POD_UID") {
+  check("material on sibling", (c, s) =>
+    s.containers[0].volumeMounts.push(c.volumeMounts.find((m) => m.name === "stock-material")),
+  );
+  check("Box state on sibling", (_, s) =>
+    s.containers[0].volumeMounts.push({ name: "box-state", mountPath: "/state", readOnly: true }),
+  );
+  check("aliased material", (_, s) =>
+    s.volumes.push({ ...s.volumes.find((v) => v.name === "stock-material"), name: "extra" }),
+  );
+  check("foreign release", (_, s) => {
+    s.volumes.find((v) => v.name === "stock-release").configMap.name = "other-release";
+  });
+  check("refresh on sibling", (_, s) => {
+    const inputs = s.volumes.find((v) => v.name === "inputs").configMap.name;
+    if (!s.volumes.some((v) => v.name === "stock-refresh")) {
+      s.volumes.push({
+        name: "stock-refresh",
+        secret: {
+          secretName: `${inputs}-refresh`,
+          optional: true,
+          defaultMode: 288,
+          items: [{ key: "tokens.json", path: "tokens.json" }],
+        },
+      });
+    }
+    s.containers[0].volumeMounts.push({
+      name: "stock-refresh",
+      mountPath: "/run/strands-refresh",
+      readOnly: true,
+    });
+  });
+}
 check("missing AppArmor", (c) => delete c.securityContext.appArmorProfile);
 check("wrong seccomp", (c) => (c.securityContext.seccompProfile = { type: "RuntimeDefault" }));
 check("unmasked sibling", (_, s) => (s.containers[0].securityContext.procMount = "Unmasked"));
