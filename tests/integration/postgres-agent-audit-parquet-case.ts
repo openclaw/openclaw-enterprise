@@ -75,6 +75,8 @@ export async function checkParquetReads(
   const published = { batchId: batch, publication: { retired: false, eventIds: [bound] } };
   assert.deepEqual(await command("publish", batch, ...scope, bound), published);
   assert.deepEqual(await command("status", batch), published);
+  // A known overlap must not leave an unreferenced segment on the shared volume.
+  const filesBeforeOverlap = (await fs.readdir(directory)).sort();
   const failedBatch = randomUUID();
   await assert.rejects(
     command("publish", failedBatch, ...scope, bound, unbound),
@@ -84,6 +86,7 @@ export async function checkParquetReads(
     batchId: failedBatch,
     publication: null,
   });
+  assert.deepEqual((await fs.readdir(directory)).sort(), filesBeforeOverlap);
   const {
     rows: [binding],
   } = await pool.query<{ segment: string }>(

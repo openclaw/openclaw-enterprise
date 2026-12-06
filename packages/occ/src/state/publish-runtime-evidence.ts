@@ -27,6 +27,7 @@ async function sourceRows(db: Pool | PoolClient, scope: AgentScope, ids: readonl
        AND e.kind = 'runtime_activity' AND e.details->>'runtimeSource' IN ('openclaw','codex')
        AND e.occurred_at <= statement_timestamp() AND octet_length(e.details::text) <= 16384
        AND e.id = ANY($4::text[])
+       AND NOT EXISTS (SELECT 1 FROM occ.runtime_evidence_bindings b WHERE b.event_id = e.id)
      ORDER BY e.id COLLATE "C"`,
     [scope.installationId, scope.namespaceId, scope.agentId, ids],
   );
