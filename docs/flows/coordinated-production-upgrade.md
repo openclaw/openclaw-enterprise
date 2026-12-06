@@ -105,14 +105,12 @@ Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
 and live mappings. Both commands reject retired Slack settings.
-`scripts/upgrade-gateway-routing.py:upgrade_baseline` compares copies, preserving
-recovery inputs. After equivalent Gateway conversion, an operator can
-[name the existing managed Box Proxy](../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery)
-without other Driver changes. `require_box_projection` checks the controller’s
-YAML decoding against yq, including placement labels. Immutable switches
-also require string keys. `upgrade-evidence.py` binds `box-proxy-conversion` to preparation. Before shutdown,
-including on resume, both application Jobs use `requireCredentialProxySelection`
-in the read-only Installation identity transaction. The operator verifies retirement.
+`scripts/upgrade-gateway-routing.py:upgrade_baseline` compares copies for equivalent
+Gateway routing and [explicit managed Box selection](../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
+`require_box_projection` checks startup decoding against yq. Immutable switches
+require string keys. Prepared evidence binds `box-proxy-conversion`. Before
+shutdown, including resume, both Jobs call `requireCredentialProxySelection`
+during read-only identity verification. Operators verify retirement.
 Other exceptions cover curated plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`.
 
@@ -323,6 +321,9 @@ refusals. Replacements must name the current failed revision. Unknown outcomes
 or stale journals require
 [recovery](../guides/deploy/production-upgrade-recovery.md).
 
+Each poll checks the Namespace, Agent and deployment IDs before saving the
+status. A mismatch stops the upgrade and preserves the last valid reply.
+
 Verify authorized deployment status, revisions and Pod readiness on the
 candidate digest. [Gateway and Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
 describes how state migration and retries gate runtime startup.
@@ -381,6 +382,8 @@ requires no Agents or Secrets.
 ## Changelog
 
 - 2026-12-06 03:16: Verify the retained managed Box Proxy before shutdown. (authoring-run/2048317b-c286-4aea-8b17-818402eb7f4c - d6c8ea17f3f58f45b3fec2752c21c1d26d125245)
+
+- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)

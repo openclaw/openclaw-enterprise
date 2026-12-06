@@ -13,11 +13,23 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-Use the [native Git walkthrough](repository-credentials/openshell-git-push.md) to
-set up TokenService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
-Install the App on the GitHub accounts that own your repositories.
+The local OpenShell guide selects the Console-managed GitHub Backend when
+you apply its configuration script. Running `occ dev up` alone skips that step.
+The Kubernetes and EKS guides select the Backend in their shared template.
+For other setups, follow the
+[native Git walkthrough](repository-credentials/openshell-git-push.md).
 
 ### Register the App
+
+Install the App on the GitHub account that owns the repositories. Select only
+the repositories you need. For Console-managed access with OCC TokenService,
+use these [repository permissions](../reference/repository-credentials/access-levels.md#console-managed-access).
+
+- To push, file issues and open pull requests, grant **Contents**, **Issues**
+  and **Pull requests** read and write access. Keep **Metadata** read-only.
+- For read-only access, grant **Contents** and **Metadata** read access. To
+  read private issues and pull requests, also grant read access to both
+  **Issues** and **Pull requests**.
 
 An Installation administrator opens **Credentials → Credential clients → Register client**.
 Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
@@ -50,7 +62,7 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
    and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
    can restrict the available choices. With **Write**,
-   enable pull request creation only if needed and available. Select
+   select pull request creation if the Agent needs to open pull requests. Select
    **Save repository access**. This changes grants through this Client and
    GitHub account only.
 3. As an Installation administrator, open **Repositories** on a new or existing
@@ -58,11 +70,13 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone gives the Agent no repository access.
 4. Select repositories by name or ask the authorized editor to select them.
-   Use one account and the same permissions for every repository in the version.
-   For example, if one grant allows **Write** and another allows only **Read**,
-   keep **Read-only Git** on both. To use **Write** on all selected repositories,
-   their Namespace grants must also agree on whether to allow pull request creation.
-5. Save the draft and select **Deploy new version**. If access changed, review
+   Use one account and the same access for every selection. Choose **Read-only Git**
+   for read access. For **Read/write Git**, every repository must grant the
+   Namespace **Write** and have the same pull request creation setting. With
+   OCC TokenService and App **Issues** write access, **Read/write Git** also
+   lets the Agent file issues.
+5. Save the draft. If the Agent is running, select **Stop** and wait until it has
+   no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
 
