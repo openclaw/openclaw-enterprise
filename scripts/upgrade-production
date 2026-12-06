@@ -601,7 +601,11 @@ VALUES_CHANGES = {
     ("database", "upgradeMigration"): "migration mode",
     ("installation", "secretName"): "Installation Secret reference",
 }
-RETIRED_COOKIE = "sharedCookieDomain"
+REMOVABLE_VALUES = {
+    ("agentNativeAdmin", "sharedCookieDomain"): "retired native admin cookie domain",
+    ("images", "gateway"): "remove ignored images.gateway",
+    ("images", "agent"): "remove ignored images.agent",
+}
 PLUGIN = ("drivers", "plugin")
 
 
@@ -703,12 +707,12 @@ def validate_candidate_inputs(parser, before_values, values, before_installation
         parser.error(str(error))
     baseline = protected_values(before_values)
     candidate = protected_values(values)
-    native_admin = candidate.get("agentNativeAdmin")
-    if isinstance(native_admin, dict):
-        if RETIRED_COOKIE in native_admin:
-            parser.error("candidate Helm values contain retired agentNativeAdmin.sharedCookieDomain; remove it")
-        if isinstance(baseline.get("agentNativeAdmin"), dict):
-            baseline["agentNativeAdmin"].pop(RETIRED_COOKIE, None)
+    for section, key in REMOVABLE_VALUES:
+        fields = candidate.get(section)
+        if isinstance(fields, dict) and key in fields:
+            parser.error(f"omit {section}.{key} from a reviewed --candidate-values copy; keep the baseline unchanged")
+        if isinstance(baseline.get(section), dict):
+            baseline[section].pop(key, None)
     if not settings_equal(baseline, candidate):
         parser.error("candidate Helm values change a protected setting; use the chart-owned upgrade procedure")
     if not installation_candidate_allowed(before_installation, installation):
@@ -806,7 +810,7 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
         **VALUES_CHANGES,
         ("gatewayRouting",): "Gateway routing",
         ("api", "channelDirectoryProxyUrl"): "Slack directory proxy",
-        ("agentNativeAdmin", RETIRED_COOKIE): "retired native admin cookie domain",
+        **REMOVABLE_VALUES,
     })
     effects.extend(f"Helm values change: {name}" for name in sorted(values_changes))
     if "Installation Secret reference" in values_changes:

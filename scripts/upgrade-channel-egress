@@ -218,8 +218,16 @@ def source(values, installation, namespace, release):
     return enabled
 
 
+def remove_ignored_images(values):
+    images = values.get("images")
+    if isinstance(images, dict):
+        images.pop("gateway", None)
+        images.pop("agent", None)
+
+
 def remainder(values, installation):
     values, installation = copy.deepcopy(values), copy.deepcopy(installation)
+    remove_ignored_images(values)
     for name in ("slackProxy", "channelEgress"):
         values.pop(name, None)
     values.get("api", {}).pop("channelDirectoryProxyUrl", None)
@@ -243,7 +251,11 @@ def validate(before_values, before_installation, values, installation, namespace
     )
     require(json.dumps(remainder(before_values, before_installation), sort_keys=True, allow_nan=False) ==
             json.dumps(remainder(values, installation), sort_keys=True, allow_nan=False),
-            "one-off candidate changes unrelated settings; only named channel fields may change")
+            "one-off candidate changes unrelated settings; only named channel fields and removal of ignored runtime images are allowed")
+    images = values.get("images")
+    if isinstance(images, dict):
+        for role in ("gateway", "agent"):
+            require(role not in images, f"omit images.{role} from the reviewed channel candidate")
     require("slackProxy" not in values and "channels" not in runtime(installation) and
             "channelDirectoryProxyUrl" not in values.get("api", {}), "candidate retains obsolete channel keys")
     egress = values.get("channelEgress")
@@ -278,6 +290,7 @@ def prepare(args):
     convert = runpy.run_path(str(ROOT / "scripts/upgrade-gateway-routing.py"))["convert"]
     values, installation = convert(values, installation, args.namespace, args.release)
     enabled = source(values, installation, args.namespace, args.release)
+    remove_ignored_images(values)
     values.pop("slackProxy", None)
     values.get("api", {}).pop("channelDirectoryProxyUrl", None)
     runtime(installation).pop("channels", None)

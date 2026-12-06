@@ -134,21 +134,21 @@ chmod 600 /secure/occ/candidate-values.yaml /secure/occ/candidate-installation.y
 ```
 
 [Convert flat routing](gateway-routing-upgrade.md).
-Candidates support [separate migrations](separate-database-upgrade.md) and [immutable Installation Secrets](immutable-installation-upgrade.md).
-Candidates support the [curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
+Candidates support [separate migrations](separate-database-upgrade.md),
+[immutable Installation Secrets](immutable-installation-upgrade.md) and the
+[curated Codex PluginDriver](../../reference/drivers/plugin-bundled.md#selection-and-catalogs).
 See [one-off upgrades](one-off-upgrades.md#envoy-channel-egress) for legacy Slack proxies.
-A candidate can wrap one existing `drivers.plugin` registration in an array
-with the same `id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
+When wrapping one `drivers.plugin` registration in an array, preserve its
+`id` and `configuration`. Remove `agentNativeAdmin.sharedCookieDomain`
 and preserve `auth.baseUrl` and `agentNativeAdmin.domain` for cookie scope.
-The helper preserves the baseline during preparation. Other configuration
-changes are unsupported.
+Omit the unused `images.gateway` and `images.agent`. Keep `drivers.compute.configuration.images` unchanged.
+Expand merges and aliased keys before planning. Avoid `<<` keys, even quoted.
 Review image, draft and credential compatibility before maintenance; startup
 preflight does not prove external access.
 Candidate files cannot change IAM, authentication, Installation identity, database credentials,
 bootstrap, native administration, Compute identity or cluster trust, or repository
 settings, including the GitHub Backend, registry path, Repo Driver and Compute credential-service peer.
-Select images with their flags; do not edit image fields or the managed
-Installation checksum in candidate files.
+Use image flags. Preserve other image fields and the managed Installation checksum.
 
 Keep the referenced repository registry ConfigMap, broker trust Secrets and
 other external credential-service configuration unchanged through release

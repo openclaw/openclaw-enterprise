@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
-updated: 2026-12-04
-last_updated_session: authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657
+updated: 2026-12-05
+last_updated_session: authoring-run/170db39a-870d-457e-ac80-160a3dd48f00
 ---
 
 # Channel egress flow
@@ -30,7 +30,7 @@ authorization, the managed fleet and enforced NetworkPolicies.
 
 ```mermaid
 graph TD
-  I["Explicit one-off upgrade"] --> J["Validate channel-only patch and current drafts"]
+  I["Explicit one-off upgrade"] --> J["Validate candidate and current drafts"]
   J --> K{"Legacy channels enabled?"}
   K -->|no| O["Checked OCC and Helm upgrade"]
   K -->|yes| L["Verify Envoy dependencies and patch delivery"]
@@ -100,22 +100,19 @@ GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
 ownership; incompatible configuration requires the owner's repair.
 
-`scripts/upgrade-channel-egress:prepare` builds candidates from the installed
-files. For flat Gateway routing it also runs
-`scripts/upgrade-gateway-routing.py:convert`. See
-[Gateway conversion](../guides/deploy/gateway-routing-upgrade.md).
-Before `prepare` writes candidates or `validate` compares inputs, `helm_values`
-reads a private regular file once and checks the first physical line for
-`USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` with optional trailing whitespace.
-For that line shape, it checks the first entry as YAML regardless of the
-filename. An implicit null at that entry or a failure of that YAML check
-triggers recapture guidance. For accepted inputs, `yq` selects the values parser
-by filename and reads the same bytes through standard input.
-`validate` requires the supported source, matching target channel fields and
-an unchanged normalized remainder. It permits the existing validated immutable
-Secret reference switch. The shared `scripts/upgrade-production-images` binds
-this operation mode and helper hashes to recovery evidence and retains its
-live-input, identity, Secret, startup, migration, quiescence and Helm checks.
+`scripts/upgrade-channel-egress:prepare` runs `scripts/upgrade-gateway-routing.py:convert`
+for [flat Gateway routing](../guides/deploy/gateway-routing-upgrade.md).
+It omits `images.gateway` and `images.agent` from candidate Helm values without
+changing Installation images. `validate` rejects either key.
+Before preparation or validation, `helm_values` reads each private regular file once.
+If its first line matches `USER-SUPPLIED VALUES:` or `COMPUTED VALUES:` (trailing
+whitespace allowed), it parses the first entry as YAML regardless of filename.
+An implicit null or parse failure prompts recapture. Otherwise `yq` uses the
+filename to parse the same bytes from stdin.
+`validate` checks the source, target channel fields and normalized remainder,
+allowing the verified immutable Secret switch. `scripts/upgrade-production-images`
+records the mode and helper hashes for recovery. It keeps the live-input, identity,
+Secret, startup, migration, quiescence and Helm checks.
 
 The candidate Worker startup Job receives a compact list of dedicated channel
 targets and resolves each Agent's tenant namespace. In a single cluster it uses
@@ -326,10 +323,14 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-05 05:01: Keep callback history and clarify Helm input checks. (authoring-run/170db39a-870d-457e-ac80-160a3dd48f00 - a595b785d9220c6ff077a37691d012d686b0ead3)
+- 2026-12-05 00:46: Keep the private Gateway route when removing ignored Helm image keys. (authoring-run/66a3f7ae-e23b-4dbd-8241-26b95a80b8fc - f09e9c25298d581c630a8714c35451080623ccff)
 - 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
 - 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
 - 2026-12-04 19:57: Summarize listener ownership and link the current proxy selection check. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)
+- 2026-12-04 17:30: Keep the Slack policy checks alongside runtime image cleanup. (authoring-run/0002a432-65c2-416c-b7d4-a490b444edd7 - 0cfe064cb7dfe28d83d4c6c2c1737021cc1a827a)
+- 2026-12-04 16:36: Omit ignored Helm runtime images from the channel candidate. (authoring-run/13969813-27a0-45df-9b35-1eda9f70e05a - ea6f9492f0dcc726a142036f87cbb8b4a8456018)
 - 2026-12-04 16:11: Trace callback declaration, publication and withdrawal. (authoring-run/840b01ac-e614-442f-b73f-ef40ea0ece1f - 75de38be88c9c451b162e32906ebeaa245062f57)
 - 2026-12-04 14:58: Keep outbound channel checks independent of public domains. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 09:14: Trace per-Agent proxy Source selection, authorization, delivery to Envoy and retirement. (authoring-run/d9e546b2-b0d9-4584-885d-4669b5f2dc5d - 00c63e5f455ade20ab0d72bc575003653cf37daf)

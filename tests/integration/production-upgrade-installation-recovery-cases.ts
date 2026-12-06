@@ -28,6 +28,7 @@ import {
 } from "../helpers/production-upgrade-recovery-state.ts";
 import {
   injectedFault,
+  newController,
   oldRuntime,
   runtime,
 } from "../helpers/production-upgrade-recovery-tools.ts";
@@ -959,6 +960,85 @@ export function registerInstallationRecoveryCases({
     assert.equal((await f.events()).filter((event) => event === "migration").length, 1);
   });
 
+  test("controller upgrades drop ignored Helm images without changing the Installation", async (t) => {
+    for (const mode of [
+      "remove both keys",
+      "shared image",
+      "ambiguous merge",
+      "protect sibling image",
+    ]) {
+      await t.test(mode, async (t) => {
+        const f = await fixture(t, { controllerOnly: true });
+        const { images, ...settings } = mapping(await yamlFile(join(f.directory, "values.json")));
+        const original = mapping(images).controller;
+        assert.ok(typeof original === "string");
+        // Both omissions must survive the retired cookie comparison in the same upgrade.
+        const domain = "agents.example.test";
+        const mirror = { controller: original, other: original, enabled: false, label: "012" };
+        const baseline = {
+          ...settings,
+          images: { controller: original, gateway: runtime, agent: runtime, other: original },
+          agentNativeAdmin: { domain, sharedCookieDomain: "example.test" },
+          mirror,
+        };
+        const saved = JSON.stringify(baseline);
+        for (const file of ["values.json", "live-values"]) {
+          await writeFile(join(f.directory, file), saved);
+        }
+        const candidate = { ...settings, agentNativeAdmin: { domain } };
+        let reviewed = JSON.stringify({
+          ...candidate,
+          images: {
+            controller: original,
+            other: mode === "protect sibling image" ? runtime : original,
+          },
+          mirror,
+        });
+        if (mode === "shared image" || mode === "ambiguous merge") {
+          // Changing the anchor must not update its sibling or the mirror.
+          const mirrorImages =
+            mode === "ambiguous merge"
+              ? `  controller: ${runtime}\n  <<: *images`
+              : "  controller: *image\n  other: *image";
+          reviewed = `${dumpYaml(candidate)}
+images: &images
+  controller: &image ${original}
+  other: *image
+mirror:
+${mirrorImages}
+  enabled: ${JSON.stringify(mirror.enabled)}
+  label: ${JSON.stringify(mirror.label)}
+`;
+        }
+        const path = join(f.directory, "image-candidate.yaml");
+        await writeFile(path, reviewed, { mode: 0o600 });
+        const before = await readFile(join(f.directory, "installation.json"));
+        if (mode === "protect sibling image" || mode === "ambiguous merge") {
+          await assert.rejects(
+            f.run("--candidate-values", path),
+            mode === "protect sibling image"
+              ? /candidate values change a protected setting/
+              : /expand.*--candidate-values/i,
+          );
+          assert.deepEqual(await f.events(), []);
+          const state = await f.state();
+          assert.deepEqual([state.api, state.worker, state.helmSubmissions ?? 0], [1, 1, 0]);
+          assert.equal(state.preflight, undefined);
+        } else {
+          await f.run("--candidate-values", path);
+          const after = mapping(await yamlFile(join(f.directory, "live-values")));
+          assert.deepEqual(after.images, { controller: newController, other: original });
+          assert.deepEqual(after.mirror, baseline.mirror);
+          assert.equal((await f.state()).helmSubmissions, 1);
+        }
+        assert.equal(await readFile(join(f.evidence, "before-values.yaml"), "utf8"), saved);
+        assert.deepEqual(await yamlFile(join(f.evidence, "before-live-values.yaml")), baseline);
+        assert.equal(await readFile(path, "utf8"), reviewed);
+        assert.deepEqual(await readFile(join(f.directory, "installation.json")), before);
+      });
+    }
+  });
+
   test("controller upgrades remove only an explicitly omitted retired cookie override", async (t) => {
     const removals = ["remove empty", "remove aliased empty", "remove nonempty"];
     for (const mode of [
@@ -1028,7 +1108,7 @@ export function registerInstallationRecoveryCases({
             mode === "baseline drift"
               ? /protected Helm values differ from the live release/
               : mode === "keep nonempty"
-                ? /no longer accepts agentNativeAdmin\.sharedCookieDomain.*omits only that key/
+                ? /no longer accepts agentNativeAdmin\.sharedCookieDomain.*reviewed --candidate-values copy.*images\.gateway and images\.agent/
                 : /candidate values change a protected setting/,
           );
           assert.deepEqual(await f.events(), []);
