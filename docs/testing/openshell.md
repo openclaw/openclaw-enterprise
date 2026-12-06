@@ -8,7 +8,7 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-From the repository root, use official OpenShell `v0.1.11`. See [qualification limits](openshell-oauth.md#prepare-images-and-trust).
+From the repository root, use official OpenShell `v0.1.11`. See [test setup](#test-setup-and-cleanup).
 
 ## Start a reusable development environment
 
@@ -125,7 +125,7 @@ separately requires screenshots and video.
 
 Use the [OpenShell coverage guide](openshell-coverage.md) to select a case for
 Gateway tool policy, model Source withdrawal, upstream outages, or Namespace
-bootstrap. The upstream outage case uses TokenService and the OpenShell Proxy.
+bootstrap. The upstream outage case uses TokenService and the OpenShell Credential Proxy.
 
 <a id="external-chatgpt-authentication-boundary"></a>
 
@@ -197,8 +197,12 @@ the only image the dedicated Gateway accepts. It needs no OpenClaw checkout.
 ./scripts/k3d demo --harness openclaw
 ```
 
-For a custom OpenAI-compatible Responses endpoint, bind the model catalog and
-CredentialSource to the same URL:
+The native lifecycle test uses TokenService and verifies the selected model Source
+binding. Both commands first run the Gateway tool-policy test, which currently
+requires the built-in OpenAI endpoint.
+
+The launcher accepts the following flags for a custom OpenAI-compatible Responses
+endpoint, but that preceding test still rejects the custom destination.
 
 ```sh
 OCC_K3D_CONTAINER_ENGINE=podman ./scripts/k3d test --harness openclaw \
@@ -214,8 +218,8 @@ Full OpenShell lane preparation still requires a token for its dedicated PAT cas
 The local helper retains its destination through resource preparation and reset.
 The staged first-Agent, model Source withdrawal, and Gateway tool-policy tests use the
 built-in TokenService OpenAI preset at `https://api.openai.com/v1`. The upstream
-outage test supports an approved custom HTTPS `/v1` DNS hostname through a
-Namespace-scoped static Template.
+outage test also supports an approved custom HTTPS endpoint through a
+Namespace-scoped Static Template. Use a DNS host and a base path ending in `/v1`.
 Whole-lane CI preparation rejects endpoint overrides before setup.
 
 Both commands disable ServiceAccount token projection for the OpenShell Harness.
@@ -290,7 +294,7 @@ a TokenService API-key Source for the native Agent.
 <a id="managed-compute-prototype"></a>
 <a id="provider-replacement"></a>
 
-[Managed OpenShell and Provider replacement tests](openshell-managed.md).
+[Managed OpenShell tests](openshell-managed.md).
 
 ## Troubleshooting
 

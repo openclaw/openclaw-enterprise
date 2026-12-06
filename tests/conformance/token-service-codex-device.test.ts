@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { BUILTIN_CODEX_OAUTH_PRESET } from "../../apps/controller/src/backends/token-service/codex-oauth-preset.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
-import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import type {
   CredentialSourceReference,
   CredentialUpdateNotification,
@@ -228,7 +228,7 @@ test("the selected TokenService refreshes the fixed Codex grant using the provid
     drivers: { ...base.drivers, token_service: { id: "occ", configuration: {} } },
   });
   assert.ok(drivers);
-  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy_delivery");
+  const proxy = drivers.credentialDeliveryRegistration?.require("credential_proxy");
   assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
   // Control only delivery; startup still selects the actual TokenService and registered Proxy.
   t.mock.method(proxy, "notifyCredentialUpdated", notify);

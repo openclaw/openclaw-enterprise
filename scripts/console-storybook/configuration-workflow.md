@@ -47,7 +47,7 @@ story names and proof limits with the media; refresh it after material UI edits.
 ## Change the shared model in a roster
 
 Open **Pages → Create Agent → Change a roster's shared primary model**. Change
-Model ID, then inspect Advanced settings → Configuration JSON. Defaults and
+Model ID, then inspect Configuration JSON on the Configuration tab. Defaults and
 explicit roster selections share the new primary; inherited selections remain
 omitted. Clear the field and select another model: local policies and ordered
 fallbacks remain. This story simulates the API and does not deploy a runtime.
@@ -56,7 +56,7 @@ fallbacks remain. This story simulates the API and does not deploy a runtime.
 
 Open **Pages → Create Agent → Enter another model ID** (`createModelManual`).
 Follow the [story steps](public/scenario-groups/create-agent.mts) at 1440 and
-390 px without creating an Agent. With invalid `plugins.allow`, try switching
+390 px without creating an Agent. With invalid `plugins.allow` on the **Configuration** tab, try switching
 to the list, then edit Model ID and press Tab. Both drafts should survive.
 Correct the JSON and retry.
 
@@ -203,7 +203,7 @@ simulated saves; they do not prove Controller persistence or runtime behavior.
 To check the error in a short window, open **Pages → Create Agent → GitHub
 repository access with a registered App** at 1024 × 360 and 390 × 360. Under
 **Authentication method**, choose **Service Accounts**. Leave the credential
-field empty. Open **Advanced settings**, use the same nested array as above and
+field empty. Open the **Configuration** tab, use the same nested array as above and
 select `1e400` in **Configuration JSON**. Change **Model ID** and press Tab.
 Before scrolling, check that the selection and the whole error are visible above
 the buttons. Type `2` to replace just the selected number. Repeat with the

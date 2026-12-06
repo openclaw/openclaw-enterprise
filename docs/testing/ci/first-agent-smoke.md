@@ -40,7 +40,7 @@ which require successful CI for their source.
 The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
 it does not use a suite manifest.
 
-| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Source                                                                              |
+| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Build the checkout images and run Kubernetes-only Local Setup.                     | Installation becomes available with the selected images.                                                                                                                                  | Smoke script: `buildImages` and `startLocalSetup`.                                  |
 | Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows runtime turn and model events and linked messages.                                                       | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
@@ -68,8 +68,11 @@ node scripts/ci/first-agent-smoke.ts images
 node scripts/ci/first-agent-smoke.ts run
 ```
 
-The second command builds images; `run` requires those build results. Do not
-substitute a production cluster for the script's disposable installation.
+The second command builds images and saves the selection in `images.json` in
+the smoke work directory. `run` uses that selection as a whole, including the
+provider image. It reads image settings from the environment only when the file
+is absent. Do not substitute a production cluster for the script's disposable
+installation.
 
 Image build commands have a 40-minute budget. The protected prepared-Git job
 allows 120 minutes for image builds and its installed proof; the ordinary
@@ -85,6 +88,22 @@ isolates host-wide names; changing the directory alone does not.
 | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `OCC_FIRST_AGENT_SMOKE_DIRECTORY` | `$RUNNER_TEMP/first-agent-smoke`, or `/tmp/first-agent-smoke` | Images, certificates, and Local Setup state.                                                                  |
 | `OCC_FIRST_AGENT_SMOKE_SLOT`      | `0`                                                           | `0`–`31`; selects distinct cluster, registry, and model names, port, and subnet. Also vary development ports. |
+
+### Find the registry after a failed image build
+
+The image command prints a unique owner label before asking Docker to start
+the registry. It also prints the path where Docker writes the container ID.
+If the command fails before it writes `images.json`, use the printed
+`docker ps -a --no-trunc --filter label=...` command on the same Docker daemon.
+A lost create reply can leave a container even when the ID file is empty or missing.
+
+The build step waits for its parallel commands before reporting failure. If a
+client lost its connection, check that the daemon has finished the original
+work. Keep the registry while an installer still needs it. Once it is unused,
+match the unique label to a single container and check the full ID against
+the ID file when available. Remove that container with
+`docker rm --force --volumes <full-container-id>`. If the identities disagree,
+leave the container in place. A later run can reuse the same slot name.
 
 ## Results and limits
 
@@ -163,9 +182,16 @@ and Pod, an optional lookup logs `gatewayConfigMapToReplicaSetCreationMs` and
 and Deployment reads share a two-second deadline, log only timings, and omit
 failed or out-of-order reads.
 
-For `channel-proxy-move-deploy-a`, two log samples cover the remaining wait:
-`channelPrepareMs` (longest Worker channel preparation, including
-`channelWaitInstalledMs`) and Harness workspace-node timings:
+Compare `gatewayConfigMapToDeploymentCreationMs` across Agent A's first channel proxy
+deployment (HTTP), move to HTTPS, and redeployment after clearing the upstream
+proxy. A already has a running revision before the first channel proxy deployment.
+When the script reports Deployment offsets for these three cases, it uses the
+remaining time to sample the Worker log for that Agent and revision.
+`channelPrepareMs` is the longest sampled channel preparation. It includes
+`channelWaitInstalledMs` from the same pass when available. The log tail can
+miss a pass. These durations alone cannot explain the gap or measure downtime.
+
+Only `channel-proxy-move-deploy-a` also samples the Harness workspace-node log.
 
 - `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
 - `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).
@@ -189,11 +215,17 @@ two seconds during `channel-proxy-initial-deploy` (A and B deploy together) and
 (retrying only unconfirmed reads):
 
 - `duringConfirmed` / `afterConfirmed`: exact matches.
-- `duringUnconfirmed` / `afterUnconfirmed`: transport or HTTP errors.
+- `duringUnconfirmed` / `afterUnconfirmed`: the request failed or the script could not read the response body.
 - `duringMismatch` / `afterMismatch`: malformed successes or wrong name/content (any mismatch fails the phase).
 
 `firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
 record completion times after baseline (`-1` when absent).
+
+If Agent A has unconfirmed reads, see `workspace unconfirmed HTTP status`.
+It counts those reads by status code and when they start (`during` or `after`
+deployment). For 409, check whether A had an active revision. For 503, check
+workspace dependencies. A status can arrive even if the body is unreadable.
+`unknown` means the script has no usable status. These counts do not measure downtime.
 
 During the move, `peer file check` verifies B's original marker before
 deployment and runs one B read on A's first unconfirmed read while deployment
@@ -224,6 +256,16 @@ ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
   produces one session, two turns, and distinct linked messages. Two inputs in
   one embedded OpenClaw request omit the message link and return HTTP `404` on
   message lookup.
+- **Tool calls.** Embedded OpenClaw reads a workspace file (`proveEmbeddedFileToolAudit`).
+  The reader already granted both `read_audit` and `read_audit_content` during
+  `embedded-audit` opens the linked `arguments` path without exposing the file
+  contents or user prompt (`403` enforcement for a `read_audit`-only reader is
+  checked in `embedded-audit` for turn messages and in
+  `tests/integration/postgres-agent-audit-read.test.ts` for linked tool content).
+  The event list omits the path and file contents. An admitted read of a missing
+  file reports failure. If PostgreSQL refuses admission, the tool cannot return
+  the file contents. Dedicated Codex reads a public repository. For both tools,
+  match the request, admission and result by turn, call and attempt ID.
 - **Stop and start.** Stopping both Agents revokes their runtime audit grants.
   Starting new revisions records fresh runtime audit events on the new
   revisions, and message lookup for the superseded Codex revision returns HTTP

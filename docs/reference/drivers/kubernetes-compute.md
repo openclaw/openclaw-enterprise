@@ -195,10 +195,19 @@ implementation.
 
 ## Configuration
 
-Set `drivers.compute.id: compute-kubernetes` in the Installation YAML loaded
-by both API and worker through `OCC_CONFIG_PATH`. Restart both after changes.
-The [field tables and example](kubernetes-compute/configuration.md) define the
-settings inside `drivers.compute.configuration`:
+Select the Driver in the Installation YAML at `OCC_CONFIG_PATH`. This excerpt
+uses in-cluster authentication. Add the other required settings from the
+[full example](kubernetes-compute/configuration.md#example). Restart the API
+and worker after changes.
+
+```yaml
+drivers:
+  compute:
+    id: compute-kubernetes
+    configuration:
+      authentication:
+        mode: inCluster
+```
 
 | Setting                       | Type   | Requirement | Value, default, and constraints                                    |
 | ----------------------------- | ------ | ----------- | ------------------------------------------------------------------ |
@@ -208,7 +217,7 @@ settings inside `drivers.compute.configuration`:
 | `network`                     | object | Required    | DNS, gateway port, proxy trust, and permitted peers.               |
 | `servicePrincipalCredentials` | object | Required    | Explicit workload-identity projection policy.                      |
 | `runtime`                     | object | Optional    | Required in production; omission selects the verification runtime. |
-| `gatewayRouting`              | object | Conditional | Dedicated Harnesses with `runtime` need this and node enrollment.  |
+| `gatewayRouting`              | object | Optional    | Omit under Helm. Dedicated runtime needs routing and enrollment.   |
 | `executionCluster`            | object | Optional    | Experimental second cluster; omitted by default.                   |
 
 <a id="authentication"></a>

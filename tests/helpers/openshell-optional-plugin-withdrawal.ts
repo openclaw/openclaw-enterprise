@@ -17,8 +17,8 @@ import {
   managedCliInstalls,
   managedMcpInstalls,
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
-import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell-credential-policy.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -236,7 +236,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   assert.ok(delivery);
   const native = new OpenClawController(controller.installation, {
     state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     // Pin issuer metadata independently of the request. The controlled response
     // supports the public test client used with the synthetic grant below.
     oauthIssuer: fixtureOAuthIssuer(
@@ -385,11 +385,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       namespaceId: namespace.id,
       name: "Google",
       connectionTemplateId: googleTemplate.id,
+      credentialClientId: client.id,
       consent: {
         kind: "connection_template",
         ownerPrincipalId: principal.id,
         version: googleTemplate.current.version,
-        oauthClientId: client.id,
       },
       grant: {
         accessToken: randomUUID(),

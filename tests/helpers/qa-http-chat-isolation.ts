@@ -5,7 +5,11 @@ import {
   isKubernetesNamespaceName,
   isKubernetesResourceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/resource-name.ts";
-import type { createQaAgent, createQaInstallation } from "./qa-installation.mjs";
+import {
+  installedQaGatewayRouting,
+  type createQaAgent,
+  type createQaInstallation,
+} from "./qa-installation.mjs";
 
 type Fixture = Awaited<ReturnType<typeof createQaInstallation>>;
 type Agent = Awaited<ReturnType<typeof createQaAgent>>;
@@ -16,9 +20,6 @@ type InstalledGatewayRouting = Parameters<typeof gatewayRoutingHostname>[0] & {
 // createQaInstallation loads these fields from the installed configuration before returning.
 type InstalledFixture = Fixture & {
   state: { platformNamespace: string };
-  configuration: {
-    drivers: { compute: { configuration: { gatewayRouting: InstalledGatewayRouting } } };
-  };
 };
 
 /** Installed route isolation and NetworkPolicy proof; no model response is substituted. */
@@ -29,7 +30,7 @@ export async function verifyQaHttpChatIsolation(fixture: Fixture, agent: Agent):
     (container: { name: string }) => container.name === "gateway",
   ).image;
   assert.match(image, /@sha256:[a-f0-9]{64}$/, "the installed runtime must use an immutable image");
-  const routing = f.configuration.drivers.compute.configuration.gatewayRouting;
+  const routing: InstalledGatewayRouting = await installedQaGatewayRouting(f);
   let hostname = routing.hostname;
   if (f.controlPlane !== "compose" && (hostname === undefined || hostname === "")) {
     const { gatewayName, gatewayNamespace, envoyNamespace } = routing;

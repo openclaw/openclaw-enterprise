@@ -49,6 +49,7 @@ test("production upgrades check the stock chart before recording evidence or con
     "scripts/lib/upgrade-preflight-cleanup.sh",
     "scripts/upgrade-evidence.py",
     "scripts/upgrade-helm-state.py",
+    "scripts/upgrade-gateway-routing.py",
     "apps/controller/src/drivers/compute/kubernetes/resource-quantities.ts",
     "scripts/upgrade-dispatch-state.py",
     "docs/flows/coordinated-production-upgrade.md",

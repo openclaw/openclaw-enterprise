@@ -5,7 +5,7 @@ import test from "node:test";
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellWorkspaceSecret,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { createPostgresOpenShellTokenService } from "../helpers/postgres-openshell-token-service.ts";
 
 const options = {

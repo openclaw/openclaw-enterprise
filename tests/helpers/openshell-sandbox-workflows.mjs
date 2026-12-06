@@ -14,8 +14,7 @@ import { defaultAgentModel } from "../../apps/controller/src/console/agents/star
 import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
-import { openShellProviderName } from "../../apps/controller/src/backends/openshell.ts";
-import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
+import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -94,7 +93,7 @@ import {
 } from "../helpers/envoy-workspace-gateway.mjs";
 import { startWorkspaceGatewayHostRelay } from "./workspace-gateway-host-relay.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
-import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.mjs";
+import { defaultKeycloakImage, startKeycloak } from "./keycloak-real.ts";
 import {
   pollReplacementActivation,
   redeployOpenShellReplacement,
@@ -170,6 +169,7 @@ const requiresOpenShellK3d = {
     ? false
     : "Set OCC_TEST_OPENSHELL_K3D_REAL=1 with explicit k3d, PostgreSQL, OpenShell, real image, and model credential prerequisites.",
 };
+const initialWorkspaceContent = "# Initialized OpenShell workspace\n";
 const installationName = "OpenClaw OpenShell SandboxDriver integration";
 const authSecret = "openshell-sandbox-driver-auth-secret-32";
 const authBaseURL = "https://console.oce.localhost";
@@ -446,34 +446,6 @@ function nativeCodexConfiguration(gatewayAuth) {
   // OpenShell supplies the filesystem and network boundaries verified below.
   configuration.tools = { profile: "full" };
   return configuration;
-}
-
-function modelNetworkGrants(architecture, modelProvider, harnessId, template) {
-  const preset = resolveModelCredentialPreset({
-    ...(template ? { template } : { presetId: modelSourceType }),
-    configuration:
-      harnessId === "codex"
-        ? nativeCodexConfiguration()
-        : createHarnessConfiguration("openclaw", providerModel),
-    harness: { id: harnessId, mode: "dedicated", configuration: { modelProvider } },
-  });
-  assert.ok(preset, "The Installation requires an approved model credential preset.");
-  const platform = { amd64: "x64", arm64: "arm64" }[architecture];
-  assert.ok(platform, "The Installation requires a supported Kubernetes node architecture.");
-  const binaries = preset.defaultBinary
-    ? [preset.defaultBinary]
-    : preset.binaries.filter((path) => path.includes(`-linux-${platform}/`));
-  assert.equal(binaries.length, 1, "Select exactly one runtime executable for model requests.");
-  const destinations = new Map(
-    preset.destinations.map(({ host, port }) => [`${host}:${port}`, { host, port }]),
-  );
-  // The ceiling allows admission to install the preset's exact HTTP methods and paths.
-  return [...destinations.values()].map(({ host, port }, index) => ({
-    id: `model-${index}`,
-    binary: binaries[0],
-    host,
-    ports: [{ from: port, to: port }],
-  }));
 }
 
 function nativeOpenClawConfiguration(gatewayAuth, controlUiOrigins = []) {
@@ -1285,7 +1257,13 @@ function createIntegrationSandboxDriverFactory(
   GrpcOpenShellGatewayClient,
   OpenShellGateway,
   operatorKubernetes,
-  { enableCompatibilityBridges, gatewayTrustPem, upstreamProxy, observeScratchEffect },
+  {
+    enableCompatibilityBridges,
+    gatewayTrustPem,
+    upstreamProxy,
+    workspaceCaPem,
+    observeScratchEffect,
+  },
 ) {
   const gatewayState = new Map();
   const endpointClients = new Map();
@@ -1436,6 +1414,7 @@ function createIntegrationSandboxDriverFactory(
       throwOpenShellAbortReason(context.signal);
       await installOpenShellGateway(namespaceName, {
         sandboxServiceAccountName,
+        workspaceCaPem,
         ...(gatewayTrustPem === undefined ? {} : { extraTrustPem: gatewayTrustPem }),
         ...(upstreamProxy === undefined ? {} : { upstreamProxy }),
       });
@@ -2127,9 +2106,9 @@ async function prepareProductionInstallation(
     import("../../apps/controller/src/composition/production.ts"),
     import("../../apps/controller/src/worker.ts"),
     import("../../apps/controller/src/drivers/compute/kubernetes/index.ts"),
-    import("../../apps/controller/src/drivers/sandbox/openshell.ts"),
-    import("../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts"),
-    import("../../apps/controller/src/backends/openshell.ts"),
+    import("../../apps/controller/src/drivers/sandbox/openshell/driver.ts"),
+    import("../../apps/controller/src/backends/openshell/gateway-client.ts"),
+    import("../../apps/controller/src/backends/openshell/backend.ts"),
     import(controllerRequire.resolve("@kubernetes/client-node")),
   ]);
 
@@ -2175,23 +2154,6 @@ async function prepareProductionInstallation(
       protocol: "openai-responses",
       baseUrl: modelBaseUrl,
     };
-  }
-  if (withTokenService) {
-    const { items: nodes } = JSON.parse(await kubectl("get", "nodes", "-o", "json"));
-    const architectures = new Set(nodes.map(({ status }) => status.nodeInfo.architecture));
-    assert.equal(
-      architectures.size,
-      1,
-      "Model credential admission requires a single node architecture.",
-    );
-    configuration.sandboxNetworkPolicyCeiling.push(
-      ...modelNetworkGrants(
-        [...architectures][0],
-        configuration.drivers.compute.configuration.runtime.modelProvider,
-        harnessId,
-        modelTemplate,
-      ),
-    );
   }
   configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "20Gi";
   configuration.drivers.compute.configuration.network.pluginStatusProxySourceCidrs =
@@ -2287,6 +2249,7 @@ async function prepareProductionInstallation(
       observeScratchEffect,
       ...(keycloak === undefined ? {} : { gatewayTrustPem: keycloak.caPem }),
       upstreamProxy: upstreamGit?.upstreamProxy,
+      workspaceCaPem: withUpstream ? workspaceGateway.caPem : undefined,
     },
   );
   const loadDrivers = async (path) => {
@@ -2300,7 +2263,7 @@ async function prepareProductionInstallation(
       const registration = loaded.credentialDeliveryRegistration;
       assert.equal(loaded.installation.drivers.token_service?.id, "occ");
       assert.equal(registration?.require("sandbox"), loaded.sandboxDriver);
-      assert.equal(registration?.require("credential_proxy_delivery").id, loaded.sandboxDriver.id);
+      assert.equal(registration?.require("credential_proxy").id, loaded.sandboxDriver.id);
       createSandboxDriver.observeBundledSandbox(loaded.sandboxDriver);
     }
     return loaded;
@@ -2398,6 +2361,8 @@ async function prepareProductionInstallation(
     });
   }
 
+  // A new Worker validates the saved App against the same issuer that enrolled it.
+  const githubAppIssuerOptions = upstreamGit?.githubAppIssuerOptions;
   let request;
   const startApi = async (selectedDrivers) => {
     productionApp = await composeProduction(
@@ -2411,7 +2376,7 @@ async function prepareProductionInstallation(
         drivers: selectedDrivers,
         gatewayApiKeyPath,
       },
-      { githubAppIssuerOptions: upstreamGit?.githubAppIssuerOptions },
+      { githubAppIssuerOptions },
     );
     if (controllerPort !== undefined) {
       await productionApp.listen({ host: "127.0.0.1", port: controllerPort });
@@ -2434,6 +2399,7 @@ async function prepareProductionInstallation(
       mode: "production",
       pool: workerPool,
       drivers: diagnosticWorkerDrivers,
+      githubAppIssuerOptions,
       pollIntervalMs: 50,
       leaseDurationMs: 60_000,
       maxAttempts: 40,
@@ -2652,7 +2618,7 @@ async function prepareProductionInstallation(
     // Console creation includes initial files. Keep this normal setup path in the
     // real Sandbox proof so credential-only fixtures cannot hide delivery gaps.
     ...(harnessId === "codex"
-      ? { initialWorkspaceFiles: { "AGENTS.md": "# Initialized OpenShell workspace\n" } }
+      ? { initialWorkspaceFiles: { "AGENTS.md": initialWorkspaceContent } }
       : {}),
     credentialSources: [{ sourceId: modelSource.data.id }],
     ...(repositoryAccess && { repositoryAccess }),
@@ -2905,7 +2871,7 @@ async function prepareProductionInstallation(
         `The first Workspace read answered ${initialFile.status} ${JSON.stringify(initialFile.error)}${detail}`,
       );
     }
-    assert.equal(initialFile.data.content, "# Initialized OpenShell workspace\n");
+    assert.equal(initialFile.data.content, initialWorkspaceContent);
   }
   // Read the Agent-owned claim by its independent identity before inspecting the
   // provider Pod, so a substituted Pod volume cannot define the expected storage.
@@ -5695,6 +5661,8 @@ async function assertUpstreamGitRelay(topology, harnessPod) {
   for (const [flag, expected] of [
     ["--upstream-proxy", upstreamGit.upstreamProxy.url],
     ["--upstream-no-proxy", upstreamGit.upstreamProxy.noProxy],
+    ["--upstream-proxy-ca-bundle", "/.openshell/supervisor/upstream-proxy-ca.pem"],
+    ["--additional-ca-bundle", "/etc/openshell/tls/additional/ca-bundle.pem"],
   ]) {
     assert.equal(supervisor.command.filter((arg) => arg === flag).length, 1);
     assert.equal(supervisor.command[supervisor.command.indexOf(flag) + 1], expected);
@@ -5940,8 +5908,6 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
   await waitForProviderHarnessPod(topology.placement, redeployed.data);
   const activeSandboxName = `os-${hash(redeployed.data.id, 16)}`;
   const retiredSandboxName = `os-${hash(topology.revision.id, 16)}`;
-  // The revision becomes active before the worker finishes retiring its predecessor. Observe the
-  // provider resources themselves so the assertion stays at the supported lifecycle boundary.
   // OpenShell owns the Codex endpoint, so the stable Agent Service stays parked on a selector that
   // matches no Pod while tracking the replacement revision.
   const expectedActiveSelector = {
@@ -6012,6 +5978,10 @@ async function assertDuplicateReconciliationDoesNotDuplicateOpenShell(topology, 
     1,
     "Namespace bootstrap must converge on one OpenShell gateway.",
   );
+  // The replacement must serve the same file over its newly enrolled Workspace connection.
+  const file = await topology.request("GET", path + "/workspace/files/AGENTS.md");
+  assert.equal(file.status, 200, JSON.stringify(file.error));
+  assert.equal(file.data.content, initialWorkspaceContent);
   return redeployed.data.id;
 }
 
@@ -7088,6 +7058,7 @@ export function registerProviderLifecycleTest(workflow) {
             ...(workflow === "withdrawal"
               ? { withTokenService: true, withPolicyIssuer: true }
               : {}),
+            ...(workflow === "native" ? { withTokenService: true } : {}),
             ...(demoStatePath === undefined ? {} : { controllerPort: demoConsolePort }),
           }),
         );
@@ -7111,6 +7082,22 @@ export function registerProviderLifecycleTest(workflow) {
           return;
         }
         if (workflow === "native") {
+          const { PostgresPlatformState } =
+            await import("../../packages/occ/src/state/postgres-state.ts");
+          const modelBinding = await new PostgresPlatformState(topology.observerPool).read(
+            async (view) => {
+              const revision = await view.revisions.findRevision(
+                topology.namespaceId,
+                topology.agent.id,
+                topology.revision.id,
+              );
+              return revision?.credentialDeployment?.bindings.find(
+                ({ consumer }) => consumer.kind === "model",
+              );
+            },
+          );
+          assert.equal(modelBinding?.sourceRef.id, topology.agent.harnessAuth.sourceId);
+          assert.equal(modelBinding?.projection.environment, "OPENAI_API_KEY");
           // A native worker exposes held startup failures only until its node enrolls.
           // Confirm Workspace visibility before treating an absent service as withdrawn.
           const nativeGateway = topology.gatewayClient();

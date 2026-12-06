@@ -79,6 +79,9 @@ func TestDevelopmentInstallationAdmitsTheStatusProxySource(t *testing.T) {
 	}
 	var installation struct {
 		Drivers struct {
+			TokenService struct {
+				ID string `yaml:"id"`
+			} `yaml:"token_service"`
 			Compute struct {
 				Configuration struct {
 					Network struct {
@@ -90,6 +93,9 @@ func TestDevelopmentInstallationAdmitsTheStatusProxySource(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(data, &installation); err != nil {
 		t.Fatal(err)
+	}
+	if installation.Drivers.TokenService.ID != "occ" {
+		t.Fatal("the embedded profile requires OCC TokenService for model Source enrollment")
 	}
 	got := installation.Drivers.Compute.Configuration.Network.PluginStatusProxySourceCidrs
 	if len(got) != 1 || got[0] != "10.42.0.1/32" {

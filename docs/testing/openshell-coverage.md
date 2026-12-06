@@ -67,25 +67,27 @@ for requirement/grant comparisons, fallback-source observations and proof limits
 ## Outages
 
 The upstream outage case uses a dedicated Codex Agent, TokenService, and the
-OpenShell Proxy. Supply `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`; the case
-needs no GitHub or Codex PAT. It uses the OpenAI preset for the standard endpoint,
-or a Namespace-scoped static Template for an approved custom HTTPS `/v1` DNS
-hostname. Native OpenClaw qualification remains separate.
+OpenShell Credential Proxy. Supply `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`.
+The case needs no GitHub or Codex PAT. It uses the OpenAI preset for the standard
+endpoint or a Namespace-scoped Static Template for an approved custom HTTPS
+endpoint with a DNS host and a base path ending in `/v1`. Native OpenClaw
+qualification remains separate.
 
 After a successful Gateway shell turn, the test suspends the original provider
 Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be
-refused. Stop retires the old Sandbox; a subsequent deployment must route through
-the replacement provider Sandbox. Redirecting the model hostname to a receiver
-with an untrusted certificate must fail the TLS handshake without sending an HTTP
-request. The test restores DNS before checking the outages.
+refused. Stop retires the old Sandbox. The replacement must serve the same
+Workspace file. The supervisor trusts the Workspace Gateway CA for inspected
+node enrollment and the Git receiver CA for the relay. Redirecting the model
+hostname to a receiver with an untrusted certificate must fail the TLS handshake
+without sending an HTTP request. The test restores DNS before checking the outages.
 
 - **Git upstream.** A local GitHub App issuer grants read access to one repository.
   From the same Harness, stock Git runs `ls-remote` through CONNECT to a disposable
   HTTPS receiver. The admitted revision must bind the model to `OPENAI_API_KEY`
-  and Git to `GITHUB_TOKEN`. These names are fixed by the integrations. The retired
-  bearer-tool caller could select an environment name. The receiver must see the exact issued credential digest before
-  and after the outage. While the upstream is unavailable, the dial must fail and
-  the receiver must see no request.
+  and Git to `GITHUB_TOKEN`. Before and after the outage, the receiver hashes
+  the Authorization header. The fixture compares that digest with the expected
+  Basic header digest for the issued token. During the outage the dial must fail
+  and the receiver must see no request.
 - **Model provider.** Cluster DNS sends the model hostname to a Service with no
   endpoints. The turn must fail without exposing the model credential, and the
   same Agent revision must serve the next turn once DNS is restored.

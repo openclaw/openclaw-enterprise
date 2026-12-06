@@ -1,11 +1,10 @@
-import { submitCreateAgent } from "./console-agents-ui-test-support.ts";
+import { submitCreateAgent, openCreateTab } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import type { APIResponse, Page, Route } from "playwright";
 import type { Agent, HarnessAuthBinding, Namespace } from "@openclaw-enterprise/contracts";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
-import { createDeviceCredentialDrivers } from "../helpers/device-credential-gateway.ts";
 import {
   controlDeviceIssuer,
   installDeviceTokenService,
@@ -170,7 +169,7 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("credential_source");
@@ -355,7 +354,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   const requests = apiRequests(page, fixture.origin);
   await page.clock.install();
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isVisible(), false);
@@ -423,6 +422,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   assert.equal(started.length, 2);
   assert.ok(started[1]);
   assert.deepEqual(started[1].body, { harnessId: "codex" });
+  await openCreateTab(page, "plugins");
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   await page.getByRole("button", { name: "Calendar", exact: true }).click();
   await page.getByRole("button", { name: "Add Calendar", exact: true }).click();
@@ -434,6 +434,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   assert.ok(discovery);
   const discoveryBody = jsonObject(discovery.body);
   assert.equal(jsonObject(discoveryBody.credentialSource).kind, "credential_source");
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("OAuth Agent");
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
   await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
@@ -680,10 +681,10 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
       namespaceId: namespace.id,
       name: "External OAuth account",
       connectionTemplateId: jsonString(templateData.id),
+      credentialClientId: jsonString(jsonObject(client.data).id),
       consent: {
         kind: "connection_template",
         version: Number(jsonObject(templateData.current).version),
-        oauthClientId: jsonString(jsonObject(client.data).id),
         ownerPrincipalId: fixture.principal.id,
       },
       grant: {
@@ -702,7 +703,7 @@ test("Codex OAuth console saves and reuses a Source for Agent creation and plugi
   const loginsBeforeReuse = issuer.operations.filter((operation) => operation === "start").length;
   const reuseRequestStart = requests.length;
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("credential_source");
@@ -829,76 +830,65 @@ test("saving ChatGPT OAuth before sign-in names the missing step and sends nothi
   );
 });
 
-// A legacy Gateway does not offer the TokenService-owned device authorization capability.
 const DEVICE_LOGIN_NOT_OFFERED =
   "ChatGPT sign-in needs a selected TokenService that supports device authorization. Choose another authentication method.";
 
 for (const savedAgent of [false, true]) {
-  for (const drivers of ["none", "Credential Gateway only"]) {
-    test(`Codex sign-in on ${savedAgent ? "Agent credentials" : "Create Agent"} with ${drivers === "none" ? "no device-login Drivers" : "a Credential Gateway only"} is unavailable and says why`, async (t) => {
-      const { fixture, namespace } = await createReadyConsoleNamespace(t, "OAuth unavailable");
-      if (drivers !== "none") {
-        const { gateway } = createDeviceCredentialDrivers();
-        fixture.controller.registerDriver(gateway);
-        fixture.controller.selectDriver(gateway.capability, gateway.id);
-      }
-      const agent = savedAgent
-        ? agentIdentity(
-            await fixture.createAgent(
-              namespace.id,
-              "OAuth unavailable",
-              nativeValues("oauth-unavailable", { harnessId: "codex" }),
-              { executionMode: "dedicated" },
-            ),
-          )
-        : null;
-      const { page } = await newPage(t, fixture);
-      const requests = apiRequests(page, fixture.origin);
-      await login(
-        page,
-        fixture,
-        agent
-          ? `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`
-          : `/console/agents/new?namespace=${namespace.id}`,
-      );
-      if (!agent) {
-        await page.getByRole("button", { name: "Start without Preset" }).click();
-      }
-      await page
-        .getByLabel(agent ? "Authentication source" : "Authentication method")
-        .selectOption(agent ? "device_login" : "credential_source");
-      if (!agent) {
-        await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-      }
-      const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
-      const beginPath = `/namespaces/${namespace.id}/agents${agent ? `/${agent.id}` : ""}/device-authorizations`;
-      const starts = () =>
-        requests.filter(({ method, path }) => method === "POST" && path === beginPath).length;
-      const reason = DEVICE_LOGIN_NOT_OFFERED;
-      await page.getByText(reason, { exact: true }).waitFor();
-      assert.equal(await page.getByRole("link", { name: "Open Codex sign-in" }).isVisible(), false);
-      // Sign in stays in the Tab order, described by the reason, and starts nothing.
-      assert.equal(await start.getAttribute("aria-disabled"), "true");
-      await start.focus();
-      assert.equal(
-        await start.evaluate((node) => node === globalThis.document.activeElement),
-        true,
-      );
-      assert.equal(
-        await start.evaluate((node) =>
-          (node.getAttribute("aria-describedby") ?? "")
-            .split(/\s+/)
-            .map((id) => globalThis.document.getElementById(id)?.textContent)
-            .join(" "),
-        ),
-        reason,
-      );
-      await page.keyboard.press("Enter");
-      await start.dispatchEvent("click");
-      await settlePageRequests(page);
-      assert.equal(starts(), 0);
-    });
-  }
+  test(`Codex sign-in on ${savedAgent ? "Agent credentials" : "Create Agent"} with no device-login Driver is unavailable and says why`, async (t) => {
+    const { fixture, namespace } = await createReadyConsoleNamespace(t, "OAuth unavailable");
+    const agent = savedAgent
+      ? agentIdentity(
+          await fixture.createAgent(
+            namespace.id,
+            "OAuth unavailable",
+            nativeValues("oauth-unavailable", { harnessId: "codex" }),
+            { executionMode: "dedicated" },
+          ),
+        )
+      : null;
+    const { page } = await newPage(t, fixture);
+    const requests = apiRequests(page, fixture.origin);
+    await login(
+      page,
+      fixture,
+      agent
+        ? `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`
+        : `/console/agents/new?namespace=${namespace.id}`,
+    );
+    if (!agent) {
+      await page.locator("#create-agent-form").waitFor();
+    }
+    await page
+      .getByLabel(agent ? "Authentication source" : "Authentication method")
+      .selectOption(agent ? "device_login" : "credential_source");
+    if (!agent) {
+      await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+    }
+    const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
+    const beginPath = `/namespaces/${namespace.id}/agents${agent ? `/${agent.id}` : ""}/device-authorizations`;
+    const starts = () =>
+      requests.filter(({ method, path }) => method === "POST" && path === beginPath).length;
+    const reason = DEVICE_LOGIN_NOT_OFFERED;
+    await page.getByText(reason, { exact: true }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Open Codex sign-in" }).isVisible(), false);
+    // Sign in stays in the Tab order, described by the reason, and starts nothing.
+    assert.equal(await start.getAttribute("aria-disabled"), "true");
+    await start.focus();
+    assert.equal(await start.evaluate((node) => node === globalThis.document.activeElement), true);
+    assert.equal(
+      await start.evaluate((node) =>
+        (node.getAttribute("aria-describedby") ?? "")
+          .split(/\s+/)
+          .map((id) => globalThis.document.getElementById(id)?.textContent)
+          .join(" "),
+      ),
+      reason,
+    );
+    await page.keyboard.press("Enter");
+    await start.dispatchEvent("click");
+    await settlePageRequests(page);
+    assert.equal(starts(), 0);
+  });
 }
 
 test("Codex sign-in cannot repeat a start with an unreadable confirmation", async (t) => {
@@ -906,7 +896,7 @@ test("Codex sign-in cannot repeat a start with an unreadable confirmation", asyn
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const start = page.getByRole("button", { name: "Sign in with OAuth", exact: true });
@@ -987,7 +977,7 @@ for (const savedAgent of [false, true]) {
         : `/console/agents/new?namespace=${namespace.id}`,
     );
     if (!agent) {
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
     }
     const methodLabel = agent ? "Authentication source" : "Authentication method";
     await page.getByLabel(methodLabel).selectOption(agent ? "device_login" : "credential_source");
@@ -1381,7 +1371,7 @@ test("a refused device login start on Create Agent names the create grants it ch
   revokeAdministratorGrant(fixture, ["create", "credential_source"]);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   const refused = page.waitForResponse(
@@ -1405,7 +1395,7 @@ test("a member's refused Installation read leaves Sign in offered on Create Agen
     (response) => new URL(response.url()).pathname === "/installation",
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Authentication method").selectOption("credential_source");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   assert.equal((await installationRead).status(), 403);

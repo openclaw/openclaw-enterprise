@@ -30,6 +30,8 @@ type ReadReply =
   | "saved"
   | "replacement"
   | "unconfirmed"
+  | "lost-response"
+  | "unreadable-body"
   | "mismatch"
   | "invalid-json"
   | "null-envelope"
@@ -102,8 +104,13 @@ async function workspaceFixture(
             meta: workspaceMeta,
           }),
         );
+      } else if (outcome === "lost-response") {
+        response.destroy();
+      } else if (outcome === "unreadable-body") {
+        // Fetch receives the status, but cannot decode this plain text as gzip.
+        response.writeHead(504, { "content-encoding": "gzip" }).end(responseDetail);
       } else if (outcome === "invalid-json" || outcome === "unconfirmed-invalid-json") {
-        response.writeHead(outcome === "invalid-json" ? 200 : 503).end(responseDetail);
+        response.writeHead(outcome === "invalid-json" ? 200 : 502).end(responseDetail);
       } else if (outcome === "null-envelope") {
         response.end("null");
       } else {
@@ -125,9 +132,9 @@ async function workspaceFixture(
     recorder.smokeStep,
     {
       namespaceId,
-      api: async (method, path, body) => {
+      api: async (method, path, body, options) => {
         try {
-          return await api(method, path, body);
+          return await api(method, path, body, options);
         } finally {
           // In the overlapping scenarios these are A's recovery and B's probe replies.
           if (path === agentPath && ++agentReplies === 3) {
@@ -256,7 +263,7 @@ export function registerWorkspaceReadCases() {
           "saved",
           "unconfirmed-invalid-json",
           recovering.respond,
-          "unconfirmed",
+          "unreadable-body",
           "saved",
           "saved",
           uninterrupted.respond,
@@ -307,7 +314,7 @@ export function registerWorkspaceReadCases() {
       assert.equal(await fixture.step("channel-proxy-clear-deploy", () => "clear"), "clear");
       fixture.assertComplete();
       fixture.assertRequests();
-      assert.equal(fixture.reports.length, 4);
+      assert.equal(fixture.reports.length, 5);
       const observed =
         /^channel-proxy-initial-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=1 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=1 afterMismatch=0 firstUnconfirmedReadCompletedMs=(\d+) firstConfirmedAfterUnconfirmedReadCompletedMs=(\d+)$/;
       const offsets = observed.exec(fixture.reports[0] ?? "");
@@ -315,15 +322,19 @@ export function registerWorkspaceReadCases() {
       assert.ok(Number(offsets[2]) >= Number(offsets[1]));
       assert.equal(
         fixture.reports[1],
-        "channel-proxy-move-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=0 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=0 afterMismatch=0 firstUnconfirmedReadCompletedMs=-1 firstConfirmedAfterUnconfirmedReadCompletedMs=-1",
+        `${initial} workspace unconfirmed HTTP status during={"502":1,"unknown":0} after={"504":1,"unknown":0}`,
       );
       assert.equal(
         fixture.reports[2],
+        "channel-proxy-move-deploy workspace reads baselineConfirmed=1 duringConfirmed=1 duringUnconfirmed=0 duringMismatch=0 afterConfirmed=1 afterUnconfirmed=0 afterMismatch=0 firstUnconfirmedReadCompletedMs=-1 firstConfirmedAfterUnconfirmedReadCompletedMs=-1",
+      );
+      assert.equal(
+        fixture.reports[3],
         `${move} peer file check baselineConfirmed=1 during=not-attempted after=confirmed ` +
           "peerReadCompletedMs=-1",
       );
       assert.equal(
-        fixture.reports[3],
+        fixture.reports[4],
         `${move} peer save check save=not-attempted peerSaveCompletedMs=-1`,
       );
     },
@@ -368,9 +379,11 @@ export function registerWorkspaceReadCases() {
   const scenarios = [
     {
       label: "post-action reads stay unconfirmed",
+      // A matching read that started during deployment cannot confirm recovery.
       overlap: "saved",
-      post: ["unconfirmed", "unconfirmed", "unconfirmed"],
+      post: ["unconfirmed", "lost-response", "unconfirmed"],
       message: "workspace read after deployment could not be confirmed",
+      statuses: `${move} workspace unconfirmed HTTP status during={"unknown":0} after={"503":2,"unknown":1}`,
     },
     {
       label: "an overlapping read returns different content",
@@ -417,6 +430,10 @@ export function registerWorkspaceReadCases() {
       await outcome;
       assert.equal(fixture.timings[0]?.status, "ok");
       fixture.assertRequests();
+      assert.deepEqual(
+        fixture.reports.filter((line) => line.includes("workspace unconfirmed HTTP status")),
+        "statuses" in scenario ? [scenario.statuses] : [],
+      );
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });
   }
@@ -643,6 +660,11 @@ export function registerWorkspaceReadCases() {
       assert.equal(
         fixture.reports[2],
         `${move} peer save check save=${save?.expected ?? "not-attempted"} peerSaveCompletedMs=${peerSaveMs}`,
+      );
+      // A peer failure must not increase Agent A's count.
+      assert.equal(
+        fixture.reports[3],
+        `${move} workspace unconfirmed HTTP status during={"503":1,"unknown":0} after={"unknown":0}`,
       );
       assert.doesNotMatch(fixture.reports.join("\n"), /synthetic|USER\.md/);
     });

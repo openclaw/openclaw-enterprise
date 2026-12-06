@@ -143,7 +143,7 @@ For a Codex PAT, register the token through the same Source request with `config
 
 ## 2. Create the Configuration and Agent
 
-Use the Agent API to create a draft with the managed Source. Guided Create Agent with a managed Source returns `409`. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
+Use the Agent API to create a draft with the managed Source. Choose a [Codex model ID available to your credential](../operate/model-verification.md#choose-a-model-for-dedicated-codex), without the `codex/` prefix.
 
 ```bash
 read -r -p "Codex model ID: " MODEL
@@ -212,9 +212,9 @@ jq -n --arg p "$principal" --arg r "$role" --arg s "$modelSource" \
 request POST "$base/agents/$agent/runtime-credentials" --data '{}' > "$RUN_DIR/transport"
 ```
 
-OCC derives the first-deployment network grants for Codex OAuth, Codex PAT,
-and OpenAI API keys when the Installation ceiling permits the preset requests
-for one stock Codex executable. See the exact requests for
+OCC derives the network requests for Codex OAuth, Codex PAT, and OpenAI API
+keys on every deployment, without an Installation ceiling entry. Every process in
+the Sandbox can use them, and a saved exact rule on one of their hosts and ports loses that port. See the exact requests for
 [Codex OAuth](../../reference/credential-sources.md#codex-account-model-requests),
 [Codex PAT](../../reference/credential-sources/managed-static.md#codex-pat),
 and [OpenAI API keys](../../reference/credential-sources/managed-static.md#openai-api-key).
