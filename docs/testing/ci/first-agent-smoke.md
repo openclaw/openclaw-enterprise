@@ -227,6 +227,21 @@ deployment). For 409, check whether A had an active revision. For 503, check
 workspace dependencies. A status can arrive even if the body is unreadable.
 `unknown` means the script has no usable status. These counts do not measure downtime.
 
+For a 503 during the move, compare A's `Gateway EndpointSlices` samples.
+The script lists slices with A's Service label in the previous Gateway's
+Kubernetes namespace. It checks before deployment and after A's final
+post-deployment read. The first unconfirmed read that finishes during
+deployment starts one more lookup. Compare the read and lookup times.
+`completion=late` means the lookup finished after deployment.
+
+If `slices=0`, the list was empty. A listed slice can also have zero endpoints.
+`readyNonTerminating` counts entries with `ready=true` and `terminating=false`.
+For missing or null fields, the script uses those defaults and reports
+how many fields were unset. Entries can repeat across slices.
+`state=unknown` includes failed or incomplete lists and lookups that exceed
+two seconds or 64 KiB. These samples do not change the verdict or identify
+which backend, if any, served the earlier request.
+
 During the move, `peer file check` verifies B's original marker before
 deployment and runs one B read on A's first unconfirmed read while deployment
 is running (any unconfirmed or mismatched B read fails). If B matches before

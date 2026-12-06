@@ -28,6 +28,7 @@ import {
   type SmokeStep,
 } from "./process.ts";
 import { kubectl, modelEvents, wireField, type SmokeStack } from "./setup.ts";
+import type { observeChannelProxyWorkspaceReads } from "./workspace-reads.ts";
 
 interface Observation {
   authority: string;
@@ -800,7 +801,7 @@ export async function proveControlledChannelProxy(
   stack: SmokeStack,
   admissions: [CodexAdmission, CodexAdmission],
   modelDirectory: string,
-  smokeStep: SmokeStep,
+  { step: smokeStep, move }: ReturnType<typeof observeChannelProxyWorkspaceReads>,
 ) {
   const [address, ca] = await Promise.all([
     bridgeAddress(stack),
@@ -1023,7 +1024,7 @@ export async function proveControlledChannelProxy(
       "editing the Agent replaced its running Gateway before redeploy",
     );
     await assertForwardedConnect(stack, unchangedGateway, http);
-    const movedDeployment = await smokeStep("channel-proxy-move-deploy", () =>
+    const movedDeployment = await move(unchangedGateway.namespace, () =>
       deploy(a, "channel-proxy-move-deploy-a"),
     );
     assert.notEqual(
