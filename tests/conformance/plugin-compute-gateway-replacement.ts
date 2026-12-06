@@ -15,6 +15,9 @@ import { readReadyStatusFromHandler } from "./plugin-compute-status.ts";
 import {
   assertDeliberateRestart,
   DELIBERATE_RESTART,
+  linearPluginEntry,
+  pollPeerAndStopChild,
+  restartedPeerWithLinear,
   startCodexGatewaySupervisor,
   UNEXPLAINED_EXITS,
   unexplainedExits,
@@ -30,17 +33,8 @@ export function registerGatewayReplacement(): void {
     gateway.files.set(path, JSON.stringify(edited));
     await gateway.pollPeer();
     assert.equal(gateway.children.length, 1, "the same peer keeps its native process and edits");
-    gateway.peerStatus = {
-      ...gateway.peerStatus,
-      startupId: "agent-startup-2",
-      podUid: "agent-pod-2",
-      successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-      failures: [],
-    };
-    const respawn = gateway.pollPeer();
-    await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-    first.exit(null, "SIGTERM");
-    await respawn;
+    gateway.peerStatus = restartedPeerWithLinear(gateway.peerStatus);
+    await pollPeerAndStopChild(gateway, first);
     assert.equal(
       gateway.children.length,
       2,
@@ -51,20 +45,7 @@ export function registerGatewayReplacement(): void {
     );
     const replacement = required(gateway.children[1]);
     assert.equal(property(replacement.config, "messages", "responsePrefix"), "Native admin edit");
-    assert.equal(
-      property(
-        replacement.config,
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "enabled",
-      ),
-      true,
-    );
+    assert.equal(linearPluginEntry(replacement.config).enabled, true);
     assert.equal(replacement.token, gateway.token("agent-startup-2"));
     assert.equal(property(gateway.status(), "phase"), "ready");
     assert.deepEqual(gateway.exits, []);
@@ -82,17 +63,8 @@ export function registerGatewayReplacement(): void {
       "config",
       "codexPlugins",
     );
-    gateway.peerStatus = {
-      ...gateway.peerStatus,
-      startupId: "agent-startup-2",
-      podUid: "agent-pod-2",
-      successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-      failures: [],
-    };
-    const recovery = gateway.pollPeer();
-    await waitForCondition("the first Gateway stop", () => first.killed.length === 1);
-    first.exit(null, "SIGTERM");
-    await recovery;
+    gateway.peerStatus = restartedPeerWithLinear(gateway.peerStatus);
+    await pollPeerAndStopChild(gateway, first, "the first Gateway stop");
     const edited = record(parseJson(gateway.files.get(path)));
     record(property(edited, "plugins", "entries", "codex", "config")).codexPlugins = oldBridge;
     gateway.files.set(path, JSON.stringify(edited));
@@ -102,26 +74,10 @@ export function registerGatewayReplacement(): void {
       startupId: "agent-startup-3",
       podUid: "agent-pod-3",
     };
-    const refused = gateway.pollPeer();
-    await waitForCondition("the replacement Gateway stop", () => replacement.killed.length === 1);
-    replacement.exit(null, "SIGTERM");
-    await refused;
+    await pollPeerAndStopChild(gateway, replacement, "the replacement Gateway stop");
     assert.equal(gateway.children.length, 2);
     assert.deepEqual(gateway.exits, [DELIBERATE_RESTART]);
-    assert.equal(
-      property(
-        parseJson(gateway.files.get(path)),
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "enabled",
-      ),
-      false,
-    );
+    assert.equal(linearPluginEntry(parseJson(gateway.files.get(path))).enabled, false);
   });
 
   test("Codex gateway supervisor retains refusal of a native-edited managed bridge", async (t) => {
@@ -129,45 +85,12 @@ export function registerGatewayReplacement(): void {
     const first = required(gateway.children[0]);
     const path = "/home/node/.openclaw/openclaw.json";
     const edited = record(parseJson(gateway.files.get(path)));
-    record(
-      property(
-        edited,
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-      ),
-    ).name = "Native edit";
+    linearPluginEntry(edited).name = "Native edit";
     gateway.files.set(path, JSON.stringify(edited));
-    gateway.peerStatus = {
-      ...gateway.peerStatus,
-      startupId: "agent-startup-2",
-      podUid: "agent-pod-2",
-      successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-      failures: [],
-    };
-    const respawn = gateway.pollPeer();
-    await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-    first.exit(null, "SIGTERM");
-    await respawn;
+    gateway.peerStatus = restartedPeerWithLinear(gateway.peerStatus);
+    await pollPeerAndStopChild(gateway, first);
     assert.equal(gateway.children.length, 1, "an operator edit cannot be overwritten by recovery");
-    assert.equal(
-      property(
-        parseJson(gateway.files.get(path)),
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "name",
-      ),
-      "Native edit",
-    );
+    assert.equal(linearPluginEntry(parseJson(gateway.files.get(path))).name, "Native edit");
     assert.deepEqual(gateway.exits, [DELIBERATE_RESTART]);
     // The record lists only bridges the wrapper generated. Were the operator's bridge in it, the
     // container restart that follows would treat the edit as generated and overwrite it.
@@ -190,30 +113,11 @@ export function registerGatewayReplacement(): void {
     });
     const first = required(gateway.children[0]);
     assert.equal(first.token, gateway.token("agent-startup-1"));
-    assert.equal(
-      property(
-        first.config,
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "enabled",
-      ),
-      false,
-    );
+    assert.equal(linearPluginEntry(first.config).enabled, false);
     assert.equal(property(gateway.status(), "phase"), "ready");
 
     // The Harness restarted with a new startup and its plugin now authorized.
-    gateway.peerStatus = {
-      ...gateway.peerStatus,
-      startupId: "agent-startup-2",
-      podUid: "agent-pod-2",
-      successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-      failures: [],
-    };
+    gateway.peerStatus = restartedPeerWithLinear(gateway.peerStatus);
     gateway.serving = false;
     const respawn = gateway.pollPeer();
     await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
@@ -237,20 +141,7 @@ export function registerGatewayReplacement(): void {
       });
     }
     assert.equal(second.token, gateway.token("agent-startup-2"));
-    assert.equal(
-      property(
-        second.config,
-        "plugins",
-        "entries",
-        "codex",
-        "config",
-        "codexPlugins",
-        "plugins",
-        "linear",
-        "enabled",
-      ),
-      true,
-    );
+    assert.equal(linearPluginEntry(second.config).enabled, true);
     // Spawned but not yet serving: still unready. The second refused probe shows
     // that the supervisor handled the first one and kept waiting.
     await waitForCondition(
@@ -347,10 +238,7 @@ export function registerGatewayReplacement(): void {
       },
     );
     gateway.peerStatus = { ...gateway.peerStatus, startupId: "agent-startup-2" };
-    const respawn = gateway.pollPeer();
-    await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-    first.exit(null, "SIGTERM");
-    await respawn;
+    await pollPeerAndStopChild(gateway, first);
     const second = required(gateway.children[1]);
     assert.deepEqual(
       property(
@@ -467,79 +355,47 @@ export function registerGatewayReplacement(): void {
     assert.deepEqual(gateway.exits, [1]);
   });
 
-  test("Codex gateway supervisor rejects changed plugin successes while its replacement starts", async (t) => {
-    const gateway = await startCodexGatewaySupervisor(t);
-    const first = required(gateway.children[0]);
-    gateway.peerStatus = {
-      ...gateway.peerStatus,
-      startupId: "agent-startup-2",
-      failures: [],
-      successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"],
-    };
-    gateway.serving = false;
-    const respawn = gateway.pollPeer();
-    await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
-    first.exit(null, "SIGTERM");
-    await waitForCondition("the replacement Gateway", () => gateway.children.length === 2);
-    const replacement = required(gateway.children[1]);
-    try {
-      // Same peer identity and failure set, but its reported success set changed.
-      gateway.peerStatus = { ...gateway.peerStatus, successfulPluginIds: [] };
-      gateway.serving = true;
-      await respawn;
-      assert.equal(property(gateway.status(), "phase"), "starting");
-      assert.deepEqual(replacement.killed, ["SIGTERM"]);
-      assert.ok(
-        gateway.logs.some((line) => {
-          try {
-            const entry = record(parseJson(text(line)));
-            return entry.phase === "peer-verification-changed" && entry.outcome === "failed";
-          } catch {
-            return false;
-          }
-        }),
-      );
-    } finally {
-      replacement.exit(null, "SIGTERM");
-    }
-    assert.deepEqual(gateway.exits, [DELIBERATE_RESTART]);
-  });
-
-  for (const [changedField, change] of [
-    ["startup", { startupId: "agent-startup-3" }],
-    ["pod", { podUid: "agent-pod-3" }],
-    ["plugin failure set", { failures: [] }],
-  ] satisfies readonly [
-    string,
-    Partial<Awaited<ReturnType<typeof startCodexGatewaySupervisor>>["peerStatus"]>,
-  ][]) {
-    test(`Codex gateway supervisor rejects a changed ${changedField} while its replacement starts`, async (t) => {
+  type PeerChange = Partial<Awaited<ReturnType<typeof startCodexGatewaySupervisor>>["peerStatus"]>;
+  const changes: { description: string; before?: PeerChange; during: PeerChange }[] = [
+    {
+      description: "changed plugin successes",
+      before: { failures: [], successfulPluginIds: ["codex-plugin:linear@openai-curated-remote"] },
+      during: { successfulPluginIds: [] },
+    },
+    { description: "a changed startup", during: { startupId: "agent-startup-3" } },
+    { description: "a changed pod", during: { podUid: "agent-pod-3" } },
+    { description: "a changed plugin failure set", during: { failures: [] } },
+  ];
+  for (const { description, before, during } of changes) {
+    test(`Codex gateway supervisor rejects ${description} while its replacement starts`, async (t) => {
       const gateway = await startCodexGatewaySupervisor(t);
       const first = required(gateway.children[0]);
-      gateway.peerStatus = { ...gateway.peerStatus, startupId: "agent-startup-2" };
+      gateway.peerStatus = { ...gateway.peerStatus, startupId: "agent-startup-2", ...before };
       gateway.serving = false;
       const respawn = gateway.pollPeer();
       await waitForCondition("the stale Gateway stop", () => first.killed.length === 1);
       first.exit(null, "SIGTERM");
       await waitForCondition("the replacement Gateway", () => gateway.children.length === 2);
-      gateway.peerStatus = { ...gateway.peerStatus, ...change };
-      gateway.serving = true;
-      await respawn;
-
       const replacement = required(gateway.children[1]);
-      assert.equal(property(gateway.status(), "phase"), "starting");
-      assert.deepEqual(replacement.killed, ["SIGTERM"]);
-      assert.ok(
-        gateway.logs.some((line) => {
-          try {
-            const entry = record(parseJson(text(line)));
-            return entry.phase === "peer-verification-changed" && entry.outcome === "failed";
-          } catch {
-            return false;
-          }
-        }),
-      );
-      replacement.exit(null, "SIGTERM");
+      try {
+        gateway.peerStatus = { ...gateway.peerStatus, ...during };
+        gateway.serving = true;
+        await respawn;
+        assert.equal(property(gateway.status(), "phase"), "starting");
+        assert.deepEqual(replacement.killed, ["SIGTERM"]);
+        assert.ok(
+          gateway.logs.some((line) => {
+            try {
+              const entry = record(parseJson(text(line)));
+              return entry.phase === "peer-verification-changed" && entry.outcome === "failed";
+            } catch {
+              return false;
+            }
+          }),
+        );
+      } finally {
+        replacement.exit(null, "SIGTERM");
+      }
       assert.deepEqual(gateway.exits, [DELIBERATE_RESTART]);
     });
   }
@@ -635,10 +491,7 @@ export function registerGatewayReplacement(): void {
     for (let change = 2; change <= 6; change++) {
       const current = required(gateway.children.at(-1));
       gateway.peerStatus = { ...gateway.peerStatus, startupId: `agent-startup-${change}` };
-      const respawn = gateway.pollPeer();
-      await waitForCondition("the stale Gateway stop", () => current.killed.length === 1);
-      current.exit(null, "SIGTERM");
-      await respawn;
+      await pollPeerAndStopChild(gateway, current);
       assert.equal(property(gateway.status(), "phase"), "ready");
     }
     assert.equal(gateway.children.length, 6);
