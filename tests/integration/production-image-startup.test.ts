@@ -108,6 +108,7 @@ function productionInstallation() {
         },
       },
       token_service: { id: "occ", configuration: {} },
+      credential_proxy: { id: "sandbox-openshell", implementation: "openshell" },
       sandbox: {
         id: "sandbox-openshell",
         configuration: {

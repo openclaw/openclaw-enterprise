@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -32,7 +32,7 @@ const site = {
   stockBox: {
     phase: "bootstrap",
     policyVersion: "v1.36",
-    companionImage: "registry.example.invalid/box@sha256:" + "c".repeat(64),
+    companionImage: "registry.example.invalid/box:RC1@sha256:" + "c".repeat(64),
   },
   runtime: { nodeSelector: { [pins.nodeSelectorKey]: pins.nodeSelectorValue } },
 };
@@ -67,13 +67,17 @@ const namespace = {
   status: { phase: "Active" },
 };
 
-async function exercise(fault: string, primary = false) {
+type SetName = "primary" | "reserve" | "both";
+async function exercise(fault: string, set: SetName = "reserve") {
+  const primary = set === "primary";
+  const both = set === "both";
   const dir = await mkdtemp(join(tmpdir(), "restricted-"));
   const socket = join(dir, "api.sock");
   const file = join(dir, "site.json");
   await writeFile(file, JSON.stringify(site), { mode: 0o600 });
   const suffix = primary ? "" : "-reserve";
   let nsReads = 0;
+  const auditIds: string[] = [];
   const visits: string[] = [];
   const errors: unknown[] = [];
   const server = createServer(async (req, res) => {
@@ -108,7 +112,11 @@ async function exercise(fault: string, primary = false) {
           );
         assert.ok(found);
         const key = found[2]!;
-        if (key.endsWith("-reserve") === primary && fault !== "overlap") {
+        const reserve = key.endsWith("-reserve");
+        if (
+          (!both && reserve === primary && fault !== "overlap") ||
+          (fault === "partial" && key === "oce-strands-box-scheduling-reserve")
+        ) {
           return send(404, {
             apiVersion: "v1",
             kind: "Status",
@@ -119,12 +127,37 @@ async function exercise(fault: string, primary = false) {
           });
         }
         const policy = found[1] === "validatingadmissionpolicies";
+        const rule = key.includes("-tenant")
+          ? rules.tenant
+          : key.includes("-scheduling")
+            ? rules.scheduling
+            : rules.pod;
+        const actions = (both || fault === "audited") && !reserve ? ["Deny", "Audit"] : ["Deny"];
+        if (fault === "audit-only" && !reserve) {
+          actions.shift();
+        }
+        if (fault === "no-audit" && !reserve) {
+          actions.pop();
+        }
+        if (fault === "competing-audit" && reserve) {
+          actions.push("Audit");
+        }
         return send(200, {
           kind: policy ? "ValidatingAdmissionPolicy" : "ValidatingAdmissionPolicyBinding",
-          metadata: { name: key, uid: "uid-" + key, resourceVersion: "2" },
+          metadata: {
+            name: key,
+            uid: "uid-" + key,
+            resourceVersion: fault === "reserve-drift" && reserve && nsReads > 1 ? "3" : "2",
+          },
           spec: policy
-            ? { failurePolicy: "Fail" }
-            : { policyName: key, validationActions: ["Deny"] },
+            ? {
+                failurePolicy: "Fail",
+                validations: [
+                  { message: fault === "ambiguous-rule" ? rule : "another check" },
+                  { message: rule },
+                ],
+              }
+            : { policyName: key, validationActions: actions },
         });
       }
       assert.ok(path.endsWith(dry));
@@ -150,8 +183,16 @@ async function exercise(fault: string, primary = false) {
           },
         });
       }
+      const auditId = fault === "duplicate-id" && auditIds.length ? auditIds[0]! : randomUUID();
+      auditIds.push(auditId);
+      if (fault !== "missing-id") {
+        res.setHeader("Audit-Id", auditId);
+      }
       function reject(resource: string, rule: keyof typeof rules) {
-        const guard = "oce-strands-box" + (rule === "pod" ? "" : "-" + rule) + suffix;
+        const guard =
+          "oce-strands-box" +
+          (rule === "pod" ? "" : "-" + rule) +
+          (both && rule === "tenant" ? "" : suffix);
         const bind = fault === "mixed" ? "other-binding" : guard;
         const source = `ValidatingAdmissionPolicy '${guard}' with binding '${bind}' denied request: ${rules[rule]}`;
         const msg =
@@ -258,7 +299,7 @@ async function exercise(fault: string, primary = false) {
       OCE_STOCK_ADMISSION_PINS: JSON.stringify(pins),
     };
     if (!primary) {
-      env.OCE_STOCK_ADMISSION_SET = fault === "both" ? "both" : "reserve";
+      env.OCE_STOCK_ADMISSION_SET = fault === "missing-primary" ? "both" : set;
     }
     const child = spawn(process.execPath, [cli, "--site", file, "--creator", actor], {
       env,
@@ -273,15 +314,15 @@ async function exercise(fault: string, primary = false) {
       }),
     ]);
     assert.deepEqual(errors, []);
-    return { out, err, exit, visits };
+    return { out, err, exit, visits, auditIds };
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(dir, { force: true, recursive: true });
   }
 }
-for (const lane of ["primary", "reserve"]) {
+for (const lane of ["primary", "reserve"] as const) {
   test(`Restricted ${lane} gate checks both Binding paths and only dry-run mutations`, async () => {
-    const result = await exercise("", lane === "primary");
+    const result = await exercise("", lane);
     assert.equal(result.exit, 0, result.err);
     assert.equal(JSON.parse(result.out).set, lane);
     assert.deepEqual(result.visits, [
@@ -296,10 +337,10 @@ for (const lane of ["primary", "reserve"]) {
   });
 }
 for (const [fault, stage] of Object.entries({
-  both: "inputs",
+  "missing-primary": "guard inventory",
   label: "restricted namespace",
   uid: "restricted namespace",
-  overlap: "single-set inventory",
+  overlap: "guard inventory",
   identity: "creator identity",
   mixed: "ordinary preStop",
   quotation: "ordinary preStop",
@@ -325,5 +366,69 @@ for (const [fault, stage] of Object.entries({
     if (fault === "quotation" || fault === "psa-quote") {
       assert.match(r.err, /foreign webhook/);
     }
+  });
+}
+
+test("the isolated primary rehearsal also accepts the installed Deny and Audit binding", async () => {
+  const result = await exercise("audited", "primary");
+  assert.equal(result.exit, 0, result.err);
+  assert.equal(JSON.parse(result.out).inventory.length, 6);
+});
+
+// Kubernetes returns only its first denial. The operator still needs each
+// primary audit annotation, even when the response names the reserve.
+test("Restricted overlap identifies the exact primary evidence still required on each request", async () => {
+  const result = await exercise("", "both");
+  assert.equal(result.exit, 0, result.err);
+  const proof = JSON.parse(result.out);
+  assert.equal(proof.result, "requires-audit-review");
+  assert.equal(proof.set, "both");
+  assert.equal(proof.namespaceResourceVersion, "17");
+  assert.equal(proof.inventory.length, 12);
+  assert.deepEqual(
+    proof.requests.map((request: { auditID: string }) => request.auditID),
+    result.auditIds,
+  );
+  const [pod, legacy, binding, transition] = [1, 3, 4, 5].map((i) => proof.requests[i]);
+  assert.match(pod.denial, /oce-strands-box-reserve'/);
+  assert.match(transition.denial, /oce-strands-box-tenant'/);
+  assert.match(legacy.requestURI, /\/bindings\?/);
+  assert.match(binding.requestURI, /\/pods\/stock-check-[^/]+\/binding\?/);
+  for (const [request, role, message] of [
+    [pod, "", rules.pod],
+    [legacy, "-scheduling", rules.scheduling],
+    [binding, "-scheduling", rules.scheduling],
+    [transition, "-tenant", rules.tenant],
+  ] as const) {
+    const policy = "oce-strands-box" + role;
+    assert.deepEqual(request.requiredFailures, [
+      {
+        policy,
+        binding: policy,
+        message,
+        expressionIndex: 1,
+        validationActions: ["Deny", "Audit"],
+      },
+    ]);
+  }
+});
+
+for (const [fault, stage] of Object.entries({
+  partial: "guard inventory",
+  "ambiguous-rule": "guard inventory",
+  "audit-only": "guard inventory",
+  "no-audit": "guard inventory",
+  "competing-audit": "guard inventory",
+  "reserve-drift": "final guard inventory",
+  "missing-id": "ordinary pod positive",
+  "duplicate-id": "ordinary preStop",
+  mixed: "ordinary preStop",
+  evaluation: "ordinary preStop",
+})) {
+  test(`Restricted overlap refuses ${fault}`, async () => {
+    const result = await exercise(fault, "both");
+    assert.equal(result.exit, 1);
+    assert.equal(result.out, "");
+    assert.ok(result.err.startsWith("Restricted probe refused at " + stage), result.err);
   });
 }

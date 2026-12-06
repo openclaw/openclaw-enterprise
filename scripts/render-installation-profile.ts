@@ -25,7 +25,7 @@ import {
   openAiBaseUrlSpellingMessage,
 } from "../apps/controller/src/drivers/openai-endpoint.ts";
 import { isBackendId, isName, NAME_RULE } from "../packages/contracts/src/api/plain-text.ts";
-import { imageReferenceProblem } from "../packages/occ/src/image-reference.ts";
+import { sha256ImageReferenceProblem } from "../packages/occ/src/image-reference.ts";
 import {
   preparedRepositoryBackend,
   preparedRepositoryInstallation,
@@ -248,16 +248,9 @@ const secretKeyRule = {
   validate: isKubernetesSecretKey,
   description: "a Kubernetes Secret key of at most 253 characters",
 };
-// Every image field takes a reference Kubernetes can pull, pinned to a lowercase SHA-256
-// digest. controllerImage and repository.image reach the chart; runtime.image reaches only
-// KubernetesComputeDriver (installation.yaml images.gateway and images.agent). The chart,
-// Compute and the image tools apply the same imageReferenceProblem rule.
-const digestImage = /@sha256:[a-f0-9]{64}$/;
-// Kubernetes refuses to pull a reference its parser refuses (InvalidImageName), such as one
-// with an uppercase repository path. Uppercase may appear only in the registry host (the first
-// component, when a / follows it) and in the tag.
+// Keep a field-specific diagnostic for uppercase repository paths.
 function pullableImageReference(value: string) {
-  const problem = imageReferenceProblem(value);
+  const problem = sha256ImageReferenceProblem(value);
   if (problem === "uppercase-repository") {
     return "repository path must be lowercase; Kubernetes refuses to pull an uppercase one. Only the registry host and the tag may use uppercase.";
   }
@@ -1718,7 +1711,6 @@ function configureStockBox(
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
   const companionImage = asString(stock, ["stockBox", "companionImage"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
@@ -1893,12 +1885,10 @@ function buildRendered(
     description: NAME_RULE,
   });
   const controllerImage = asString(controlPlane, ["controlPlane", "controllerImage"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
   const runtimeImage = asString(runtime, ["runtime", "image"], diagnostics, {
-    pattern: digestImage,
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
@@ -2508,7 +2498,6 @@ function buildRendered(
         resourceNameRule,
       ),
       image: asString(repository, ["repository", "image"], diagnostics, {
-        pattern: digestImage,
         validate: pullableImageReference,
         description: "an immutable image reference with a SHA-256 digest",
       }),

@@ -666,7 +666,7 @@
       "path": "tests/integration/occ-service-account-lifecycle.test.ts",
       "expectedTests": [
         "a forced ServiceAccount delete without a ChatGPT Backend removes an account whose token nothing can revoke and audits it",
-        "native ServiceAccounts keep private credential references and cannot admit Harness authentication",
+        "ServiceAccounts reject retired manual credential attachment and require Source authentication",
         "native ServiceAccounts reject invalid references and enforce exact Namespace-scoped access"
       ]
     },
@@ -727,7 +727,7 @@
     {
       "path": "tests/integration/secret-driver-startup.test.ts",
       "expectedTests": [
-        "TokenService startup keeps marker ownership with the selected private Secret Driver"
+        "TokenService startup checks the identity marker in the selected Secret Driver"
       ]
     },
     {

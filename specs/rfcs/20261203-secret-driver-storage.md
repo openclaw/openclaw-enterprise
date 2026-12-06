@@ -1,12 +1,20 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
 # Use one Secret Driver storage interface
 
 **RFC-20261203-secret-driver-storage** · Created 2026-12-03
+
+[#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190) moves Source and Client
+storage to the [Secret Driver](../../docs/reference/drivers/secret.md) and removes
+`privateSecrets` and `readCredentialInput`.
+With [Channel proxy accounts](https://github.com/openclaw/openclaw-enterprise/pull/8150)
+using Sources, `withValue` now accepts only internal TokenService addresses.
+The [remaining callers](../plans/20261126-credential-source-consolidation.md#remaining-work)
+still need public Namespace Secrets and `resolve`.
 
 ## Decision
 

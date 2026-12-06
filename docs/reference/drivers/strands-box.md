@@ -166,7 +166,9 @@ deletion steps.
 ## Stock launcher preview
 
 On EKS 1.36, follow the [EKS guide](../../guides/deploy/strands-box-installation.md)
-for an OCE-managed tenant. Keep the RuntimeClass exemption off.
+for an OCE-managed tenant. Verify the independent
+[all-Pod guard](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+before switching enforcement to Baseline. Keep the RuntimeClass exemption off.
 
 For self-managed Kubernetes 1.35, use a separate, isolated, operator-controlled
 installation. The launcher rejects requests outside its one Kubernetes namespace
@@ -182,7 +184,8 @@ below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
 that differs from the control-plane namespace. Never create or adopt it.
 Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
 `repository` and its ceiling. Allow only `api.openai.com:443`.
-For managed Sources, select the `occ` TokenService now.
+For managed Sources, select the `occ` TokenService now and follow the
+[managed Source setup](#use-a-managed-openai-source).
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
@@ -228,7 +231,10 @@ Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key o
 
 Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
 
-Use an OCE-managed Namespace, `occ` TokenService, migration 0103 (after approval), and the pinned companion image in both the Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
+Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
+with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
+migration 0103 (after approval), and the pinned companion image in both the
+Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
 
 ```yaml
 agentGrants:

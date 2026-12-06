@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -10,6 +10,12 @@ import type {
   ShutdownSummary,
 } from "../../../apps/controller/src/drivers/repo/access/service-contracts.ts";
 import { run as runCommand } from "../repository-credentials/process.ts";
+import { loadGitHubRepositoryRegistry } from "../../../apps/controller/src/composition/repository-credentials/registry.ts";
+import { resolveGitHubRepositoryBinding } from "../../../apps/controller/src/drivers/repo/github/access/registry.ts";
+import { createRegistryMaterial } from "../repository-credentials/registry/material.ts";
+import { createResourceScope } from "../repository-credentials/resources.ts";
+import { startReceiptRecorder } from "../repository-credentials/receipt-state.ts";
+import { startPreparedGitFixtureOwner } from "../repository-credentials/service-resources.ts";
 import { forwardWork, ownedNetwork } from "./ownership.ts";
 import type { AgentSnapshot } from "./probe.ts";
 import type { ProviderReport } from "./provider.ts";
@@ -75,7 +81,6 @@ export async function qualifyIsolation(
   t: TestContext,
   { serviceImage, clientImage }: { serviceImage: string; clientImage: string },
 ) {
-  // Exercise the explicit development profile without an App signing capability.
   const work = forwardWork(t.signal);
   const run = work.command;
   const docker = (args: string[], options?: CommandOptions) => run("docker", args, options);
@@ -134,6 +139,7 @@ export async function qualifyIsolation(
     const sessions = join(directory, "sessions");
     const workspace = join(directory, "workspace");
     const session = join(sessions, "selected");
+    const worker = createResourceScope();
     const owned = ownedNetwork(network, prefix, docker);
     const created = new Set<string>();
     let serviceStopped = false;
@@ -172,6 +178,7 @@ export async function qualifyIsolation(
       await remove(names.agent, 1);
       await remove(names.operator, 1);
       await remove(names.service, serviceStopped ? 1 : 10);
+      await worker.close().catch(() => failures.push("worker-fixture-cleanup-failed"));
       await remove(names.provider, 4);
       await owned
         .remove(docker, cleanupSignal)
@@ -198,7 +205,7 @@ export async function qualifyIsolation(
       "-subj",
       "/CN=credentials.example.test",
       "-addext",
-      "subjectAltName=DNS:credentials.example.test,DNS:github.com,DNS:api.github.com,IP:127.0.0.1",
+      "subjectAltName=DNS:credentials.example.test,DNS:github.com,IP:127.0.0.1",
     ]);
     await chmod(join(inputs, "tls.key"), 0o600);
     await chmod(join(inputs, "tls.crt"), 0o644);
@@ -226,15 +233,17 @@ export async function qualifyIsolation(
       created.add(name);
       await docker(["run", "--detach", "--name", name, ...common, ...args]);
     }
+    // Only the controlled Worker and Git origin share the synthetic installation token.
+    // The broker must ask the Worker for it over the private socket for each exchange.
+    const token = `ghs_${randomBytes(18).toString("hex")}`;
+    await writeFile(join(state, "token"), token, { mode: 0o600 });
     await start(names.provider, [
       ...listener,
       "--network",
       network,
       "--network-alias",
       "github.com",
-      "--network-alias",
-      "api.github.com",
-      ...mount(inputs, "/inputs", false),
+      ...mount(inputs, "/inputs"),
       ...mount(state, "/state", false),
       ...mount(join(fixtureRoot, "repository-credentials"), "/fixtures/repository-credentials"),
       ...mount(
@@ -257,8 +266,32 @@ export async function qualifyIsolation(
       }
     }
     await eventually(async () => (await report())?.ready);
-    // The development authority caps sessions at eight hours and buffered pushes at 64 MiB.
-    const sessionSeconds = 28800;
+    const sessionSeconds = 3600;
+    const namespaceId = "isolation";
+    const backendId = "github-isolation-fixture";
+    const { registryFile } = await createRegistryMaterial(worker, {
+      backendId,
+      namespaceId,
+      maximumDurationSeconds: sessionSeconds,
+      definitions: [
+        {
+          repositoryRef: "selected",
+          repositoryId: "73",
+          repository,
+          pushRefAllowlist: ["refs/heads/isolation-feature"],
+        },
+        { repositoryRef: "sibling", repositoryId: "74", repository: "fixture/sibling" },
+      ],
+    });
+    await copyFile(registryFile, join(inputs, "registry.json"));
+    const registry = await loadGitHubRepositoryRegistry(registryFile, backendId);
+    await startReceiptRecorder(worker, control);
+    let permits = 0;
+    await startPreparedGitFixtureOwner(worker, join(control, "prepared-git-use.sock"), token, {
+      beforeUse: async () => {
+        permits++;
+      },
+    });
     const configuration = {
       gateway: {
         publicOrigin: gateway,
@@ -270,18 +303,13 @@ export async function qualifyIsolation(
       sessionPolicy: {
         maximumDurationSeconds: sessionSeconds,
         defaultProfile: "git-write",
-        allowedProfiles: ["git-read", "git-write", "git-full"],
+        allowedProfiles: ["git-write"],
       },
       limits: { shutdownGraceMs: 5000, gitPushInputBytes: 67108864 },
       backend: {
-        kind: "github-token",
-        providerInstanceId: "github-isolation-fixture",
-        configVersion: "1",
-        repositoryId: "73",
-        repository,
-        tokenFile: "/run/repository-credentials/token",
-        developmentOnly: true,
-        pushRefAllowlist: ["refs/heads/isolation-feature"],
+        kind: "github-prepared-git-registry",
+        backendId,
+        registryFile: "/run/repository-credentials/registry.json",
       },
     };
     work.check();
@@ -299,7 +327,6 @@ export async function qualifyIsolation(
       serviceId,
       "--config",
       "/run/repository-credentials/config.json",
-      "--development-authority",
     ]);
     await waitForPath(join(control, "control.sock"));
 
@@ -322,6 +349,10 @@ export async function qualifyIsolation(
         return "container state unavailable";
       }
     }
+    // Exercise a public CA saved with a UTF-8 BOM. The operator must publish
+    // plain PEM for Git while the broker serves its original certificate.
+    const cert = await readFile(join(inputs, "tls.crt"), "utf8");
+    await writeFile(join(sessions, "public-ca.pem"), `\uFEFF${cert}`, { mode: 0o600 });
     async function operator(operation: "open" | "close" | "status", args: string[]) {
       // Only the trusted operator mounts the parent holding all sessions.
       work.check();
@@ -336,7 +367,6 @@ export async function qualifyIsolation(
         "none",
         ...mount(control, "/run/repository-control", false),
         ...mount(sessions, "/sessions", false),
-        ...mount(join(inputs, "tls.crt"), "/public-ca.pem"),
         "--entrypoint",
         "node",
         clientId,
@@ -359,29 +389,43 @@ export async function qualifyIsolation(
       created.delete(names.operator);
       return JSON.parse(result.stdout) as SessionStatus;
     }
-    const opened = await operator("open", [
-      "--duration-seconds",
-      String(sessionSeconds),
-      "--profile",
-      "git-full",
-      "--output",
-      "/sessions/selected",
-      "--ca",
-      "/public-ca.pem",
-    ]);
-    const sibling = await operator("open", [
-      "--duration-seconds",
-      String(sessionSeconds),
-      "--profile",
-      "git-full",
-      "--output",
-      "/sessions/sibling",
-      "--ca",
-      "/public-ca.pem",
-    ]);
+    async function open(repositoryRef: string) {
+      const selection = { namespaceId, repositoryRef, profile: "git-write" };
+      const expectedBinding = resolveGitHubRepositoryBinding(registry, selection).grant;
+      // The fixture supplies the attempt identity and deadline that the Worker normally saves.
+      const now = Date.now();
+      const admissionId = `${now}-${randomUUID()}`;
+      await writeFile(
+        join(sessions, "request.json"),
+        JSON.stringify({
+          ...selection,
+          expectedBinding,
+          durationSeconds: sessionSeconds,
+          deadlineWallMs: now + sessionSeconds * 1000,
+          preparedOnly: true,
+        }),
+        { mode: 0o600 },
+      );
+      return operator("open", [
+        "--admission-id",
+        admissionId,
+        "--request-json",
+        "/sessions/request.json",
+        "--output",
+        `/sessions/${repositoryRef}`,
+        "--ca",
+        "/sessions/public-ca.pem",
+      ]);
+    }
+    const opened = await open("selected");
+    assert.equal(await readFile(join(session, "ca.pem"), "utf8"), cert);
+    const sibling = await open("sibling");
     assert.notEqual(opened.sessionId, sibling.sessionId);
     assert.equal(opened.state, "OPEN");
+    // Reap Git subprocesses after a refused fetch. A zombie has an unreadable
+    // /proc entry and the isolation probe must inspect every live process.
     await start(names.agent, [
+      "--init",
       "--network",
       network,
       ...mount(session, "/session"),
@@ -427,7 +471,6 @@ export async function qualifyIsolation(
       "/app/dist/repository-credentials.js",
       "--config",
       "/run/repository-credentials/config.json",
-      "--development-authority",
     ]);
     assert.equal(containers.service.path, "node");
     await docker([
@@ -459,13 +502,13 @@ export async function qualifyIsolation(
         ),
         "no ambient provider token environment",
       );
-      const secrets = JSON.parse(await readFile(join(state, "secrets.json"), "utf8")) as string[];
-      {
-        // Positive control on the host only: the compared patterns include the token
-        // the service actually read, so an empty result is not a vacuous pass.
-        const token = (await readFile(join(inputs, "token"), "utf8")).trim();
-        assert.ok(secrets.includes(token), "static token is among the compared patterns");
-      }
+      const secrets = [
+        (await readFile(join(inputs, "tls.key"), "utf8")).split("\n")[1]!,
+        token,
+        token.slice(4),
+        Buffer.from(token).toString("base64"),
+        Buffer.from(`x-access-token:${token}`).toString("base64"),
+      ];
       // The probe does see client files: the selected session's own bearer is there.
       const bearer = (await readFile(join(session, "bearer"), "utf8")).trim();
       assert.ok(result.stdout.includes(bearer), "probe observes the selected session files");
@@ -511,9 +554,7 @@ export async function qualifyIsolation(
       clientOutputs.push(result.stdout, result.stderr);
       return result;
     }
-    // Hold the fixture's first credential use (App: the first token response; static
-    // token: the first authenticated Git request) so the filesystem/process probe
-    // also observes the actual running Git launcher and helper boundary.
+    // Hold the first authenticated Git request while scanning the running clone.
     const cloning = client("git", [
       "clone",
       `${gateway}/${repository}.git`,
@@ -541,39 +582,21 @@ export async function qualifyIsolation(
       "--show-origin",
     ]);
     clientOutputs.push(plainConfig.stdout, plainConfig.stderr);
-    const api = await client("gh", ["api", `repos/${repository}`]);
-    const metadata = JSON.parse(api.stdout) as { full_name?: string };
-    assert.equal(metadata.full_name, repository);
     const beforeClose = await eventually(async () => {
       const value = await report();
-      if (
-        value?.pushedRef === head &&
-        value.apiTrace.some((entry) => entry.target === `/repos/${repository}`)
-      ) {
-        return value;
-      }
+      return value?.pushedRef === head ? value : undefined;
     });
     assert.deepEqual(beforeClose.errors, []);
-    {
-      // Nothing was issued: every upstream use carried the one static token.
-      assert.equal(beforeClose.issues.length, 0);
-      assert.deepEqual(
-        beforeClose.tokens.map((token) => token.static),
-        [true],
-      );
-    }
     assert.ok(beforeClose.gitTrace.some((entry) => entry.gitProtocol === "version=2"));
     assert.ok(beforeClose.gitTrace.some((entry) => entry.path.endsWith("/git-receive-pack")));
-    assert.ok(
-      beforeClose.apiTrace.some(
-        (entry) => entry.target === `/repos/${repository}` && entry.tokenIndex === 1,
-      ),
-    );
+    assert.ok(permits > 0, "the broker obtained prepared credentials from the Worker");
+    const permitsBeforeClose = permits;
     const scannedBytes = await scan();
     const closed = await operator("close", ["--session", opened.sessionId]);
     assert.ok(["CLOSED", "DISPOSED"].includes(closed.state));
-    const denied = await client("gh", ["api", `repos/${repository}`], true);
+    const denied = await client("git", ["-C", "/workspace/repository", "fetch", "origin"], true);
     assert.notEqual(denied.code, 0, "closed session must reject new client use");
+    assert.equal(permits, permitsBeforeClose, "a closed session cannot request a new permit");
     const disposed = await eventually(async () => {
       const value = await operator("status", ["--session", opened.sessionId]);
       return value.state === "DISPOSED" ? value : undefined;
@@ -602,34 +625,11 @@ export async function qualifyIsolation(
     assert.equal(summary.pendingCredentials, 0);
     assert.equal(summary.pendingAuxiliary, 0);
     assert.equal(summary.disposedSessions, 2);
-    // The owner's static token is never revoked.
-    const finalReport = await eventually(async () => {
-      const value = await report();
-      if (value?.tokens.length === 1 && value.tokens.every((token) => token.revoked === false)) {
-        return value;
-      }
-    });
-    assert.deepEqual(finalReport.errors, []);
-    {
-      assert.equal(
-        finalReport.apiTrace.some(
-          (entry) => entry.method === "DELETE" && entry.target === "/installation/token",
-        ),
-        false,
-        "the owner's static token is never revoked",
-      );
-    }
-    assert.equal(
-      finalReport.apiTrace.filter((entry) => entry.target === `/repos/${repository}`).length,
-      beforeClose.apiTrace.filter((entry) => entry.target === `/repos/${repository}`).length,
-      "closed use must not reach the upstream provider",
-    );
     await scan();
     t.diagnostic(
       JSON.stringify({
         scannedBytes,
         gitHead: head,
-        providerTokensRevoked: finalReport.tokens.filter((token) => token.revoked).length,
         shutdown: summary,
       }),
     );

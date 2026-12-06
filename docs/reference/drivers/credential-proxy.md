@@ -7,8 +7,15 @@ kind: reference/driver
 **Interface contents**
 
 - [Properties](#properties)
+  - [`id`](#property-id)
+  - [`implementation`](#property-implementation)
+  - [`capability`](#property-capability)
 - [Methods](#methods)
-- [Historical protected egress](#historical-protected-egress)
+  - [`deployProxy`](#method-deployproxy)
+  - [`configureDeployment`](#method-configuredeployment)
+  - [`getDeploymentStatus`](#method-getdeploymentstatus)
+  - [`removeDeployment`](#method-removedeployment)
+  - [`notifyCredentialUpdated`](#method-notifycredentialupdated)
 
 ## Overview
 
@@ -29,10 +36,10 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
 
-| Property                                     | Requirement | Value and meaning                                    |
-| -------------------------------------------- | ----------- | ---------------------------------------------------- |
-| `id`, `implementation`                       | Required    | Identify the selected Driver and its implementation. |
-| <a id="property-capability"></a>`capability` | Required    | `credential_proxy`; native managed delivery.         |
+| Property                                                                           | Requirement | Value and meaning                                    |
+| ---------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------- |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation` | Required    | Identify the selected Driver and its implementation. |
+| <a id="property-capability"></a>`capability`                                       | Required    | `credential_proxy`; native managed delivery.         |
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
@@ -65,9 +72,8 @@ an exact scheme or username.
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
 
-OCC currently registers native delivery with Sandbox; independent composition is
-planned. OpenShell prepares admitted HTTP and managed MCP projections with a
-Provider per projection. See [current support and limits](../credential-sources.md#implementation-status).
+OpenShell prepares admitted HTTP and managed MCP projections with one Provider
+per projection. See [current support and limits](../credential-sources.md#implementation-status).
 
 <a id="legacy-protected-egress"></a>
 <a id="delivery-profiles"></a>
@@ -128,9 +134,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService and the bundled OpenShell Sandbox. Its registration supplies
-`credential_proxy` automatically. Startup rejects the old
-`drivers.credential_proxy` setting. See [supported selections](selection.md#supported-selections).
+Select TokenService, a compatible Sandbox, and an explicit
+[`drivers.credential_proxy` implementation](selection.md#select-a-credential-proxy).
+Bundled OpenShell can serve both capabilities from one registration and shares
+the configured OpenShell Backend across them.
 
 ## Limits
 
@@ -143,10 +150,10 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-- If deployment remains unready, inspect the exact target, policy, binding, and
-  expected credential version. Do not treat desired configuration as receipt.
-- If update delivery fails after commit, retry the committed version through the
-  [Source API](../credential-sources.md#retry-credential-delivery).
+| Symptom                             | Check                                                                      | Recovery and expected result                                                                                                  |
+| ----------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Deployment remains unready          | Inspect the exact target, policy, binding and expected credential version. | Resolve the mismatch and confirm readiness with `getDeploymentStatus`. Desired configuration alone cannot confirm delivery.   |
+| Update delivery failed after commit | Check the current committed version.                                       | Retry that version through the [Source API](../credential-sources.md#retry-credential-delivery) and check each Source result. |
 
 ## Implementations
 
@@ -156,6 +163,7 @@ state the current scope and evidence limits.
 
 ## Related
 
+- [Historical protected egress](#historical-protected-egress)
 - [Credential design](../../design/credential-proxy.md)
 - [Credential Sources](../credential-sources.md)
 - [Sandbox Driver](sandbox.md)

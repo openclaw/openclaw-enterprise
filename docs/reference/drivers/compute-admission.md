@@ -176,7 +176,7 @@ reads, still passes: the binding cannot see what a name means.
 
 `validateHarnessAuth` applies the other rules above first, then names the
 Agent's `harnessAuth.method` when its topology cannot use it (embedded OpenClaw
-takes `api_key`, dedicated OpenClaw also `credential_source`, and dedicated
+and dedicated OpenClaw accept `api_key` or `credential_source`, and dedicated
 Codex also `codex_pat` and `oauth`), then the model provider rule above, a
 channel credential reference without a Configuration Secret binding (for a
 row stored before Configuration save checked it), and the dedicated

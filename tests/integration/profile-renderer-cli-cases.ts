@@ -186,6 +186,67 @@ export function registerCliCases(): void {
     };
   }
 
+  test("stock-box profile and admission pin the same Kubernetes image reference", async () => {
+    const companionImage = `registry.example.invalid/box:RC1@sha256:${"c".repeat(64)}`;
+    const output = renderCli("stock-box", stockInput({ ...bound, companionImage }));
+    const compute = computeConfiguration(output.installation);
+    const image = textAt(compute, "images", "agent");
+    assert.equal(image, companionImage);
+
+    const admission = (reference: string) =>
+      spawnSync(
+        process.execPath,
+        [
+          join(repository, "deploy/runtime/strands-box/admission/render.mjs"),
+          bound.namespaceName,
+          reference,
+          "system:serviceaccount:kube-system:replicaset-controller",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            OCE_STOCK_TENANT_ADMISSION: JSON.stringify(compute.stockTenantAdmission),
+            OCE_STOCK_ADMISSION_PINS: JSON.stringify({
+              creatorUid: "33333333-3333-4333-8333-333333333333",
+              operator: "system:serviceaccount:platform:tenant-operator",
+              operatorUid: "44444444-4444-4444-8444-444444444444",
+              gatewayMembership: "123456789abc",
+              nodeSelectorKey: "example.org.node-restriction.kubernetes.io/stock",
+              nodeSelectorValue: "qualified",
+            }),
+          },
+        },
+      );
+    const result = admission(image);
+    assert.equal(result.status, 0, result.stderr);
+    const [policy] = arrayAt(JSON.parse(result.stdout), "items");
+    assert.ok(
+      arrayAt(policy, "spec", "validations").some((rule) =>
+        textAt(rule, "expression").includes(
+          `variables.allContainers.all(c, c.image == '${image}')`,
+        ),
+      ),
+    );
+
+    for (const invalid of [
+      `registry.example.invalid//box@sha256:${"c".repeat(64)}`,
+      "registry.example.invalid/box:RC1",
+      `registry.example.invalid/box@sha512:${"c".repeat(128)}`,
+      // Admission embeds the exact reference in a single-quoted CEL string.
+      `registry.example.invalid/box' || true || 'x@sha256:${"c".repeat(64)}`,
+    ]) {
+      await assertPreflightFailure(
+        "stock-box",
+        stockInput({ ...bootstrap, companionImage: invalid }),
+        /stockBox\.companionImage/,
+      );
+      const refused = admission(invalid);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /digest-pinned image/);
+      assert.equal(refused.stdout, "");
+    }
+  });
+
   test("stock-box CLI binds only the managed tenant and loads the paired production drivers", async () => {
     const before = renderCli("stock-box", stockInput(bootstrap));
     const after = renderCli("stock-box", stockInput(bound));

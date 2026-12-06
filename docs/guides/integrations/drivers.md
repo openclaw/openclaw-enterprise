@@ -29,14 +29,15 @@ token_service:
 
 For either choice, select the bundled OpenShell Sandbox under `drivers.sandbox`
 and bind it to the [OpenShell Backend](../../reference/backends.md#openshell-gateway).
-OCC registers its paired Credential Proxy automatically.
+Select the [OpenShell Credential Proxy](../../reference/drivers/selection.md#select-a-credential-proxy)
+under `drivers.credential_proxy`.
 
 Use [Deploy your first Agent](../deploy/deploy-first-agent.md) to enroll a model
 Source or [set up GitHub App access](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 for a dedicated Codex Agent.
 
-Startup rejects the retired `drivers.credential_gateway`,
-`drivers.credential_refresh`, and `drivers.credential_proxy` settings.
+Startup rejects `drivers.credential_gateway`, `drivers.credential_refresh`,
+and the retired protected sender configuration under `drivers.credential_proxy`.
 See [production upgrade](../deploy/production-upgrade.md) for release preparation.
 
 ## Available implementations

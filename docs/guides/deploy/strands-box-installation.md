@@ -16,7 +16,10 @@ launcher container. The launcher restores the masks before it starts the Agent.
 
 Rehearse on an isolated cluster with the exact target configuration before any
 live rollout. Verify a saved Agent and the return to Restricted with synthetic credentials.
-Keep ordinary enrollment closed until both pass.
+Keep ordinary enrollment closed until both pass. Before installation, confirm
+you can identify every serving API server and read trusted
+[EKS audit events](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-logs.html).
+Log delivery is best effort. Missing evidence blocks cutover.
 
 ## 1. Prepare AWS and node infrastructure
 
@@ -213,13 +216,14 @@ images, distinct hook attempt IDs and API/Worker replicas 1/0 then 1/1. The boun
 profile's values alone do not switch startup Secrets. Do not normalize YAML to
 make a predecessor comparison pass.
 
-Prepare admission inputs independently. Save `tenant.json` containing exactly
-the four tenant fields above. Save `admission-pins.json` containing exactly
-`creatorUid`, `operator`, `operatorUid`, `gatewayMembership`, `nodeSelectorKey`
-and `nodeSelectorValue`. Use the actual ReplicaSet creator ServiceAccount name and UID, a distinct
-authorized transition operator ServiceAccount name and UID, the tenant's Gateway
-membership and the protected node label. Set `CREATOR_SA` to the full creator
-identity. Render the primary set in the OCE operator's private directory.
+Save exactly the four tenant fields as `tenant.json`. In `admission-pins.json`, set only
+`creatorUid` (ReplicaSet creator), `operator` and `operatorUid` (distinct
+transition ServiceAccount), `gatewayMembership`, `nodeSelectorKey` and
+`nodeSelectorValue` from verified identities and labels. Use full ServiceAccount
+usernames (`system:serviceaccount:<namespace>:<name>`). Set `CREATOR_SA` to the creator.
+
+Add `Audit` alongside `Deny` on primary bindings only. Kubernetes reports one
+denial in the response. Reserve the shared failure annotation for the primary.
 
 ```bash
 TENANT_NAMESPACE="$(jq -er .namespaceName "$OCC_INPUT_DIRECTORY/tenant.json")"
@@ -231,15 +235,14 @@ export OCE_STOCK_TENANT_ADMISSION
 OCE_STOCK_ADMISSION_PINS="$(jq -c . "$OCC_INPUT_DIRECTORY/admission-pins.json")"
 export OCE_STOCK_ADMISSION_PINS
 env -u OCE_STOCK_ADMISSION_SET node deploy/runtime/strands-box/admission/render.mjs \
-  "$TENANT_NAMESPACE" "$COMPANION_IMAGE" "$CREATOR_SA" \
+  "$TENANT_NAMESPACE" "$COMPANION_IMAGE" "$CREATOR_SA" |
+  jq -e '(.items[] | select(.kind == "ValidatingAdmissionPolicyBinding").spec.validationActions) += ["Audit"]' \
   > "$OCC_INPUT_DIRECTORY/guard.json"
 ```
 
-In a separate shell, the independent cluster security administrator sets
-`SECURITY_INPUT_DIRECTORY`, `SECURITY_KUBECONFIG_FILE` and `SECURITY_CONTEXT` to
-independently controlled inputs and credentials. Independently verify and set
-`TENANT_NAMESPACE`, `COMPANION_IMAGE` and `CREATOR_SA` to the same pinned values,
-then render the reserve set:
+In a separate shell, the security administrator sets `SECURITY_INPUT_DIRECTORY`,
+`SECURITY_KUBECONFIG_FILE` and `SECURITY_CONTEXT` independently. Verify and set
+`TENANT_NAMESPACE`, `COMPANION_IMAGE` and `CREATOR_SA` to the same pins.
 
 ```bash
 set -euo pipefail
@@ -260,22 +263,16 @@ jq -e '
 ' "$SECURITY_INPUT_DIRECTORY/reserve-guard.json" >/dev/null
 ```
 
-Compare the two sets. Paired policies must have identical restrictions and
-pins. Check who can change either set through Kubernetes (including cluster
-grants) and EKS. Neither administrator may change the other's set or grant
-themselves that access. Keep the final protection in place until Restricted
-is restored and re-entry is blocked.
+Require identical restrictions and pins. Check Kubernetes, cluster and EKS
+grants. Neither administrator may change the other's set or acquire that access.
 
-Generate the test Deployment offline, before creating an Agent or draining
-the API. It uses the stock renderer and synthetic references. Inspect the
-image, command, namespace, placement and references. **Use it only as input
-to a server dry-run. Never apply it.**
+Save the rendered Worker `OCC_CHART_GATEWAY_ROUTING` JSON as `chart-routing.json`.
+Verify agreement across API, Worker and Installation check Job in both stages,
+and Gateway name and namespace against tenant membership. Keep
+[Gateway routing](../../reference/gateway-routing.md) outside `installation.yaml`.
 
-Save the reviewed `OCC_CHART_GATEWAY_ROUTING` JSON as `chart-routing.json`.
-Use the exact value in the rendered Worker container. Check that the API,
-Worker and Installation check Job agree in both stages. Verify the Gateway
-name and namespace against the tenant's membership label. Keep routing out
-of `installation.yaml`. See [Gateway routing](../../reference/gateway-routing.md).
+Before drain or Agent creation, inspect the synthetic Deployment's image,
+command, namespace, placement and references. **Server dry-run only. Never apply it.**
 
 ```bash
 node tests/fixtures/render-stock-box-admission.ts \
@@ -285,10 +282,8 @@ node tests/fixtures/render-stock-box-admission.ts \
   --out-dir "$OCC_INPUT_DIRECTORY/admission-input"
 ```
 
-Use the actual full `system:serviceaccount:<namespace>:<name>` identities.
-Verify the checker's narrow impersonation and dry-run rights for the intended
-and negative identities in the tenant and a controlled foreign test namespace.
-Stay Restricted if any check fails.
+Verify narrow impersonation and dry-run rights for positive and negative
+identities in the tenant and a controlled foreign test namespace.
 
 ## 4. Fence, drain and bind the tenant
 
@@ -304,11 +299,8 @@ UID/resourceVersion-tested JSON Patch. Stop on conflicts, unexpected ownership
 or Compute Apply fields that could prune the pins. Do not force SSA or omit
 Apply-owned fields. Restored enforce may have shared same-value ownership.
 
-The Restricted probe requires exactly **one** set. In a separate isolated
-primary-only rehearsal, use the primary creation commands below and run the
-probe with `OCE_STOCK_ADMISSION_SET` unset. Keep that rehearsal Restricted.
-
-On the target, the security administrator installs the reserve first.
+Keep the target Restricted and fenced through both rounds. The security
+administrator installs the reserve alone.
 
 ```bash
 kubectl --kubeconfig "$SECURITY_KUBECONFIG_FILE" --context "$SECURITY_CONTEXT" \
@@ -317,21 +309,19 @@ kubectl --kubeconfig "$SECURITY_KUBECONFIG_FILE" --context "$SECURITY_CONTEXT" \
   create -f "$SECURITY_INPUT_DIRECTORY/reserve-guard.json" -o name
 ```
 
-For the checks, use a separate authenticated test caller already authorized to
-submit both Binding requests and a Namespace update. Set `OCE_STOCK_CHECK_CALLER`
-to that username. Allow narrowly scoped impersonation of the creator for Pod
-tests and the operator for its Namespace control. Never extend controller
-permissions to make a probe pass. Start this caller's proxy in another private
-shell, keep its socket private and stop it after both checks.
+Use a separate caller already authorized for both Binding routes and Namespace
+updates. Set `OCE_STOCK_CHECK_CALLER` to its username. Permit narrow creator
+and operator impersonation. Never extend controller permissions. Run this
+private proxy in another shell. Stop it after all checks.
 
 ```bash
 kubectl --kubeconfig "$CHECK_KUBECONFIG_FILE" --context "$CHECK_CONTEXT" proxy \
   --unix-socket="$OCC_INPUT_DIRECTORY/admission.sock"
 ```
 
-In the shell containing the OCE inputs, check the reserve on each serving path.
-The probe uses server dry-runs. A denial from RBAC, a missing target or a
-different policy cannot count as the expected refusal.
+In the OCE shell, save each probe result privately. Before adding the primary,
+verify all seven reserve cases and the reserve inventory on every serving API
+server as described below.
 
 ```bash
 export OCE_STOCK_CHECK_SOCKET="$OCC_INPUT_DIRECTORY/admission.sock"
@@ -340,7 +330,7 @@ OCE_STOCK_ADMISSION_SET=reserve node tests/fixtures/verify-stock-box-restricted.
   --site "$OCC_INPUT_DIRECTORY/stock-bootstrap.json" --creator "$CREATOR_SA"
 ```
 
-The OCE operator installs the primary with separate credentials.
+Leave the reserve intact. The OCE operator installs the primary separately.
 
 ```bash
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
@@ -352,15 +342,40 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   -o json > "$OCC_INPUT_DIRECTORY/live-guards.json"
 ```
 
-With both sets installed, stop using the single-set probe. Verify all policies
-and bindings, specs, UIDs, generations, type checks, `Fail`, `Deny`, custody
-and the fence. Require independent evidence for each set on each serving
-path. An overlap denial identifies only the named pair. If you cannot verify
-the other set, **stay Restricted**. Never remove the last protection to force
-a particular denial.
+Repeat with both sets enforcing.
 
-In the isolated rehearsal, exercise evaluation failure, weakening, policy
-loss and binding loss. Check that ordinary noncompliant Pods remain denied.
+```bash
+OCE_STOCK_ADMISSION_SET=both node tests/fixtures/verify-stock-box-restricted.ts \
+  --site "$OCC_INPUT_DIRECTORY/stock-bootstrap.json" --creator "$CREATOR_SA"
+```
+
+`requires-audit-review` leaves cutover blocked. For **each server in both rounds**:
+
+1. Match each `auditID` to one trusted `ResponseComplete` event. Verify cluster,
+   time, caller, impersonation, dry-run URI, operation and status. Map events to
+   the current server roster using authenticated routing or control plane logs.
+   Retain evidence for all seven cases per server, including any replacement.
+   A load balancer address alone is insufficient.
+2. Require Pod and operator approvals, native Restricted denial and four guard denials
+   (preStop, both Binding routes, unauthorized transition). Round one names
+   only the reserve. Round two can name either. For **each** round-two guard
+   denial, decode the event annotation
+   `validation.policy.admission.k8s.io/validation_failure`. Require exact JSON
+   equality with that request's `requiredFailures`, including primary policy,
+   binding, rule index, message and both actions.
+3. Compare live specs against reviewed manifests, accounting for API defaults.
+   Verify generations, type checks, `Fail`, `Deny`, custody and the fence.
+   Match Namespace and guard UIDs/resourceVersions across receipts and fresh
+   inventory. After round two, confirm that all six reserve objects stayed
+   unchanged and verify both complete sets before cutover.
+
+On drift, failure or uncertainty, stay Restricted. Keep the fence and guards.
+Reconcile partial creates by UID before recovery. Never disable admission to
+force attribution.
+
+In the isolated rehearsal, also verify the primary alone under Restricted
+(unset `OCE_STOCK_ADMISSION_SET`). Exercise evaluation failure, weakening,
+policy loss and binding loss. Check that ordinary noncompliant Pods remain denied.
 Only after all gates pass may the pinned operator change enforce alone to
 `baseline` with fresh UID and resourceVersion tests. Read back the same UID and
 ownership. Audit and warn stay `restricted`. All three versions stay `v1.36`.
@@ -376,7 +391,8 @@ OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.mjs
 
 Check the approved shape and every expected refusal. Qualify template writers,
 UPDATE, status, ephemeral containers, resize and bindings under their real
-identities. Keep the fence closed on failure or uncertainty.
+identities. On failure, keep the fence closed. Reconcile any uncertain change
+before restoring Restricted on the verified UID under both guards.
 
 ## 5. Create the successor and upgrade twice
 

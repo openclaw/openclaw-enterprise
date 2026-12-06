@@ -305,7 +305,6 @@ test("a staged credential source refuses an ungranted Agent principal before rev
   assert.ok(sourceState);
   const namespace = await fixture.createNamespace("Staged principal denial", { ready: true });
   const { driver } = useInstallationSecretDriver(fixture.controller);
-  assert.ok(driver.privateSecrets);
   const instanceId = await fixture.controller.activateTokenServiceInstance(
     "selected-owner",
     randomUUID(),
@@ -313,7 +312,7 @@ test("a staged credential source refuses an ungranted Agent principal before rev
   const owner = new OCCTokenServiceDriver(
     "selected-owner",
     fixture.controller.installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     sourceState,
   );
@@ -388,28 +387,31 @@ test("a staged credential source refuses an ungranted Agent principal before rev
   );
 });
 
-// Finding 2614: saving a Configuration without new bindings checks Secret operate on the
-// bindings it already stores. Secret read alone must not reveal that an unreadable Configuration
-// binds that Secret; reading both records permits the denial to name it.
-test("a stored binding's denial names its Secret only to a caller who may read the record that binds it", async (t) => {
+// Source read alone must not reveal that an unreadable Configuration binds the Source.
+// The caller needs read access to both records before the denial can name the Source.
+test("a stored binding's denial names its Source only to a caller who may read the record that binds it", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Stored binding denials", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "Bound token", "synthetic-bound-token");
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Bound token",
+    "synthetic-bound-token",
+  );
   const configuration = await fixture.createConfiguration(
     namespace.id,
     {},
-    { secretBindings: { EXTERNAL_API_TOKEN: { source: secret.ref, delivery: { type: "env" } } } },
+    { secretBindings: { EXTERNAL_API_TOKEN: { source: source.ref, delivery: { type: "env" } } } },
   );
   const collection = `/namespaces/${namespace.id}/configurations/`;
   const path = `${collection}${configuration.id}`;
   const body = { values: {} };
-  // The save sends no Secret ID: the denied Secret comes from the stored Configuration.
+  // Sending only values makes the save check the previously stored binding.
   const refusal = async (suffix: string, grants: Grants) => {
     const session = await memberSession(fixture, `configuration-${suffix}`, namespace.id, [
       ["read", "namespace"],
       ["update", "configuration"],
-      ["read", "secret"],
+      ["read", "credential_source"],
       ...grants,
     ]);
     const response = await fixture.request("PATCH", path, { session, body });
@@ -417,12 +419,12 @@ test("a stored binding's denial names its Secret only to a caller who may read t
     return response.body.error.message as string;
   };
   assert.equal(
-    await refusal("secret-read", []),
-    callerDenied("Secret operate", "a Secret this request uses"),
+    await refusal("source-read", []),
+    callerDenied("CredentialSource operate", "a CredentialSource this request uses"),
   );
   assert.equal(
-    await refusal("secret-and-record-read", [["read", "configuration"]]),
-    callerDenied("Secret operate", `Secret ${secret.id}`),
+    await refusal("source-and-record-read", [["read", "configuration"]]),
+    callerDenied("CredentialSource operate", `CredentialSource ${source.id}`),
   );
 
   // Without update permission, the stored-binding check never runs. A known Configuration and
@@ -430,7 +432,7 @@ test("a stored binding's denial names its Secret only to a caller who may read t
   const reader = await memberSession(fixture, "configuration-reader", namespace.id, [
     ["read", "namespace"],
     ["read", "configuration"],
-    ["read", "secret"],
+    ["read", "credential_source"],
   ]);
   await assertSameAnswer(
     (id: string) => fixture.request("PATCH", `${collection}${id}`, { session: reader, body }),

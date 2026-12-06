@@ -6,12 +6,13 @@
 // Pin the tenant's rendered image and use the actual ReplicaSet controller SA.
 // Render operator-owned Kubernetes admission objects for one approved tenant.
 import { createHash } from "node:crypto";
+import { sha256ImageReferenceProblem } from "../../../../packages/occ/src/image-reference.ts";
 
 const [namespace, image, creator] = process.argv.slice(2);
 if (
   process.argv.length !== 5 ||
   !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace) ||
-  !/^[a-z0-9._:/-]+@sha256:[a-f0-9]{64}$/.test(image) ||
+  sha256ImageReferenceProblem(image) !== undefined ||
   !/^system:serviceaccount:[a-z0-9-]+:[a-z0-9.-]+$/.test(creator)
 ) {
   throw new Error("Expected tenant namespace, digest-pinned image and Pod creator ServiceAccount");

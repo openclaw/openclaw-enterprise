@@ -2,13 +2,23 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
+import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import {
   ConfigurationValidationError,
   type Namespace,
 } from "../../packages/contracts/src/index.ts";
+import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import {
+  InMemoryPlatformState,
+  OpenClawController,
+  type NamespaceLifecycleEvidence,
+} from "../../packages/occ/src/index.ts";
 import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
+import { registerAndSelectDrivers } from "../helpers/development.ts";
+import { grantRole, principalIAMState } from "../helpers/iam-grants.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import {
@@ -58,12 +68,14 @@ test(
     const { driver: ordinary, kubernetesNamespaceName } = await createDriver(options);
     const name = kubernetesNamespaceName(tenant.id);
     const otherName = kubernetesNamespaceName(other.id);
+    const privateNamespace = `oce-private-${randomUUID().slice(0, 12)}`;
     t.after(async () => {
       await kubectl(
         "delete",
         "namespace",
         name,
         otherName,
+        privateNamespace,
         "--ignore-not-found=true",
         "--wait=true",
       );
@@ -78,6 +90,7 @@ test(
         return result.namespaceReady;
       });
     }
+    await kubectl("create", "namespace", privateNamespace);
     const initial = await resource("namespace", name);
     const policy = "pod-security.kubernetes.io";
     const modes = ["enforce", "audit", "warn"];
@@ -106,7 +119,7 @@ test(
     const defaults = buildSandboxInstallation();
     const { gatewayClients: _unused, ...productionNetwork } =
       defaults.drivers.compute.configuration.network;
-    const runtime = await loadInstallationFile(t, {
+    const installationInput = {
       ...defaults,
       backend: [],
       drivers: {
@@ -117,7 +130,10 @@ test(
             ...defaults.drivers.compute.configuration,
             ...binding,
             authentication,
-            network: { ...productionNetwork, providerHarness: { mode: "namespace", port: 18790 } },
+            network: {
+              ...productionNetwork,
+              providerHarness: { mode: "namespace", port: 18790 },
+            },
           },
         },
         configuration: {
@@ -133,6 +149,15 @@ test(
           configuration: stockBoxSelection(name),
         },
       },
+    };
+    await assert.rejects(
+      loadInstallationFile(t, installationInput, {
+        environment: { OCC_INSTALLATION_SECRET_NAMESPACE: name },
+      }),
+      /Installation Secrets require a namespace outside the stock Box tenant/,
+    );
+    const runtime = await loadInstallationFile(t, installationInput, {
+      environment: { OCC_INSTALLATION_SECRET_NAMESPACE: privateNamespace },
     }).catch((error: unknown) => {
       if (error instanceof ConfigurationValidationError) {
         const fields = error.error.details.map(({ path, code }) => `${path} (${code})`);
@@ -148,10 +173,73 @@ test(
     assert.ok(secretDriver instanceof KubernetesSecretDriver);
     await bound.preflight();
 
-    for (const owner of [tenant, tenant, other]) {
-      const result = await bound.ensureNamespace(owner);
-      assert.equal(result.namespaceReady, true, JSON.stringify(result));
+    const installation = {
+      id: `ins_${randomUUID()}`,
+      name: "Stock tenant fixture",
+      createdAt: tenant.createdAt,
+    };
+    const state = new InMemoryPlatformState();
+    await state.transact(async (unit) => {
+      await unit.installations.createInstallation(installation);
+      await unit.namespaces.createNamespace(tenant);
+    });
+    const operator = "stock-tenant-fixture-operator";
+    const iamState = principalIAMState([operator], "stock-tenant-fixture");
+    grantRole(iamState, operator, {
+      id: "stock-tenant-fixture-operator-role",
+      namespaceId: tenant.id,
+      permissions: {
+        agent: ["create", "read"],
+        configuration: ["create", "read"],
+        namespace: ["read"],
+      },
+    });
+    const iam = new NativeIAMDriver({ loadNativeIAMState: async () => iamState });
+    const controller = new OpenClawController(installation, {
+      state,
+      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+      driverConfigurations: installationDriverConfigurations(runtime.installation),
+    });
+    registerAndSelectDrivers(controller, [iam, bound, configurationDriver, secretDriver]);
+    installSelectedSandboxDrivers(controller, runtime);
+    const savedConfiguration = await controller.createConfiguration(operator, {
+      namespaceId: tenant.id,
+      kind: "agent",
+      values: {},
+    });
+    const agent = await controller.createAgent(operator, {
+      namespaceId: tenant.id,
+      configurationId: savedConfiguration.id,
+      name: "Stock tenant fixture Agent",
+      executionMode: "dedicated",
+    });
+    const evidence: NamespaceLifecycleEvidence[] = [];
+    const reconcileTenant = async () => {
+      const savedAgent = await controller.getAgent(operator, tenant.id, agent.id);
+      const savedTenant = await controller.getNamespace(operator, savedAgent.namespaceId);
+      return controller.observeNamespaceLifecycle(savedTenant, "ready", t.signal, (entry) => {
+        evidence.push(entry);
+      });
+    };
+
+    // Exercise the worker's Namespace dispatch with the selected Sandbox binding.
+    for (const pass of [1, 2]) {
+      evidence.length = 0;
+      assert.partialDeepStrictEqual(
+        await reconcileTenant(),
+        { namespaceId: tenant.id, namespaceReady: true },
+        `pass ${pass}`,
+      );
+      assert.deepEqual(
+        evidence.map(({ actor, outcome }) => [actor, outcome]),
+        [
+          ["compute", "complete"],
+          ["participant", "complete"],
+        ],
+      );
     }
+    const ordinaryResult = await bound.ensureNamespace(other);
+    assert.equal(ordinaryResult.namespaceReady, true, JSON.stringify(ordinaryResult));
     const reconciled = await resource("namespace", name);
     assert.equal(reconciled.metadata.uid, commissioned.metadata.uid);
     assert.deepEqual(reconciled.metadata.labels, commissioned.metadata.labels);
@@ -186,24 +274,42 @@ test(
       createdAt: tenant.createdAt,
     };
     assert.deepEqual(await configurationDriver.read(configuration), configuration);
-    assert.equal(await secretDriver.withValue(secret, async (value) => value), "fixture-value");
+    assert.deepEqual(await secretDriver.resolve(secret), backendRef);
+    const privateRef = { installationId: installation.id, id: "fixture-owner" };
+    await secretDriver.create(privateRef, "initial");
     assert.equal((await bound.checkNamespaceDeletion(tenant, t.signal)).deletionAllowed, false);
     assert.equal((await bound.deleteNamespace(tenant)).namespaceDeleted, false);
 
     // Changes to the policy version block the regular Sandbox namespace context
     // before the provider can access tenant resources.
     await kubectl("label", "namespace", name, `${policy}/audit-version=latest`, "--overwrite");
-    assert.equal((await bound.ensureNamespace(tenant)).namespaceReady, false);
+    evidence.length = 0;
+    assert.partialDeepStrictEqual(await reconcileTenant(), {
+      namespaceId: tenant.id,
+      namespaceReady: false,
+      failure: "permanent",
+    });
+    assert.deepEqual(
+      evidence.map(({ actor, outcome }) => [actor, outcome]),
+      [["compute", "permanent"]],
+    );
     await assert.rejects(bound.resolveSandboxNamespaceContext(tenant, t.signal), {
       message: /Stock tenant identity/,
     });
     await assert.rejects(configurationDriver.read(configuration), /Stock tenant identity/);
+    await assert.rejects(secretDriver.resolve(secret), /Secret namespace verification failed/);
     await assert.rejects(
-      secretDriver.withValue(secret, async (value) => value),
+      secretDriver.update(secret, "refused"),
       /Secret namespace verification failed/,
     );
+    await assert.rejects(secretDriver.delete(secret), /Secret namespace verification failed/);
+    // Installation Secret operations use their own namespace even when tenant operations fail closed.
+    assert.equal(await secretDriver.compareAndSwap(privateRef, "initial", "rotated"), true);
+    assert.equal(await secretDriver.withValue(privateRef, async (value) => value), "rotated");
+    await secretDriver.delete(privateRef);
     await kubectl("label", "namespace", name, `${policy}/audit-version=v1.36`, "--overwrite");
     await configurationDriver.delete(configuration);
+    await configurationDriver.delete(savedConfiguration);
     await secretDriver.delete(secret);
 
     // An ownership label removed from discovery must not turn the binding into
@@ -253,10 +359,7 @@ test(
       message: /Stock tenant identity/,
     });
     await assert.rejects(configurationDriver.read(configuration), /Stock tenant identity/);
-    await assert.rejects(
-      secretDriver.withValue(secret, async (value) => value),
-      /Secret namespace verification failed/,
-    );
+    await assert.rejects(secretDriver.resolve(secret), /Secret namespace verification failed/);
     assert.equal((await bound.deleteNamespace(tenant)).namespaceDeleted, false);
     assert.equal((await resource("namespace", name)).metadata.uid, replacement.metadata.uid);
   },

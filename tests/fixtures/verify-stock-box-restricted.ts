@@ -1,15 +1,24 @@
-// A single guard set under Restricted. This probe never installs or removes a guard.
+// Check installed guards under Restricted. This probe never installs or removes a guard.
 // Each caller is independently identified through the same private proxy as its probes.
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { request } from "node:http";
 import { dirname, isAbsolute } from "node:path";
 import { text } from "node:stream/consumers";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { sha256ImageReferenceProblem } from "../../packages/occ/src/image-reference.ts";
 
 type Obj = Record<string, unknown>;
 type Actor = { name: string; uid: string };
-type Reply = { code: number; data: Obj };
+type Probe = {
+  auditID: string;
+  requestURI: string;
+  method: string;
+  code: number;
+  denial?: string;
+  requiredFailures?: Obj[];
+};
+type Reply = { code: number; data: Obj; probe?: Probe };
 const psa = "pod-security.kubernetes.io/";
 const dry = "?dryRun=All&fieldValidation=Strict";
 const registration = "/apis/admissionregistration.k8s.io/v1/";
@@ -41,7 +50,7 @@ function fields(input: unknown, keys: string[]) {
   return Object.fromEntries(keys.map((key) => [key, str(raw[key])])) as Record<string, string>;
 }
 
-function denial(reply: Reply, resource: string, name: string, source: string) {
+function denial(reply: Reply, resource: string, name: string, ...sources: string[]) {
   const { code, data } = reply;
   const message = str(data.message);
   const local = message.replace(`${resource} "${name}" is forbidden: `, "");
@@ -63,7 +72,11 @@ function denial(reply: Reply, resource: string, name: string, source: string) {
       ((code === 422 && data.reason === "Invalid") ||
         (code === 403 && data.reason === "Forbidden")),
   );
-  check(message === source || message === `${resource} "${name}" is forbidden: ${source}`);
+  const source = sources.find(
+    (s) => message === s || message === `${resource} "${name}" is forbidden: ${s}`,
+  );
+  check(source && reply.probe);
+  reply.probe.denial = source;
   const details = obj(data.details ?? {});
   if (details.name !== undefined) {
     check(details.name === name);
@@ -80,8 +93,8 @@ async function run() {
   check(process.argv.length === 6 && values.site && values.creator);
   const env = process.env;
   const set = env.OCE_STOCK_ADMISSION_SET;
-  check(set === undefined || set === "reserve");
-  const suffix = set === "reserve" ? "-reserve" : "";
+  check(set === undefined || set === "reserve" || set === "both");
+  const both = set === "both";
   const tenant = fields(JSON.parse(str(env.OCE_STOCK_TENANT_ADMISSION)), [
     "namespaceId",
     "namespaceName",
@@ -125,7 +138,7 @@ async function run() {
   check(
     stock.phase === "bootstrap" &&
       stock.policyVersion === tenant.policyVersion &&
-      /^[a-z0-9._:/-]+@sha256:[a-f0-9]{64}$/.test(image) &&
+      sha256ImageReferenceProblem(image) === undefined &&
       /^(?:[a-z0-9.-]+\.)?node-restriction\.kubernetes\.io\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(
         selector,
       ) &&
@@ -143,6 +156,7 @@ async function run() {
       socket.uid === process.getuid!(),
   );
 
+  const requests: Probe[] = [];
   async function api(
     method: "GET" | "POST" | "PUT",
     path: string,
@@ -167,7 +181,14 @@ async function run() {
             .then((raw) => {
               const code = res.statusCode;
               check(code && raw.length <= 1_048_576);
-              resolve({ code, data: obj(JSON.parse(raw)) });
+              const reply: Reply = { code, data: obj(JSON.parse(raw)) };
+              if (method !== "GET" && path.startsWith("/api/v1/")) {
+                const auditID = str(res.headers["audit-id"]);
+                check(uuid.test(auditID) && !requests.some((probe) => probe.auditID === auditID));
+                reply.probe = { auditID, method, requestURI: path + dry, code };
+                requests.push(reply.probe);
+              }
+              resolve(reply);
             })
             .catch(reject);
         },
@@ -178,7 +199,8 @@ async function run() {
     });
   }
   const nsPath = "/api/v1/namespaces/" + name;
-  const guard = (role: string) => "oce-strands-box" + role + suffix;
+  const guard = (role: string, reserve: boolean) =>
+    "oce-strands-box" + role + (reserve ? "-reserve" : "");
   const membership = str(pins.gatewayMembership);
   function namespace(reply: Reply, expected: string) {
     const n = reply.data;
@@ -210,48 +232,74 @@ async function run() {
     }
     return str(m.resourceVersion);
   }
+  const primaryActions = ["Deny", "Audit"];
   async function inventory() {
-    const result: string[] = [];
-    for (const role of ["", "-tenant", "-scheduling"]) {
+    const objects = [];
+    const failures = new Map<string, Obj>();
+    for (const [role, message] of [
+      ["", rules.pod],
+      ["-tenant", rules.tenant],
+      ["-scheduling", rules.scheduling],
+    ] as const) {
       for (const [plural, kind] of [
         ["validatingadmissionpolicies", "ValidatingAdmissionPolicy"],
         ["validatingadmissionpolicybindings", "ValidatingAdmissionPolicyBinding"],
       ] as const) {
-        const current = guard(role);
-        const other = "oce-strands-box" + role + (suffix ? "" : "-reserve");
-        const path = registration + plural + "/";
-        const live = await api("GET", path + current);
-        const meta = obj(live.data.metadata);
-        const spec = obj(live.data.spec);
-        check(
-          live.code === 200 &&
-            live.data.kind === kind &&
-            meta.name === current &&
-            !meta.deletionTimestamp,
-        );
-        if (kind === "ValidatingAdmissionPolicy") {
-          check(spec.failurePolicy === "Fail");
-        } else {
+        for (const reserve of [false, true]) {
+          const current = guard(role, reserve);
+          const live = await api("GET", registration + plural + "/" + current);
+          if (!both && reserve !== (set === "reserve")) {
+            check(
+              live.code === 404 &&
+                live.data.kind === "Status" &&
+                live.data.status === "Failure" &&
+                live.data.code === 404 &&
+                live.data.reason === "NotFound" &&
+                obj(live.data.details).name === current,
+            );
+            continue;
+          }
+          const meta = obj(live.data.metadata);
+          const spec = obj(live.data.spec);
           check(
-            spec.policyName === current &&
-              Array.isArray(spec.validationActions) &&
-              spec.validationActions.length === 1 &&
-              spec.validationActions[0] === "Deny",
+            live.code === 200 &&
+              live.data.kind === kind &&
+              meta.name === current &&
+              !meta.deletionTimestamp,
           );
+          const audit = both && !reserve;
+          if (kind === "ValidatingAdmissionPolicy") {
+            check(spec.failurePolicy === "Fail");
+            if (audit) {
+              const validations = spec.validations;
+              check(Array.isArray(validations));
+              const matches = (entry: unknown) => obj(entry).message === message;
+              check(validations.filter(matches).length === 1);
+              failures.set(role, {
+                policy: current,
+                binding: current,
+                message,
+                expressionIndex: validations.findIndex(matches),
+                validationActions: primaryActions,
+              });
+            }
+          } else {
+            check(spec.policyName === current);
+            const denyOnly = isDeepStrictEqual(spec.validationActions, ["Deny"]);
+            const denyAndAudit = isDeepStrictEqual(spec.validationActions, primaryActions);
+            // A primary-only rehearsal can also use the plain renderer output.
+            check(reserve ? denyOnly : denyAndAudit || (!both && denyOnly));
+          }
+          objects.push({
+            kind,
+            name: current,
+            uid: str(meta.uid),
+            resourceVersion: str(meta.resourceVersion),
+          });
         }
-        result.push(str(meta.uid), str(meta.resourceVersion));
-        const absent = await api("GET", path + other);
-        check(
-          absent.code === 404 &&
-            absent.data.kind === "Status" &&
-            absent.data.status === "Failure" &&
-            absent.data.code === 404 &&
-            absent.data.reason === "NotFound" &&
-            obj(absent.data.details).name === other,
-        );
       }
     }
-    return result.join("/");
+    return { objects, failures };
   }
   stage = "version";
   const version = await api("GET", "/version");
@@ -259,7 +307,7 @@ async function run() {
   stage = "restricted namespace";
   const before = await api("GET", nsPath);
   const rv = namespace(before, "restricted");
-  stage = "single-set inventory";
+  stage = "guard inventory";
   const snap = await inventory();
   // The proxy caller already has narrow Binding + Namespace rights. Never
   // delegate them to the ReplicaSet controller to run this probe.
@@ -304,8 +352,20 @@ async function run() {
     },
   };
   const pods = nsPath + "/pods";
-  const source = (role: string, rule: string) =>
-    `ValidatingAdmissionPolicy '${guard(role)}' with binding '${guard(role)}' denied request: ${rule}`;
+  function guardDenial(reply: Reply, resource: string, target: string, role: string, rule: string) {
+    const sources = (both ? [false, true] : [set === "reserve"]).map((reserve) => {
+      const policy = guard(role, reserve);
+      return `ValidatingAdmissionPolicy '${policy}' with binding '${policy}' denied request: ${rule}`;
+    });
+    denial(reply, resource, target, ...sources);
+    if (both) {
+      // The Status reports only the first denial. Require a separate, attributed
+      // primary decision in the matching API server audit event before cutover.
+      const failure = snap.failures.get(role);
+      check(reply.probe && failure);
+      reply.probe.requiredFailures = [failure];
+    }
+  }
   stage = "ordinary pod positive";
   const approved = await api("POST", pods, creator, pod);
   const returned = obj(approved.data.spec);
@@ -327,7 +387,7 @@ async function run() {
       containers: [{ ...container, lifecycle: { preStop: { exec: { command: ["/bin/true"] } } } }],
     },
   };
-  denial(await api("POST", pods, creator, hooked), "pods", podName, source("", rules.pod));
+  guardDenial(await api("POST", pods, creator, hooked), "pods", podName, "", rules.pod);
   stage = "native Restricted";
   const unsafe = structuredClone(pod);
   unsafe.spec.containers[0]!.securityContext.allowPrivilegeEscalation = true;
@@ -350,36 +410,38 @@ async function run() {
     [pods + "/" + podName + "/binding", "pods"],
   ] as const) {
     stage = "scheduling " + resource;
-    denial(
+    guardDenial(
       await api("POST", route, undefined, binding),
       resource,
       podName,
-      source("-scheduling", rules.scheduling),
+      "-scheduling",
+      rules.scheduling,
     );
   }
   const next = structuredClone(before.data);
   obj(obj(next.metadata).labels)[psa + "enforce"] = "baseline";
   stage = "nonoperator transition";
-  denial(
+  guardDenial(
     await api("PUT", nsPath, undefined, next),
     "namespaces",
     name,
-    source("-tenant", rules.tenant),
+    "-tenant",
+    rules.tenant,
   );
   stage = "operator transition";
   namespace(await api("PUT", nsPath, operator, next), "baseline");
   stage = "final Restricted namespace";
   check(namespace(await api("GET", nsPath), "restricted") === rv);
-  stage = "final single-set inventory";
-  check((await inventory()) === snap);
+  stage = "final guard inventory";
+  check(isDeepStrictEqual(await inventory(), snap));
   console.log(
     JSON.stringify({
-      result: "restricted-dry-run",
+      result: "requires-audit-review",
       set: set ?? "primary",
       namespaceUid: tenant.namespaceUid,
-      pod: guard(""),
-      scheduling: guard("-scheduling"),
-      tenant: guard("-tenant"),
+      namespaceResourceVersion: rv,
+      inventory: snap.objects,
+      requests,
       bindingPaths: 2,
       nativeRestricted: true,
       operatorControl: true,
