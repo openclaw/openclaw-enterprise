@@ -819,6 +819,54 @@ exec "$0.fixture" "$@"
     }
   });
 
+  test("a successful PATCH that retains a Worker replica cannot confirm shutdown", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    assert.ok(realHelm);
+    const { f } = await separateMigrationFixture(t, fixture, realHelm, repository);
+
+    await f.failNext("retain-live-worker-replica");
+    await assert.rejects(f.run(), (error: unknown) => {
+      const stderr = commandStderr(error);
+      assert.match(stderr, /verify both writer Deployments/);
+      assert.doesNotMatch(stderr, /is at zero replicas/);
+      return asRecord(error)?.code === 1;
+    });
+    assert.equal((await f.state()).worker, 1);
+    assert.match(await f.readEvidence("quiescence-worker.txt"), /\t1\n$/);
+    assert.equal(existsSync(join(f.evidence, "worker-stop-confirmed.json")), false);
+    assert.equal(existsSync(join(f.evidence, "database-migration-handoff.json")), false);
+  });
+
+  test("losing verbose output preserves the Worker stop for resume", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    assert.ok(realHelm);
+    const { f } = await separateMigrationFixture(t, fixture, realHelm, repository);
+
+    // Resume must recognize the stop without asking the stopped API for inventory.
+    await writeFile(
+      join(f.directory, "state.json"),
+      JSON.stringify({ ...(await f.state()), inventoryRequiresApi: true }),
+    );
+    await f.failNext("disconnect-worker-output");
+    await assert.rejects(f.run("--verbose"), {
+      code: 1,
+      stderr: /Worker stop recorded.*Keep the writers stopped/,
+    });
+    const receipt = await readEvidenceObject(f, "worker-stop-confirmed.json");
+    assert.equal(existsSync(join(f.evidence, "native-command-failures.tsv")), false);
+    assert.equal(existsSync(join(f.evidence, "database-migration-handoff.json")), false);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+
+    await assert.rejects(f.run("--resume"), { code: 3 });
+    const handoff = await readEvidenceObject(f, "database-migration-handoff.json");
+    assert.deepEqual(handoff.worker, { uid: receipt.uid, generation: receipt.generation });
+    assert.deepEqual(await f.events(), ["scale-api", "scale-worker"]);
+  });
+
   test("separate migration checks apply prerequisites before stopping writers", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;

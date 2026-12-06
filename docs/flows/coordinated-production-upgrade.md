@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-06
-last_updated_session: authoring-run/53138a6b-663a-4686-8320-df5a0836f13e
+last_updated_session: authoring-run/a404e9ff-1c4b-4600-af74-23269176906f
 ---
 
 # Production image upgrade flow
@@ -240,24 +240,24 @@ history.
 ### 3. Quiesce writers and run the candidate release
 
 Stop other writers and autoscalers. Keep nodes reachable.
-`observe_quiescence_writers` saves live Deployments separately from PATCH inputs.
+`observe_quiescence_writers` separates live Deployments from saved PATCH inputs.
 
-At zero Worker replicas, resume requires private `worker-stop-confirmed.json`
-matching attempt, UID and generation before Agent Stop. Preserve PATCH inputs.
-Skip Worker PATCH and inventory.
+At zero Worker replicas, resume skips Worker PATCH and inventory. Before Agent Stop,
+require private `worker-stop-confirmed.json` matching attempt, UID and generation.
 
-For a [one-off channel transition](channel-egress.md#0-install-or-upgrade-channel-routing),
-check running Worker patch access. Preview running writers' PATCHes before Agent Stop.
-If both stopped, verify recorded Stops. Recheck Deployments and receipt. Block
-UID, generation or replica changes.
+Running Workers require named patch access and fresh inventory. Denials block.
+Inconclusive reviews warn. Inventory changes require recorded channel Stops.
+For [channel transitions](channel-egress.md#0-install-or-upgrade-channel-routing),
+check access and preview running writers before Agent Stop. Verify prior Stops
+if both stopped. Reject UID, generation or replica drift.
 
-Running Workers require named patch checks and refreshed inventory.
-Denials block. Inconclusive reviews warn. Inventory changes require recorded channel Stops. Preview Worker shutdown before API shutdown. Require zero-replica previews.
-
-PATCHes test UID, fresh resource version and replicas. Before Worker shutdown,
-`observe_stopped_writer` confirms zero replicas on the original API Deployment.
-Conflicts may leave the API stopped. Worker acknowledgment requires UID,
-next generation and zero replicas. Recheck Deployments and receipt after drain.
+Require zero-replica previews. Preview Worker shutdown before stopping the API.
+PATCHes test UID, fresh resource version and replicas. Conflicts can leave the API stopped.
+`observe_stopped_writer` requires zero original API replicas before Worker shutdown.
+A successful Worker PATCH must confirm UID, next generation and zero replicas.
+Save the receipt before copying output. Copy failure exits 1 before drain checks,
+handoff or Helm. Keep writers stopped. Check live state before resume.
+Recheck Deployments and receipt after drain.
 
 Separate mode verifies Secrets, records writer UIDs and generations, then exits 3.
 Keep writers stopped and Secrets unchanged. Recheck generations before Helm.
@@ -379,6 +379,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 22:20: Record stops before output. (authoring-run/a404e9ff-1c4b-4600-af74-23269176906f - 50a4fc6c21ca81f6199492318c818d76c152c588)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
