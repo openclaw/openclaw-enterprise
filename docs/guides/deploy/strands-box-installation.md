@@ -101,27 +101,33 @@ jq -e '.ok == true and (.errors | length) == 0' "$OCC_INPUT_DIRECTORY/bootstrap/
 ```
 
 Follow [production installation](production-installation.md) for startup,
-database, authentication and routing. For prerequisite checks and startup Secret
-preparation, use `bootstrap/` as the input root and its rendered
-`installation.yaml` and `values.yaml`; retain the absolute kubeconfig and manifest
-path. Restore the original input root, verify checksums, and leave the bootstrap
-credentials Secret absent for default OCC generation. Install once and protect
+database, authentication and routing. Run prerequisite checks and prepare
+the startup Secret with `bootstrap/` as the input root for `installation.yaml`
+and `values.yaml`. Keep absolute kubeconfig and manifest paths.
+
+Restore the original input root and verify checksums. Leave the bootstrap
+credentials Secret absent so OCC generates the key. Install once and protect
 the receipt.
 
 ```bash
+unset OCC_BOOTSTRAP_KEY_FILE
+INSTALL_RECEIPT_DIRECTORY="$OCC_INPUT_DIRECTORY/install-receipt"
 occ installation install --release "$RELEASE" \
   --chart deploy/helm/openclaw-enterprise \
   --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
   --kube-namespace "$CONTROL_NAMESPACE" \
   --values "$OCC_INPUT_DIRECTORY/bootstrap/values.yaml" \
-  --receipt "$OCC_INPUT_DIRECTORY/install-receipt" --wait-timeout 10m
+  --receipt "$INSTALL_RECEIPT_DIRECTORY" --wait-timeout 10m
 ```
 
-[Authenticate](production-installation.md#authenticate-to-the-production-api),
-record the server-owned Installation ID and verify the release, images and
-mounted startup Secret identity. Run `occ namespace list` and select the empty
-`default` Namespace created by bootstrap. Record its server-assigned ID as
-`NAMESPACE_ID`. Follow [Namespace preparation](production-agents.md#prepare-each-namespace)
+In the same shell, verify that `OCC_URL` points to this installation and
+[authenticate](production-installation.md#authenticate-to-the-production-api).
+Record the server-owned Installation ID and verify the release, images and
+mounted startup Secret identity.
+
+Use `occ namespace list` to find the empty bootstrap Namespace `default`.
+Set `NAMESPACE_ID` to its server-assigned ID. Follow
+[Namespace preparation](production-agents.md#prepare-each-namespace)
 to discover its backing Kubernetes Namespace, grant the three tenant RoleBindings
 and verify `occ namespace get "$NAMESPACE_ID"` reports `ready`. Record its OCE
 ID, canonical Kubernetes name, UID, resourceVersion, Active phase, ownership and
