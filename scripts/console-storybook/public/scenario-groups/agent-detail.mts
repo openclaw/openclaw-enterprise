@@ -94,6 +94,10 @@ type AgentDetailScenario = {
   policyState?: "repositoryPermissions" | "repositoryPermissionsLimited";
   repositoryAccess?: RepositoryAccess;
   repositoryAssignmentVersion?: string;
+  repositoryAssignmentChangedOnSave?: {
+    repositoryAccess: RepositoryAccess;
+    repositoryAssignmentVersion: string;
+  };
   repositoryOptions?: RepositoryOption[];
   repositoryNotConfigured?: true;
   observabilityDenied?: true;
@@ -4601,10 +4605,41 @@ export function createAgentDetailRepositoryScenarios(
     ],
     gap: "Simulated API refusal. The controller-backed browser test covers the race and saved assignment.",
   } satisfies AgentDetailScenario;
+  const competingRepositoryAccess = {
+    ...staleGitHubAccountClear.repositoryAccess,
+    repositories: [
+      { repositoryRef: "7102", repository: "acme/docs", access: "read", review: "b".repeat(64) },
+    ],
+  } satisfies RepositoryAccess;
+  const staleRepositorySelection = {
+    ...staleGitHubAccountClear,
+    name: "Reload after a stale repository selection Save",
+    repositoryAccess: {
+      ...competingRepositoryAccess,
+      repositories: [
+        { repositoryRef: "7101", repository: "acme/site", access: "read", review: "a".repeat(64) },
+        ...competingRepositoryAccess.repositories,
+      ],
+    },
+    rules: [],
+    repositoryAssignmentChangedOnSave: {
+      repositoryAccess: competingRepositoryAccess,
+      repositoryAssignmentVersion: "b".repeat(32),
+    },
+    description:
+      "Another editor saves only acme/docs while you are changing the selected repositories on the same GitHub account.",
+    steps: [
+      "Keep the GitHub account assigned. Remove acme/docs, then select Save repository access.",
+      "Read The GitHub account assignment changed. Reload this draft before saving. Check that Save is disabled. Select Reload draft and confirm only acme/docs is selected.",
+      "Select Website (acme/site) again. Choose Read-only Git if needed, then select Save repository access. Confirm Repository access saved. and both selections.",
+    ],
+    gap: "Simulated API state. The Controller-backed browser test checks the conflict, winning saved selection, and version sent on retry.",
+  } satisfies AgentDetailScenario;
   return {
     repositoryCollaborator,
     repositoryCollaboratorSaved,
     repositoryCollaboratorReadOnly,
     staleGitHubAccountClear,
+    staleRepositorySelection,
   };
 }
