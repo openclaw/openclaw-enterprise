@@ -17,9 +17,9 @@ type InstallationScenario = {
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
   openclawExecutionModes?: NonNullable<InstallationCapabilities["openclaw"]>["executionModes"];
+  embeddedModelSources?: true;
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
-  credentialSourceTypes?: NonNullable<InstallationCapabilities["credentialSources"]>["types"];
   deviceAuthorization?: true;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
@@ -117,33 +117,6 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ] satisfies DriverConfigurationDescriptor[])
         : []),
       {
-        capability: "credential_gateway",
-        driverId: "credential-gateway-openshell",
-        implementation: "openshell",
-        scope: "installation",
-        key: "startup",
-        binding: "installation-startup",
-        configurationSchema: {
-          type: "object",
-          ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
-          required: ["binaries"],
-          additionalProperties: false,
-          properties: {
-            binaries: { type: "array", items: { type: "string" }, minItems: 1 },
-            toolBinaries: { type: "array", items: { type: "string" }, minItems: 1 },
-          },
-        },
-        ...(scenario.installationValuesUnavailable
-          ? {}
-          : {
-              startupConfiguration: {
-                binaries: ["/usr/bin/git", "/usr/bin/curl"],
-                toolBinaries: ["/usr/bin/python3"],
-              },
-            }),
-        actions: {},
-      },
-      {
         capability: "sandbox",
         driverId: "sandbox-openshell",
         implementation: "openshell",
@@ -174,6 +147,21 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
                 },
               },
             }),
+        actions: {},
+      },
+      {
+        capability: "credential_proxy",
+        driverId: "openshell-proxy",
+        implementation: "openshell",
+        scope: "installation",
+        key: "startup",
+        binding: "installation-startup",
+        configurationSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {},
+        },
+        startupConfiguration: {},
         actions: {},
       },
       {
@@ -224,6 +212,7 @@ export function installationFixture(
         : {
             openclaw: {
               executionModes: scenario.openclawExecutionModes,
+              ...(scenario.embeddedModelSources ? { embeddedModelSources: true } : {}),
               ...(scenario.openclawSettingRefusal
                 ? { settingRefusals: { dedicated: scenario.openclawSettingRefusal } }
                 : {}),
@@ -234,9 +223,6 @@ export function installationFixture(
       ...(scenario.modelCredentialSourcePresets === undefined
         ? {}
         : { modelCredentialSourcePresets: scenario.modelCredentialSourcePresets }),
-      ...(scenario.credentialSourceTypes !== undefined
-        ? { credentialSources: { types: scenario.credentialSourceTypes } }
-        : {}),
       pluginCatalogs:
         scenario.pluginCatalogs ??
         (scenario.pluginCapabilities

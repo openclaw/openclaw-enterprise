@@ -13,6 +13,7 @@ import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   createControllerWorker,
   type ControllerWorkerOptions,
@@ -25,7 +26,10 @@ import {
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { SecretReference } from "../../packages/contracts/src/index.ts";
+import type {
+  CredentialSourceReference,
+  SecretReference,
+} from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { PostgresPlatformState, type ControllerWorkState } from "../../packages/occ/src/index.ts";
 import { authenticatedHeaders, signInToControllerApp } from "./auth-session.ts";
@@ -65,12 +69,12 @@ export function readProvisioningResponse<Schema extends TSchema>(
 
 export function provisioningRequestBody({
   modelSecretRef,
-  slackBotSecretRef,
+  slackBotSourceRef,
   authMethod = "api_key",
   gatewayAuth,
 }: {
   modelSecretRef: SecretReference;
-  slackBotSecretRef: SecretReference;
+  slackBotSourceRef: CredentialSourceReference;
   authMethod?: "api_key" | "codex_pat";
   gatewayAuth: Readonly<Record<string, unknown>>;
 }) {
@@ -99,7 +103,7 @@ export function provisioningRequestBody({
       },
       secretBindings: {
         SLACK_BOT_TOKEN: {
-          source: slackBotSecretRef,
+          source: slackBotSourceRef,
           delivery: { type: "env" },
         },
       },
@@ -144,6 +148,12 @@ function runtimeDrivers(
           id: secretDriver.id,
           implementation: secretDriver.implementation,
           definition: KubernetesSecretDriver,
+          configuration: {},
+        },
+        token_service: {
+          id: "occ",
+          implementation: OCCTokenServiceDriver.implementation,
+          definition: OCCTokenServiceDriver,
           configuration: {},
         },
         // This fixture installs no Channel Drivers.
@@ -193,11 +203,12 @@ export async function createProvisioningApiFixture(
   context: ProvisioningContext,
   computeDriver: KubernetesComputeDriver,
   authentication: KubernetesAuthentication,
+  installationSecretNamespace: string,
   emit: NonNullable<ControllerWorkerOptions["emit"]>,
 ) {
   assert.ok(databaseUrl, "OCC_TEST_DATABASE_URL is required");
   const connectionString = databaseUrl;
-  // The real Slack admission path reads a stored Secret. Keep the network call local
+  // The real Slack admission path resolves the Source. Keep the network call local
   // and save only a boolean for assertion after the request has completed.
   const originalFetch = globalThis.fetch;
   const slackValidations: boolean[] = [];
@@ -249,7 +260,7 @@ export async function createProvisioningApiFixture(
   );
   const secretDriver = new KubernetesSecretDriver(
     { authentication },
-    { id: "secret-kubernetes-provisioning" },
+    { id: "secret-kubernetes-provisioning", installationSecretNamespace },
   );
   const drivers = {
     ...runtimeDrivers(computeDriver, configurationDriver, secretDriver),

@@ -80,6 +80,26 @@ finishes. The search should still say `Workspace` and show Google Workspace with
 Slack. Reset the story and repeat with the picker open. Both paths should show
 the same results.
 
+In **Pages / Agent detail / Plugins Configured While Loading**, select **Plugins**
+and open **Configure plugins** before the catalog check finishes. Type `goo` in
+**Filter configured plugins**. When Google Workspace appears, type `gle`. The
+field should contain `google`, retain focus, and stay on **Configured**. Reset the
+story and open `occ-plugin:google@1.0.0` without typing. Its details should stay
+open when the heading changes to **Google Workspace**. Repeat either action, close
+the picker, and reopen it before the check finishes. The configured filter or
+details should remain visible. Reset again to check that an untouched picker
+switches to **Available** and that choosing **Available** explicitly still works.
+Reset, choose **Configured**, and open `occ-plugin:google@1.0.0` before the check
+finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
+the focus ring should stay on the checkbox. Press Space to check it.
+Do not save plugin selections.
+
+In **Pages / Agent detail / Plugins Available While Loading**, select **Plugins**
+and open **Configure plugins**. Calendar is saved and disabled. Choose **Available**
+before the 10-second check finishes. Leave the search empty. The first page should
+list Calendar without another click. Reset the story and repeat without choosing a
+tab. The same page should appear. The catalog is simulated. Do not save selections.
+
 ## Recover an unconfirmed template save
 
 Open **Pages / Credentials / Unconfirmed template save**. The preview edits Google OAuth and saves version 2, then omits the version from the response. Check that the warning and focused **Close** action are visible together, including at phone width. **Save new version** should be disabled. Press Enter to close the editor and confirm that the catalog shows one Google OAuth row at version 2.

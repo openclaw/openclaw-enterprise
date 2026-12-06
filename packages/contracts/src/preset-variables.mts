@@ -347,6 +347,25 @@ export function validatePresetTemplate(template: unknown): PresetDraftTemplate {
   return template;
 }
 
+function checkCredentialSources(value: unknown, path: string): void {
+  if (value === undefined) {
+    return;
+  }
+  if (!array(value) || value.length > 64) {
+    fail(path, "must be a list of at most 64 credential source bindings.");
+  }
+  value.forEach((entry, index) => {
+    const entryPath = `${path}[${index}]`;
+    closedObject(entry, ["sourceId", "environment"], entryPath);
+    if (typeof entry.sourceId !== "string" || entry.sourceId.trim().length === 0) {
+      fail(`${entryPath}.sourceId`, "must be a non-empty string.");
+    }
+    if (Object.hasOwn(entry, "environment") && typeof entry.environment !== "string") {
+      fail(`${entryPath}.environment`, "must be a string.");
+    }
+  });
+}
+
 function checkTemplate(template: unknown): asserts template is PresetDraftTemplate {
   checkJson(template);
   checkSize(template);
@@ -364,6 +383,7 @@ function checkTemplate(template: unknown): asserts template is PresetDraftTempla
         "executionMode",
         "backendId",
         "harnessAuth",
+        "credentialSources",
         "plugins",
         "pluginApprovers",
         "repositoryAccess",
@@ -371,6 +391,7 @@ function checkTemplate(template: unknown): asserts template is PresetDraftTempla
       ],
       "agent",
     );
+    checkCredentialSources(template.agent.credentialSources, "agent.credentialSources");
     validateRepositorySettings(template.agent, true);
     checkInitialWorkspaceFiles(template.agent.initialWorkspaceFiles, "agent.initialWorkspaceFiles");
   }

@@ -121,10 +121,15 @@ async function standaloneRevision(
           bindingRef: "model",
           sourceRef: { kind: "credential_source", namespaceId: seed.namespace.id, id: sourceId },
           consumer: { kind: "model", providerId: "openai" },
-          projection: { environment: "OPENAI_API_KEY", presentation: "bearer" },
+          projection: { environment: "OPENAI_API_KEY" },
         },
       ],
-      injectionPolicies: [{ bindingRef: "model", allowedRequests: [request] }],
+      injectionPolicies: [
+        {
+          bindingRef: "model",
+          allowedRequests: [{ ...request, presentation: { header: "authorization" } }],
+        },
+      ],
     },
     ...(repository === undefined ? {} : { repositoryCredentials: repository }),
   };
@@ -172,7 +177,7 @@ export async function verifyStandaloneCredentialStateContract(
           requirement: "api-key",
           connection: "primary",
         },
-        projection: { environment: "PLUGIN_API_KEY", presentation: "bearer" as const },
+        projection: { environment: "PLUGIN_API_KEY" },
       };
       await transaction.revisions.createRevision({
         ...revision,

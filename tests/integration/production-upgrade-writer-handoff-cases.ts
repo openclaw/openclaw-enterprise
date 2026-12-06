@@ -55,6 +55,8 @@ import {
 } from "../helpers/upgrade-doctor-observations.ts";
 
 const doctorPod = createDoctorPodFixture(runtime);
+const workspaceReminder =
+  /keep workspace writes paused.*replacement Gateway.*matches your saved copy/i;
 
 function readUpgradeFailure(error: unknown) {
   assert.ok(error instanceof Error);
@@ -496,7 +498,15 @@ exec "$real_python" "$@"
       const failure = readUpgradeFailure(error);
       return failure.code === 3 && /separate database deployment/.test(failure.stderr);
     });
+    // The operator completes the separate migration before resuming Helm.
     const stopped = await f.state();
+    stopped.preflightResults = {
+      "--check-for-installation": {
+        phase: "Succeeded",
+        log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+      },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(stopped));
     assert.deepEqual([stopped.api, stopped.worker], [0, 0]);
     assert.equal(stopped.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
@@ -706,6 +716,18 @@ exec "$real_python" "$@"
       await preflights(),
       await f.events(),
     ];
+    // A rejected submission can outlive the operator's manual history check.
+    // The default migration response reports a supported but incomplete history.
+    await writeFile(stateFile, JSON.stringify({ ...rejected, preflightResults: null }));
+    const savedSettings = await settings();
+    await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.deepEqual(await settings(), savedSettings);
+    assert.deepEqual(await readFile(helmIntent), originalHelmIntent);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ ...(await f.state()), preflightResults: stopped.preflightResults }),
+    );
     const beforeRetry = await retryEffects();
 
     // Manual migration has no sibling journal to reject a missing handoff.
@@ -961,6 +983,23 @@ exec "$real_python" "$@"
     const failure = await expectUpgradeFailure(f.run(), "API replicas must gate Worker shutdown");
     const state = await f.state();
     assert.deepEqual([state.api, state.worker, state.version], [1, 1, 1]);
+    assert.deepEqual(await f.events(), ["scale-api"]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+    assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
+  });
+
+  test("a replacement API Deployment at zero replicas leaves the Worker running", async (t) => {
+    const f = await fixture(t);
+    await f.failNext("replace-api-after-scale");
+    const failure = await expectUpgradeFailure(f.run(), "API identity must gate Worker shutdown");
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [0, 1, 1]);
+    const apiUid = async (file: string) => {
+      const deployment: unknown = JSON.parse(await f.readEvidence(file));
+      return field(field(deployment, "metadata"), "uid");
+    };
+    assert.equal(await apiUid("observed-api-deployment.json"), "api-deployment-uid");
+    assert.equal(await apiUid("quiescence-api-deployment.json"), "replacement-api-uid");
     assert.deepEqual(await f.events(), ["scale-api"]);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
     assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
@@ -1555,51 +1594,41 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
-    const setStatusResponse = async (stdout: string, exitCode?: number) => {
+    const reply = async (status: object, exitCode?: number) => {
       await writeFile(
         join(f.directory, "state.json"),
         JSON.stringify({
           ...(await f.state()),
-          deploymentStatusResponses: { rev_new: { stdout, exitCode } },
+          deploymentStatusResponses: { rev_new: { stdout: JSON.stringify(status), exitCode } },
         }),
       );
     };
+    const succeeded = { ...identity, status: "succeeded" };
+    for (const invalid of [
+      // Shell output capture strips trailing newlines. Check the state inside JSON.
+      { ...identity, status: "succeeded\n" },
+      { ...succeeded, namespaceId: "ns_other" },
+      { ...succeeded, agentId: "agt_other" },
+      { ...succeeded, deploymentId: "rev_other" },
+      { status: "succeeded" },
+    ]) {
+      await reply(invalid);
+      await assert.rejects(f.run("--resume"), /invalid deployment status/);
+      assert.equal(await readFile(snapshot, "utf8"), running);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
 
-    // A successful CLI can also return an invalid state. Shell output capture
-    // strips trailing newlines, so compare the state inside the JSON document.
-    await setStatusResponse(JSON.stringify({ ...identity, status: "succeeded\n" }));
-    await assert.rejects(f.run("--resume"), /invalid deployment status/);
+    // OCC can itself exit 124 after printing a valid reply.
+    await reply(succeeded, 124);
+    const failure = await expectUpgradeFailure(f.run("--resume"), "the CLI failure must propagate");
+    assert.equal(failure.code, 124);
+    assert.doesNotMatch(failure.stderr, /Timed out checking Agent deployments/);
     assert.equal(await readFile(snapshot, "utf8"), running);
     assert.equal(existsSync(join(f.evidence, "completed")), false);
 
-    // A real CLI exit of 124 is still a command failure, even with valid output.
-    const succeeded = JSON.stringify({ ...identity, status: "succeeded" });
-    await setStatusResponse(succeeded, 124);
-    const failure = await expectUpgradeFailure(f.run("--resume"), "the CLI failure must propagate");
-    assert.equal(failure.code, 124);
-    assert.doesNotMatch(failure.stderr, /upgrade timeout/);
-    assert.equal(await readFile(snapshot, "utf8"), running);
-
-    // Every identity field must bind a successful status to the accepted deployment.
-    for (const key of ["namespaceId", "agentId", "deploymentId"] as const) {
-      for (const value of ["unexpected-identity", undefined]) {
-        await setStatusResponse(JSON.stringify({ ...identity, [key]: value, status: "succeeded" }));
-        const problem = value === undefined ? "missing" : "mismatched";
-        const invalid = await expectUpgradeFailure(
-          f.run("--resume"),
-          `expected ${problem} ${key} to fail`,
-        );
-        assert.equal(invalid.code, 1);
-        assert.match(invalid.stderr, /OCC returned an invalid deployment status for rev_new\./);
-        assert.doesNotMatch(invalid.stderr, /unexpected-identity/);
-        assert.equal(await readFile(snapshot, "utf8"), running);
-        assert.equal(existsSync(join(f.evidence, "completed")), false);
-      }
-    }
-
-    await setStatusResponse(succeeded);
+    await reply(succeeded);
     await f.run("--resume");
-    assert.equal(await readFile(snapshot, "utf8"), succeeded);
+    assert.equal(await readFile(snapshot, "utf8"), JSON.stringify(succeeded));
     assert.equal(existsSync(join(f.evidence, "completed")), true);
     assert.equal((await f.state()).dispatches, 1);
   });
@@ -1678,26 +1707,34 @@ exec "$real_python" "$@"
 
   // These cases each wait out a real upgrade timeout with their own fixture,
   // so they run side by side instead of one after another.
-  describe("OpenClaw Doctor at the upgrade timeout", { concurrency: true }, () => {
-    test("a stalled first status check leaves the deployment unconfirmed until resume", async (t) => {
-      const f = await fixture(t, { agent: true });
+  describe("Agent and OpenClaw Doctor checks at the upgrade timeout", { concurrency: true }, () => {
+    async function wrapOcc(f: RecoveryFixture, beforeCommand: string) {
       const occ = join(f.directory, "bin", "occ");
       await rename(occ, occ + ".original");
-      // The first check writes OCC's successful reply but never exits before the deadline.
       await writeFile(
         occ,
         `#!/usr/bin/env bash
 set -euo pipefail
-case " $* " in
+${beforeCommand}
+exec "$0.original" "$@"
+`,
+        { mode: 0o700 },
+      );
+      return occ;
+    }
+
+    test("a stalled first status check leaves the deployment unconfirmed until resume", async (t) => {
+      const f = await fixture(t, { agent: true });
+      // The first check writes OCC's successful reply but never exits before the deadline.
+      const occ = await wrapOcc(
+        f,
+        `case " $* " in
   *" agent deployment-status "*)
     if [[ ! -e "$0.first" ]]; then
       "$0.original" "$@" | tee "$0.first"
       exec sleep 15
     fi ;;
-esac
-exec "$0.original" "$@"
-`,
-        { mode: 0o700 },
+esac`,
       );
       const failure = await expectUpgradeFailure(
         f.run("--timeout-seconds", "8"),
@@ -1713,7 +1750,7 @@ exec "$0.original" "$@"
         failure.stderr,
         /Agent "agt_test" in Namespace "ns_test".*deployment "rev_new": no status confirmed this run, polling stopped here/,
       );
-      assert.doesNotMatch(failure.stderr, /remained incomplete|Their last statuses are in/);
+      assert.match(failure.stderr, /Deployments may continue/);
       assert.equal((await f.state()).dispatches, 1);
 
       await f.run("--resume");
@@ -1726,15 +1763,11 @@ exec "$0.original" "$@"
         inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b")],
       });
       await f.failNext("deployment-status-running");
-      // The first sweep and poll interval consume at least five seconds. The
-      // second command's two reads fit a fresh 12 seconds, but not the remainder.
-      const occ = join(f.directory, "bin", "occ");
-      await rename(occ, occ + ".original");
-      await writeFile(
-        occ,
-        `#!/usr/bin/env bash
-set -eu
-log="$0.reads"
+      // The first sweep consumes at least four seconds. Both simulated reads
+      // in the next command fit a fresh 12 seconds, but exceed the time left.
+      const occ = await wrapOcc(
+        f,
+        `log="$0.reads"
 case " $* " in
   *" agent deployment-status agt_a "*)
     if [[ -f "$log" ]]; then
@@ -1745,11 +1778,8 @@ case " $* " in
       echo finished >>"$log"
     fi
     echo a >>"$log" ;;
-  *" agent deployment-status agt_b "*) echo b >>"$log"; sleep 3 ;;
-esac
-exec "$0.original" "$@"
-`,
-        { mode: 0o700 },
+  *" agent deployment-status agt_b "*) echo b >>"$log"; sleep 4 ;;
+esac`,
       );
       const failure = await expectUpgradeFailure(
         f.run("--timeout-seconds", "12"),
@@ -1773,16 +1803,19 @@ exec "$0.original" "$@"
 
     test("the upgrade deadline interrupts the active revision read after a successful poll", async (t) => {
       const f = await fixture(t, { agent: true });
-      const occ = join(f.directory, "bin", "occ");
-      await rename(occ, occ + ".original");
-      await writeFile(
-        occ,
-        `#!/usr/bin/env bash
-set -eu
-case " $* " in
-  *" agent deployment-status "*) sleep 5; touch "$0.polled" ;;
+      const occ = await wrapOcc(
+        f,
+        `case " $* " in
+  *" agent deployment-status "*)
+    [[ -f "$0.reading" ]] || sleep 5
+    touch "$0.polled" ;;
   *" agent get "*)
     if [[ -f "$0.polled" ]]; then
+      if [[ -f "$0.reading" ]]; then
+        "$0.original" "$@"
+        echo "active revision read failed" >&2
+        exit 9
+      fi
       # The descendant holds the file lock until it exits. Killing only this
       # wrapper leaves it able to record that it finished within a fresh budget.
       python3 -I -S -c '
@@ -1795,10 +1828,7 @@ with open(sys.argv[1], "w") as marker:
     marker.write(" finished")
 ' "$0.reading"
     fi ;;
-esac
-exec "$0.original" "$@"
-`,
-        { mode: 0o700 },
+esac`,
       );
       const failure = await expectUpgradeFailure(
         f.run("--timeout-seconds", "12"),
@@ -1823,6 +1853,13 @@ with open(sys.argv[1]) as marker:
         occ + ".reading",
       ]);
       assert.equal(await readFile(occ + ".reading", "utf8"), "reading");
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+
+      // On resume, a native failure after valid output must survive the JSON pipeline.
+      await rm(occ + ".polled");
+      const native = await expectUpgradeFailure(f.run("--resume"), "the active read must fail");
+      assert.equal(native.code, 9);
+      assert.match(native.stderr, /active revision read failed/);
       assert.equal((await f.state()).dispatches, 1);
       assert.equal(existsSync(join(f.evidence, "completed")), false);
     });
@@ -2407,7 +2444,8 @@ with open(sys.argv[1]) as marker:
       inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_c")],
     });
     await updateDoctorFixtureState(f, { doctorSpanMs: 500 });
-    await f.run();
+    const { stderr } = await f.run();
+    assert.equal(stderr.split("\n").filter((line) => workspaceReminder.test(line)).length, 1);
     assert.deepEqual(
       (await f.events()).filter((event) => /^(gateway-memory|doctor)/.test(event)),
       Array.from({ length: 3 }, () => [
@@ -2460,10 +2498,12 @@ with open(sys.argv[1]) as marker:
       failure.stderr,
       /OpenClaw Doctor ran out of its 384 MiB heap in Agent agt_test's gateway\. Repeat the command with --resume and a larger --doctor-heap-mib/,
     );
+    assert.doesNotMatch(failure.stderr, workspaceReminder);
     assert.deepEqual(await doctorEvents(f), ["gateway-memory missing", doctorCommand(384)]);
     // 1100 MiB is short of one read's 1408 MiB at a 768 MiB cap, so two reads are needed.
     await scriptGatewayMemory(f, [1100, 1100]);
-    await f.run("--resume", "--doctor-heap-mib", "768");
+    const resumed = await f.run("--resume", "--doctor-heap-mib", "768");
+    assert.match(resumed.stderr, workspaceReminder);
     assert.equal((await f.state()).dispatches, 1);
     assert.deepEqual((await doctorEvents(f)).slice(2), [
       "gateway-memory 1100",

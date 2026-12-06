@@ -20,6 +20,8 @@ interface PinnedArtifact extends ArtifactSource {
 interface ArtifactDownload {
   artifact: PinnedArtifact;
   directory: string;
+  maxBytes?: number;
+  retry?: Omit<FetchRetryOptions, "maxBytes">;
 }
 
 interface FetchRetryOptions {
@@ -28,6 +30,7 @@ interface FetchRetryOptions {
   maxDelayMs?: number;
   budgetMs?: number;
   attemptTimeoutMs?: number;
+  maxBytes?: number;
 }
 
 interface RoutingCluster {
@@ -140,25 +143,33 @@ function sha256(data: Uint8Array) {
 
 const manifestMaximumBytes = 32 * 1024 * 1024;
 
+function assertPositiveMaxBytes(maxBytes: number) {
+  assert.ok(Number.isSafeInteger(maxBytes) && maxBytes > 0, "maxBytes must be a positive integer.");
+}
+
+function formatSizeLimit(maxBytes: number): string {
+  return maxBytes % (1024 * 1024) === 0 ? `${maxBytes / (1024 * 1024)} MiB` : `${maxBytes} bytes`;
+}
+
 class ManifestSizeError extends Error {
   constructor() {
     super("manifest exceeds its size limit");
   }
 }
 
-async function readManifestBytes(chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>) {
+async function readManifestBytes(
+  chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>,
+  maxBytes = manifestMaximumBytes,
+) {
   let bytes = Buffer.alloc(0);
   let length = 0;
   for await (const chunk of chunks) {
-    if (chunk.length > manifestMaximumBytes - length) {
+    if (chunk.length > maxBytes - length) {
       throw new ManifestSizeError();
     }
     const nextLength = length + chunk.length;
     if (nextLength > bytes.length) {
-      const capacity = Math.min(
-        manifestMaximumBytes,
-        Math.max(65536, nextLength, bytes.length * 2),
-      );
+      const capacity = Math.min(maxBytes, Math.max(65536, nextLength, bytes.length * 2));
       const grown = Buffer.allocUnsafe(capacity);
       bytes.copy(grown, 0, 0, length);
       bytes = grown;
@@ -228,8 +239,10 @@ export async function fetchPinnedBytes(
     maxDelayMs = 20_000,
     budgetMs = 120_000,
     attemptTimeoutMs = 60_000,
+    maxBytes = manifestMaximumBytes,
   }: FetchRetryOptions = {},
 ) {
+  assertPositiveMaxBytes(maxBytes);
   const started = Date.now();
   let delayMs = Math.min(firstDelayMs, maxDelayMs);
   for (let attempt = 1; ; attempt += 1) {
@@ -241,7 +254,7 @@ export async function fetchPinnedBytes(
         signal: AbortSignal.timeout(attemptTimeoutMs),
       });
       if (response.ok) {
-        return await readManifestBytes(response.body ?? []);
+        return await readManifestBytes(response.body ?? [], maxBytes);
       }
       await response.body?.cancel();
       failure = `HTTP ${response.status}`;
@@ -251,7 +264,7 @@ export async function fetchPinnedBytes(
       const code = hasErrorProperty(error, "cause") ? errorCode(error.cause) : undefined;
       const name = hasErrorProperty(error, "name") ? error.name : undefined;
       if (error instanceof ManifestSizeError) {
-        failure = "manifest exceeds its 32 MiB size limit";
+        failure = `manifest exceeds its ${formatSizeLimit(maxBytes)} size limit`;
       } else if (typeof code === "string" || typeof code === "number") {
         failure = String(code);
       } else {
@@ -272,7 +285,13 @@ export async function fetchPinnedBytes(
   }
 }
 
-export async function downloadPinnedArtifact({ artifact, directory }: ArtifactDownload) {
+export async function downloadPinnedArtifact({
+  artifact,
+  directory,
+  maxBytes = manifestMaximumBytes,
+  retry,
+}: ArtifactDownload) {
+  assertPositiveMaxBytes(maxBytes);
   const destination = join(directory, artifact.path);
   assertInsideDirectory(directory, destination, `${artifact.name} manifest`);
   let cached: FileHandle | undefined;
@@ -285,10 +304,13 @@ export async function downloadPinnedArtifact({ artifact, directory }: ArtifactDo
     if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1) {
       throw new Error("cached manifest must be an owned regular file");
     }
-    if (info.size > manifestMaximumBytes) {
+    if (info.size > maxBytes) {
       throw new ManifestSizeError();
     }
-    const existing = await readManifestBytes(cached.createReadStream({ autoClose: false }));
+    const existing = await readManifestBytes(
+      cached.createReadStream({ autoClose: false }),
+      maxBytes,
+    );
     if (sha256(existing) === artifact.sha256) {
       await cached.chmod(0o600);
       return destination;
@@ -301,7 +323,7 @@ export async function downloadPinnedArtifact({ artifact, directory }: ArtifactDo
     await cached?.close();
   }
 
-  const data = await fetchPinnedBytes(artifact);
+  const data = await fetchPinnedBytes(artifact, { ...retry, maxBytes });
   const actual = sha256(data);
   if (actual !== artifact.sha256) {
     throw new Error(
