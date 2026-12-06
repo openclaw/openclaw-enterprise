@@ -6478,11 +6478,16 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   // A retained revision saved both bindings with exact executables: the direct route on
   // curl and one request per Git executable for each Git path.
   const gitRequests = openShellRepositoryCredentialRequests(grants);
-  const repoRequests = [
+  const repoRequests: DeploymentRequestMatch[] = [
     ...(directExecutable === ANY_EXECUTABLE
       ? gitRequests
       : RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
-          gitRequests.map((request) => ({ ...request, binary })),
+          gitRequests.map(({ host, ports, requestPolicy }) => ({
+            binary,
+            host,
+            ports,
+            ...(requestPolicy && { requestPolicy }),
+          })),
         )),
     ...(readOnly ? reads : [publish]),
   ];
