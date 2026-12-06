@@ -8,9 +8,15 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
+- 2026-12-04 04:02: Stop copying an image layer on cancellation. (authoring-run/db3efdc1-4018-4959-8902-219133c88880 - 4bbd39d76d36febafdcb9c2fff1f07d4412e73f6)
+
+- 2026-12-04 02:52: Reconcile image import after native Podman startup. (authoring-run/d345bd8b-c063-47b6-8b47-a0fb3818c9db - 1e2afefd84b5afaaf4ac446af6d754cde275e25a)
+
 - 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
 
 - 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.
+
+- 2026-12-03 22:33: Document image import. (authoring-run/a5a19d86-8bee-4795-b3e5-16933b789cb1 - 79d08140e11ca72b7593159d024ee2bef31c3533)
 
 - 2026-12-03 17:25: Enable both plugin catalogs. (authoring-run/dff1341c-df11-468e-bb2f-52c6f7b20524 - 2666246547)
 

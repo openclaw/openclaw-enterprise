@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: "2026-12-06 00:51"
+last_updated_session: "authoring-run/9eee29b1-55d9-48dd-979b-426fb7c3c559"
 ---
 
 # Compose development startup
@@ -318,14 +318,20 @@ engine access; host kubeconfig stays private.
 [build CA](../../reference/settings/development.md) secret for source builds;
 selected images skip building.
 
-`internal/occdev/kubernetes.go:engineImageReference` resolves engine names
-(including Podman `localhost/` and Docker Hub), defaults tags to `:latest`, and
-rejects missing/ambiguous matches. For multi-arch digests Docker 29 cannot fully
-export, `internal/occdev/k3d_import.go:stageDevelopmentPlatformChild` selects
-the platform child; unlisted sources or failed pulls keep the pinned reference.
-`importDevelopmentImage` resolves cluster digests. Both paths call
-`internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` before
-`writeInstallation`, keeping caller context.
+`internal/occdev/kubernetes.go:importDevelopmentImage` pulls recognized development
+registry digests directly. For local tags, `engineImageReference` requires one
+matching name (default tag `:latest`). The importer exports that image by ID.
+For other digests, `internal/occdev/k3d_import.go:resolveDevelopmentPlatformChild`
+uses the platform child when available. Otherwise it keeps the pinned reference.
+Docker filters exports by platform when the importer uses the original source.
+
+The importer reserves the export path. `prepareDevelopmentImageArchive` sets
+the import name in a private archive and checks cancellation between reads.
+Host tags stay unchanged. Cleanup skips paths the importer never acquired or
+already released. The importer reads the resulting digest from the node.
+
+`internal/occdev/status_proxy_k3d.go:developmentStatusProxySource` reads node
+inventory with caller context before `writeInstallation`.
 
 `internal/occdev/up.go:poll` bounds route commands to two minutes.
 `developmentStatusProxyCidr` requires one non-network IPv4 `cni0` source in the
@@ -428,6 +434,12 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 00:51: Explain how startup selects the image for export. (authoring-run/9eee29b1-55d9-48dd-979b-426fb7c3c559 - ceef298080e62c46ffe8c25a1c3794596c9f5974)
+
+- 2026-12-05 01:12: Preserve competing image archive files during import cleanup. (authoring-run/69f73a0a-3e63-4526-8751-a1d156499c49 - c2d7da68f8c8de8bd1dd2150e9de678297a2ea96)
+
+- 2026-12-04 23:24: Keep image archive cancellation and build CA forwarding in the startup flow. (authoring-run/dabb6cd5-3f74-4956-b2cf-10f5eb4f274c - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
 
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
