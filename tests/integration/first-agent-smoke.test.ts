@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { setImmediate as drainTurn } from "node:timers/promises";
+import { connect as connectTls } from "node:tls";
 import { fileURLToPath } from "node:url";
 
 import { GATEWAY_STOP_TIMEOUT_MS } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
@@ -24,14 +28,17 @@ import {
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
+import { startChannelProxies } from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
   type ChannelProxyDeployment,
 } from "../../scripts/ci/first-agent-smoke/process.ts";
+import { selfSigned } from "../helpers/certificates.ts";
 import { withEnvironment } from "../helpers/environment.ts";
-import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
+import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
+import { waitUntil, within } from "../helpers/wait-for.ts";
 import {
   registerGitExpiryCase,
   registerInstalledGitTransportCase,
@@ -204,6 +211,50 @@ test("smoke timing records overlapping proxy readiness on one elapsed timeline",
       { phase: "controlled-channel-proxy", parent: null, startMs: 0, endMs: 60, status: "ok" },
     ],
   });
+});
+
+test("channel proxies bind only the advertised IPv4 address and refuse a wildcard", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "channel-proxies-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const tls = await selfSigned(directory);
+  const start = async (address: string) => {
+    const proxies = await startChannelProxies(address, tls, tls);
+    for (const proxy of proxies) {
+      t.after(proxy.close);
+    }
+    return proxies;
+  };
+
+  const host = "127.0.0.1";
+  const proxies = await start(host);
+  for (const proxy of proxies) {
+    assert.equal(proxy.address, host);
+    const secure = proxy !== proxies[0];
+    assert.equal(proxy.url, `${secure ? "https" : "http"}://${host}:${proxy.port}`);
+    const socket = secure
+      ? connectTls({ host, port: proxy.port, ca: tls.cert })
+      : connect(proxy.port, host);
+    try {
+      socket.write("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n");
+      assert.match(await within(text(socket), "receive proxy refusal", 3_000), /^HTTP\/1\.1 407 /);
+    } finally {
+      socket.destroy();
+    }
+  }
+  await assert.rejects(start("0.0.0.0"), /local IPv4 gateway/);
+
+  const https = proxies[1];
+  await waitUntil("previous CONNECT to close", () => https.active() === 0);
+  const pending = connect(https.port, host);
+  try {
+    await once(pending, "connect");
+    await waitUntil("pending TLS handshake", () => https.active() === 1);
+    const closed = once(pending, "close");
+    https.reject();
+    await within(closed, "disconnect before TLS handshake");
+  } finally {
+    pending.destroy();
+  }
 });
 
 test("channel proxy readiness waits for both branches before handoff or failure", async () => {
@@ -533,12 +584,31 @@ test("gateway timings report bounded intervals from the exact Ready Pod", async 
   const replicaSetProjection = join(directory, "replicaset-projection");
   const deploymentProjection = join(directory, "deployment-projection");
   const workerLog = join(directory, "worker-log");
+  const nodeLog = join(directory, "node-log");
+  const gatewayLog = join(directory, "gateway-log");
   await writeFile(
     join(directory, "kubectl"),
     `#!/bin/sh
 printf "%s\\n" "$*" >> "$SMOKE_POD_CALLS"
 case "$6" in
   pods) exec /bin/cat "$SMOKE_POD_LIST" ;;
+  pod/unlogged-node)
+    printf '%s' 'unlogged node diagnostic' >&2
+    /bin/cat "$SMOKE_NODE_LOG"
+    if [ -n "$SMOKE_NODE_ERROR" ]; then exit 1; fi
+    ;;
+  pod/unlogged-pod)
+    printf '%s' 'unlogged gateway diagnostic' >&2
+    /bin/cat "$SMOKE_GATEWAY_LOG"
+    if [ -n "$SMOKE_GATEWAY_ERROR" ]; then exit 1; fi
+    ;;
+  pod)
+    if [ "$7" = unlogged-pod ]; then
+      printf '%s' "$SMOKE_GATEWAY_CURRENT"
+    else
+      printf '%s' "$SMOKE_NODE_CURRENT"
+    fi
+    ;;
   deployment/openclaw-enterprise-worker)
     printf '%s' "unlogged worker diagnostic" >&2
     /bin/cat "$SMOKE_WORKER_LOG"
@@ -678,10 +748,90 @@ esac
   const initialHarness = harness(initialRevision, "2026-03-02T06:58:57Z", "2026-03-02T06:58:59Z");
   const movedHarness = harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z");
   const movedHarnessCreated = "revisionToHarnessPodCreationMs=3875";
+  const agent = {
+    ...gateway,
+    name: "agent",
+    containerID: "containerd://unlogged-agent",
+    state: running("2026-03-02T07:00:05Z"),
+  };
+  const nodePod = {
+    metadata: {
+      ...movedHarness.metadata,
+      name: "unlogged-node",
+      namespace: "unlogged-node-ns",
+      uid: "unlogged-uid",
+    },
+    status: { ...movedHarness.status, containerStatuses: [sidecar, agent] },
+  };
+  const currentNode = [
+    nodePod.metadata.name,
+    nodePod.metadata.namespace,
+    nodePod.metadata.uid,
+    "",
+    agentId,
+    revision,
+    "agent",
+    "Running",
+    agent.containerID,
+    "0",
+    agent.state.running.startedAt,
+  ].join("\t");
+  const hello = "node host gateway connected: unlogged-peer";
+  const unavailable =
+    "node host gateway connect failed: gateway rejected websocket upgrade (HTTP 503)";
+  const connected = `2026-03-02T07:00:10.123456789Z ${hello}\n`;
   const withContainers = (...containerStatuses: unknown[]) => ({
     ...pod,
     status: { ...pod.status, containerStatuses },
   });
+  const containerID = "containerd://unlogged-gateway";
+  const startupPod = {
+    ...withContainers(sidecar, { ...gateway, containerID }),
+    metadata: { ...pod.metadata, uid: "unlogged-gateway-uid", resourceVersion: "345" },
+  };
+  const currentGateway = [
+    pod.metadata.name,
+    pod.metadata.namespace,
+    startupPod.metadata.uid,
+    "",
+    agentId,
+    revision,
+    "gateway",
+    "Running",
+    startupPod.metadata.resourceVersion,
+    containerID,
+    "0",
+    gateway.state.running.startedAt,
+  ].join("\t");
+  // The wrapper starts after the container. Its elapsed time cannot split the Pod interval.
+  const marker =
+    '2026-03-02T07:00:21.345678901Z {"event":"runtime.startup_phase","container":"gateway","phase":"native-spawn","outcome":"ok","ms":1234,"sinceStartMs":1234}\n';
+  const startup = {
+    // A busy Gateway can write more than 64 lines after its startup marker.
+    stdout: marker + "2026-03-02T07:00:22Z unlogged gateway output\n".repeat(80),
+    current: currentGateway,
+    fields:
+      "gatewayStartToSpawnMarkerMs=2345 spawnMarkerToLatestPodReadyMs=19655 gatewayWrapperToSpawnMarkerMs=1234",
+  };
+  const invalidStartup: [label: string, stdout: string, current?: string][] = [
+    ["replacement Pod", marker, currentGateway.replace(startupPod.metadata.uid, "other")],
+    ["changed container", marker, currentGateway.replace(containerID, "containerd://other")],
+    ["Gateway restarted", marker, currentGateway.replace("\t0\t", "\t1\t")],
+    ["Pod changed during log read", marker, currentGateway.replace("345", "346")],
+    ["failed marker", marker.replace('"ok"', '"failed"')],
+    ["wrong container", marker.replace('"gateway"', '"agent"')],
+    ["duplicate marker", startup.stdout + marker],
+    ["duplicate field", marker.replace('"ok"', '"failed","outcome":"ok"')],
+    ["inconsistent elapsed times", marker.replace("1234", "1235")],
+    ["wrapper predates container", marker.replaceAll("1234", "2346")],
+    [
+      "before container start",
+      marker.replace("21.345678901", "18.999999999").replaceAll("1234", "0"),
+    ],
+    ["after Ready by one nanosecond", marker.replace("21.345678901", "41.000000001")],
+    ["native respawn", marker + marker.replace("native-spawn", "gateway-respawn")],
+    ["unterminated marker", marker.trimEnd()],
+  ];
   const scheduledMs = "createdToScheduledMs=7000";
   const startMs = "scheduledToGatewayStartMs=12000";
   const readyMs = "gatewayStartToLatestPodReadyMs=22000";
@@ -796,10 +946,45 @@ esac
       message: "private diagnostic sentinel",
       ...fields,
     }) + "\n";
+  // Swap only the Gateway removal durations to make the retry win both measurements.
+  const stopPasses = (yieldedMs: number, retryMs: number) =>
+    workerPass({ code: "PREDECESSOR_STOP_YIELDED", predecessorGatewayRemovalMs: yieldedMs }) +
+    workerPass({
+      code: "unlogged-code",
+      predecessorGatewayRemovalMs: retryMs,
+      predecessorHarnessStopMs: 276,
+      predecessorChannelRetireMs: 5539,
+      channelPrepareMs: 5626,
+      channelWaitInstalledMs: 5380,
+    });
+  const retryPreparation = "channelPrepareMs=5626 channelWaitInstalledMs=5380";
+  const retryFields = `predecessorHarnessStopMs=276 predecessorChannelRetireMs=5539 ${retryPreparation}`;
   const measuredDeployment = {
     stdout: deploymentOutput,
     fields:
       "gatewayConfigMapToDeploymentCreationMs=2000 gatewayDeploymentToReplicaSetCreationMs=4000",
+  };
+  // Supply a readable node and a slower pass for another revision. Only the move
+  // reads the node log, and each deployment must report its own preparation.
+  const comparison = {
+    ...splitTiming,
+    items: [withOwners(owner), nodePod],
+    harnessFields: [
+      "revisionToHarnessPodCreationMs=13875",
+      "revisionToHarnessPodLatestReadyMs=23875",
+    ],
+    replicaSet: controlledReplicaSet,
+    ownerRead: { stdout: ownerOutput },
+    deployment: measuredDeployment,
+  };
+  const preparation = {
+    stdout:
+      workerPass({
+        revisionId: initialRevision,
+        workId: `agent_revision:${initialRevision}:reconcile`,
+        channelPrepareMs: 9000,
+      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400 }),
+    fields: "channelPrepareMs=1600 channelWaitInstalledMs=1400",
   };
   const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
     [
@@ -831,6 +1016,7 @@ esac
   ];
   type GatewayTimingContext =
     ChannelProxyDeployment | "reader-successor" | "codex-after-stop" | undefined;
+  type LogSample = { stdout: string; error?: string; current?: string; fields?: string };
   const observations: {
     label: string;
     items: unknown[];
@@ -844,8 +1030,16 @@ esac
     replicaSet?: { stdout: string; stderr?: string; fields?: string; stall?: true };
     ownerRead?: { stdout: string; stderr?: string };
     deployment?: { stdout: string; stderr?: string; fields?: string };
-    worker?: { stdout: string; error?: string; fields?: string };
-    expireAfterReplicaSet?: boolean;
+    worker?: {
+      stdout: string;
+      error?: string;
+      fields?: string;
+      stopMs?: number;
+      passes?: string[];
+    };
+    node?: LogSample;
+    startup?: LogSample;
+    expireAfter?: string;
   }[] = [
     {
       label: "initial Harness is Ready before Gateway creation",
@@ -875,11 +1069,128 @@ esac
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
     },
+    // Resource timestamps lose fractions of a second. The node log still
+    // distinguishes a connection before revision creation from one after it.
+    {
+      ...movedGatewayTiming,
+      label: "Harness starts in the revision's first second",
+      items: [
+        pod,
+        {
+          ...nodePod,
+          metadata: { ...nodePod.metadata, creationTimestamp: "2026-03-02T06:59:58Z" },
+          status: {
+            ...nodePod.status,
+            containerStatuses: [{ ...agent, state: running("2026-03-02T06:59:58Z") }],
+          },
+        },
+      ],
+      harnessFields: ["revisionToHarnessPodLatestReadyMs=13875"],
+      node: {
+        stdout: `2026-03-02T06:59:58.124999999Z ${hello}\n2026-03-02T06:59:58.500Z ${hello}\n`,
+        current: currentNode.replace("07:00:05", "06:59:58"),
+        fields: "revisionToEarliestSampledHelloMs=375",
+      },
+    },
+    {
+      label: "Gateway created in the revision's first second",
+      context,
+      items: [pod, nodePod],
+      fields: movedGatewayTiming.fields,
+      submitted: { id: revision, createdAt: "2026-03-02T07:00:00.125Z" },
+      harnessFields: [
+        "revisionToHarnessPodCreationMs=1875",
+        "revisionToHarnessPodLatestReadyMs=11875",
+      ],
+      node: {
+        stdout: connected,
+        current: currentNode,
+        fields: "revisionToEarliestSampledHelloMs=9998",
+      },
+    },
+    ...[
+      {
+        label: "earliest sampled hello and latest preceding upgrade refusal in the exact Harness",
+        node: {
+          stdout: [
+            `2026-03-02T07:00:11Z ${hello}\n`,
+            `2026-03-02T07:00:07.5Z ${unavailable}\n`,
+            `2026-03-02T07:00:08.123999Z ${unavailable}: unlogged-response-body\n`,
+            connected,
+            `2026-03-02T07:00:10.123456790Z ${unavailable}\n`,
+          ].join(""),
+          current: currentNode,
+          fields: "revisionToEarliestSampledHelloMs=11998 lastSampled503ToHelloMs=1999",
+        },
+      },
+      {
+        label: "unrelated, stale and malformed lines do not imply a sampled 503",
+        node: {
+          stdout: [
+            `2026-02-30T07:00:06Z ${unavailable}\n`,
+            `2026-02-30T07:00:06Z ${hello}\n`,
+            `2026-03-02T07:00:04Z ${unavailable}\n`,
+            `2026-03-02T07:00:06.1234567890Z ${unavailable}\n`,
+            `2026-03-02T07:00:07Z ${unavailable}x\n`,
+            `2026-03-02T07:00:08Z unrelated ${hello}\n`,
+            `2026-03-02T07:00:09Z ${hello}\n`,
+          ].join(""),
+          current: currentNode,
+          fields: "revisionToEarliestSampledHelloMs=10875",
+        },
+      },
+      { label: "unterminated hello", node: { stdout: connected.trimEnd(), current: currentNode } },
+      {
+        label: "same name, replaced node Pod",
+        node: {
+          stdout: connected,
+          current: currentNode.replace(nodePod.metadata.uid, "another-uid"),
+        },
+      },
+      {
+        label: "agent restarted during read",
+        node: { stdout: connected, current: currentNode.replace("\t0\t", "\t1\t") },
+      },
+      { label: "oversized agent log", node: { stdout: connected + "x".repeat(65536) } },
+      { label: "agent log read failed", node: { stdout: connected, error: "unlogged failure" } },
+    ].map((control) => ({
+      ...movedGatewayTiming,
+      items: [oldPod, initialHarness, pod, nodePod],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      snapshot: validSnapshot,
+      ...control,
+    })),
+    ...[
+      { label: "Gateway startup without a Harness sample", startup },
+      { label: "failed Gateway read", startup: { stdout: marker, error: "unlogged failure" } },
+      { label: "oversized Gateway log", startup: { stdout: marker + "x".repeat(65536) } },
+      ...invalidStartup.map(([label, stdout, current = currentGateway]) => ({
+        label,
+        startup: { stdout, current },
+      })),
+    ].map((control) => ({ ...movedGatewayTiming, items: [oldPod, startupPod], ...control })),
+    ...[
+      { label: "split at the wrapper's pre-launch log timestamp", startup },
+      {
+        label: "node observation exhausts the shared budget",
+        expireAfter: "sampled file node connection",
+      },
+    ].map((control) => ({
+      ...movedGatewayTiming,
+      items: [startupPod, nodePod],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
+      node: {
+        stdout: connected,
+        current: currentNode,
+        fields: "revisionToEarliestSampledHelloMs=11998",
+      },
+      ...control,
+    })),
     // Compare the same bounded fields before channel setup, even with a stale Ready Pod present.
     ...(["reader-successor", "codex-after-stop"] as const).map((context) => ({
       ...movedGatewayTiming,
       label: context,
-      items: [oldPod, pod, movedHarness],
+      items: [oldPod, startupPod, nodePod],
       context,
       harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
       snapshot: validSnapshot,
@@ -897,6 +1208,24 @@ esac
       ownerRead: { stdout: replicaSetOutput + "\t" },
     },
     {
+      ...comparison,
+      label: "initial A samples preparation when adding the channel proxy",
+      context: "channel-proxy-initial-deploy-a",
+      worker: preparation,
+    },
+    {
+      ...comparison,
+      label: "clearing A's proxy still samples preparation",
+      context: "channel-proxy-clear-deploy-a",
+      worker: preparation,
+    },
+    { ...comparison, label: "initial B skips logs", context: "channel-proxy-initial-deploy-b" },
+    {
+      ...comparison,
+      label: "TLS control skips logs",
+      context: "channel-proxy-tls-control-deploy-a",
+    },
+    {
       ...splitTiming,
       label: "the controlling Deployment's creation splits the ConfigMap to ReplicaSet interval",
       replicaSet: controlledReplicaSet,
@@ -905,26 +1234,66 @@ esac
       worker: {
         stdout: [
           "unstructured log line\n",
-          workerPass({ agentId: "other", channelPrepareMs: 6500 }),
+          workerPass({ agentId: "other", channelPrepareMs: 6500, predecessorHarnessStopMs: 6500 }),
           workerPass({
             revisionId: initialRevision,
             workId: `agent_revision:${initialRevision}:reconcile`,
             channelPrepareMs: 7500,
+            predecessorHarnessStopMs: 7500,
+            predecessorGatewayRemovalMs: 7500,
+            predecessorChannelRetireMs: 7500,
           }),
-          workerPass({ workId: "other", channelPrepareMs: 8500 }),
-          workerPass({ channelPrepareMs: 9500, channelWaitInstalledMs: 9600 }),
+          workerPass({ workId: "other", channelPrepareMs: 8500, predecessorHarnessStopMs: 8500 }),
+          workerPass({
+            predecessorChannelRetireMs: 500,
+            predecessorGatewayRemovalMs: -1,
+            channelPrepareMs: 9500,
+            channelWaitInstalledMs: 9600,
+          }),
           workerPass({ channelPrepareMs: 9999, channelWaitInstalledMs: "unlogged" }),
           workerPass({ channelPrepareMs: 1800, channelWaitInstalledMs: 1500 }),
-          workerPass({ channelPrepareMs: 150, channelWaitInstalledMs: 50 }),
-          workerPass({ channelPrepareMs: 8000 }).trimEnd(),
+          workerPass({ service: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ event: "worker.started", predecessorHarnessStopMs: 2600 }),
+          workerPass({ operation: "other", predecessorHarnessStopMs: 2600 }),
+          workerPass({ predecessorHarnessStopMs: 2100 }),
+          workerPass({
+            channelPrepareMs: 150,
+            channelWaitInstalledMs: 50,
+            predecessorHarnessStopMs: 100,
+          }),
+          ...[2300.5, "2400", 3600001].map((invalid) =>
+            workerPass({
+              predecessorHarnessStopMs: invalid,
+              predecessorGatewayRemovalMs: invalid,
+              predecessorChannelRetireMs: invalid,
+            }),
+          ),
+          workerPass({ channelPrepareMs: 8000, predecessorHarnessStopMs: 8000 }).trimEnd(),
         ].join(""),
         fields: "channelPrepareMs=1800 channelWaitInstalledMs=1500",
+        stopMs: 2100,
+        passes: [
+          "Worker pass with longest sampled predecessor channel retirement predecessorChannelRetireMs=500",
+        ],
       },
     },
     {
       ...splitTiming,
       label: "Deployment and ReplicaSet created in the same second",
-      worker: { stdout: workerPass({ channelPrepareMs: 0 }), fields: "channelPrepareMs=0" },
+      worker: {
+        stdout: workerPass({
+          predecessorGatewayRemovalMs: 0,
+          predecessorHarnessStopMs: 0,
+          predecessorChannelRetireMs: 0,
+          channelPrepareMs: 0,
+          channelWaitInstalledMs: 0,
+        }),
+        fields: "channelPrepareMs=0 channelWaitInstalledMs=0",
+        stopMs: 0,
+        passes: [
+          "Worker pass with longest sampled predecessor Gateway removal and channel retirement predecessorGatewayRemovalMs=0 predecessorHarnessStopMs=0 predecessorChannelRetireMs=0 channelPrepareMs=0 channelWaitInstalledMs=0",
+        ],
+      },
       replicaSet: controlledReplicaSet,
       ownerRead: { stdout: ownerOutput },
       deployment: {
@@ -937,14 +1306,49 @@ esac
       ...splitTiming,
       label: "an expired sample preserves the ReplicaSet split and skips the owner read",
       replicaSet: controlledReplicaSet,
-      expireAfterReplicaSet: true,
+      expireAfter: "sampled gateway ReplicaSet offsets",
     },
     ...[
+      {
+        label: "yielded Gateway removal and retry channel retirement stay on their own passes",
+        worker: {
+          stdout: stopPasses(1249, 49),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            "Worker pass with longest sampled predecessor Gateway removal (stop yielded) predecessorGatewayRemovalMs=1249",
+            `Worker pass with longest sampled predecessor channel retirement predecessorGatewayRemovalMs=49 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "a Gateway removal tie keeps the first pass and the retry's channel retirement",
+        worker: {
+          stdout: stopPasses(0, 0),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            "Worker pass with longest sampled predecessor Gateway removal (stop yielded) predecessorGatewayRemovalMs=0",
+            `Worker pass with longest sampled predecessor channel retirement predecessorGatewayRemovalMs=0 ${retryFields}`,
+          ],
+        },
+      },
+      {
+        label: "the retry has both longest durations and is reported once",
+        worker: {
+          stdout: stopPasses(49, 1249),
+          fields: retryPreparation,
+          stopMs: 276,
+          passes: [
+            `Worker pass with longest sampled predecessor Gateway removal and channel retirement predecessorGatewayRemovalMs=1249 ${retryFields}`,
+          ],
+        },
+      },
       {
         label: "longest worker pass never waited",
         worker: {
           stdout:
-            workerPass({ channelPrepareMs: 80 }) +
+            workerPass({ channelPrepareMs: 80, predecessorHarnessStopMs: -1 }) +
             workerPass({ channelPrepareMs: 60, channelWaitInstalledMs: 50 }),
           fields: "channelPrepareMs=80",
         },
@@ -1051,16 +1455,27 @@ esac
       items: [
         pod,
         // A replaced predecessor can also have timestamps after revision creation.
-        harness(initialRevision, "2026-03-02T07:00:03Z", "2026-03-02T07:00:13Z"),
-        harness(revision, "2026-03-02T07:00:02Z", "2026-03-02T07:00:12Z", "another-agent"),
+        ...[
+          { "openclaw.dev/revision": initialRevision },
+          { "openclaw.dev/agent": "another-agent" },
+        ].map((other) => ({
+          ...nodePod,
+          metadata: { ...nodePod.metadata, labels: { ...nodePod.metadata.labels, ...other } },
+        })),
       ],
+    },
+    {
+      ...movedGatewayTiming,
+      label: "an unsafe Harness name cannot select another log target",
+      items: [pod, { ...nodePod, metadata: { ...nodePod.metadata, name: "../other" } }],
+      harnessFields: [movedHarnessCreated, "revisionToHarnessPodLatestReadyMs=13875"],
     },
     {
       ...movedGatewayTiming,
       label: "two live Harness Pods match the same revision",
       items: [
         pod,
-        movedHarness,
+        nodePod,
         {
           metadata: { ...movedHarness.metadata, name: "unlogged-pending-harness" },
           status: { phase: "Pending" },
@@ -1191,6 +1606,8 @@ esac
       PATH: commandPath(directory),
       SMOKE_POD_CALLS: calls,
       SMOKE_WORKER_LOG: workerLog,
+      SMOKE_NODE_LOG: nodeLog,
+      SMOKE_GATEWAY_LOG: gatewayLog,
       SMOKE_POD_LIST: podList,
       SMOKE_SNAPSHOT_PROJECTION: snapshotProjection,
       SMOKE_SNAPSHOT_ERROR: undefined,
@@ -1204,12 +1621,12 @@ esac
       // Advance only between the two reads, without a slow or racy wall-clock assertion.
       const now = performance.now.bind(performance);
       let offset = 0;
-      let expireAfterReplicaSet = false;
+      let expireAfter: string | undefined;
       const clock = t.mock.method(performance, "now", () => now() + offset);
       // Capture both streams so failed lookups cannot leak identifiers or diagnostics.
       const lines: string[] = [];
       const write = t.mock.method(process.stdout, "write", (chunk: string) => {
-        if (expireAfterReplicaSet && chunk.includes("sampled gateway ReplicaSet offsets")) {
+        if (expireAfter && chunk.includes(expireAfter)) {
           offset += 2_000;
         }
         lines.push(chunk);
@@ -1222,12 +1639,14 @@ esac
       });
       try {
         for (const observation of observations) {
-          expireAfterReplicaSet = observation.expireAfterReplicaSet === true;
+          expireAfter = observation.expireAfter;
           await writeFile(podList, JSON.stringify({ items: observation.items }));
           await writeFile(snapshotProjection, observation.snapshot?.stdout ?? "");
           await writeFile(replicaSetProjection, observation.replicaSet?.stdout ?? "");
           await writeFile(deploymentProjection, observation.deployment?.stdout ?? "");
           await writeFile(workerLog, observation.worker?.stdout ?? "");
+          await writeFile(nodeLog, observation.node?.stdout ?? "");
+          await writeFile(gatewayLog, observation.startup?.stdout ?? "");
           const stallMarker = observation.replicaSet?.stall
             ? join(directory, "stalled-replicaset.pid")
             : undefined;
@@ -1241,6 +1660,10 @@ esac
               SMOKE_REPLICASET_OWNERS_ERROR: observation.ownerRead?.stderr,
               SMOKE_DEPLOYMENT_ERROR: observation.deployment?.stderr,
               SMOKE_WORKER_LOG_ERROR: observation.worker?.error,
+              SMOKE_NODE_CURRENT: observation.node?.current,
+              SMOKE_NODE_ERROR: observation.node?.error,
+              SMOKE_GATEWAY_CURRENT: observation.startup?.current,
+              SMOKE_GATEWAY_ERROR: observation.startup?.error,
             },
             () =>
               readyGateway(stack, agentId, observation.submitted ?? revision, observation.context),
@@ -1283,6 +1706,20 @@ esac
             expected.push(
               `${prefix} longest sampled Worker channel preparation ${observation.worker.fields}\n`,
             );
+          }
+          if (observation.worker?.stopMs !== undefined) {
+            expected.push(
+              `${prefix} longest sampled Worker predecessor Harness stop predecessorHarnessStopMs=${observation.worker.stopMs}\n`,
+            );
+          }
+          for (const pass of observation.worker?.passes ?? []) {
+            expected.push(`${prefix} ${pass}\n`);
+          }
+          if (observation.node?.fields !== undefined) {
+            expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);
+          }
+          if (observation.startup?.fields !== undefined) {
+            expected.push(`${prefix} sampled gateway startup ${observation.startup.fields}\n`);
           }
           assert.deepEqual(lines.splice(0), expected, observation.label);
           assert.deepEqual(warnings, [], observation.label);
@@ -1329,8 +1766,9 @@ esac
   ].join('{"\\t"}');
   const actual = (await readFile(calls, "utf8")).trimEnd().split("\n");
   const getReplicaSet = `${command} replicasets.v1.apps ${owner.name} -n ${pod.metadata.namespace} -o jsonpath=${replicaSetFields}`;
-  for (const { label, snapshot, replicaSet, ownerRead, deployment, worker } of observations) {
-    assert.equal(actual.shift(), listPods, label);
+  assert.equal(actual.shift(), listPods);
+  for (const observation of observations) {
+    const { label, snapshot, replicaSet, ownerRead, deployment, worker } = observation;
     // The two optional named reads can finish in either order.
     const expected: string[] = [];
     if (snapshot !== undefined) {
@@ -1359,8 +1797,33 @@ esac
         label,
       );
     }
+    for (const [sample, role, { name, namespace }] of [
+      [observation.node, "agent", nodePod.metadata],
+      [observation.startup, "gateway", startupPod.metadata],
+    ] as const) {
+      if (!sample) {
+        continue;
+      }
+      assert.equal(
+        actual.shift(),
+        `--kubeconfig ${stack.kubeconfig} --context fixture logs pod/${name} -n ${namespace} -c ${role} --timestamps${role === "agent" ? " --tail=64" : ""} --limit-bytes=65537`,
+        label,
+      );
+      if (sample.current !== undefined) {
+        const read = actual.shift();
+        assert.ok(read);
+        assert.ok(read.startsWith(`${command} pod ${name} -n ${namespace} -o jsonpath=`), label);
+        assert.ok(read.includes(`@.name=="${role}"`), label);
+        if (role === "gateway") {
+          assert.ok(read.includes("{.metadata.resourceVersion}"), label);
+        }
+      }
+    }
+    // The next observation (or the final refusal) starts with a Pod list.
+    // Attribute any intervening log read to the case that issued it.
+    assert.equal(actual.shift(), listPods, label);
   }
-  assert.deepEqual(actual, [listPods]);
+  assert.deepEqual(actual, []);
 });
 
 test("the Actions smoke command reports no retirement waits when image setup is missing", async (t) => {
@@ -1398,6 +1861,139 @@ test("the Actions smoke command reports no retirement waits when image setup is 
     await readFile(output, "utf8"),
     'retirement-notices={"status":"unreached","completed":0,"rows":[]}\n',
   );
+});
+
+function runSmokeWithInstaller(installer: string, directory: string, env: NodeJS.ProcessEnv) {
+  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
+  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
+  const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+os.networkInterfaces = () => ({ lo: [{ family: "IPv4", address: "127.0.0.1" }] });
+globalThis.fetch = () => { throw new Error("Unexpected API call before installation checks completed"); };
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) =>
+  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
+syncBuiltinESMExports();`;
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"];
+  const child = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+    env: { ...env, OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory, PATH: directory },
+    timeout: 10_000,
+  });
+  assert.ifError(child.error);
+  return child;
+}
+
+test("smoke stops after Local Setup if the channel proxy bridge is unavailable", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-bridge-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const installer = await writeCommand(
+    directory,
+    "occ",
+    `import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const dir = process.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+mkdirSync(dir, { recursive: true });
+const keyPath = join(dir, "key");
+writeFileSync(keyPath, JSON.stringify({ data: { key: "unused" } }));
+writeFileSync(join(dir, "state.json"), JSON.stringify({ cluster: "selected", apiPort: 3000, keyPath }));`,
+    { interpreter: process.execPath },
+  );
+  for (const [response, reason] of [
+    ['[{"IPAM":{"Config":[]}}]', /local IPv4 gateway/],
+    ['[{"IPAM":{"Config":[{"Gateway":"192.0.2.1"}]}}]', /local IPv4 gateway/],
+    ["private-inspect-output", /Cannot inspect the k3d bridge/],
+  ] as const) {
+    const log = join(directory, "docker.log");
+    await writeCommand(directory, "docker", `echo '${response}'`, { log });
+    const child = runSmokeWithInstaller(installer, directory, {
+      OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: directory,
+    });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, reason);
+    assert.match(child.stderr, /Linux Docker host/);
+    assert.doesNotMatch(child.stdout + child.stderr, /private-inspect-output/);
+    assert.deepEqual(await commandCalls(log), ["network inspect k3d-selected"]);
+    await rm(log);
+  }
+});
+
+test("the smoke installer reads a complete saved image selection", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-images-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const installer = await writeCommand(
+    directory,
+    "occ",
+    `import assert from "node:assert/strict";
+assert.deepEqual(process.argv.slice(2), ["dev", "up"]);
+console.log(JSON.stringify(Object.fromEntries(
+  JSON.parse(process.env.IMAGE_KEYS).map(key => [key, process.env[key]])
+)));
+console.error("INSTALLER_OBSERVED");
+process.exit(71);`,
+    { interpreter: process.execPath },
+  );
+  const image = (name: string, digest: string) =>
+    `127.0.0.1:15012/oce-smoke/${name}@sha256:${digest.repeat(64)}`;
+  const withoutOptional = {
+    OCC_DEVELOPMENT_CONTROLLER_IMAGE: image("controller", "2"),
+    OCC_KUBERNETES_RUNTIME_IMAGE: image("runtime", "3"),
+    OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: join(directory, "model"),
+  };
+  const missingProvider = {
+    ...withoutOptional,
+    OCC_DEVELOPMENT_IMAGE_REGISTRY_CONTAINER: "oce-smoke-s12-registry",
+    OCC_DEVELOPMENT_POSTGRES_IMAGE: image("postgres", "1"),
+  };
+  const saved = {
+    ...missingProvider,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: `oce-smoke-s12-model-provider:${"b".repeat(40)}`,
+  };
+  const stale = {
+    ...saved,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: `oce-smoke-s11-model-provider:${"a".repeat(40)}`,
+  };
+  const installerDefaults = {
+    OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: saved.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY,
+    OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE: saved.OCC_FIRST_AGENT_SMOKE_PROVIDER_IMAGE,
+  };
+  const path = join(directory, "images.json");
+  for (const { label, file, inputs, expected } of [
+    { label: "stale provider", file: saved, inputs: stale, expected: saved },
+    { label: "missing provider", file: saved, inputs: missingProvider, expected: saved },
+    {
+      label: "optional fields absent in saved selection",
+      file: withoutOptional,
+      inputs: stale,
+      expected: withoutOptional,
+    },
+    { label: "environment only", file: undefined, inputs: stale, expected: stale },
+    {
+      label: "installer default images",
+      file: undefined,
+      inputs: installerDefaults,
+      expected: installerDefaults,
+    },
+  ]) {
+    if (file) {
+      await writeFile(path, JSON.stringify(file));
+    } else {
+      await rm(path, { force: true });
+    }
+    const child = runSmokeWithInstaller(installer, directory, {
+      ...inputs,
+      IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
+    });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, /dev up exited 71\nINSTALLER_OBSERVED/);
+    const selections = child.stdout.match(/^\[dev-up\] (\{.*\})$/gm) ?? [];
+    assert.deepEqual(
+      selections.map((line) => JSON.parse(line.slice("[dev-up] ".length))),
+      [expected],
+      label,
+    );
+  }
 });
 
 test("chat proof accepts the deterministic assistant answer", () => {
@@ -1473,6 +2069,63 @@ test("smoke API refuses a redirect instead of resending its key", async (t) => {
     /^Error: GET \/namespaces: fetch failed: .*unexpected redirect$/,
   );
   assert.deepEqual(requests, []);
+});
+
+for (const responseType of ["chat", "chat_stream"] as const) {
+  test(`smoke API sends ${responseType} only once on HTTP 421`, async (t) => {
+    let requests = 0;
+    const received: string[] = [];
+    const port = await listen(
+      t,
+      createServer((request, response) => {
+        requests += 1;
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          received.push(Buffer.concat(chunks).toString("utf8"));
+          response.writeHead(421).end("{}");
+        });
+      }),
+    );
+    const body = {
+      user: "smoke",
+      messages: [{ role: "user", content: "café" }],
+      ...(responseType === "chat_stream" ? { stream: true } : {}),
+    };
+    const api = createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key");
+    await assert.rejects(
+      api("POST", "/agents/agt_fixture/chat", body, {
+        response: responseType,
+        expectedStatus: 200,
+        signal: AbortSignal.timeout(5_000),
+      }),
+      { actual: 421, expected: 200 },
+    );
+    assert.equal(requests, 1);
+    assert.deepEqual(received, [JSON.stringify(body)]);
+  });
+}
+
+test("smoke API preserves an HTTP chat stream and its request ID", async (t) => {
+  const stream = 'data: {"id":"chatcmpl_fixture"}\n\ndata: [DONE]\n\n';
+  const port = await listen(
+    t,
+    createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "x-request-id": "req_fixture",
+      });
+      response.write(stream.slice(0, 8));
+      response.end(stream.slice(8));
+    }),
+  );
+  const result = await createApi(`http://127.0.0.1:${port}`, "synthetic-smoke-key")(
+    "POST",
+    "/agents/agt_fixture/chat",
+    { stream: true },
+    { response: "chat_stream", expectedStatus: 200, signal: AbortSignal.timeout(5_000) },
+  );
+  assert.deepEqual(result, { body: stream, requestId: "req_fixture" });
 });
 
 registerInstalledGitTransportCase();
@@ -1579,6 +2232,71 @@ for (const [name, deployments, agents, expected] of [
     await Promise.allSettled(inFlight);
     const sent = [...deployments.map(() => pairedReads[0]), ...agents.map(() => pairedReads[1])];
     assert.deepEqual(requests.sort(), sent.map((read) => `${read} ${smokeKey}`).sort());
+  });
+}
+
+for (const when of ["before", "during"] as const) {
+  test(`deployment poll handles cancellation ${when} the lost-socket retry`, async (t) => {
+    const parent = new AbortController();
+    const cancelled = new Error("deployment wait cancelled");
+    const deploymentRead = Promise.withResolvers<void>();
+    const retryClosed = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    let agentReads = 0;
+    const send = await controller(t, async (req, res) => {
+      if (req.url === deploymentPath) {
+        res.end(JSON.stringify({ data: succeeded }));
+        return;
+      }
+      // Finish the sibling GET first. Only the Agent GET can report the cancellation.
+      await deploymentRead.promise;
+      agentReads += 1;
+      if (agentReads === 1) {
+        req.socket.destroy();
+        return;
+      }
+      // Hold the retry open. Cancellation must close its socket without a server response.
+      res.once("close", () => retryClosed.resolve());
+      parent.abort(cancelled);
+    });
+    const api: typeof send = async (method, path, body, options) => {
+      reads.push(`${method} ${path}`);
+      try {
+        const reply = await send(method, path, body, options);
+        if (path === deploymentPath) {
+          deploymentRead.resolve();
+        }
+        return reply;
+      } catch (error) {
+        if (when === "before" && path === agentPath) {
+          // The first socket has already failed, but the poll has not chosen to retry.
+          parent.abort(cancelled);
+        }
+        throw error;
+      }
+    };
+    const outcome = waitForDeployment(
+      { namespaceId: "smoke", api },
+      "embedded",
+      revision,
+      "embedded",
+      {
+        signal: parent.signal,
+      },
+    );
+    if (when === "before") {
+      await assert.rejects(within(outcome, "stop before retry", 3_000), /UND_ERR_SOCKET/);
+      assert.deepEqual(reads, pairedReads);
+      assert.equal(agentReads, 1);
+    } else {
+      await assert.rejects(
+        within(outcome, "cancel the outstanding retry", 3_000),
+        (error) => error instanceof Error && error.cause === cancelled,
+      );
+      await within(retryClosed.promise, "close the cancelled retry socket", 3_000);
+      assert.deepEqual(reads, [...pairedReads, pairedReads[1]]);
+      assert.equal(agentReads, 2);
+    }
   });
 }
 
@@ -1997,6 +2715,10 @@ test("platform diagnostics identify a failed init stage even when bootstrap logs
     "kubectl",
     `
 shift 4
+if [ "$1 $2 $3" = "-n platform logs" ] && [ "$SMOKE_INIT_REPORTED" != yes ]; then
+  echo "platform logs requested before init report" >&2
+  exit 3
+fi
 case "$*" in
   "get pods -A -o wide") echo pods-ok ;;
   "get events -A -o json") echo '{"items":[]}' ;;
@@ -2026,13 +2748,18 @@ esac
     const lines: string[] = [];
     const capture = (chunk: string) => {
       lines.push(chunk);
+      // Each kubectl inherits the flag at launch, even if its output is printed later.
+      if (chunk.includes(" init stage=")) {
+        process.env.SMOKE_INIT_REPORTED = "yes";
+      }
       return true;
     };
     const stdout = t.mock.method(process.stdout, "write", capture);
     const stderr = t.mock.method(process.stderr, "write", capture);
     try {
-      await withEnvironment({ PATH: commandPath(directory), SMOKE_LIST: list }, () =>
-        diagnostics(stack),
+      await withEnvironment(
+        { PATH: commandPath(directory), SMOKE_LIST: list, SMOKE_INIT_REPORTED: "no" },
+        () => diagnostics(stack),
       );
     } finally {
       stdout.mock.restore();
@@ -2040,6 +2767,7 @@ esac
     }
     const output = lines.join("");
     assert.doesNotMatch(output, /private-sentinel/);
+    assert.doesNotMatch(output, /platform logs requested before init report/);
     return output;
   };
   const terminated = (exitCode: number | string, reason: string) => ({
@@ -2061,11 +2789,11 @@ esac
     const output = await collect(
       JSON.stringify({
         items: [
-          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
           initPod("pending", [
             { name: "installation-check", state: terminated(0, "Completed") },
             { name: "migration", state: { waiting: {} }, lastState: terminated(8, "Error") },
           ]),
+          initPod("init-failed", [{ name: stage, state: terminated(code, reason) }]),
           initPod("invalid", [
             { name: "private-sentinel", state: terminated(9, "Error") },
             { name: "migration", state: terminated("private-sentinel", "Error") },

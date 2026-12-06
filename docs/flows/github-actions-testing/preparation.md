@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-02 16:13"
-last_updated_session: "authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9"
+updated: "2026-12-06 15:40"
+last_updated_session: "authoring-run/75827fa8-073e-430c-a945-1708065464de"
 ---
 
 # CI resource preparation
@@ -38,17 +38,15 @@ graph TD
 
 ### 2. Prepare resources under the job owner
 
-Static Checks restores the documentation pnpm store and saves misses after
-Pagefind succeeds; Baseline and browser part 1 only restore it. Keys include OS,
-architecture, Node.js, pnpm and lockfile hash; prefix matches can cross lockfiles.
-Frozen installation fetches missing packages.
+Static Checks restores the docs store and saves misses after Pagefind succeeds. Baseline
+and browser part 1 only restore it. Keys include OS, architecture, Node.js, pnpm
+and lockfile hash. Prefix matches can cross lockfiles. Frozen install fetches misses.
 
-First Agent Smoke and `run-ci-lane` restore yq, k3d and kubectl outside `PATH`.
-`scripts/ci/setup-tools.sh` selects platform checksums;
-`scripts/ci/download-pinned.sh` verifies bytes in private staging before atomic
-0755 publication. Missing or corrupt entries trigger pinned downloads; cache
-outages do not fail setup. PostgreSQL, image and Kubernetes profiles share
-platform- and installer-keyed caches. Direct callers can reuse verified bytes.
+First Agent Smoke and `run-ci-lane` cache yq, k3d and kubectl outside `PATH`.
+`images`, `k3d` and `full` use separate keys with a shared restore prefix.
+`scripts/ci/setup-tools.sh` selects checksums. `scripts/ci/download-pinned.sh`
+verifies a private copy and installs each tool atomically as 0755. Setup reuses
+verified tools or downloads after cache failure.
 
 For packaging and shared-runtime artifact consumers using `run-ci-lane`,
 `scripts/ci/setup-registry-transport.sh:verify_skopeo` reuses working `PATH` tools;
@@ -77,57 +75,50 @@ OpenShell credentials and optional Gateway/Agent image pairs before locking or
 creating state. The CLI validates environment names and rejects CR/LF values
 before appending any assignment. It excludes `NODE_OPTIONS`.
 
-`scripts/ci/image-build-cache.ts:imageBuildArgs` restores read-only caches, including
-`k3d-otel`. `prepareLane` primes selected `sourceBuildFiles`;
-each OpenShell lane builds its stack. Tests inherit builder and epoch,
-not cache credentials; installers still build source.
+`scripts/ci/image-build-cache.ts:imageBuildArgs` restores read-only caches including
+`k3d-otel`. `prepareLane` primes `sourceBuildFiles` when caching is enabled.
+OpenShell lanes and installers build source. Tests inherit the builder and epoch. Cache credentials stay with preparation.
+The `podman` profile in `.github/actions/run-ci-lane/action.yml` skips Buildx and cache credentials.
+
 `openshell-build-inputs` resolves the `integration-main` controller base.
-`scripts/ci/warm-image-cache.ts` validates the base before Buildx setup, then
-builds the controller and runtime concurrently. Required export errors propagate
-after both builds settle. Standalone exports are best effort.
-The workflow requires a retained runtime tag and successful cleanup before
-OpenShell admission for the same source SHA. Queued writers can run out of
-commit order. `imageCacheObservation` counts distinct steps and cache imports;
-import lines alone cannot establish cache hits. Loads may reuse probes.
+`scripts/ci/warm-image-cache.ts` validates it before Buildx and builds both images
+concurrently. Required export errors propagate after both settle. Standalone exports are best
+effort. OpenShell admission requires a retained runtime tag and cleanup at the same
+SHA. Queued writes can finish out of order. `imageCacheObservation` counts distinct
+steps and imports. Imports alone do not prove hits. Loads may reuse probes.
 
-Images, First Agent Smoke, Docker Model Runtime, scheduled k3d Model Runtime,
-Gateway Routing and Production TUI fetch artifacts by repository/run/ID
-with `actions: read`. `loadRuntimeArtifact` verifies archive, source/run/attempt,
-platform, OCI digests and loaded image. Docker IDs can equal config digests.
+Images, [First Agent Smoke](../../testing/ci/first-agent-smoke.md#execution),
+Docker Model Runtime, scheduled k3d Model Runtime, Gateway Routing and Production
+TUI fetch by repository, run and artifact ID with `actions: read`.
+`loadRuntimeArtifact` verifies the archive, source, run, attempt, platform,
+OCI digests and loaded image. Docker IDs can equal config digests.
+`prepareRuntimeArtifactLayout` checks compressed and uncompressed layer digests.
+Smoke builds its trust layer from the verified platform manifest digest.
 
-In `.github/workflows/full-integration-execution.yml`, k3d Model Runtime
-can reuse the producer on attempt one of scheduled full runs on official main.
-Either image override selects an independent job. Manual and release runs
-also stay independent. The aggregate expects exactly the selected route
-and treats competing routes as missing evidence.
+On the first attempt of a scheduled full run on official main,
+`.github/workflows/full-integration-execution.yml` makes k3d wait for the
+producer. Either image override selects an independent job. Manual and release
+runs stay independent. The aggregate requires exactly the selected route.
 
 `scripts/ci/runtime-artifact.ts:verifyScheduledK3dSelection` checks the image
-snapshot. Without overrides the scheduled job waits for the producer. Local
-fallback requires empty ID, digest, SHA, run and attempt plus either a skipped
-producer without upload status or a failed producer with upload skipped.
-Ambiguous uploads fail.
+snapshot. Local builds require empty artifact ID, digest, SHA, run and attempt.
+The producer must have skipped without an upload outcome or failed with upload
+skipped. Otherwise k3d requires a verified upload for this run and attempt.
 
-After metadata checks, preparation starts k3d and PostgreSQL.
-`scripts/ci/prepare.ts:buildRuntimeImages` queues the controller build,
-verifies and converts the runtime archive, then journals the tag before
-Docker load. A failed final tag or deadline check withdraws the claim.
-After dispatch, cleanup covers partial loads. Import errors fail the lane.
-Controller preparation follows a successful load. Both runtime roles must
-share the loaded image and imported reference. Each node must match the
-verified config.
+After k3d and PostgreSQL start, `buildRuntimeImages` queues the controller,
+verifies and converts the selected archive, then journals the tag before Docker
+load. A failed final tag or deadline check withdraws the claim. Cleanup covers
+dispatched loads. Import errors fail the lane. The controller builds after load.
+Both roles share the imported image. Each node must match the verified config.
 
-Docker Model Runtime requires an ID on producer success and builds locally
-on failure or skip. Local import cancellation starts three minutes before the lane deadline.
-Gateway Routing and default TUI share that deadline. Full and focused consumers
-wait before controller preparation and import. Consumers reject incomplete
-`integration-main` pair snapshots, mode or ID before setup. Explicit focused pairs skip the producer.
-Gateway inputs or upgrade candidates with artifacts fail before allocation.
-
-Preparation rejects alternate artifact sources and import fallback, sets aliases
-and journals ownership privately under `RUNNER_TEMP` before tagging or import.
-Startup skips Buildx. Packaging and source builds retain it. Envoy and seccomp
-stay separate. Smoke verifies compressed and uncompressed layer digests in
-`prepareRuntimeArtifactLayout`. Buildx builds its trust layer from the verified platform manifest digest.
+Docker Model Runtime requires an ID on producer success and otherwise builds
+locally. Local import cancellation starts three minutes before the lane deadline.
+Gateway Routing and default TUI share that cutoff. Consumers reject incomplete
+`integration-main` snapshots before setup. Explicit focused pairs skip the
+producer. Artifacts conflict with Gateway inputs and TUI upgrade candidates.
+Preparation journals ownership privately under `RUNNER_TEMP` and sets aliases.
+Startup skips Buildx. Packaging and source builds retain it.
+Envoy and seccomp stay separate.
 
 `scripts/ci/prepare-command.ts:execFile` drains both streams. Cluster creation
 uses supervised process groups for signals. Database tests use the limited
@@ -140,12 +131,11 @@ and platform. Each node must report the owned containerd manifest digest
 and matching CRI digest entry with `pinned: true` against garbage collection.
 Manual imports are excluded.
 
-TUI upgrades require four controller/runtime digests before allocation.
-Preparation imports them, rejects candidates matching baselines and records
-both identities. Files verify selection and use imported references. Otherwise
-preparation builds the controller and imports or builds the runtime.
-Cleanup checks k3d inventory around deletion, then Docker containers, networks
-and volumes. Invalid inventory or possible survivors retain state.
+TUI upgrades require baseline and candidate controller/runtime digests before allocation. Preparation imports them,
+rejects candidates matching baselines and records both identities. Files verify
+selection and use imported references. Otherwise preparation builds the controller and imports or builds the runtime. Cleanup checks k3d inventory around deletion,
+then Docker containers, networks and volumes. Invalid inventory or possible
+survivors retain state.
 
 The retired CLI-only installed repository lane is absent from the manifest:
 `assertLane` rejects it before allocation; its preparation below is unreachable.
@@ -156,17 +146,13 @@ reads bounded metadata; results and diagnostics retain only their preparation's 
 Missing metadata records `unavailable`; image policy is unchanged.
 Extraction journals IDs before removal. Cleanup removes containers and anonymous volumes. Journal and cleanup errors fail preparation; unresolved resources retain receipts.
 
-`scripts/ci/prepare-postgres.ts:ensurePostgresServer` journals exclusive bootstrap-directory
-and SQL-copy ownership. It refuses existing paths and retires failed directory
-records. Its container-readable `migrations/init-local.sql` copy is selected by
-`OPENCLAW_CI_POSTGRES_INIT_SQL`.
+`scripts/ci/prepare-postgres.ts:ensurePostgresServer` journals its new bootstrap
+directory and SQL copy. It rejects existing paths and retires failed records.
+`OPENCLAW_CI_POSTGRES_INIT_SQL` selects the container-readable `migrations/init-local.sql` copy.
 
-Docker assigns the loopback port. Preparation rejects missing, non-loopback and
-`55432` mappings before connecting. Failed discovery retains pending `0` and
-prevents database preparation. Mixed fixture lanes start PostgreSQL before k3d.
-Model lanes start k3d first and attach PostgreSQL before port discovery: Docker
-can reassign automatic ports on attachment. Tests retain that attachment;
-reverse-order cleanup removes PostgreSQL first.
+Docker requests port `0`, Podman an empty port. The Docker CLI test checks both
+the request and mappings. Missing, non-loopback and `55432` mappings fail. Mixed lanes start PostgreSQL before k3d. Model lanes attach it to
+k3d before discovery because attachment can reassign ports, and remove it first.
 
 `scripts/ci/cleanup.ts:cleanupComposePostgres` validates the directory against state.
 Unconfirmed ownership preserves contents/state. Directory confirmation alone permits
@@ -244,12 +230,9 @@ The Repository Credentials lane writes the service, client, and qualification ID
 and source commit to a mode-0600 receipt. Production Observability builds the
 service for k3d import and verification on each node.
 
-`scripts/ci/prepare.ts:prepareFileWithState` extracts the delivered `gh`
-only for manifest consumers, using a networkless, read-only container. It checks
-the pinned version before returning the path and cleanup callback. Nonconsumers
-return no callback. The standalone CLI refuses consumers before extraction;
-the runner owns their callback. Lane cleanup removes journaled image tags.
-Invalid images, source commits, or binary versions produce fixed errors.
+`scripts/ci/prepare.ts:prepareFileWithState` requires the Repository Credentials
+lane state and passes its environment to each file. The lane owns image cleanup.
+Invalid image IDs or source commits fail preparation.
 
 The suite map owns fixed selection flags, required input names, and the resources each lane needs. Preparation consumes those descriptors instead of maintaining parallel lane lists. External model, ChatGPT and Slack credentials come only from the selected protected environment. Missing selected inputs fail rather than turning the lane into a skipped success.
 
@@ -294,6 +277,14 @@ See [lane verification](../../testing/ci/run-lanes.md).
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-06 15:40: Keep scheduled image reuse and update Repository Credentials file preparation. (authoring-run/75827fa8-073e-430c-a945-1708065464de - 1fb9a594f1bb0fe3ef1e99c608ab4a588604e6e1)
+
+- 2026-12-04 23:34: Explain when scheduled k3d tests can reuse the runtime. (authoring-run/6b531f9a-4036-4f25-ac1d-877715e98adb - 1fb9a594f1bb0fe3ef1e99c608ab4a588604e6e1)
+
+- 2026-12-04 00:50: Document Podman cache exclusion and engine-neutral PostgreSQL port checks.
+
+- 2026-12-03 18:27: Link selection. (authoring-run/10bb176f-6233-426b-b957-bf2ac24232fd - d15276cbe49c96cec687f9f02068a5ec947c3ebb)
 
 - 2026-12-02 16:13: Trace scheduled k3d runtime reuse and condense image preparation. (authoring-run/f41ca9d0-f2be-41a1-bb41-499507f6bdd9 - 87f69b864992a7f04c18c87bdfc17098a0d2f7e4)
 

@@ -704,16 +704,24 @@ export function createIAMPolicyOperations({
     return namespace;
   }
 
-  /** Called with the policy writer's Namespace lock; hold the acting account through commit. */
-  async function holdNamespacePolicyActor(
-    state: PlatformUnitOfWork,
-    principalId: string,
-  ): Promise<void> {
+  function requireNamespacePolicyTransaction(): void {
     if (selectedIAM().namespacePolicyTransaction !== "platform-unit-of-work") {
       throw new DependencyUnavailableError(
         "Namespace policy mutations require transactional IAM Driver support.",
       );
     }
+  }
+
+  /** Called with the policy writer's Namespace lock. */
+  async function holdNamespacePolicyActor(
+    state: PlatformUnitOfWork,
+    principalId: string,
+  ): Promise<void> {
+    requireNamespacePolicyTransaction();
+    await holdActingAccount(state, principalId);
+  }
+
+  async function holdActingAccount(state: PlatformUnitOfWork, principalId: string): Promise<void> {
     if (!(await state.installations.holdPrincipalAccount(principalId))) {
       throw new CallerStateDeniedError("The acting account is disabled.");
     }
@@ -891,22 +899,29 @@ export function createIAMPolicyOperations({
   }
 
   /**
-   * Re-checks the admitted actor inside the policy write's transaction and holds that
-   * authority until COMMIT. The shared IAM configuration fence comes before the Namespace
-   * lock, so a configured read grant cannot change between authorization and COMMIT. The
-   * Namespace lock orders this write with other policy writes and deletion there; the
-   * account hold does the same for a disable. The actor's Installation
-   * grants have no runtime writer that removes them.
+   * Recheck the exact operation after taking these locks. They order the write
+   * with IAM configuration changes, Namespace policy edits, deletion and account
+   * disablement. Device login can use external IAM without writing local policy.
    */
+  async function holdNamespaceAuthority(
+    state: PlatformUnitOfWork,
+    principalId: string,
+    namespaceId: string,
+  ): Promise<Readonly<Namespace>> {
+    await authority.holdAuthority(state);
+    const namespace = await lockNamespace(state, namespaceId);
+    await holdActingAccount(state, principalId);
+    return namespace;
+  }
+
   async function holdIAMPolicyAuthority(
     state: PlatformUnitOfWork,
     principalId: string,
     namespaceId: string,
     target?: ResourceRef,
   ): Promise<void> {
-    await authority.holdAuthority(state);
-    await lockNamespace(state, namespaceId);
-    await holdNamespacePolicyActor(state, principalId);
+    requireNamespacePolicyTransaction();
+    await holdNamespaceAuthority(state, principalId, namespaceId);
     await authorizeNamespaceAdministration(principalId, namespaceId);
     if (target !== undefined) {
       await authority.authorize(principalId, "read", target);
@@ -1033,6 +1048,7 @@ export function createIAMPolicyOperations({
     applyConfiguredPolicy,
     occBindingDriver,
     lockNamespaceForPolicyDelete,
+    holdNamespaceAuthority,
     holdNamespacePolicyActor,
     iamPolicyDriver,
   };

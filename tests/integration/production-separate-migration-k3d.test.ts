@@ -89,7 +89,7 @@ test(
     const bootstrapStarted = performance.now();
     const f = await installObservabilityControlPlane(t, {
       initialAgentImageTag: "incumbent",
-      metricsProbes: false,
+      monitoring: "none",
     });
     const installation = record(await f.api("GET", "/installation"));
     const installationId = string(installation.id);

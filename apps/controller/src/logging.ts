@@ -88,6 +88,7 @@ const ALLOWED_FIELDS = new Set([
   "pending",
   "port",
   "predecessorStoppingAtMs",
+  "predecessorHarnessStopMs",
   "prepareMs",
   "presetFile",
   "presetId",
@@ -253,11 +254,11 @@ const CODE_FIELDS = new Set([
 ]);
 const SAFE_CODE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const UUID_V4 = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
-// Identifiers OCC assigns, kept only in their own format: the Installation a bootstrap or
-// maintenance run names, and a Configuration a refused provisioning job left behind.
+// Accept only the OCC-assigned identifier format for each field.
 const INSTALLATION_ID = new RegExp(`^ins_${UUID_V4}$`);
 const IDENTIFIER_FIELDS: ReadonlyMap<string, RegExp> = new Map([
   ["installationId", INSTALLATION_ID],
+  ["credentialClientId", new RegExp(`^ccr_${UUID_V4}$`)],
   ["orphanedConfigurationId", new RegExp(`^cfg_${UUID_V4}$`)],
 ]);
 // On authentication events, the ID the API gives a request and answers with (`req_<UUID>`, or
@@ -488,7 +489,11 @@ function sanitizedEvent(
     if (key === "event" || !ALLOWED_FIELDS.has(key)) {
       continue;
     }
-    if (key === "channelPrepareMs" || key === "channelWaitInstalledMs") {
+    if (
+      key === "channelPrepareMs" ||
+      key === "channelWaitInstalledMs" ||
+      key === "predecessorHarnessStopMs"
+    ) {
       if (
         eventName === "worker.completed" &&
         typeof value === "number" &&

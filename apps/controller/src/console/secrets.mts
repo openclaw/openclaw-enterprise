@@ -91,11 +91,10 @@ function isIdList(value: unknown): value is readonly string[] {
 }
 
 function hasConsumerDetails(value: unknown): value is SecretConsumers {
-  const { agents, configurations, credentialSources, provisioningRequests, unreadable, truncated } =
+  const { agents, credentialSources, provisioningRequests, unreadable, truncated } =
     responseFields(value);
   return (
     isIdList(agents) &&
-    isIdList(configurations) &&
     isIdList(credentialSources) &&
     isIdList(provisioningRequests) &&
     typeof unreadable === "number" &&
@@ -438,7 +437,6 @@ export function renderSecrets(
     );
     const groups = [
       ["Agents", consumers.agents],
-      ["Configurations", consumers.configurations],
       ["CredentialSources", consumers.credentialSources],
       ["Pending provisioning requests", consumers.provisioningRequests],
     ] as const;

@@ -34,7 +34,7 @@ import {
 
 export function registerAdmissionCases() {
   test(
-    "provisioning API queues one job with existing Secret references and replays only the exact same request",
+    "provisioning API queues one job and replays only the exact same request",
     requiresPostgres,
     async (context) => {
       const fixture = await createFixture(context);
@@ -130,7 +130,7 @@ export function registerAdmissionCases() {
       assert.deepEqual(resources.rows[0], {
         agents: 0,
         configurations: 0,
-        secrets: 2,
+        secrets: 1,
       });
 
       const replay = await fixture.requestChecked(
@@ -311,7 +311,7 @@ export function registerHandoffAdmissionCases() {
           ...provisioningBody(namespace.id, secrets),
           harnessAuth: { method: authMethod, source: secretRef(namespace.id, secrets.modelKey.id) },
         };
-        // Model-only references must obey the same Namespace boundary as channel Secrets.
+        // The Harness key must belong to the Agent Namespace.
         const foreign = structuredClone(body);
         foreign.harnessAuth.source.namespaceId = `ns_${randomUUID()}`;
         const denied = await fixture.request(
@@ -630,7 +630,7 @@ export function registerHandoffAdmissionCases() {
   );
 
   test(
-    "queued provisioning leaves existing Secrets but creates no Agent or Configuration before a worker runs",
+    "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const secretDriver = createTestSecretDriver({ id: "secret-provisioning-cancel" });
@@ -649,7 +649,7 @@ export function registerHandoffAdmissionCases() {
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
       assert.deepEqual(
         secretDriver.calls.map(({ operation }) => operation),
-        ["create", "create"],
+        ["create"],
         "queued admission must not create or read additional Secret values",
       );
       const resources = await fixture.pool.query<{
@@ -669,7 +669,7 @@ export function registerHandoffAdmissionCases() {
         agents: 0,
         configurations: 0,
         revisions: 0,
-        secrets: 2,
+        secrets: 1,
       });
       const status = await fixture.requestChecked(
         AgentProvisioningStatusResponse,

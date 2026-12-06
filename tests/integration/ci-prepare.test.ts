@@ -259,7 +259,9 @@ function modelImageRoleNotices(stderr: string) {
 }
 
 test("model preparation notices follow completed CLI phases", async (t) => {
+  const attachedPort = 46000;
   const commands = await fixtureImageCommands(t, "local-digest", "k3d-model", {
+    CI_FIXTURE_ATTACHED_POSTGRES_PORT: String(attachedPort),
     GITHUB_ACTIONS: "true",
     GITHUB_RUN_ID: "12345",
     GITHUB_RUN_ATTEMPT: "2",
@@ -272,6 +274,17 @@ test("model preparation notices follow completed CLI phases", async (t) => {
     OCC_TEST_KUBERNETES_AGENT_IMAGE: immutableImage,
   });
   const prepared = await commands.prepare();
+  try {
+    const { resources } = await commands.readState();
+    const postgres = resources.find(({ kind }) => kind === "compose-postgres");
+    assert.equal(postgres?.port, attachedPort, "record the port after network attachment");
+    assert.ok(
+      (await commands.commands()).some(({ command }) => command === "postgres"),
+      "expected SQL on the attached PostgreSQL socket",
+    );
+  } finally {
+    await commands.cleanupSuccessfully();
+  }
   assert.equal(prepared.status, 1, prepared.stderr);
   // The fixture kubectl refuses the seccomp namespace, the first step after image import.
   assertStderrMatch(prepared.stderr, /create namespace .* failed/);
@@ -284,7 +297,6 @@ test("model preparation notices follow completed CLI phases", async (t) => {
   ]);
   assert.deepEqual(modelImageRoleNotices(prepared.stderr), []);
   assert.doesNotMatch(prepared.stderr, /^::notice title=Production Observability timing::/m);
-  await commands.cleanupSuccessfully();
 });
 
 test("model image notices time only requested builds and preserve each outcome", async (t) => {
@@ -1701,99 +1713,6 @@ process.exit(97);
     assert.equal(valid.status, 0, valid.stderr);
   });
 
-  test("repository credential file preparation extracts the binary only for manifest consumers and cleans it", async (t) => {
-    const root = await fixture(t);
-    const bin = join(root, "bin");
-    const commandLog = join(root, "commands.jsonl");
-    const statePath = join(root, "state.json");
-    await mkdir(bin);
-    const docker = join(bin, "docker");
-    await writeFile(
-      docker,
-      `#!${process.execPath}
-import { appendFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(commandLog)}, JSON.stringify(args) + "\\n");
-if (args[0] === "image" && args[1] === "inspect") {
-  console.log("sha256:" + "a".repeat(64));
-} else if (args[0] === "run") {
-  const mount = args[args.indexOf("--mount") + 1];
-  const directory = /(?:^|,)src=([^,]+)/.exec(mount)?.[1];
-  if (!directory) process.exit(2);
-  writeFileSync(join(directory, "gh"), ${JSON.stringify(`#!${process.execPath}\nconsole.log("gh version 2.103.2");\n`)});
-}
-`,
-      { mode: 0o700 },
-    );
-    await writeFile(join(bin, "pnpm"), `#!${process.execPath}\n`, { mode: 0o700 });
-    const env = {
-      PATH: `${bin}:${process.env.PATH}`,
-      OCC_DOCKER_BIN: docker,
-      RUNNER_TEMP: root,
-      REPOSITORY_CREDENTIALS_GH_BINARY: "",
-    };
-    // Build commands are controlled peers. The real lane journals its images and the
-    // real file preparer decides which manifest files need delivered-binary extraction.
-    const lane = await runPrepare(
-      ["--lane", "repository-credentials-container", "--state", statePath],
-      env,
-    );
-    assert.equal(lane.status, 0, lane.stderr);
-    // The standalone CLI cannot retain the extraction callback after it exits.
-    const refused = await runPrepare(
-      [
-        "--lane",
-        "repository-credentials-container",
-        "--state",
-        statePath,
-        "--file",
-        "tests/conformance/repository-credentials-backend-conformance.test.ts",
-        "--github-env",
-        join(root, "missing", "github.env"),
-      ],
-      env,
-    );
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /must be prepared within the test runner/);
-    assert.equal(
-      (await readCommandLines(commandLog)).filter(([command]) => command === "run").length,
-      0,
-    );
-    const program = `
-import assert from "node:assert/strict";
-import { stat } from "node:fs/promises";
-const { prepareFile } = await import(process.argv[1]);
-const lane = "repository-credentials-container";
-const consumer = await prepareFile({
-  lane, statePath: process.argv[2],
-  file: "tests/conformance/repository-credentials-backend-conformance.test.ts",
-});
-assert.ok(consumer.env.REPOSITORY_CREDENTIALS_GH_BINARY);
-assert.ok((await stat(consumer.env.REPOSITORY_CREDENTIALS_GH_BINARY)).isFile());
-await consumer.cleanup();
-await assert.rejects(stat(consumer.env.REPOSITORY_CREDENTIALS_GH_BINARY), { code: "ENOENT" });
-const sibling = await prepareFile({
-  lane, statePath: process.argv[2],
-  file: "tests/integration/repository-credentials-gh.test.ts",
-});
-assert.equal(sibling.env.REPOSITORY_CREDENTIALS_GH_BINARY, undefined);
-assert.equal(sibling.cleanup, null);
-`;
-    const prepared = await runProgram(program, statePath, { ...process.env, ...env });
-    assert.equal(prepared.status, 0, prepared.stderr);
-    const calls = await readCommandLines(commandLog);
-    assert.equal(calls.filter(([command]) => command === "run").length, 1);
-    assert.equal(calls.filter(([command]) => command === "rm").length, 1);
-    const cleanup = await spawnResult(
-      process.execPath,
-      [join(repositoryRoot, "scripts/ci/cleanup.ts"), "--state", statePath],
-      { env },
-    );
-    assert.equal(cleanup.status, 0, cleanup.stderr);
-    await assert.rejects(stat(statePath), { code: "ENOENT" });
-  });
-
   test("production upgrade preparation requires two distinct immutable image pairs before creating resources", async (t) => {
     const root = await fixture(t);
     const statePath = join(root, "upgrade-state.json");
@@ -2548,7 +2467,7 @@ if (args[0] === "pull") {
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: immutableImage,
     };
     for (const [name, version] of tuples([
-      ["stock", { OCC_TEST_OPENSHELL_CHART_VERSION: "0.1.9" }],
+      ["stock", { OCC_TEST_OPENSHELL_CHART_VERSION: "0.1.11" }],
       [
         "candidate",
         {

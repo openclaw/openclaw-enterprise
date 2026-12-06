@@ -61,7 +61,9 @@ type developmentState struct {
 }
 
 func (s *developmentState) composeCommand() []string {
-	return []string{"compose", "--project-directory", s.Repository, "--project-name", s.ComposeProject, "-f", filepath.Join(s.directory, "compose.yaml")}
+	// The saved model contains resolved paths and needs no project-directory
+	// override, which podman-compose does not implement.
+	return []string{"compose", "--project-name", s.ComposeProject, "-f", filepath.Join(s.directory, "compose.yaml")}
 }
 func exclusiveWrite(path string, data []byte, mode os.FileMode) (result error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
@@ -92,6 +94,14 @@ func stateDirectory(raw, repository string, existing bool) (string, error) {
 	path, err := stateDirectoryPath(raw)
 	if err != nil {
 		return "", err
+	}
+	if !existing {
+		if strings.ContainsRune(path, os.PathListSeparator) {
+			return "", fmt.Errorf("state directory must not contain %q (breaks KUBECONFIG path splitting): %s", os.PathListSeparator, path)
+		}
+		if strings.ContainsRune(path, '@') {
+			return "", fmt.Errorf("state directory must not contain %q (breaks k3d volume node filters): %s", '@', path)
+		}
 	}
 	home, _ := os.UserHomeDir()
 	if path == "/" || path == "/tmp" || path == filepath.Clean(os.TempDir()) || path == repository || path == home {

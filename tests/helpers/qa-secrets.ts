@@ -298,6 +298,30 @@ export function redactQaError(error: unknown): unknown {
   }
 }
 
+// Only the Podman Compose launcher reports a single stage. Tools share its
+// stdout, so this is a hint about startup, never proof of a hang.
+export function qaStartupMarker(stdout: unknown, env: NodeJS.ProcessEnv): string | undefined {
+  if (
+    env.OCC_DEVELOPMENT_CONTAINER_ENGINE !== "podman" ||
+    env.OCC_DEVELOPMENT_CONTROL_PLANE !== "compose"
+  ) {
+    return undefined;
+  }
+  const output = String(stdout ?? "");
+  // Never fall back to a stale marker after a clear or a truncated replacement.
+  const tail = output.slice(output.lastIndexOf("\n") + 1);
+  if (tail && "[occ-dev-progress]".startsWith(tail)) {
+    return undefined;
+  }
+  const start = output.lastIndexOf("[occ-dev-progress");
+  if (start < 0 || (start > 0 && output[start - 1] !== "\n")) {
+    return undefined;
+  }
+  return /^\[occ-dev-progress\] stage=(engine-selection|setup|database|cluster-create|node-dns|kubeconfig|kubernetes-version|secrets-namespace|runtime-selected|runtime-source|runtime-inspect|runtime-build|runtime-import|openshell-assets|openshell-gateway|rollback)\n/.exec(
+    output.slice(start),
+  )?.[1];
+}
+
 // Command arguments and stdout can contain API payloads. Publish only a bounded
 // stderr tail, using the CI redactor plus dynamically generated fixture secrets.
 export function qaCommandFailureDetail(stderr: unknown, env?: NodeJS.ProcessEnv): string {
@@ -349,7 +373,11 @@ export async function protectedModelApiKey(env: NodeJS.ProcessEnv = process.env)
   return value;
 }
 
-export async function protectedText(path: PathLike | undefined, label: string): Promise<string> {
+export async function protectedText(
+  path: PathLike | undefined,
+  label: string,
+  { trim = true } = {},
+): Promise<string> {
   assert.ok(path, `${label} path is required`);
   // Check and read the same opened file; never follow a substituted symlink.
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -359,7 +387,8 @@ export async function protectedText(path: PathLike | undefined, label: string): 
       info.isFile() && (info.mode & 0o077) === 0,
       `${label} must be a private regular file`,
     );
-    const value = (await file.readFile("utf8")).trim();
+    const text = await file.readFile("utf8");
+    const value = trim ? text.trim() : text;
     assert.ok(value.length > 0, `${label} must not be empty`);
     registerQaSecret(value);
     return value;
@@ -381,16 +410,16 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaSecret(
+export async function grantQaCredential(
   f: QaIamTransport,
   agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  secretId: string,
+  credential: { kind: "secret" | "credential_source"; id: string },
   name: string,
 ): Promise<void> {
   const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
+    permissions: [{ action: "operate", resourceKind: credential.kind }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -402,8 +431,8 @@ export async function grantQaSecret(
     subjectKind: "identity",
     subjectId: agent.servicePrincipalId,
     roleId,
-    resourceKind: "secret",
-    resourceId: secretId,
+    resourceKind: credential.kind,
+    resourceId: credential.id,
   };
   await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
 }

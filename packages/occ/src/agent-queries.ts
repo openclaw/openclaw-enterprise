@@ -23,6 +23,7 @@ import {
   deploymentWarningsForWork,
 } from "./deployment-work-status.ts";
 import {
+  AgentChatAccessUnavailableError,
   AgentDeletingError,
   AuthorizationDeniedError,
   DependencyUnavailableError,
@@ -127,13 +128,26 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     readonly revision?: Readonly<AgentRevision>;
     readonly endpoint: AgentChatCompletionsResolution;
   }> {
-    const reference = await resolveAgentReference((candidate) => candidate.id === agentId);
+    const reference = await resolveAgentReference((candidate) => candidate.id === agentId).catch(
+      (error: unknown) => {
+        if (error instanceof DependencyUnavailableError) {
+          throw new AgentChatAccessUnavailableError("The Agent's Namespace could not be checked.");
+        }
+        throw error;
+      },
+    );
     if (!reference) {
       throw new ScopeViolationError("The requested Agent was not found.");
     }
     const resource = { kind: "agent", id: agentId, namespaceId: reference.namespaceId } as const;
     const outsideCredentialScope =
       namespaceScope !== undefined && reference.namespaceId !== namespaceScope;
+    const rethrowPermissionError = (error: unknown): never => {
+      if (error instanceof DependencyUnavailableError) {
+        throw new AgentChatAccessUnavailableError("The Agent permission check is unavailable.");
+      }
+      throw error;
+    };
     try {
       const authorization = await authorize(principalId, "operate", resource);
       if (outsideCredentialScope) {
@@ -148,11 +162,13 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       if (
         error instanceof AuthorizationDeniedError &&
         (outsideCredentialScope ||
-          !(await authorizationDecision(principalId, "read", resource)).decision.allowed)
+          !(
+            await authorizationDecision(principalId, "read", resource).catch(rethrowPermissionError)
+          ).decision.allowed)
       ) {
         throw new HiddenResourceAuthorizationDeniedError(error);
       }
-      throw error;
+      rethrowPermissionError(error);
     }
     const compute = deps.selectCompute();
     return read(async (state) => {
@@ -180,15 +196,19 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }
-      // A recorded withdrawal denies new model use before the Worker can
-      // detach the credential. Optional Sources do not gate inference.
+      // Box cannot detach its model key in place, so a pending withdrawal of
+      // that required binding denies new chats until Stop retires the Pod.
+      // Other Drivers and optional Sources keep their existing chat behavior.
       if (
+        revision.credentialDeployment?.driver.implementation === "strands-box" &&
         revision.harnessAuth.method === "credential_source" &&
-        (await state.credentialSources.findCredentialWithdrawal(
-          agent.namespaceId,
-          revision.id,
-          revision.harnessAuth.sourceId,
-        ))
+        (
+          await state.credentialSources.findCredentialWithdrawal(
+            agent.namespaceId,
+            revision.id,
+            revision.harnessAuth.sourceId,
+          )
+        )?.state === "pending"
       ) {
         return { agent, endpoint: { status: "unavailable" } };
       }
@@ -288,9 +308,11 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
       const readable: Readonly<AgentRevisionSummary>[] = [];
       const listing = async (nextBefore?: number) => {
         const revisions: Readonly<AgentRevisionListing>[] = [];
-        for (const revision of readable) {
-          const key = `agent_revision:${revision.id}:reconcile`;
-          const work = await state.operations.findWork(key);
+        const keys = readable.map((revision) => `agent_revision:${revision.id}:reconcile`);
+        const workByKey = await state.operations.findWorkByKeys(keys);
+        for (const [index, revision] of readable.entries()) {
+          const key = keys[index]!;
+          const work = workByKey.get(key);
           const matches = work !== undefined && workMatchesRevision(work, revision);
           // A counted attempt already reads as running. An unclaimed queued deployment
           // needs its attempt evidence to distinguish waiting from running.
