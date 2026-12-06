@@ -1194,7 +1194,7 @@ test("a Box Gateway lists no bundled skills but keeps OCE's skills and a user's 
     (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
   );
   assert.ok(document);
-  assert.deepEqual(JSON.parse(document.data["openclaw.json"]).skills.allowBundled, []);
+  assert.deepEqual(JSON.parse(document.data["openclaw.json"]).skills?.allowBundled, []);
   // The empty list hides only bundled sources: the GitHub skill's directory stays listed.
   const repository = includeRepositoryRestSkill(codexConfiguration(), BOX_SKILLS_DIRECTORY);
   assert.deepEqual(withoutBundledSkills(repository).skills, {
