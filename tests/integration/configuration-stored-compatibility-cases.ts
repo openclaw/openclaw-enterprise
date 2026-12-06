@@ -2,13 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Check } from "typebox/value";
-import type { ControllerApp } from "../../apps/controller/src/index.ts";
 import {
   JsonValue,
   PresetResponse,
   validatePresetTemplate,
-  type Configuration,
-  type ConfigurationDriver,
   type OpenClawConfigurationDocument,
   type PresetDraftTemplate,
   type PresetVariable,
@@ -20,33 +17,14 @@ import {
   configIncludeRefusal,
   providerKeyVariantRefusal,
 } from "../helpers/refusal-configuration-runtime.ts";
+import type {
+  HttpResponse,
+  SharedStoredConfigurationFixtures,
+  StoredConfigurationAgent,
+  StoredConfigurationContext,
+} from "./configuration-stored-fixtures.ts";
 
 export { registerConfigurationModelPolicyCases } from "./configuration-model-policy-cases.ts";
-
-interface HttpResponse {
-  status: number;
-  body: unknown;
-}
-
-interface ConfigurationStore extends Pick<ConfigurationDriver, "update"> {
-  storedConfigurations(): Configuration[];
-}
-
-interface StoredConfigurationContext {
-  app: ControllerApp;
-  collection: string;
-  presets: string;
-  configurationDriver: ConfigurationStore;
-}
-
-interface StoredConfigurationAgent {
-  configurationDriver: ConfigurationStore;
-  configurationId: string;
-  created: HttpResponse;
-  item: string;
-  agentPath: string;
-  valid: OpenClawConfigurationDocument;
-}
 
 type EntryMap = Readonly<Record<string, OpenClawConfigurationDocument>>;
 type KeyVariant = readonly [entries: EntryMap, path: string, canonicalKey: string];
@@ -60,17 +38,11 @@ type PresetConfigurationDraft = PresetDraftTemplate & {
   configuration: { values: OpenClawConfigurationDocument };
 };
 
-interface StoredConfigurationFixtures {
-  runtimeSelected: OpenClawConfigurationDocument;
+interface StoredConfigurationFixtures extends SharedStoredConfigurationFixtures {
   storedConfigurationFixture(
     computeId: string,
     options: { name: string; secretName: string },
   ): Promise<{ context: StoredConfigurationContext; agent: StoredConfigurationAgent }>;
-  writePastOcc(
-    store: ConfigurationStore,
-    configurationId: string,
-    values: OpenClawConfigurationDocument,
-  ): Promise<void>;
   refusedAtAgentSave(
     context: StoredConfigurationContext,
     agent: StoredConfigurationAgent,
@@ -78,11 +50,6 @@ interface StoredConfigurationFixtures {
     message: string,
     label?: string,
   ): Promise<void>;
-  updateSaved(
-    context: StoredConfigurationContext,
-    item: string,
-    values: OpenClawConfigurationDocument,
-  ): Promise<HttpResponse>;
   deployAccepted(context: StoredConfigurationContext, agentPath: string): Promise<HttpResponse>;
   launchPreset(
     context: StoredConfigurationContext,
@@ -94,7 +61,6 @@ interface StoredConfigurationFixtures {
     template: PresetConfigurationDraft,
     name?: string,
   ): Promise<HttpResponse>;
-  assertRefused(response: HttpResponse, message: string, options?: { label?: string }): void;
   refusedOnSave(
     context: StoredConfigurationContext,
     values: OpenClawConfigurationDocument,
@@ -105,12 +71,6 @@ interface StoredConfigurationFixtures {
     context: StoredConfigurationContext,
     values: OpenClawConfigurationDocument,
   ): Promise<HttpResponse>;
-  refusedAtSaveAndDeploy(
-    context: StoredConfigurationContext,
-    agent: StoredConfigurationAgent,
-    values: OpenClawConfigurationDocument,
-    message: string,
-  ): Promise<void>;
 }
 
 const schemaContext = { SafeJsonValue: JsonValue };
