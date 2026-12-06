@@ -602,7 +602,11 @@
         "IAM work escaped from a rollback transaction cannot acquire another client",
         "IAM work escaped from a unknown transaction cannot acquire another client",
         "a BEGIN abandoned by the client query timeout discards the connection",
-        "a SELECT abandoned by the client query timeout discards the connection"
+        "a SELECT abandoned by the client query timeout discards the connection",
+        "catching a client timeout cannot admit more SQL or commit",
+        "a client timeout while draining after the callback returns discards the connection",
+        "a client timeout while draining after the callback throws discards the connection",
+        "a server cancellation still permits rollback and connection reuse"
       ]
     },
     {
