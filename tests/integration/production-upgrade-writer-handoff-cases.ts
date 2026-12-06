@@ -988,6 +988,23 @@ exec "$real_python" "$@"
     assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
   });
 
+  test("a replacement API Deployment at zero replicas leaves the Worker running", async (t) => {
+    const f = await fixture(t);
+    await f.failNext("replace-api-after-scale");
+    const failure = await expectUpgradeFailure(f.run(), "API identity must gate Worker shutdown");
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [0, 1, 1]);
+    const apiUid = async (file: string) => {
+      const deployment: unknown = JSON.parse(await f.readEvidence(file));
+      return field(field(deployment, "metadata"), "uid");
+    };
+    assert.equal(await apiUid("observed-api-deployment.json"), "api-deployment-uid");
+    assert.equal(await apiUid("quiescence-api-deployment.json"), "replacement-api-uid");
+    assert.deepEqual(await f.events(), ["scale-api"]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+    assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
+  });
+
   test("an interrupted quiescence never starts migration while the worker still runs", async (t) => {
     let databaseId = "ins_test";
     const f = await fixture(t, {
