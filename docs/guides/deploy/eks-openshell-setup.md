@@ -151,9 +151,39 @@ printf 'API egress: %s\nWebhook ingress: %s\n' "$API_CIDRS" "$webhook_cidrs"
 
 A failed read or target mismatch produces no CIDRs.
 
-Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels. Use the refreshed `API_CIDRS` when rendering OCC values.
+Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels.
+
+Run the inventory command above again after applying the policies. Compare
+both address sets with the peers you allowed. If either set changed, review
+the new inventory, update the affected policies and check again.
 
 Before changing OCC workloads, verify real API-server admission through every installed prerequisite webhook using its owning infrastructure procedure. Controller readiness alone does not prove webhook connectivity. For cert-manager, also confirm that a certificate request produces a Ready certificate under strict NetworkPolicy. The production upgrade command checks server-side admission for rendered Certificates before stopping the controllers.
+
+For a new installation, the EKS template uses `API_CIDRS` for Helm
+`cluster.cidrs`. If you use an installation profile, set
+`controlPlane.clusterCidrs` to the same list.
+
+For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
+`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
+the deployed values and any existing protected `values.yaml` in separate
+owner-only files.
+Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
+copy to the [`helm upgrade` step](production-installation-changes.md) for
+your release, namespace and context with the installed chart and unchanged
+images. This change needs no Installation Secret or checksum edit. Helm
+still runs the chart's upgrade hooks.
+
+After Helm succeeds, verify the live NetworkPolicies. Save the values you
+applied as `<installationDirectory>/values.yaml`, owned by the upgrade
+operator with mode `0600`. Resolve a relative `installationDirectory` from
+the upgrade profile's directory. Use that file when you
+[record the matching baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
+before the next [image upgrade](production-upgrade-command.md). Live preflight
+rejects a baseline that differs from the release, and `--candidate-values`
+cannot change `cluster.cidrs`.
+
+Before reusing a [quickstart session](quickstart-session.md), update
+`cluster.cidrs` in its JSON `VALUES_FILE` too. Preserve pending edits.
 
 ### Authenticate the image builder to ECR
 

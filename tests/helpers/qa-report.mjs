@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
+import { isCodexModelProbeExit } from "./qa-agent-deployment.ts";
 import { redactQaError } from "./qa-secrets.ts";
 
 export function createQaReport(path, metadata) {
@@ -43,6 +44,13 @@ export function createQaReport(path, metadata) {
         // A thrown non-Error (a string, undefined) still gets a reason.
         const reason = String(error?.message ?? error);
         outcome.outcome = /blocked by/.test(reason) ? "blocked" : "failed";
+        if (
+          name === "preset deployment and supported authentication" &&
+          outcome.outcome === "failed" &&
+          isCodexModelProbeExit(thrown)
+        ) {
+          outcome.codexModelProbeExitedNonzero = true;
+        }
         outcome.reason = reason;
         throw error;
       } finally {

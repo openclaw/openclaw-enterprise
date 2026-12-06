@@ -4,13 +4,17 @@ import { createServer } from "node:https";
 import test, { type TestContext } from "node:test";
 import type { Locator, Page, Route } from "playwright";
 
+import { bindGitHubApp } from "../../apps/controller/src/composition/token-service.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import type { GitHubAppIssuerOptions } from "../../apps/controller/src/drivers/token-service/github-app-issuer.ts";
+import { OpenShellTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/openshell/driver.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { GitHubAppIssuerOptions } from "../../apps/controller/src/connections/github-app-issuer.ts";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import {
   createGitHubProtocol,
   fixtureAppId,
+  fixtureInstallationId,
 } from "../fixtures/repository-credentials/github/protocol.ts";
 import { createTlsMaterial, listen } from "../fixtures/repository-credentials/process.ts";
 import { sharedRsaKeyPair } from "../fixtures/repository-credentials/shared-keys.ts";
@@ -127,7 +131,7 @@ async function fillDirectoryTemplate(editor: Locator) {
 async function clientConsoleFixture(
   t: TestContext,
   options: NonNullable<Parameters<typeof createConsoleAppFixture>[1]> = {},
-  issuer?: GitHubAppIssuerOptions,
+  github?: { custody: "occ"; issuer: GitHubAppIssuerOptions } | { custody: "openshell" },
 ) {
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
@@ -141,28 +145,70 @@ async function clientConsoleFixture(
   const controller = fixture.controller;
   assert.ok(controller instanceof OpenClawController);
   assert.ok(state);
-  const store = controller.selectedDriver("secret").privateSecrets;
-  assert.ok(store);
+  const store = controller.selectedDriver("secret");
   const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
-  const owner = new OCCTokenServiceDriver(
-    "console-clients",
-    controller.installation.id,
-    store,
-    instance,
-    state,
-    undefined,
-    undefined,
-    issuer,
-  );
+  const enrollment = {
+    registry: {
+      version: 1,
+      backendId: "console-repository",
+      providerInstanceId: "console-github",
+      appId: fixtureAppId,
+      githubInstallationId: fixtureInstallationId,
+      maximumDurationSeconds: 600,
+      repositories: [],
+    },
+    repositoryNetworkPolicyCeiling: [],
+  } as const;
+  let owner;
+  if (github?.custody === "openshell") {
+    // Listing capabilities uses the selected Driver's actual operator configuration.
+    // This test never contacts the Gateway or sends a key.
+    const backend = createOpenShellBackend({
+      id: "console-gateway",
+      type: "openshell",
+      drivers: { sandbox: "console-sandbox", token_service: "console-clients" },
+      configuration: {
+        endpoint: "https://gateway.example.test",
+        operatorTls: { certificatePath: "/operator.crt", privateKeyPath: "/operator.key" },
+      },
+    });
+    t.after(() => backend.client.close());
+    owner = new OpenShellTokenServiceDriver({
+      driverId: "console-clients",
+      tokenServiceInstanceId: instance,
+      backend,
+      storeIdentity: "console-gateway",
+      state,
+      resolveNamespace: async (namespace) => namespace,
+      githubApp: enrollment,
+    });
+  } else {
+    owner = new OCCTokenServiceDriver(
+      "console-clients",
+      controller.installation.id,
+      store,
+      instance,
+      state,
+      undefined,
+      undefined,
+      github?.issuer,
+      github && enrollment,
+    );
+  }
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
+  bindGitHubApp(
+    controller,
+    owner,
+    github && enrollment,
+    github?.custody === "occ" ? github.issuer : undefined,
+  );
   return fixture;
 }
 
 test("Credentials opens the unified inventory and lets an Installation administrator manage shared templates", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Template editors", {
-    publicOrigin: true,
-  });
+  const fixture = await clientConsoleFixture(t, { publicOrigin: true });
+  const namespace = await fixture.createNamespace("Template editors", { ready: true });
   const { page } = await newPage(t, fixture, {
     browser,
     context: { permissions: ["clipboard-read", "clipboard-write"] },
@@ -177,7 +223,29 @@ test("Credentials opens the unified inventory and lets an Installation administr
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   await sections.getByRole("link", { name: "Connection templates" }).click();
-  await page.getByText("https://accounts.google.com · Setup required", { exact: true }).waitFor();
+  await page.getByText("Setup required", { exact: true }).waitFor();
+  const registerGoogle = page.getByRole("button", { name: "Register client using Google OAuth" });
+  // The starter already identifies the issuer and token URL. Only sign-in needs the callback.
+  await registerGoogle.click();
+  const registration = dialog(page, "Register credential client");
+  await registration.getByText(/You can register a client now/).waitFor();
+  assert.equal(await registration.getByLabel("Callback URL", { exact: true }).count(), 0);
+  await registration.getByLabel("Client name").fill("Shared Google client");
+  await registration.getByLabel("Client ID", { exact: true }).fill("google-test-client");
+  await registration
+    .getByLabel("Token endpoint authentication method", { exact: true })
+    .selectOption("none");
+  const registered = responseTo(page, "POST", fixture.origin + "/credential-clients");
+  await registration.getByRole("button", { name: "Register client" }).click();
+  const created = await registered;
+  assert.equal(created.status(), 201, await created.text());
+  const client = (await created.json()).data;
+  assert.equal(client.issuer, "https://accounts.google.com");
+  assert.deepEqual(client.allowedTokenUrls, ["https://oauth2.googleapis.com/token"]);
+  await page
+    .getByText("Registered Shared Google client. Manage it in Credential clients.")
+    .waitFor();
+  await page.getByText("Setup required", { exact: true }).waitFor();
   const editGoogle = page.getByRole("button", { name: "Edit Google OAuth", exact: true });
   await editGoogle.click();
   const googleEditor = dialog(page, "Edit connection template");
@@ -234,6 +302,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
     has: page.getByRole("rowheader", { name: "Google OAuth", exact: true }),
   });
   await googleRow.getByRole("cell", { name: "2", exact: true }).waitFor();
+  await registerGoogle.waitFor();
   await editGoogle.click();
   const redirect = googleEditor.getByLabel("Callback URL", { exact: true });
   assert.equal(await redirect.inputValue(), callback);
@@ -267,7 +336,6 @@ test("Credentials opens the unified inventory and lets an Installation administr
   const availability = editor.getByLabel("Template availability");
   assert.equal(await availability.inputValue(), namespace.id);
   assert.equal(await editor.getByLabel("OAuth client", { exact: true }).count(), 0);
-  await editor.getByRole("button", { name: "Create template and register OAuth client" }).waitFor();
   await editor.getByRole("button", { name: "Cancel" }).click();
   await page.goBack();
   await sections
@@ -286,6 +354,7 @@ test("Credentials opens the unified inventory and lets an Installation administr
 test("a manual OAuth template shares its callback only when the administrator selects it", async (t) => {
   const fixture = await clientConsoleFixture(t, { publicOrigin: true });
   const namespace = await fixture.createNamespace("Callback setup", { ready: true });
+  const other = await fixture.createNamespace("Directory owners", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
   const issuer = "https://identity.example.test";
   const prefill = new URLSearchParams({
@@ -306,6 +375,7 @@ test("a manual OAuth template shares its callback only when the administrator se
   assert.equal(await toggle.isChecked(), false);
   await create.getByText(/every authorization response, including errors/).waitFor();
   await create.getByLabel("Template name").fill("Directory OAuth");
+  await create.getByLabel("Template availability").selectOption(other.id);
   await create.getByLabel("Authorization URL").fill(issuer + "/authorize");
   await create.getByRole("textbox", { name: "Host", exact: true }).fill("directory.example.test");
   await toggle.check();
@@ -316,6 +386,9 @@ test("a manual OAuth template shares its callback only when the administrator se
   assert.equal(await toggle.isChecked(), true);
   await create.getByRole("button", { name: "Create template", exact: true }).click();
 
+  // The new registration action belongs to the saved template's Namespace.
+  await page.getByText(/Select Directory owners in the Namespace menu/).waitFor();
+  await page.getByRole("combobox", { name: "Namespace", exact: true }).selectOption(other.id);
   const edit = page.getByRole("button", { name: "Edit Directory OAuth" });
   await edit.click();
   assert.equal(await toggle.isChecked(), true);
@@ -324,11 +397,15 @@ test("a manual OAuth template shares its callback only when the administrator se
   // A callback change must hide the old URL and pass the newly saved URL into registration.
   await toggle.uncheck();
   assert.equal(await callback.count(), 0);
-  await page.getByRole("button", { name: "Save changes and register OAuth client" }).click();
+  await page.getByRole("button", { name: "Save new version" }).click();
+  const register = page.getByRole("button", { name: "Register client using Directory OAuth" });
+  await register.click();
   const registration = dialog(page, "Register credential client");
   const updated = await registration.getByLabel("Callback URL", { exact: true }).inputValue();
   assert.match(new URL(updated).pathname, /^\/oauth\/callback\/[A-Za-z0-9_-]{22}$/);
   await registration.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(await hasFocus(register), true);
+  await edit.click();
   assert.equal(await toggle.isChecked(), false);
   assert.equal(await callback.inputValue(), updated);
 });
@@ -368,6 +445,12 @@ test("an administrator manages Static Templates without OAuth client registratio
       .getByRole("row")
       .filter({ has: page.getByRole("rowheader", { name: "Reports API", exact: true }) });
   await row().getByRole("cell", { name: "Static Template", exact: true }).waitFor();
+  assert.equal(
+    await row()
+      .getByRole("button", { name: /Register client/ })
+      .count(),
+    0,
+  );
 
   // A rename preserves the template version; editing a destination advances it.
   await row().getByRole("button", { name: "Edit Reports API" }).click();
@@ -396,7 +479,7 @@ test("an administrator manages Static Templates without OAuth client registratio
   await deletion
     .getByText("This permanently deletes the template and its saved versions.", { exact: true })
     .waitFor();
-  assert.equal(await deletion.getByText("Its registered OAuth clients stay available.").count(), 0);
+  assert.equal(await deletion.getByText(/Registered OAuth clients stay available/).count(), 0);
   await deletion.getByRole("button", { name: "Delete connection template", exact: true }).click();
   await page.getByText("Deleted Reporting service.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Edit Reporting service" }).count(), 0);
@@ -429,19 +512,11 @@ test("a template needs an explicit availability when the administrator has no Na
   await archive.getByLabel("Host", { exact: true }).fill("archive.example.test");
   await archive.getByLabel("Port", { exact: true }).fill("8443");
   await archive.getByLabel("Path", { exact: true }).fill("/reports/**");
-  const register = editor.getByRole("button", {
-    name: "Create template and register OAuth client",
-  });
   const save = editor.getByRole("button", { name: "Create template", exact: true });
   const requests = apiRequests(page, fixture.origin);
-  for (const action of [register, save]) {
-    await action.click();
-    assert.equal(await availability.evaluate((el) => el === document.activeElement), true);
-    assert.deepEqual(
-      requests.filter((req) => req.method === "POST"),
-      [],
-    );
-  }
+  await save.click();
+  assert.equal(await hasFocus(availability), true);
+  assert.deepEqual(pathRequests(requests, "POST", "/connection-templates"), []);
   // Only the administrator's explicit selection permits saving an Installation-wide client.
   await availability.selectOption({ label: "Installation-wide" });
   const policy = editor.getByLabel("OAuth scope limit");
@@ -455,7 +530,7 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.deepEqual(pathRequests(requests, "POST", "/connection-templates"), []);
   await policy.selectOption({ label: "No template limit" });
   const created = responseTo(page, "POST", fixture.origin + "/connection-templates");
-  await register.click();
+  await save.click();
   const response = await created;
   assert.equal(response.status(), 201, await response.text());
   const template = (await response.json()).data;
@@ -465,6 +540,8 @@ test("a template needs an explicit availability when the administrator has no Na
     { host: "tools.example.test", port: 443, path: "/**" },
   ]);
   assert.equal(template.namespaceId, undefined);
+  const register = page.getByRole("button", { name: "Register client using Company tools" });
+  await register.click();
   const registration = dialog(page, "Register credential client");
   assert.equal(await registration.getByLabel("Availability").inputValue(), "installation");
   assert.equal(await registration.getByLabel("Issuer URL").inputValue(), template.current.issuer);
@@ -499,6 +576,11 @@ test("a template needs an explicit availability when the administrator has no Na
     clientId: "tools-client",
     tokenEndpointAuthMethod: "none",
   });
+  // Client registration leaves the template unchanged and returns to its row.
+  await page.getByText("Registered Tools client. Manage it in Credential clients.").waitFor();
+  assert.equal(await hasFocus(register), true);
+  assert.deepEqual(pathRequests(requests, "PATCH", `/connection-templates/${template.id}`), []);
+  await page.getByRole("button", { name: "Edit Company tools" }).click();
   const editing = dialog(page, "Edit connection template");
   assert.equal(await editing.getByLabel("OAuth client", { exact: true }).count(), 0);
   assert.equal(await editing.getByLabel("Template availability").isDisabled(), true);
@@ -525,6 +607,249 @@ test("a template needs an explicit availability when the administrator has no Na
   assert.equal(await reopened.getByLabel("Allowed OAuth scopes").inputValue(), "tools.read");
 });
 
+test("editing a manual OAuth template in Console preserves saved destination HTTP methods", async (t) => {
+  const fixture = await clientConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Manual OAuth methods", { ready: true });
+  const created = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Read-only API",
+      namespaceId: namespace.id,
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: [],
+      destinations: [{ host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] }],
+    },
+  });
+  assert.equal(created.status, 201);
+  const template = created.data;
+  assert.equal(template.current.version, 1);
+  assert.deepEqual(template.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+
+  const { page } = await newPage(t, fixture, { browser });
+  await login(
+    page,
+    fixture,
+    `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
+  );
+  const requests = apiRequests(page, fixture.origin);
+  await page.getByRole("button", { name: "Edit Read-only API" }).click();
+  const editor = dialog(page, "Edit connection template");
+
+  // Renaming only the display name must preserve destination methods and keep version 1.
+  await editor.getByLabel("Template name").fill("Renamed read-only API");
+  const renamedPatch = responseTo(
+    page,
+    "PATCH",
+    `${fixture.origin}/connection-templates/${template.id}`,
+  );
+  await editor.getByRole("button", { name: "Save new version" }).click();
+  const renamedResponse = await renamedPatch;
+  assert.equal(renamedResponse.status(), 200, await renamedResponse.text());
+  const renamedPayload = pathRequests(requests, "PATCH", `/connection-templates/${template.id}`)[0]
+    ?.body as { destinations?: unknown };
+  assert.deepEqual(renamedPayload?.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+  const renamedSaved = (await renamedResponse.json()).data;
+  assert.equal(renamedSaved.displayName, "Renamed read-only API");
+  assert.equal(renamedSaved.current.version, 1);
+  assert.deepEqual(renamedSaved.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+  await page.getByText("Saved Renamed read-only API, version 1.", { exact: true }).waitFor();
+
+  // Editing an unrelated OAuth setting that bumps the version must still preserve methods.
+  await page.getByRole("button", { name: "Edit Renamed read-only API" }).click();
+  const secondEditor = dialog(page, "Edit connection template");
+  await secondEditor
+    .getByLabel("OAuth scope limit")
+    .selectOption({ label: "Limit to allowed scopes" });
+  await secondEditor.getByLabel("Allowed OAuth scopes").fill("items.read");
+  const scopedPatch = responseTo(
+    page,
+    "PATCH",
+    `${fixture.origin}/connection-templates/${template.id}`,
+  );
+  await secondEditor.getByRole("button", { name: "Save new version" }).click();
+  const scopedResponse = await scopedPatch;
+  assert.equal(scopedResponse.status(), 200, await scopedResponse.text());
+  const scopedSaved = (await scopedResponse.json()).data;
+  assert.equal(scopedSaved.current.version, 2);
+  assert.deepEqual(scopedSaved.current.scopes, ["items.read"]);
+  assert.deepEqual(scopedSaved.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+  const persisted = await fixture.request("GET", `/connection-templates/${template.id}`);
+  assert.equal(persisted.status, 200);
+  assert.equal(persisted.data.current.version, 2);
+  assert.deepEqual(persisted.data.current.destinations, [
+    { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+  ]);
+});
+
+test("an administrator configures manual OAuth destination HTTP methods, Plugin-only templates, and sees the GitHub hint", async (t) => {
+  const fixture = await clientConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Manual OAuth UI methods", { ready: true });
+  const { page } = await newPage(t, fixture, { browser });
+  await login(
+    page,
+    fixture,
+    `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
+  );
+
+  // Create a manual OAuth template with explicit GET and POST methods, and verify the GitHub hint is non-blocking.
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const editor = dialog(page, "Create connection template");
+  await editor.getByLabel("Template name").fill("Reports OAuth");
+  await editor.getByLabel("Issuer URL", { exact: true }).fill("https://identity.example.test");
+  await editor.getByLabel("Authorization URL").fill("https://identity.example.test/authorize");
+  await editor.getByLabel("Token URL").fill("https://identity.example.test/token");
+
+  const githubHint = editor.getByText(
+    "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.",
+    { exact: true },
+  );
+  assert.equal(await githubHint.isVisible(), false);
+  const hostInput = editor.getByRole("textbox", { name: "Host", exact: true });
+  await hostInput.fill("API.GITHUB.COM");
+  await githubHint.waitFor({ state: "visible" });
+  await hostInput.fill("reports.example.org");
+  await githubHint.waitFor({ state: "hidden" });
+
+  await editor.getByRole("textbox", { name: "Path", exact: true }).fill("/v1/**");
+  const methodsGroup = editor.getByRole("group", { name: "HTTP methods" });
+  await methodsGroup.getByRole("checkbox", { name: "GET", exact: true }).check();
+  await methodsGroup.getByRole("checkbox", { name: "POST", exact: true }).check();
+
+  const createdPost = responseTo(page, "POST", `${fixture.origin}/connection-templates`);
+  await editor.getByRole("button", { name: "Create template", exact: true }).click();
+  const createdRes = await createdPost;
+  assert.equal(createdRes.status(), 201, await createdRes.text());
+  const createdTemplate = (await createdRes.json()).data;
+  assert.equal(createdTemplate.current.version, 1);
+  assert.deepEqual(createdTemplate.current.destinations, [
+    { host: "reports.example.org", port: 443, path: "/v1/**", methods: ["GET", "POST"] },
+  ]);
+
+  const row = page.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "Reports OAuth", exact: true }),
+  });
+  await row.getByText("Methods: GET, POST", { exact: true }).waitFor();
+
+  // Edit the template: existing methods are pre-checked; changing them bumps to version 2.
+  await row.getByRole("button", { name: "Edit Reports OAuth" }).click();
+  const edit = dialog(page, "Edit connection template");
+  await edit
+    .getByRole("group", { name: "OAuth provider" })
+    .locator("summary")
+    .filter({ hasText: /^API destinations \(1\)$/ })
+    .click();
+  const editMethods = edit.getByRole("group", { name: "HTTP methods" });
+  assert.equal(
+    await editMethods.getByRole("checkbox", { name: "GET", exact: true }).isChecked(),
+    true,
+  );
+  assert.equal(
+    await editMethods.getByRole("checkbox", { name: "POST", exact: true }).isChecked(),
+    true,
+  );
+  assert.equal(
+    await editMethods.getByRole("checkbox", { name: "DELETE", exact: true }).isChecked(),
+    false,
+  );
+  await editMethods.getByRole("checkbox", { name: "POST", exact: true }).uncheck();
+  await editMethods.getByRole("checkbox", { name: "DELETE", exact: true }).check();
+
+  const updatedPatch = responseTo(
+    page,
+    "PATCH",
+    `${fixture.origin}/connection-templates/${createdTemplate.id}`,
+  );
+  await edit.getByRole("button", { name: "Save new version", exact: true }).click();
+  const updatedRes = await updatedPatch;
+  assert.equal(updatedRes.status(), 200, await updatedRes.text());
+  const updatedTemplate = (await updatedRes.json()).data;
+  assert.equal(updatedTemplate.current.version, 2);
+  assert.deepEqual(updatedTemplate.current.destinations, [
+    { host: "reports.example.org", port: 443, path: "/v1/**", methods: ["GET", "DELETE"] },
+  ]);
+  await row.getByText("Methods: GET, DELETE", { exact: true }).waitFor();
+
+  // Creating a manual OAuth template with no methods checked omits methods (Plugin-only),
+  // and targeting github.com shows the inline hint without blocking save.
+  await page.getByRole("button", { name: "Create connection template" }).click();
+  const pluginOnlyEditor = dialog(page, "Create connection template");
+  await pluginOnlyEditor.getByLabel("Template name").fill("Plugin-only OAuth");
+  await pluginOnlyEditor
+    .getByLabel("Issuer URL", { exact: true })
+    .fill("https://identity.example.test");
+  await pluginOnlyEditor
+    .getByLabel("Authorization URL")
+    .fill("https://identity.example.test/authorize");
+  await pluginOnlyEditor.getByLabel("Token URL").fill("https://identity.example.test/token");
+  await pluginOnlyEditor.getByRole("textbox", { name: "Host", exact: true }).fill("github.com");
+  await pluginOnlyEditor
+    .getByText(
+      "For GitHub repository workflows, prefer GitHub App Repository Access for short-lived, repo-scoped tokens.",
+      { exact: true },
+    )
+    .waitFor({ state: "visible" });
+  const pluginOnlyPost = responseTo(page, "POST", `${fixture.origin}/connection-templates`);
+  await pluginOnlyEditor.getByRole("button", { name: "Create template", exact: true }).click();
+  const pluginOnlyRes = await pluginOnlyPost;
+  assert.equal(pluginOnlyRes.status(), 201, await pluginOnlyRes.text());
+  const pluginOnlyTemplate = (await pluginOnlyRes.json()).data;
+  assert.deepEqual(pluginOnlyTemplate.current.destinations, [
+    { host: "github.com", port: 443, path: "/**" },
+  ]);
+  const pluginOnlyRow = page.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "Plugin-only OAuth", exact: true }),
+  });
+  await pluginOnlyRow.getByText("Plugin-only", { exact: true }).waitFor();
+});
+
+test("a manual OAuth template with methods on only some destinations reads as not direct", async (t) => {
+  const fixture = await clientConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Manual OAuth partial methods", { ready: true });
+  const created = await fixture.request("POST", "/connection-templates", {
+    body: {
+      displayName: "Partial API",
+      namespaceId: namespace.id,
+      mode: "manual",
+      issuer: "https://identity.example.test",
+      authorizationUrl: "https://identity.example.test/authorize",
+      tokenUrl: "https://identity.example.test/token",
+      scopes: [],
+      destinations: [
+        { host: "api.example.org", port: 443, path: "/v1/**", methods: ["GET"] },
+        { host: "files.example.org", port: 443, path: "/**" },
+      ],
+    },
+  });
+  assert.equal(created.status, 201);
+
+  const { page } = await newPage(t, fixture, { browser });
+  await login(
+    page,
+    fixture,
+    `/console/credentials/connection-templates?namespace=${encodeURIComponent(namespace.id)}`,
+  );
+  const row = page.getByRole("row").filter({
+    has: page.getByRole("rowheader", { name: "Partial API", exact: true }),
+  });
+  await row.getByText("Not direct (1/2 destinations have methods)", { exact: true }).waitFor();
+  assert.equal(await row.getByText(/^Methods:/).count(), 0);
+
+  await row.getByRole("button", { name: "Edit Partial API" }).click();
+  await dialog(page, "Edit connection template")
+    .getByText(/Direct access needs at least one method on every destination\.$/)
+    .waitFor({ state: "attached" });
+});
+
 test("an administrator registers independent OAuth clients with exact availability", async (t) => {
   const fixture = await clientConsoleFixture(t, { publicOrigin: true });
   const namespace = await fixture.createNamespace("OAuth client owners", { ready: true });
@@ -535,6 +860,12 @@ test("an administrator registers independent OAuth clients with exact availabili
   await sections.getByRole("link", { name: "Credential clients", exact: true }).click();
   await page.getByRole("button", { name: "Register client" }).click();
   const form = dialog(page, "Register credential client");
+  // Without a repository registry the administrator can still register OAuth clients.
+  await form.getByLabel("Client type").selectOption("github-app");
+  await form.getByText(/GitHub App registration requires GitHub repository access/).waitFor();
+  assert.equal(await form.getByRole("button", { name: "Register client" }).isDisabled(), true);
+  assert.equal(await form.getByLabel("Private key file").count(), 0);
+  await form.getByLabel("Client type").selectOption("oauth2");
   assert.equal(await form.getByLabel("Connection template").count(), 0);
   assert.equal(await form.getByLabel("Callback URL").count(), 0);
   await form.getByLabel("Availability").selectOption(namespace.id);
@@ -644,7 +975,22 @@ test("a Template neither assigns nor fences an independent credential client", a
   assert.equal(Object.hasOwn(current.data.current, "oauthClientId"), false);
 });
 
-test("an administrator registers and rotates a verified GitHub App signing key", async (t) => {
+test("OpenShell GitHub registration offers only ready Namespace scopes", async (t) => {
+  const fixture = await clientConsoleFixture(t, {}, { custody: "openshell" });
+  const namespace = await fixture.createNamespace("engineering", { ready: true });
+  await fixture.createNamespace("pending", { ready: false });
+  const { page } = await newPage(t, fixture, { browser });
+  await login(page, fixture, "/console/credentials/credential-clients?namespace=" + namespace.id);
+  await page.getByRole("button", { name: "Register client" }).click();
+  const form = dialog(page, "Register credential client");
+  await form.getByLabel("Client type").selectOption("github-app");
+  await form.getByLabel("Private key file").waitFor();
+  assert.deepEqual(await form.getByLabel("Availability").locator("option").allTextContents(), [
+    "Namespace · engineering",
+  ]);
+});
+
+test("an administrator registers a GitHub App, rotates its key and sees a pending Source", async (t) => {
   // Exercise the real TokenService verifier against the existing signed TLS issuer fixture.
   const clock = createControlledClock();
   const tls = await createTlsMaterial(t);
@@ -654,7 +1000,11 @@ test("an administrator registers and rotates a verified GitHub App signing key",
     t,
     createServer(tls, (request, response) => current.handleRequest(request, response)),
   );
-  const fixture = await clientConsoleFixture(t, {}, { apiOrigin, ca: tls.cert, clock });
+  const fixture = await clientConsoleFixture(
+    t,
+    {},
+    { custody: "occ", issuer: { apiOrigin, ca: tls.cert, clock } },
+  );
   const namespace = await fixture.createNamespace("Git client owners", { ready: true });
   const other = await fixture.createNamespace("Other Git clients", { ready: true });
   const { page } = await newPage(t, fixture, { browser });
@@ -667,10 +1017,17 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   const form = dialog(page, "Register credential client");
   await form.getByLabel("Client type").selectOption("github-app");
   const availability = form.getByLabel("Availability");
-  assert.equal(await availability.inputValue(), "installation");
-  await availability.selectOption(namespace.id);
+  assert.equal(await availability.inputValue(), namespace.id);
+  assert.equal(await availability.getByRole("option", { name: "Installation-wide" }).count(), 1);
   await form.getByLabel("Client name").fill("Repository App");
-  await form.getByLabel("GitHub App ID").fill(String(Number(fixtureAppId) + 1));
+  const endpoint = `${apiOrigin}/app/installations/${fixtureInstallationId}/access_tokens`;
+  const appId = form.getByLabel("GitHub App ID");
+  const tokenUrl = form.getByLabel("Installation token URL");
+  assert.equal(await appId.inputValue(), fixtureAppId);
+  assert.equal(await tokenUrl.inputValue(), endpoint);
+  assert.equal(await appId.isEditable(), false);
+  assert.equal(await tokenUrl.isEditable(), false);
+  github.setAppIdentityId(Number(fixtureAppId) + 1);
   const privateKey = github.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   await form.getByLabel("Private key file").setInputFiles({
     name: "app.pem",
@@ -684,13 +1041,13 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await refused).status(), 404);
   await form
     .getByText(
-      "GitHub App verification failed. Check the App ID and matching private key, and OCC connectivity to GitHub.",
+      "GitHub App verification failed. Check that the key belongs to the configured App and that OCC can reach GitHub.",
       { exact: true },
     )
     .waitFor();
   assert.equal(await submit.isEnabled(), true);
   assert.equal(await form.getByRole("button", { name: /Refresh/i }).count(), 0);
-  await form.getByLabel("GitHub App ID").fill(fixtureAppId);
+  github.setAppIdentityId(Number(fixtureAppId));
   await form.getByLabel("Private key file").setInputFiles({
     name: "app.pem",
     mimeType: "application/x-pem-file",
@@ -706,6 +1063,7 @@ test("an administrator registers and rotates a verified GitHub App signing key",
     { kind: "github-app", appId: fixtureAppId, namespaceId: namespace.id },
   );
   assert.equal(Object.hasOwn(client, "privateKey"), false);
+  assert.deepEqual(client.allowedTokenUrls, [endpoint]);
   const row = page
     .getByRole("row")
     .filter({ has: page.getByRole("rowheader", { name: "Repository App", exact: true }) });
@@ -742,6 +1100,40 @@ test("an administrator registers and rotates a verified GitHub App signing key",
   assert.equal((await rotated.json()).data.namespaceId, namespace.id);
   await page.getByText("Rotated Repository App.", { exact: true }).waitFor();
   assert.equal((await page.locator("body").innerText()).includes("BEGIN PRIVATE KEY"), false);
+
+  // Simulate the interval between saving the Provider identity and receiving the first token.
+  const controller = fixture.controller;
+  assert.ok(controller instanceof OpenClawController);
+  const id = `cs_${randomUUID()}`;
+  await controller.transact(({ credentialSources }) =>
+    credentialSources.createCredentialSource({
+      id,
+      namespaceId: namespace.id,
+      name: "Repository access",
+      type: "github-app-installation",
+      state: "registering",
+      ownerCapability: "token_service",
+      tokenServiceInstanceId: controller.currentTokenServiceInstanceId(),
+      createdAt: new Date().toISOString(),
+      credentialClientId: client.id,
+      scope: {
+        appId: fixtureAppId,
+        installationId: fixtureInstallationId,
+        repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+        permissions: { metadata: "read", contents: "read" },
+      },
+    }),
+  );
+  const pending = await fixture.request(
+    "GET",
+    `/namespaces/${namespace.id}/credential-sources/${id}`,
+  );
+  assert.equal(pending.status, 200);
+  assert.equal(pending.data.state, "registering");
+  await page.goto(fixture.origin + secretsUrl(namespace));
+  const source = page.getByRole("row").filter({ hasText: id });
+  await source.getByText("GitHub App installation", { exact: true }).waitFor();
+  await source.getByText("Registering", { exact: true }).waitFor();
 });
 
 for (const outcome of [
@@ -750,7 +1142,7 @@ for (const outcome of [
   "changes the token URL",
   "changes the callback policy",
 ]) {
-  test(`Client registration stops if the Template response ${outcome}`, async (t) => {
+  test(`the administrator can recover a template save if its response ${outcome}`, async (t) => {
     const { fixture, namespace } = await createReadyConsoleNamespace(t, "Registration recovery");
     const { page } = await newPage(t, fixture, { browser });
     await login(page, fixture, secretsUrl(namespace));
@@ -782,16 +1174,15 @@ for (const outcome of [
       }
       await route.fulfill({ response, json: payload });
     });
-    await editor.getByRole("button", { name: "Create template and register OAuth client" }).click();
+    await editor.getByRole("button", { name: "Create template", exact: true }).click();
     await editor.getByText(/The template may have been saved/).waitFor();
-    assert.equal(await dialog(page, "Register credential client").count(), 0);
     const reloaded = responseTo(page, "GET", fixture.origin + "/connection-templates");
     await editor.getByRole("button", { name: "Close" }).click();
     const committed = (await (await reloaded).json()).data.filter(
       (template: { namespaceId?: string }) => template.namespaceId === namespace.id,
     );
     assert.equal(committed.length, 1);
-    await page.getByRole("button", { name: "Edit Directory OAuth" }).waitFor();
+    await page.getByRole("button", { name: "Register client using Directory OAuth" }).waitFor();
   });
 }
 
@@ -1015,11 +1406,17 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   assert.equal(detailResponse.status(), 200);
   const { data: opened }: SecretDetailResponse = await detailResponse.json();
   assert.equal(opened.callerPermissions?.delete, true);
+  // Configuration bindings use Credential Sources; only the direct Harness Agent remains a Secret consumer.
+  assert.equal(Object.hasOwn(opened.consumers, "configurations"), false);
   const detail = dialog(page, "Shared model");
   // Consumers name the Agent, its ID beside it (finding D761).
   const consumer = detail.getByRole("link", { name: agent.name, exact: true });
   await consumer.waitFor();
   await detail.getByText(agent.id, { exact: true }).waitFor();
+  assert.equal(
+    await detail.getByRole("heading", { name: "Configurations", exact: true }).count(),
+    0,
+  );
   // A keyboard reader reaches the blocked Delete Secret and hears why (finding 2925).
   await expectReachableReason(
     page,

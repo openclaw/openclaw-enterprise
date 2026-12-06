@@ -3,9 +3,9 @@ import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
   type OpenShellServiceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import { OpenShellServiceTransportError } from "../../apps/controller/src/drivers/sandbox/openshell-service-transport.ts";
-import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellServiceTransportError } from "../../apps/controller/src/backends/openshell/service-transport.ts";
+import type { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   DependencyUnavailableError,
   type TransientDependencyError,

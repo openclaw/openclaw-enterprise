@@ -7,11 +7,11 @@ import test from "node:test";
 import type {
   OpenShellSandboxExecRequest,
   OpenShellSandboxResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../../packages/contracts/src/index.ts";
 import { SandboxWorkspaceSetupRefusedError } from "../../packages/occ/src/index.ts";
 import { callCount, storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";

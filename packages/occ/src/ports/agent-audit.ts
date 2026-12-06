@@ -1,6 +1,6 @@
 import type {
   AgentAuditEntry,
-  AgentAuditLinkedTurn,
+  AgentAuditMessageLink,
   IAMDriver,
 } from "@openclaw-enterprise/contracts";
 
@@ -31,10 +31,10 @@ export interface AgentAuditState<Unit> {
     agentId: string,
     selection: AgentAuditSelection,
   ): Promise<readonly AgentAuditEntry[]>;
-  findLinkedTurn(
+  findMessageLink(
     unit: Unit,
     namespaceId: string,
     agentId: string,
     auditEventId: string,
-  ): Promise<AgentAuditLinkedTurn | undefined>;
+  ): Promise<AgentAuditMessageLink | undefined>;
 }

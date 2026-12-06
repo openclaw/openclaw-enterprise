@@ -1192,6 +1192,11 @@ export const recordFocusTrail = (
     { loadingTexts, until },
   );
 
+export const waitForFocusFrames = async (page: Page, count: number) => {
+  const baseline = await page.evaluate(() => globalThis.focusFrames.frames);
+  await page.waitForFunction((min) => globalThis.focusFrames.frames >= min, baseline + count);
+};
+
 // Stops the focus trail recordFocusTrail() started and returns it.
 
 export const stopFocusTrail = (page: Page) =>

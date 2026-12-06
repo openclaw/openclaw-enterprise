@@ -10,7 +10,7 @@ each story at 1440 and at 390.
    Model Secret each show "… is required." in red under the control, above
    its help. Focus is on Name. Name, which names the Agent, is a single-line
    input; Model stays a textarea, as any other Preset string may hold several
-   lines. The Preset template select has the same edge and height as the
+   lines. The Preset select has the same edge and height as the
    inputs.
 2. Type a name. Its error clears; the others stay until Use Preset again,
    which moves focus to Model.
@@ -62,8 +62,8 @@ each story at 1440 and at 390.
     both lines are there.
 11. Open **Agent name the API would refuse**. Agent name shows the same Name
     rule and has focus. Open **Initial workspace file the API would refuse**:
-    Advanced settings is open and AGENTS.md shows its 16 KiB error, naming the
-    file, with focus.
+    the Workspace files tab is selected and AGENTS.md shows its 16 KiB error,
+    naming the file, with focus.
 12. With a screen reader, focus each field with an error: it reads the label,
     then the error and the help.
 13. Open **Pages / Create Agent / Edit existing plugin policies**. Choose
@@ -82,6 +82,29 @@ each story at 1440 and at 390.
     Enter to confirm the text. Check that the field keeps the text and focus
     and that the request log shows no validation or save. Once composition
     ends, press Enter again. The simulated draft opens with the finished name.
+
+## Focus while the default Preset loads
+
+In **Pages / Create Agent / Focus while the default Preset loads**, select
+**Start with default Preset**, then **Agent name**. Once **From Preset ·
+default-codex** appears, type `Reports` without clicking again. The name
+should read `Reports`. Repeat without moving focus while the Preset loads.
+Focus should move to the **Create Agent** heading.
+
+Reset the story and start the default Preset again. While it loads, select
+**Basics** and press **End**. When the Preset name appears, **Workspace files**
+should still be selected and its focus ring should be visible, even at 390 px.
+Press **Left** without clicking. **Repositories** should open. Press **Left**
+again and check that **Channels** shows the same Preset name.
+
+At 1440 and 390 px, reset the story and start the default Preset again.
+While it loads, select **Configuration** and press **Tab**. In the
+**Configuration JSON** editor, select the spaces before the first `"enabled"`.
+Wait without typing. This Preset leaves the text unchanged. When its name
+appears, check that the editor keeps focus and the same selection. Its
+accessible description should include the field help and the Preset name.
+Press **Enter** without clicking. A blank line should appear and `"enabled"`
+should move to the left edge. Undo the edit.
 
 ## Stored Preset refusal
 

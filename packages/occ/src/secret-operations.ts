@@ -65,7 +65,6 @@ interface SecretOperationsDependencies {
 const SECRET_CONSUMER_LIMIT = 50;
 const SECRET_CONSUMER_KINDS = Object.freeze([
   "agents",
-  "configurations",
   "credentialSources",
   "provisioningRequests",
 ] as const);
@@ -76,7 +75,6 @@ const SECRET_CONSUMER_FIELDS: Readonly<
   Record<SecretReferenceKind, (typeof SECRET_CONSUMER_KINDS)[number]>
 > = Object.freeze({
   agent: "agents",
-  configuration: "configurations",
   credential_source: "credentialSources",
   provisioning_request: "provisioningRequests",
 });
@@ -365,7 +363,6 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
     const page = await state.secrets.listReferences(namespaceId, secretId, SECRET_CONSUMER_LIMIT);
     const named: Record<(typeof SECRET_CONSUMER_KINDS)[number], string[]> = {
       agents: [],
-      configurations: [],
       credentialSources: [],
       provisioningRequests: [],
     };
@@ -396,7 +393,6 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
     }
     return Object.freeze({
       agents: Object.freeze(named.agents),
-      configurations: Object.freeze(named.configurations),
       credentialSources: Object.freeze(named.credentialSources),
       provisioningRequests: Object.freeze(named.provisioningRequests),
       unreadable,

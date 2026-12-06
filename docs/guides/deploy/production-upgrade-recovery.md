@@ -47,18 +47,22 @@ unknown creates. Use the original, hash-matching checkout to run
 `--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
-`agent-continuity-after*.json`. Restore readiness of the recorded revision and
-workload roles, then resume with the same selection. Resume skips successful
-Helm work. A replacement revision requires separate recovery and verification.
+`agent-continuity-after*.json`. Restore readiness for the recorded revision
+and workload roles. Resume with the same selection. Recover and verify
+replacement revisions separately.
 
 Settle outstanding operations. Review `native-command-failures.tsv` and
-`quiescence-<component>-preview.err`. Privately back up journals,
-`quiescence-<component>-patch.json` and `current-<component>-deployment.json`
-before retrying. Compare both Deployments. Saved requests cannot prove acceptance.
+`quiescence-<component>-preview.err`. Before retrying, privately back up journals,
+`quiescence-<component>-patch.json`, `current-<component>-deployment.json`,
+`observed-api-deployment.json` and `quiescence-api-deployment.json` if present.
+Requests cannot prove acceptance.
+
+Compare both Deployments with the evidence. Reconcile API UID changes first.
+`--resume` rereads both Deployments and can stop the Worker if the replacement
+requests zero replicas.
 
 At zero Worker replicas, further shutdown requires this attempt's
-`worker-stop-confirmed.json`. Only restore an authentic private copy.
-Live state and handoff records cannot reconstruct it.
+`worker-stop-confirmed.json`. Never reconstruct it. Restore only an authentic private copy.
 
 After handoff or possible SQL or Helm submission, keep both writers stopped.
 Restarting either invalidates the handoff. Consult the release and database owners.
@@ -67,9 +71,11 @@ Restarting either invalidates the handoff. Consult the release and database owne
 
 Before handoff or submission, the release owner can restore compatible writers
 under exclusive maintenance. Check Helm, the mounted Installation Secret,
-database history and outstanding work. If only the API stopped, use one JSON Patch.
-Test the original UID, verified resource version and zero replicas before restoring
-the recorded count. Verify inventory access before resuming.
+database history and outstanding work.
+
+If only the API stopped, use one JSON Patch. Test the original UID, verified
+resource version and zero replicas before restoring the recorded count.
+Verify inventory access before resuming.
 
 Preserve `channel-agent-operations.json`. A Stop marked `sending` blocks resume.
 Reconcile Agent state, revisions and audit records. Resolve permission or admission denials.
@@ -102,11 +108,14 @@ revision in separate mode, keep the original API and worker stopped and preserve
 `database-migration-handoff.json`. Prefer a reviewed forward fix. Helm rollback
 leaves committed SQL in place.
 
-Consider an image-only return when the earlier image can read retained state and
-meets the applicable rollback guidance.
-If the older controller rejects the committed migration history, a return requires
-a compatible recovery point verified as described in [Record the database](upgrade-baseline.md#record-the-database).
-Before reopening traffic, [preserve the migrated database and reconcile accepted and uncertain writes](upgrade-baseline.md#restore-the-retained-candidate-database).
+Before an image-only return, keep writers stopped, preserve the database and
+[reconcile accepted and uncertain operations](upgrade-baseline.md#restore-the-retained-candidate-database).
+On an isolated copy, verify the return image reads retained state. For OpenShell,
+[check saved policies](upgrade-dispositions.md#check-a-saved-openshell-policy).
+For every runnable revision, verify enforcement and withdrawal of each binding.
+If uncertain, do not switch.
+If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
+Before reopening traffic, confirm all accepted writes survived.
 
 After an unknown Agent dispatch, requests in the same batch may still finish.
 Before resuming, inspect the Agent's revision history, status and audit records.
@@ -145,10 +154,8 @@ inspection. Resume uses the journal's current revision.
 
 If the candidate API and worker refuse to start because of
 [split-layout Gateway storage](../../reference/drivers/kubernetes-compute.md#existing-split-layout-installations),
-`--resume` cannot succeed. Keep both namespaces and their storage, and return to
-the previous controller image after the check below.
-
-Before selecting an older image, verify it can read candidate state.
+`--resume` cannot succeed. Keep both namespaces and their storage.
+Complete the image-only return checks above before switching controllers.
 [Restore the retained candidate database](upgrade-baseline.md#restore-the-retained-candidate-database) if needed.
 Preserve Agents, versions, PVCs and retained bootstrap credentials.
 After return, [check the original conversation](production-handoff.md#check-conversation-continuity).
