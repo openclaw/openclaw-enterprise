@@ -81,8 +81,12 @@ not expected durations.
 
 ### Local isolation
 
-Keep the same directory and slot for `images` and `run`. Only a distinct slot
-isolates host-wide names; changing the directory alone does not.
+Run on the Linux host that owns the k3d bridge. The three test proxies bind
+only to its IPv4 gateway address. Isolate the host from other clients that
+can reach that address.
+
+Keep the same directory and slot for `images` and `run`. Use distinct slots
+to isolate host-wide names.
 
 | Setting                           | Default                                                       | Purpose                                                                                                       |
 | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
