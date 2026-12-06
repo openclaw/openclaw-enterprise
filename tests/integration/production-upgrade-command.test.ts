@@ -165,6 +165,7 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
     sandbox: {
       enabled: true,
       domain: "preview.example.net",
+      listenerPort: "8443",
       tlsSecretName: "public-tls",
       ingressPeers: peers,
     },
@@ -221,6 +222,7 @@ test("upgrade plans accept only equivalent Gateway conversions across both prote
       },
     },
     { public: { ...proposed.public, ingressPeers: [{ namespaceSelector: {} }] } },
+    { public: { ...proposed.public, listenerPort: 9444 } },
     { public: { ...proposed.public, externalPort: 443 } },
     { public: { ...proposed.public, tlsSecretName: "other-tls" } },
     { private: { ...proposed.private, endpointPort: 443 } },
