@@ -320,12 +320,13 @@ refusals. Replacements must name the current failed revision. Unknown outcomes
 or stale journals require
 [recovery](../guides/deploy/production-upgrade-recovery.md).
 
-Each poll checks the Namespace, Agent and deployment IDs before saving the
-status. A mismatch stops the upgrade and preserves the last valid reply.
+Polls verify Namespace, Agent and deployment IDs before saving. Mismatches
+stop the upgrade and preserve the last valid reply.
 
-Polls and active revision reads share the fleet deadline. On timeout,
-`fleet_read` stops the local OCC process group. Deployments can continue.
-Saved replies may predate this run. Check OCC before [resuming](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade).
+Polls and active revision reads share the fleet deadline. For overrunning
+reads, `fleet_read` sends SIGKILL to the local OCC process group. Deployments
+may continue. Check OCC before [resuming](../guides/deploy/production-upgrade-recovery.md#resume-an-unfinished-prepared-upgrade)
+because saved replies can be stale.
 
 Verify the active revision and Pod readiness on the candidate digest.
 [Gateway and Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)

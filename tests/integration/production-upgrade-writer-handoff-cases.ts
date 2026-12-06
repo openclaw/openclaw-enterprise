@@ -1708,6 +1708,9 @@ exec "$real_python" "$@"
   // These cases each wait out a real upgrade timeout with their own fixture,
   // so they run side by side instead of one after another.
   describe("Agent and OpenClaw Doctor checks at the upgrade timeout", { concurrency: true }, () => {
+    const timeoutRecovery =
+      "Check deployment status in OCC before resuming. Keep the original checkout, options and evidence directory. With a profile, use the 'resume' command. For scripts/upgrade-production-images, add --resume.";
+
     async function wrapOcc(f: RecoveryFixture, beforeCommand: string) {
       const occ = join(f.directory, "bin", "occ");
       await rename(occ, occ + ".original");
@@ -1835,10 +1838,8 @@ esac`,
         "the active revision read must share the same deadline",
       );
       assert.match(failure.stderr, /active revision for Agent agt_test in Namespace ns_test/);
-      assert.match(
-        failure.stderr,
-        /The timeout did not cancel deployment rev_new\. Check its status in OCC before running the original helper with --resume and the same evidence directory\./,
-      );
+      assert.match(failure.stderr, /The timeout did not cancel deployment rev_new\./);
+      assert.ok(failure.stderr.includes(timeoutRecovery));
       // Wait for the descendant to release its lock before checking the marker.
       // This distinguishes group cleanup from observing the marker too soon.
       await execute("python3", [
@@ -1960,10 +1961,7 @@ with open(sys.argv[1]) as marker:
           detail?.replace(/, polling stopped here$/, ""),
           `  - Agent "agt_test" in Namespace "ns_test" (${name}), deployment "rev_new": last confirmed status this run: running`,
         );
-        assert.equal(
-          recovery,
-          "Deployments may continue. Check their status in OCC before running the original helper with --resume and the same evidence directory.",
-        );
+        assert.equal(recovery, `Deployments may continue. ${timeoutRecovery}`);
         assert.equal(existsSync(join(f.evidence, "completed")), false);
       }
     });

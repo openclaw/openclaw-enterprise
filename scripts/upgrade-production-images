@@ -4034,14 +4034,16 @@ with open(sys.argv[2], encoding="utf-8") as deployments, os.fdopen(3, encoding="
 PYTHON
 }
 
+timeout_recovery="Check deployment status in OCC before resuming. Keep the original checkout, options and evidence directory. With a profile, use the 'resume' command. For scripts/upgrade-production-images, add --resume."
+
 deployment_timeout() {
   die "Timed out checking Agent deployments:
 $(printf '%s\n' "${last_statuses[@]}" | incomplete_agents)
-Deployments may continue. Check their status in OCC before running the original helper with --resume and the same evidence directory."
+Deployments may continue. $timeout_recovery"
 }
 
 active_timeout() {
-  die "Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout. The timeout did not cancel deployment $deployment_id. Check its status in OCC before running the original helper with --resume and the same evidence directory."
+  die "Could not read the active revision for Agent $agent_id in Namespace $namespace_id before the upgrade timeout. The timeout did not cancel deployment $deployment_id. $timeout_recovery"
 }
 
 pending=$target_count
